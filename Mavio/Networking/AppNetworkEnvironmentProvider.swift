@@ -8,22 +8,36 @@ public protocol NetworkEnvironmentProviding: Sendable {
 public struct AppNetworkEnvironmentProvider: NetworkEnvironmentProviding {
     public static let shared = AppNetworkEnvironmentProvider()
 
-    public var environment: MavioNetwork.NetworkEnvironment {
-        try! MavioNetwork.NetworkEnvironment(
-            baseURL: URL(string: baseURLString)!,
-            isDebug: isDebugBuild
-        )
+    public let environment: MavioNetwork.NetworkEnvironment
+
+    public init() {
+        self.environment = Self.makeEnvironment()
     }
 
-    private var baseURLString: String {
+    private static var baseURLString: String {
         isDebugBuild ? "https://testing.api.mavio.ai" : "https://api.mavio.ai"
     }
 
-    private var isDebugBuild: Bool {
+    private static var isDebugBuild: Bool {
         #if DEBUG
         true
         #else
         false
         #endif
+    }
+
+    private static func makeEnvironment() -> MavioNetwork.NetworkEnvironment {
+        guard let baseURL = URL(string: baseURLString) else {
+            preconditionFailure("Invalid Mavio API base URL: \(baseURLString)")
+        }
+
+        do {
+            return try MavioNetwork.NetworkEnvironment(
+                baseURL: baseURL,
+                isDebug: isDebugBuild
+            )
+        } catch {
+            preconditionFailure("Invalid Mavio network environment for \(baseURL): \(error)")
+        }
     }
 }

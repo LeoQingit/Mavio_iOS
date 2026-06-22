@@ -645,6 +645,14 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(sessionOwner.configuration.httpCookieAcceptPolicy, .never)
     }
 
+    func testAppNetworkEnvironmentProviderUsesStoredValidatedEnvironment() throws {
+        let source = try appNetworkEnvironmentProviderSource()
+
+        XCTAssertTrue(source.matches(#"public\s+let\s+environment\s*:\s*MavioNetwork\.NetworkEnvironment"#))
+        XCTAssertFalse(source.contains("try! MavioNetwork.NetworkEnvironment"))
+        XCTAssertFalse(source.contains("URL(string: baseURLString)!"))
+    }
+
     func testAppDeviceInfoProviderCapturesImmutableDeviceValues() throws {
         let source = try appDeviceInfoProviderSource()
         let defaultConstructionSource = source.components(separatedBy: "@MainActor").first ?? source
@@ -1153,6 +1161,15 @@ private func appNetworkLoggerSource() throws -> String {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
         .appendingPathComponent("Mavio/Networking/AppNetworkLogger.swift")
+    return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private func appNetworkEnvironmentProviderSource() throws -> String {
+    let testFileURL = URL(fileURLWithPath: #filePath)
+    let sourceURL = testFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Mavio/Networking/AppNetworkEnvironmentProvider.swift")
     return try String(contentsOf: sourceURL, encoding: .utf8)
 }
 
