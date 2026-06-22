@@ -1,0 +1,174 @@
+import Foundation
+import MavioNetwork
+
+public enum GeminiUploadConfig {
+    public static let uploadBaseURL = "https://generativelanguage.googleapis.com/upload/v1beta/files"
+}
+
+public enum GeminiUploadEndpoints {
+    public static func directInit(
+        apiKey: String,
+        fileSize: Int,
+        mimeType: String,
+        displayName: String
+    ) -> Endpoint<GeminiUploadInitResponse> {
+        Endpoint(
+            destination: .external(try! ExternalDestination.https(URL(string: GeminiUploadConfig.uploadBaseURL)!)),
+            method: .post,
+            headers: initHeaders(fileSize: fileSize, mimeType: mimeType).merging([
+                "x-goog-api-key": apiKey
+            ]) { _, new in new },
+            task: .body(.json(GeminiUploadInitRequestBody(
+                file: GeminiFileInfo(displayName: displayName)
+            ))),
+            responseDecoder: uploadHeaderDecoder()
+        )
+    }
+
+    public static func forwardedInit(
+        path: MavioPath,
+        fileSize: Int,
+        mimeType: String,
+        displayName: String,
+        auth: MavioAuthPolicy = .refreshable
+    ) -> Endpoint<GeminiUploadInitResponse> {
+        Endpoint(
+            destination: .mavio(path: path, auth: auth),
+            method: .post,
+            headers: initHeaders(fileSize: fileSize, mimeType: mimeType),
+            task: .body(.json(GeminiUploadInitRequestBody(
+                file: GeminiFileInfo(displayName: displayName)
+            ))),
+            responseDecoder: uploadHeaderDecoder()
+        )
+    }
+
+    public static func directFileUpload(
+        uploadURL: URL,
+        fileData: Data
+    ) throws -> Endpoint<GeminiFileUploadResponse> {
+        try GeminiUploadURLValidator.validate(uploadURL)
+        return makeDirectFileUpload(
+            uploadURL: uploadURL,
+            contentLength: fileData.count,
+            task: .uploadData(fileData)
+        )
+    }
+
+    public static func directFileUpload(
+        uploadURL: URL,
+        fileURL: URL,
+        fileSize: Int
+    ) throws -> Endpoint<GeminiFileUploadResponse> {
+        try GeminiUploadURLValidator.validate(uploadURL)
+        return makeDirectFileUpload(
+            uploadURL: uploadURL,
+            contentLength: fileSize,
+            task: .uploadFile(fileURL)
+        )
+    }
+
+    private static func makeDirectFileUpload(
+        uploadURL: URL,
+        contentLength: Int,
+        task: NetworkTask
+    ) -> Endpoint<GeminiFileUploadResponse> {
+        Endpoint(
+            destination: .external(try! ExternalDestination.https(uploadURL)),
+            method: .post,
+            headers: [
+                "Content-Length": "\(contentLength)",
+                "X-Goog-Upload-Offset": "0",
+                "X-Goog-Upload-Command": "upload, finalize"
+            ],
+            task: task,
+            responseDecoder: .json()
+        )
+    }
+
+    private static func initHeaders(fileSize: Int, mimeType: String) -> [String: String] {
+        [
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": "\(fileSize)",
+            "X-Goog-Upload-Header-Content-Type": mimeType,
+            "Content-Type": "application/json"
+        ]
+    }
+
+    private static func uploadHeaderDecoder() -> ResponseDecoder<GeminiUploadInitResponse> {
+        .custom { response, _ in
+            guard let uploadURL = GeminiUploadInitResponse.uploadURL(from: response),
+                  let url = URL(string: uploadURL) else {
+                throw NetworkError.invalidResponse
+            }
+            try GeminiUploadURLValidator.validate(url)
+
+            return GeminiUploadInitResponse(uploadURL: uploadURL)
+        }
+    }
+}
+
+private enum GeminiUploadURLValidator {
+    static func validate(_ url: URL) throws {
+        try UploadURLValidator.validate(url, host: "generativelanguage.googleapis.com")
+    }
+}
+
+public struct GeminiUploadInitRequestBody: Codable, Sendable {
+    public let file: GeminiFileInfo
+
+    public init(file: GeminiFileInfo) {
+        self.file = file
+    }
+}
+
+public struct GeminiFileInfo: Codable, Sendable {
+    public let displayName: String
+
+    public init(displayName: String) {
+        self.displayName = displayName
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case displayName = "display_name"
+    }
+}
+
+public struct GeminiUploadInitResponse: Decodable, Equatable, Sendable {
+    public let uploadURL: String?
+
+    public init(uploadURL: String?) {
+        self.uploadURL = uploadURL
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case uploadURL = "upload_url"
+    }
+}
+
+public extension GeminiUploadInitResponse {
+    static func uploadURL(from httpResponse: HTTPURLResponse) -> String? {
+        httpResponse.value(forHTTPHeaderField: "x-goog-upload-url")
+    }
+}
+
+public struct GeminiFileUploadResponse: Decodable, Equatable, Sendable {
+    public let file: GeminiFileUploadInfo?
+
+    public init(file: GeminiFileUploadInfo?) {
+        self.file = file
+    }
+}
+
+public struct GeminiFileUploadInfo: Decodable, Equatable, Sendable {
+    public let name: String?
+    public let mimeType: String?
+    public let sizeBytes: String?
+
+    public init(name: String?, mimeType: String?, sizeBytes: String?) {
+        self.name = name
+        self.mimeType = mimeType
+        self.sizeBytes = sizeBytes
+    }
+}

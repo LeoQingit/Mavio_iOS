@@ -1,0 +1,102 @@
+# Network Production Hardening Issues
+
+Parent spec: `docs/superpowers/specs/2026-06-20-network-production-hardening-design.md`
+
+## 1. AFK: Isolate URLSession Credentials and Seal Delegate Trust
+
+## What to build
+
+Package-created sessions must not use shared credential storage, and production app APIs must not expose arbitrary delegate injection. Redirect safety must remain enforced even when test/debug delegates participate.
+
+## Acceptance criteria
+
+- [ ] Default and preset custom sessions have `urlCredentialStorage == nil`.
+- [ ] A custom `SessionConfiguration` maps every public field into `URLSessionConfiguration`.
+- [ ] Public app session factory no longer exposes `URLSessionDelegate?`.
+- [ ] Explicit delegates cannot bypass same-origin redirect protection in package tests.
+
+## Blocked by
+
+None - can start immediately.
+
+## 2. AFK: Enforce External Destination Trust Policies
+
+## What to build
+
+External destinations must reject localhost, loopback, private, link-local, and reserved targets by default, while typed GCS/Gemini upload destinations keep their provider allowlists.
+
+## Acceptance criteria
+
+- [ ] Generic `ExternalDestination` rejects unsafe host and IP targets.
+- [ ] Existing GCS and Gemini valid upload URL tests still pass.
+- [ ] Existing polluted upload URL rejection tests still pass.
+
+## Blocked by
+
+None - can start immediately.
+
+## 3. AFK: Split Auth Refresh from 401 Replay Safety
+
+## What to build
+
+Endpoints must opt into replaying mutable requests after 401 refresh. Refreshable auth can still refresh tokens, but POST/PUT/PATCH body and upload requests must not be retried by default.
+
+## Acceptance criteria
+
+- [ ] Mutable refreshable endpoints surface `.unauthorized` after one 401 by default.
+- [ ] Explicit replay-safe mutable endpoints retry exactly once with the refreshed token.
+- [ ] Existing safe refresh tests are migrated to the explicit replay-safe policy where replay is intended.
+
+## Blocked by
+
+None - can start immediately.
+
+## 4. AFK: Harden Refresh Commit and Proactive Failure Semantics
+
+## What to build
+
+Refresh flights must not return uncommitted stale tokens, terminal proactive refresh failures must fail before sending stale credentials, and public coordinator refresh must observe cancellation before returning success.
+
+## Acceptance criteria
+
+- [ ] Stale `AppAuthSessionCoordinator` commit throws and does not update `UserCore`.
+- [ ] Terminal proactive refresh unauthorized calls refresh-failure handling once and sends no protected request.
+- [ ] Transient proactive refresh failures still fall back to the current access token.
+- [ ] Public `TokenRefreshCoordinator.refresh(using:scope:)` throws cancellation if cancelled after commit but before return.
+
+## Blocked by
+
+None - can start immediately.
+
+## 5. AFK: Reduce Privacy and Progress-Cancellation Risk
+
+## What to build
+
+Public errors should not expose raw response body bytes by default, upload progress must not emit completion after cancellation wins, and app device headers should use immutable captured values.
+
+## Acceptance criteria
+
+- [ ] Public network errors no longer expose raw retained body data directly.
+- [ ] Diagnostics still expose status/code/body byte counts without raw body values.
+- [ ] Upload progress does not emit final `1.0` after cancellation wins.
+- [ ] `AppDeviceInfoProvider` no longer reads `UIDevice` during request preparation from arbitrary executors.
+
+## Blocked by
+
+None - can start immediately.
+
+## 6. AFK: Add Regression Guards for App Wiring and Logger Privacy
+
+## What to build
+
+Add tests that lock app logger privacy and shared-client facade behavior so future refactors do not silently reintroduce unsafe logging or per-call network clients.
+
+## Acceptance criteria
+
+- [ ] App logger source probe asserts `diagnostic` and `message` use `privacy: .private`.
+- [ ] App facade source or behavior test asserts `MavioAPIClient.send` delegates through the static shared client.
+- [ ] Package and app network test suites pass.
+
+## Blocked by
+
+Issues 1-5 should land first so guards assert the final surface.

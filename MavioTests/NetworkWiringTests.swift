@@ -1,0 +1,1230 @@
+import Foundation
+@testable import MavioNetwork
+import XCTest
+@testable import Mavio
+
+final class NetworkWiringTests: XCTestCase {
+    func testGCSCheckRangeEndpointUsesExternalDestinationAndParsesPermanentRedirectRange() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
+
+        guard case .external(let destination) = endpoint.destination else {
+            XCTFail("GCS check-range must use an external destination")
+            return
+        }
+        XCTAssertEqual(destination.url, uploadURL)
+        XCTAssertEqual(endpoint.headers["Content-Length"], "0")
+        XCTAssertEqual(endpoint.headers["Content-Range"], "bytes */42")
+
+        guard case .uploadData(let data, let options) = endpoint.task else {
+            XCTFail("GCS check-range must use an upload task so 308 can be opt-in success")
+            return
+        }
+        XCTAssertTrue(data.isEmpty)
+        XCTAssertNil(options.progressCallbackQueue)
+        XCTAssertTrue(endpoint.acceptableStatusCodes.contains(HTTPStatusCode.ok.rawValue))
+        XCTAssertTrue(endpoint.acceptableStatusCodes.contains(HTTPStatusCode.created.rawValue))
+        XCTAssertTrue(endpoint.acceptableStatusCodes.contains(HTTPStatusCode.permanentRedirect.rawValue))
+        XCTAssertFalse(endpoint.acceptableStatusCodes.contains(HTTPStatusCode.badRequest.rawValue))
+        XCTAssertFalse(endpoint.acceptableStatusCodes.contains(HTTPStatusCode.internalServerError.rawValue))
+
+        let response = HTTPURLResponse(
+            url: uploadURL,
+            statusCode: HTTPStatusCode.permanentRedirect.rawValue,
+            httpVersion: nil,
+            headerFields: ["Range": "bytes=0-40"]
+        )!
+        let decoded = try decodeCustom(endpoint.responseDecoder, response: response, data: Data())
+        XCTAssertEqual(decoded.status, .incomplete(range: "0-40"))
+        XCTAssertEqual(decoded.range, "0-40")
+        XCTAssertEqual(decoded.uploadedBytes, 41)
+    }
+
+    func testGCSCheckRangeEndpointDistinguishesCompletedUpload() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
+        let response = HTTPURLResponse(
+            url: uploadURL,
+            statusCode: HTTPStatusCode.ok.rawValue,
+            httpVersion: nil,
+            headerFields: [:]
+        )!
+
+        let decoded = try decodeCustom(endpoint.responseDecoder, response: response, data: Data())
+
+        XCTAssertEqual(decoded.status, .complete(size: 42))
+        XCTAssertNil(decoded.range)
+        XCTAssertEqual(decoded.uploadedBytes, 42)
+    }
+
+    func testGCSCheckRangeEndpointRejectsPermanentRedirectWithNonEmptyBody() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
+        let response = HTTPURLResponse(
+            url: uploadURL,
+            statusCode: HTTPStatusCode.permanentRedirect.rawValue,
+            httpVersion: nil,
+            headerFields: ["Range": "bytes=0-40"]
+        )!
+
+        XCTAssertThrowsError(
+            try decodeCustom(endpoint.responseDecoder, response: response, data: Data("unexpected".utf8))
+        ) { error in
+            guard case NetworkError.invalidResponse = error else {
+                return XCTFail("Expected invalidResponse, got \(error)")
+            }
+        }
+    }
+
+    func testGCSCheckRangeEndpointTreatsCompletedStatusAsCompleteWhenBodyIsPresent() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
+        let response = HTTPURLResponse(
+            url: uploadURL,
+            statusCode: HTTPStatusCode.created.rawValue,
+            httpVersion: nil,
+            headerFields: [:]
+        )!
+
+        let decoded = try decodeCustom(
+            endpoint.responseDecoder,
+            response: response,
+            data: Data(#"{"ignored":true}"#.utf8)
+        )
+
+        XCTAssertEqual(decoded.status, .complete(size: 42))
+        XCTAssertNil(decoded.range)
+        XCTAssertEqual(decoded.uploadedBytes, 42)
+    }
+
+    func testGCSCheckRangeEndpointParsesRangeHeaderCaseInsensitively() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
+        let response = HTTPURLResponse(
+            url: uploadURL,
+            statusCode: HTTPStatusCode.permanentRedirect.rawValue,
+            httpVersion: nil,
+            headerFields: ["RANGE": "bytes=0-40"]
+        )!
+
+        let decoded = try decodeCustom(endpoint.responseDecoder, response: response, data: Data())
+
+        XCTAssertEqual(decoded.status, .incomplete(range: "0-40"))
+        XCTAssertEqual(decoded.range, "0-40")
+        XCTAssertEqual(decoded.uploadedBytes, 41)
+    }
+
+    func testGCSCheckRangeEndpointRejectsUnexpectedNoContentResponse() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
+        let response = HTTPURLResponse(
+            url: uploadURL,
+            statusCode: HTTPStatusCode.noContent.rawValue,
+            httpVersion: nil,
+            headerFields: [:]
+        )!
+
+        XCTAssertThrowsError(
+            try decodeCustom(endpoint.responseDecoder, response: response, data: Data())
+        ) { error in
+            guard case NetworkError.invalidResponse = error else {
+                return XCTFail("Expected invalidResponse, got \(error)")
+            }
+        }
+    }
+
+    func testGCSCheckRangeEndpointRejectsMalformedAndOutOfBoundsRanges() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
+        let invalidRanges = [
+            "bytes=1-40",
+            "bytes=0-42",
+            "bytes=0-",
+            "bytes=0-+40",
+            "bytes=0--1",
+            "0-40",
+            "bytes=0-40,41-42"
+        ]
+
+        for range in invalidRanges {
+            let response = HTTPURLResponse(
+                url: uploadURL,
+                statusCode: HTTPStatusCode.permanentRedirect.rawValue,
+                httpVersion: nil,
+                headerFields: ["Range": range]
+            )!
+
+            XCTAssertThrowsError(
+                try decodeCustom(endpoint.responseDecoder, response: response, data: Data()),
+                "Range \(range) should be rejected"
+            ) { error in
+                guard case NetworkError.invalidResponse = error else {
+                    return XCTFail("Expected invalidResponse for \(range), got \(error)")
+                }
+            }
+        }
+    }
+
+    func testGCSCheckRangeEndpointTreatsPermanentRedirectWithoutRangeAsNonePersisted() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
+        let response = HTTPURLResponse(
+            url: uploadURL,
+            statusCode: HTTPStatusCode.permanentRedirect.rawValue,
+            httpVersion: nil,
+            headerFields: [:]
+        )!
+
+        let decoded = try decodeCustom(endpoint.responseDecoder, response: response, data: Data())
+
+        XCTAssertEqual(decoded.status, .nonePersisted)
+        XCTAssertNil(decoded.range)
+        XCTAssertEqual(decoded.uploadedBytes, 0)
+    }
+
+    func testGCSCheckRangeEndpointMapsExternalClientAndServerFailuresToHTTPStatus() async throws {
+        for status in [HTTPStatusCode.badRequest, .internalServerError] {
+            let body = #"{"code":"BackendShaped","msg":"must stay generic"}"#.data(using: .utf8)!
+            let client = makeClient(session: StubNetworkSession(
+                uploadResponse: networkResponse(status: status, data: body)
+            ))
+            let endpoint = try GCSEndpoints.checkUploadRange(
+                url: URL(string: "https://storage.googleapis.com/upload/session")!,
+                size: 42
+            )
+
+            do {
+                _ = try await client.send(endpoint)
+                XCTFail("Expected external failure for \(status)")
+            } catch NetworkError.httpStatus(let statusCode, let data) {
+                XCTAssertEqual(statusCode, status.rawValue)
+                XCTAssertEqual(data.data, body)
+            } catch NetworkError.backend {
+                XCTFail("External GCS failure must not decode backend envelopes")
+            } catch {
+                XCTFail("Expected httpStatus for \(status), got \(error)")
+            }
+        }
+    }
+
+    func testGCSCheckRangeThrowingFactoryRejectsPollutedUploadURLs() throws {
+        let validURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: validURL, size: 42)
+
+        guard case .external(let destination) = endpoint.destination else {
+            XCTFail("GCS check-range must use an external destination")
+            return
+        }
+        XCTAssertEqual(destination.url, validURL)
+
+        let invalidURLs = [
+            URL(string: "http://storage.googleapis.com/upload/session")!,
+            URL(string: "https://storage.googleapis.com@evil.example/upload/session")!,
+            URL(string: "https://attacker.storage.googleapis.com/upload/session")!,
+            URL(string: "https://storage.googleapis.com.evil.example/upload/session")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/session")!,
+            URL(string: "https://storage.googleapis.com/upload/session#token=secret")!,
+            URL(string: "https://storage.googleapis.com/not-upload/session")!,
+            URL(string: "https://storage.googleapis.com/upload%2f..%2fsecret")!,
+            URL(string: "https://storage.googleapis.com/upload/%2e%2e/secret")!,
+            URL(string: "https://storage.googleapis.com/upload/%2e/secret")!,
+            URL(string: "https://storage.googleapis.com/upload%5csecret")!,
+            URL(string: "https://storage.googleapis.com/upload/%252fsecret")!,
+            URL(string: "https://storage.googleapis.com/upload/%255csecret")!,
+            URL(string: "https://storage.googleapis.com/upload/%00/secret")!,
+            URL(string: "https://storage.googleapis.com/upload/%1f/secret")!,
+            URL(string: "https://storage.googleapis.com/upload/%7f/secret")!
+        ]
+
+        for url in invalidURLs {
+            XCTAssertThrowsError(
+                try GCSEndpoints.checkUploadRange(url: url, size: 42),
+                "URL \(url) should be rejected"
+            ) { error in
+                guard case NetworkError.invalidURL = error else {
+                    return XCTFail("Expected invalidURL for \(url), got \(error)")
+                }
+            }
+        }
+    }
+
+    func testGeminiUploadEndpointsKeepDestinationBoundariesExplicit() throws {
+        let directInit = GeminiUploadEndpoints.directInit(
+            apiKey: "key",
+            fileSize: 10,
+            mimeType: "video/mp4",
+            displayName: "clip"
+        )
+        let directUpload = try GeminiUploadEndpoints.directFileUpload(
+            uploadURL: URL(string: "https://generativelanguage.googleapis.com/upload")!,
+            fileData: Data([1, 2, 3])
+        )
+        let forwardedInit = GeminiUploadEndpoints.forwardedInit(
+            path: try MavioPath.dynamic("/gemini/upload"),
+            fileSize: 10,
+            mimeType: "video/mp4",
+            displayName: "clip"
+        )
+
+        guard case .external = directInit.destination else {
+            XCTFail("Direct Gemini init must be external")
+            return
+        }
+        guard case .external = directUpload.destination else {
+            XCTFail("Direct Gemini upload must be external")
+            return
+        }
+        guard case .mavio(let path, let auth) = forwardedInit.destination else {
+            XCTFail("Forwarded Gemini init must be a Mavio destination")
+            return
+        }
+
+        XCTAssertEqual(path.value, "/gemini/upload")
+        XCTAssertEqual(auth, .refreshable)
+        XCTAssertEqual(directInit.headers["x-goog-api-key"], "key")
+        XCTAssertNil(directUpload.headers["Authorization"])
+    }
+
+    func testGeminiDirectInitBuildsStartHeadersAndDisplayNameBody() throws {
+        let endpoint = GeminiUploadEndpoints.directInit(
+            apiKey: "api-key",
+            fileSize: 123,
+            mimeType: "video/mp4",
+            displayName: "Demo Clip"
+        )
+
+        XCTAssertEqual(endpoint.method, .post)
+        XCTAssertEqual(endpoint.headers["X-Goog-Upload-Protocol"], "resumable")
+        XCTAssertEqual(endpoint.headers["X-Goog-Upload-Command"], "start")
+        XCTAssertEqual(endpoint.headers["X-Goog-Upload-Header-Content-Length"], "123")
+        XCTAssertEqual(endpoint.headers["X-Goog-Upload-Header-Content-Type"], "video/mp4")
+        XCTAssertEqual(endpoint.headers["Content-Type"], "application/json")
+        XCTAssertEqual(endpoint.headers["x-goog-api-key"], "api-key")
+
+        let body = try jsonBodyObject(from: endpoint.task)
+        let file = try XCTUnwrap(body["file"] as? [String: Any])
+        XCTAssertEqual(file["display_name"] as? String, "Demo Clip")
+    }
+
+    func testGeminiDirectDataUploadThrowingFactoryRejectsPollutedURLsAndBuildsFinalizeHeaders() throws {
+        let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
+        let fileData = Data([1, 2, 3])
+        let endpoint = try GeminiUploadEndpoints.directFileUpload(
+            uploadURL: uploadURL,
+            fileData: fileData
+        )
+
+        guard case .external(let destination) = endpoint.destination else {
+            XCTFail("Direct Gemini upload must use an external destination")
+            return
+        }
+        XCTAssertEqual(destination.url, uploadURL)
+        XCTAssertEqual(endpoint.method, .post)
+        XCTAssertEqual(endpoint.headers["Content-Length"], "3")
+        XCTAssertEqual(endpoint.headers["X-Goog-Upload-Offset"], "0")
+        XCTAssertEqual(endpoint.headers["X-Goog-Upload-Command"], "upload, finalize")
+        XCTAssertNil(endpoint.headers["Authorization"])
+
+        guard case .uploadData(let data, let options) = endpoint.task else {
+            XCTFail("Direct Gemini data upload must use uploadData")
+            return
+        }
+        XCTAssertEqual(data, fileData)
+        XCTAssertNil(options.progressCallbackQueue)
+
+        let invalidURLs = [
+            URL(string: "http://generativelanguage.googleapis.com/upload/session")!,
+            URL(string: "https://generativelanguage.googleapis.com@evil.example/upload/session")!,
+            URL(string: "https://attacker.generativelanguage.googleapis.com/upload/session")!,
+            URL(string: "https://generativelanguage.googleapis.com.evil.example/upload/session")!,
+            URL(string: "https://storage.googleapis.com/upload/session")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/session#token=secret")!,
+            URL(string: "https://generativelanguage.googleapis.com/not-upload/session")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload%2f..%2fsecret")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/%2e%2e/secret")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/%2e/secret")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload%5csecret")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/%252fsecret")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/%255csecret")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/%00/secret")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/%1f/secret")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/%7f/secret")!
+        ]
+
+        for url in invalidURLs {
+            XCTAssertThrowsError(
+                try GeminiUploadEndpoints.directFileUpload(uploadURL: url, fileData: fileData),
+                "URL \(url) should be rejected"
+            ) { error in
+                guard case NetworkError.invalidURL = error else {
+                    return XCTFail("Expected invalidURL for \(url), got \(error)")
+                }
+            }
+        }
+    }
+
+    func testGeminiDirectFileUploadThrowingFactoryUsesUploadFileTask() throws {
+        let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
+        let fileURL = URL(fileURLWithPath: "/tmp/demo-clip.mp4")
+        let endpoint = try GeminiUploadEndpoints.directFileUpload(
+            uploadURL: uploadURL,
+            fileURL: fileURL,
+            fileSize: 987
+        )
+
+        XCTAssertEqual(endpoint.headers["Content-Length"], "987")
+        XCTAssertEqual(endpoint.headers["X-Goog-Upload-Offset"], "0")
+        XCTAssertEqual(endpoint.headers["X-Goog-Upload-Command"], "upload, finalize")
+
+        guard case .uploadFile(let url, let options) = endpoint.task else {
+            XCTFail("Direct Gemini file upload must use uploadFile")
+            return
+        }
+        XCTAssertEqual(url, fileURL)
+        XCTAssertNil(options.progressCallbackQueue)
+
+        XCTAssertThrowsError(
+            try GeminiUploadEndpoints.directFileUpload(
+                uploadURL: URL(string: "https://evil.example/upload/session")!,
+                fileURL: fileURL,
+                fileSize: 987
+            )
+        ) { error in
+            guard case NetworkError.invalidURL = error else {
+                return XCTFail("Expected invalidURL, got \(error)")
+            }
+        }
+    }
+
+    func testUploadURLValidatorsSharePathPolicy() throws {
+        let gcsSource = try appRequestSource(named: "GCSRequests.swift")
+        let geminiSource = try appRequestSource(named: "GeminiUploadRequests.swift")
+        let uploadValidatorSource = try appRequestSource(named: "UploadURLValidator.swift")
+
+        XCTAssertFalse(gcsSource.contains("private static func isValidUploadPath"))
+        XCTAssertFalse(geminiSource.contains("private static func isValidUploadPath"))
+        XCTAssertTrue(gcsSource.contains("UploadURLValidator.validate"))
+        XCTAssertTrue(geminiSource.contains("UploadURLValidator.validate"))
+        XCTAssertTrue(uploadValidatorSource.contains("NetworkPathSafety.isTraversalSafe"))
+        XCTAssertFalse(uploadValidatorSource.contains("%2f"))
+        XCTAssertFalse(uploadValidatorSource.contains("%5c"))
+    }
+
+    func testUploadURLValidatorsRejectDoubleEncodedDotSegments() throws {
+        let fileData = Data([1, 2, 3])
+
+        for url in [
+            URL(string: "https://storage.googleapis.com/upload/%252e/secret")!,
+            URL(string: "https://storage.googleapis.com/upload/%252e%252e/secret")!
+        ] {
+            XCTAssertThrowsError(
+                try GCSEndpoints.checkUploadRange(url: url, size: 42),
+                "GCS URL \(url) should be rejected"
+            ) { error in
+                guard case NetworkError.invalidURL = error else {
+                    return XCTFail("Expected invalidURL for \(url), got \(error)")
+                }
+            }
+        }
+
+        for url in [
+            URL(string: "https://generativelanguage.googleapis.com/upload/%252e/session")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/%252e%252e/session")!
+        ] {
+            XCTAssertThrowsError(
+                try GeminiUploadEndpoints.directFileUpload(uploadURL: url, fileData: fileData),
+                "Gemini URL \(url) should be rejected"
+            ) { error in
+                guard case NetworkError.invalidURL = error else {
+                    return XCTFail("Expected invalidURL for \(url), got \(error)")
+                }
+            }
+        }
+    }
+
+    func testUploadURLValidatorsRejectMalformedPercentWithEncodedTraversal() throws {
+        let fileData = Data([1, 2, 3])
+
+        for url in [
+            URL(string: "https://storage.googleapis.com/upload/%2e%2e/%zz/session")!,
+            URL(string: "https://storage.googleapis.com/upload/%252e%252e/%zz/session")!
+        ] {
+            XCTAssertThrowsError(
+                try GCSEndpoints.checkUploadRange(url: url, size: 42),
+                "GCS URL \(url) should be rejected"
+            ) { error in
+                guard case NetworkError.invalidURL = error else {
+                    return XCTFail("Expected invalidURL for \(url), got \(error)")
+                }
+            }
+        }
+
+        for url in [
+            URL(string: "https://generativelanguage.googleapis.com/upload/%2e%2e/%zz/session")!,
+            URL(string: "https://generativelanguage.googleapis.com/upload/%252e%252e/%zz/session")!
+        ] {
+            XCTAssertThrowsError(
+                try GeminiUploadEndpoints.directFileUpload(uploadURL: url, fileData: fileData),
+                "Gemini URL \(url) should be rejected"
+            ) { error in
+                guard case NetworkError.invalidURL = error else {
+                    return XCTFail("Expected invalidURL for \(url), got \(error)")
+                }
+            }
+        }
+    }
+
+    func testGeminiUploadInitDecoderRequiresUploadHeader() throws {
+        let endpoint = GeminiUploadEndpoints.directInit(
+            apiKey: "key",
+            fileSize: 10,
+            mimeType: "video/mp4",
+            displayName: "clip"
+        )
+        let missingHeaderResponse = HTTPURLResponse(
+            url: URL(string: GeminiUploadConfig.uploadBaseURL)!,
+            statusCode: HTTPStatusCode.ok.rawValue,
+            httpVersion: nil,
+            headerFields: [:]
+        )!
+
+        XCTAssertThrowsError(
+            try decodeCustom(endpoint.responseDecoder, response: missingHeaderResponse, data: Data())
+        ) { error in
+            guard case NetworkError.invalidResponse = error else {
+                return XCTFail("Expected invalidResponse, got \(error)")
+            }
+        }
+
+        let pollutedHeaderResponse = HTTPURLResponse(
+            url: URL(string: GeminiUploadConfig.uploadBaseURL)!,
+            statusCode: HTTPStatusCode.ok.rawValue,
+            httpVersion: nil,
+            headerFields: ["x-goog-upload-url": "https://evil.example/upload/session"]
+        )!
+        XCTAssertThrowsError(
+            try decodeCustom(endpoint.responseDecoder, response: pollutedHeaderResponse, data: Data())
+        ) { error in
+            guard case NetworkError.invalidURL = error else {
+                return XCTFail("Expected invalidURL, got \(error)")
+            }
+        }
+
+        for pollutedUploadURL in [
+            "https://generativelanguage.googleapis.com/upload/%252fsecret",
+            "https://generativelanguage.googleapis.com/upload/%255csecret"
+        ] {
+            let doubleEncodedSeparatorResponse = HTTPURLResponse(
+                url: URL(string: GeminiUploadConfig.uploadBaseURL)!,
+                statusCode: HTTPStatusCode.ok.rawValue,
+                httpVersion: nil,
+                headerFields: ["x-goog-upload-url": pollutedUploadURL]
+            )!
+            XCTAssertThrowsError(
+                try decodeCustom(endpoint.responseDecoder, response: doubleEncodedSeparatorResponse, data: Data()),
+                "Expected \(pollutedUploadURL) to be rejected"
+            ) { error in
+                guard case NetworkError.invalidURL = error else {
+                    return XCTFail("Expected invalidURL, got \(error)")
+                }
+            }
+        }
+
+        let uploadURL = "https://generativelanguage.googleapis.com/upload/session"
+        let headerResponse = HTTPURLResponse(
+            url: URL(string: GeminiUploadConfig.uploadBaseURL)!,
+            statusCode: HTTPStatusCode.ok.rawValue,
+            httpVersion: nil,
+            headerFields: ["x-goog-upload-url": uploadURL]
+        )!
+        XCTAssertEqual(
+            try decodeCustom(endpoint.responseDecoder, response: headerResponse, data: Data()).uploadURL,
+            uploadURL
+        )
+
+        let uppercaseHeaderResponse = HTTPURLResponse(
+            url: URL(string: GeminiUploadConfig.uploadBaseURL)!,
+            statusCode: HTTPStatusCode.ok.rawValue,
+            httpVersion: nil,
+            headerFields: ["X-Goog-Upload-URL": uploadURL]
+        )!
+        XCTAssertEqual(
+            try decodeCustom(endpoint.responseDecoder, response: uppercaseHeaderResponse, data: Data()).uploadURL,
+            uploadURL
+        )
+    }
+
+    func testAppAPIClientCreatesConfiguredCustomSession() {
+        let sessionOwner = MavioAPIClient.createCustomSession()
+        defer { sessionOwner.invalidateAndCancel() }
+        let sessionConfiguration = sessionOwner.configuration
+
+        XCTAssertEqual(
+            sessionConfiguration.timeoutIntervalForRequest,
+            SessionConfiguration.default.timeoutIntervalForRequest
+        )
+        XCTAssertEqual(
+            sessionConfiguration.timeoutIntervalForResource,
+            SessionConfiguration.default.timeoutIntervalForResource
+        )
+        XCTAssertEqual(sessionConfiguration.httpMaximumConnectionsPerHost, 6)
+        XCTAssertEqual(sessionConfiguration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertNil(sessionConfiguration.urlCache)
+    }
+
+    func testAppAPIClientDoesNotExposeCustomURLSessionDelegateQueue() throws {
+        let source = try appNetworkClientSource()
+
+        XCTAssertFalse(
+            source.range(
+                of: #"public\s+static\s+func\s+createCustomSession\s*\([\s\S]*delegateQueue\s*:\s*OperationQueue\?"#,
+                options: .regularExpression
+            ) != nil,
+            "App wiring must not expose URLSession delegateQueue; MavioNetwork owns a serial delegate queue"
+        )
+    }
+
+    func testMavioAPIClientDoesNotExposePublicDelegateCustomSessionFactory() throws {
+        let source = try appNetworkClientSource()
+
+        XCTAssertFalse(
+            source.range(
+                of: #"public\s+static\s+func\s+createCustomSession\s*\((?:(?!\)\s*->)[\s\S])*\bdelegate\s*:\s*URLSessionDelegate\s*\?"#,
+                options: .regularExpression
+            ) != nil,
+            "Production app API must not expose arbitrary URLSessionDelegate injection"
+        )
+    }
+
+    func testMavioAPIClientSendDelegatesThroughSharedClient() throws {
+        let source = try appNetworkClientSource()
+        let sendBody = try XCTUnwrap(source.staticFunctionBody(named: "send"))
+
+        XCTAssertTrue(
+            sendBody.matches(#"try\s+await\s+shared\.send\s*\(\s*endpoint\s*,\s*progress\s*:\s*progressHandler\s*\)"#),
+            "MavioAPIClient.send must delegate to the static shared client"
+        )
+        XCTAssertFalse(
+            sendBody.contains("NetworkClient("),
+            "MavioAPIClient.send must not instantiate a new NetworkClient"
+        )
+    }
+
+    func testSharedAPIClientRetainsManagedSessionOwner() throws {
+        let sessionOwner = try XCTUnwrap(MavioAPIClient.shared.sessionOwner)
+        let sessionConfiguration = sessionOwner.configuration
+
+        XCTAssertFalse(sessionConfiguration.httpShouldSetCookies)
+        XCTAssertNil(sessionConfiguration.httpCookieStorage)
+        XCTAssertEqual(sessionConfiguration.httpCookieAcceptPolicy, .never)
+        XCTAssertEqual(sessionConfiguration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertNil(sessionConfiguration.urlCache)
+    }
+
+    func testDefaultAPIClientDependenciesUseAppWiringAndManagedSessionOwner() throws {
+        let dependencies = MavioAPIClient.Dependencies()
+
+        XCTAssertTrue(dependencies.environmentProvider is AppNetworkEnvironmentProvider)
+        XCTAssertTrue(dependencies.authSession is AppAuthSessionCoordinator)
+        XCTAssertTrue(dependencies.deviceInfoProvider is AppDeviceInfoProvider)
+        XCTAssertTrue(dependencies.logger is AppNetworkLogger)
+        XCTAssertEqual(dependencies.environment.baseURL.host, "testing.api.mavio.ai")
+        XCTAssertTrue(dependencies.environment.isDebug)
+
+        let client = MavioAPIClient.makeClient(dependencies: dependencies)
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer { sessionOwner.invalidateAndCancel() }
+
+        XCTAssertEqual(client.environment.baseURL, dependencies.environment.baseURL)
+        XCTAssertEqual(client.environment.isDebug, dependencies.environment.isDebug)
+        XCTAssertTrue(client.authSession is AppAuthSessionCoordinator)
+        XCTAssertTrue(client.deviceInfo is AppDeviceInfoProvider)
+        XCTAssertTrue(client.logger is AppNetworkLogger)
+        XCTAssertFalse(sessionOwner.configuration.httpShouldSetCookies)
+        XCTAssertNil(sessionOwner.configuration.httpCookieStorage)
+        XCTAssertEqual(sessionOwner.configuration.httpCookieAcceptPolicy, .never)
+    }
+
+    func testAppDeviceInfoProviderCapturesImmutableDeviceValues() throws {
+        let source = try appDeviceInfoProviderSource()
+        let defaultConstructionSource = source.components(separatedBy: "@MainActor").first ?? source
+        let defaultProvider = AppDeviceInfoProvider()
+
+        XCTAssertTrue(source.matches(#"public\s+let\s+appId\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"public\s+let\s+appVersion\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"public\s+let\s+osName\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"public\s+let\s+osVersion\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"public\s+let\s+deviceModel\s*:\s*String"#))
+        XCTAssertFalse(defaultProvider.osVersion.isEmpty)
+        XCTAssertNotEqual(defaultProvider.osVersion, "unknown")
+        XCTAssertFalse(defaultProvider.deviceModel.isEmpty)
+        XCTAssertNotEqual(defaultProvider.deviceModel, "unknown")
+        XCTAssertFalse(
+            source.matches(#"public\s+var\s+(?:osVersion|deviceModel)\s*:\s*String\s*\{[\s\S]*UIDevice\.current"#),
+            "AppDeviceInfoProvider request preparation must read immutable stored values, not UIDevice.current computed properties"
+        )
+        XCTAssertFalse(
+            source.matches(#"(?:osVersion|deviceModel)\s*:\s*String\s*=\s*"unknown""#),
+            "AppDeviceInfoProvider default production values must not send unknown OS version or device model"
+        )
+        XCTAssertFalse(
+            defaultConstructionSource.matches(#"public\s+init\s*\((?:(?!\)\s*\{)[\s\S])*UIDevice\.current"#),
+            "AppDeviceInfoProvider default initializer arguments must not read UIDevice.current from arbitrary executors"
+        )
+        XCTAssertFalse(
+            defaultConstructionSource.matches(#"public\s+init\s*\(\s*\)\s*\{[\s\S]*UIDevice\.current"#),
+            "AppDeviceInfoProvider default initializer body must not read UIDevice.current from arbitrary executors"
+        )
+    }
+
+    func testAppNetworkLoggerConsumesObservationEvents() {
+        let logger = AppNetworkLogger(subsystem: "com.mavio.green.tests", category: "network-observation")
+        let event = NetworkObservationEvent(
+            kind: .failure,
+            requestID: "request-1",
+            attempt: 1,
+            request: NetworkRequestObservation(
+                method: "GET",
+                url: URLObservation(
+                    scheme: "https",
+                    host: "api.mavio.test",
+                    port: nil,
+                    pathSegmentCount: 2,
+                    queryItemCount: 1,
+                    hasFragment: false
+                )
+            ),
+            response: NetworkResponseObservation(statusCode: HTTPStatusCode.internalServerError.rawValue),
+            failure: NetworkFailureObservation(
+                category: "request_failed:URLError",
+                diagnosticSummary: "category=requestFailed underlying=URLError urlErrorCode=timedOut"
+            ),
+            durationMilliseconds: 12.5,
+            message: "refresh_flight_id=test"
+        )
+
+        logger.log(event)
+    }
+
+    func testAppNetworkLoggerKeepsDiagnosticAndMessagePrivate() throws {
+        let source = try appNetworkLoggerSource()
+
+        let sensitiveInterpolationCount = source.matchCount(for: #"\b(?:diagnostic|message)=\\\("#)
+        let privateSensitiveInterpolationCount = source.matchCount(
+            for: #"\b(?:diagnostic|message)=\\\((?:(?!\)).)*privacy\s*:\s*\.private(?:(?!\)).)*\)"#
+        )
+
+        XCTAssertGreaterThan(
+            sensitiveInterpolationCount,
+            0,
+            "Expected AppNetworkLogger to log diagnostic/message interpolations"
+        )
+        XCTAssertEqual(
+            privateSensitiveInterpolationCount,
+            sensitiveInterpolationCount,
+            "All diagnostic= and message= interpolations must use privacy: .private"
+        )
+        XCTAssertFalse(
+            source.matches(#"\b(?:diagnostic|message)=\\\((?:(?!\)).)*privacy\s*:\s*\.public"#),
+            "diagnostic= and message= interpolations must never use privacy: .public"
+        )
+    }
+
+    func testAPIClientWiringDoesNotAutoEnableDebugProxyTrust() throws {
+        let source = try appNetworkClientSource()
+
+        XCTAssertFalse(
+            source.contains("isDebugMode:"),
+            "App wiring must not convert environment.isDebug into automatic insecure proxy trust"
+        )
+        XCTAssertFalse(
+            source.contains("private static var isDebugMode"),
+            "Debug proxy opt-in should be explicit delegate injection, not hidden global state"
+        )
+    }
+
+    func testFactoryProducedClientRefreshFailureThrowsWithoutCallingRefreshFailureHandler() async throws {
+        let authSession = RefreshFailureTrackingAuthSession(
+            currentAccessToken: "expired-token",
+            isAccessTokenNearlyExpired: true,
+            refreshError: NetworkError.unauthorized(nil, data: Data())
+        )
+        let dependencies = MavioAPIClient.Dependencies(
+            environmentProvider: StaticNetworkEnvironmentProvider(
+                environment: try NetworkEnvironment(
+                    baseURL: URL(string: "https://api.mavio.test")!,
+                    isDebug: false
+                )
+            ),
+            deviceInfoProvider: StaticDeviceInfoProvider(
+                appId: "com.mavio.test",
+                appVersion: "1.0",
+                osName: "iOS",
+                osVersion: "26.0",
+                deviceModel: "iPhone"
+            ),
+            authSession: authSession,
+            logger: NoopNetworkLogger(),
+            managedSession: MavioAPIClient.createCustomSession()
+        )
+        let client = MavioAPIClient.makeClient(dependencies: dependencies)
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer { sessionOwner.invalidateAndCancel() }
+
+        do {
+            _ = try await client.refreshTokenIfNeeded()
+            XCTFail("Expected refresh failure")
+        } catch NetworkError.unauthorized {
+        } catch {
+            XCTFail("Expected unauthorized, got \(error)")
+        }
+
+        let state = await authSession.state
+        XCTAssertGreaterThan(state.loadCallCount, 0)
+        XCTAssertEqual(state.handleRefreshFailureCallCount, 0)
+        XCTAssertEqual(state.currentAccessTokenCallCount, 0)
+        XCTAssertTrue(client.sessionOwner === sessionOwner)
+    }
+
+    func testFactoryProducedClientRefreshUsesFactoryDependencies() async throws {
+        FactoryRefreshURLProtocol.state.reset()
+        await UserCore.shared.update(token: Token(
+            token: "expired-token",
+            expiresAt: Date().addingTimeInterval(-3600)
+        ))
+
+        let managedSession = URLSessionNetworkSession.makeCustomSession { configuration in
+            configuration.protocolClasses = [FactoryRefreshURLProtocol.self]
+        }
+        let dependencies = MavioAPIClient.Dependencies(
+            environmentProvider: StaticNetworkEnvironmentProvider(
+                environment: try NetworkEnvironment(
+                    baseURL: URL(string: "https://refresh.custom.test/api")!,
+                    isDebug: false
+                )
+            ),
+            deviceInfoProvider: StaticDeviceInfoProvider(
+                appId: "com.mavio.test",
+                appVersion: "1.0",
+                osName: "iOS",
+                osVersion: "26.0",
+                deviceModel: "iPhone"
+            ),
+            logger: NoopNetworkLogger(),
+            managedSession: managedSession
+        )
+        let client = MavioAPIClient.makeClient(dependencies: dependencies)
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer { sessionOwner.invalidateAndCancel() }
+
+        do {
+            let token = try await client.refreshTokenIfNeeded()
+
+            XCTAssertEqual(token, "factory-refresh-token")
+            XCTAssertEqual(FactoryRefreshURLProtocol.state.loadedURLs.map(\.absoluteString), [
+                "https://refresh.custom.test/api/users/me/.refresh-token"
+            ])
+            let storedToken = await UserCore.shared.currentToken()?.token
+            XCTAssertEqual(storedToken, "factory-refresh-token")
+            await UserCore.shared.clearSession()
+        } catch {
+            await UserCore.shared.clearSession()
+            throw error
+        }
+    }
+
+    func testTokenRefreshEndpointUsesCoreBackendPathAndNoAuth() {
+        let endpoint = TokenRefreshEndpoint.endpoint
+
+        guard case .mavio(let path, let auth) = endpoint.destination else {
+            XCTFail("Token refresh must use a Mavio destination")
+            return
+        }
+
+        XCTAssertEqual(path, MavioCorePath.refreshToken.mavioPath)
+        XCTAssertEqual(auth, .none)
+        XCTAssertEqual(endpoint.method, .post)
+        XCTAssertEqual(endpoint.cachePolicy, .noStore)
+    }
+
+    func testRefreshTokenIfNeededReturnsCurrentValidTokenWithoutRefresh() async throws {
+        await UserCore.shared.update(token: Token(
+            token: "stable-token",
+            expiresAt: Date().addingTimeInterval(3600)
+        ))
+
+        do {
+            let token = try await MavioAPIClient.refreshTokenIfNeeded()
+            await UserCore.shared.clearSession()
+
+            XCTAssertEqual(token, "stable-token")
+        } catch {
+            await UserCore.shared.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorLoadStagesTokenUntilCommit() async throws {
+        await UserCore.shared.clearSession()
+        let loadedToken = Token(token: "fresh-token", expiresAt: Date().addingTimeInterval(3600))
+        let coordinator = AppAuthSessionCoordinator {
+            loadedToken
+        }
+
+        let result = try await coordinator.loadRefreshedSession()
+
+        XCTAssertEqual(result.accessToken, "fresh-token")
+        XCTAssertNotNil(result.refreshID)
+        let tokenBeforeCommit = await UserCore.shared.currentToken()
+        XCTAssertNil(tokenBeforeCommit)
+
+        try await coordinator.commitRefreshedSession(result)
+
+        let storedToken = await UserCore.shared.currentToken()
+        XCTAssertEqual(storedToken, loadedToken)
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAuthSessionCoordinatorCommitRejectsStaleLoadedTokenMetadata() async throws {
+        await UserCore.shared.clearSession()
+        let staleExpiration = Date().addingTimeInterval(600)
+        let latestExpiration = Date().addingTimeInterval(3600)
+        let loader = SequentialTokenLoader(tokens: [
+            Token(token: "same-token", expiresAt: staleExpiration),
+            Token(token: "same-token", expiresAt: latestExpiration)
+        ])
+        let coordinator = AppAuthSessionCoordinator {
+            try await loader.next()
+        }
+
+        let staleResult = try await coordinator.loadRefreshedSession()
+        let latestResult = try await coordinator.loadRefreshedSession()
+
+        XCTAssertEqual(staleResult.accessToken, "same-token")
+        XCTAssertEqual(latestResult.accessToken, "same-token")
+        XCTAssertNotEqual(staleResult.refreshID, latestResult.refreshID)
+
+        do {
+            try await coordinator.commitRefreshedSession(staleResult)
+            XCTFail("Expected stale refresh commit to throw")
+        } catch AppAuthSessionCoordinatorError.staleRefreshCommit {
+        } catch {
+            XCTFail("Expected staleRefreshCommit, got \(error)")
+        }
+
+        let tokenAfterStaleCommit = await UserCore.shared.currentToken()
+        XCTAssertNil(tokenAfterStaleCommit)
+
+        try await coordinator.commitRefreshedSession(latestResult)
+        let storedToken = await UserCore.shared.currentToken()
+        XCTAssertEqual(storedToken?.token, "same-token")
+        XCTAssertEqual(storedToken?.expiresAt, latestExpiration)
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAuthSessionCoordinatorRefreshFailureCanClearSessionAndReturnToLogin() async throws {
+        await UserCore.shared.update(token: Token(
+            token: "expired-token",
+            expiresAt: Date().addingTimeInterval(-3600)
+        ))
+        let coordinator = AppAuthSessionCoordinator {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+
+        do {
+            _ = try await coordinator.loadRefreshedSession()
+            XCTFail("Expected refresh failure")
+        } catch NetworkError.unauthorized {
+        } catch {
+            XCTFail("Expected unauthorized, got \(error)")
+        }
+
+        await coordinator.handleRefreshFailure()
+        let currentToken = await UserCore.shared.currentToken()
+        XCTAssertNil(currentToken)
+        await UserCore.shared.clearSession()
+    }
+}
+
+private func decodeCustom<Response: Sendable>(
+    _ responseDecoder: ResponseDecoder<Response>,
+    response: HTTPURLResponse,
+    data: Data
+) throws -> Response {
+    try responseDecoder.decode(response: response, data: data)
+}
+
+private enum NetworkWiringTestError: Error {
+    case expectedJSONBody
+    case expectedJSONObject
+}
+
+private struct StaticNetworkEnvironmentProvider: NetworkEnvironmentProviding {
+    let environment: NetworkEnvironment
+}
+
+private final class FactoryRefreshURLProtocol: URLProtocol {
+    static let state = FactoryRefreshURLProtocolState()
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "refresh.custom.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        Self.state.record(url)
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: HTTPStatusCode.ok.rawValue,
+            httpVersion: nil,
+            headerFields: nil
+        )!
+        let body = #"{"token":"factory-refresh-token","expiresAt":4070908800}"#.data(using: .utf8)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class FactoryRefreshURLProtocolState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = []
+
+    var loadedURLs: [URL] {
+        lock.withLock {
+            urls
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            urls = []
+        }
+    }
+
+    func record(_ url: URL) {
+        lock.withLock {
+            urls.append(url)
+        }
+    }
+}
+
+private actor RefreshFailureTrackingAuthSession: AuthSessionCoordinating {
+    struct State: Equatable {
+        var currentAccessTokenCallCount = 0
+        var loadCallCount = 0
+        var handleRefreshFailureCallCount = 0
+    }
+
+    private let token: String
+    private let nearlyExpired: Bool
+    private let refreshError: Error
+    private var mutableState = State()
+
+    init(currentAccessToken: String, isAccessTokenNearlyExpired: Bool, refreshError: Error) {
+        self.token = currentAccessToken
+        self.nearlyExpired = isAccessTokenNearlyExpired
+        self.refreshError = refreshError
+    }
+
+    var state: State {
+        mutableState
+    }
+
+    func currentAccessToken() async -> String? {
+        mutableState.currentAccessTokenCallCount += 1
+        return token
+    }
+
+    func isAccessTokenNearlyExpired() async -> Bool {
+        nearlyExpired
+    }
+
+    func loadRefreshedSession() async throws -> AuthSessionRefreshResult {
+        mutableState.loadCallCount += 1
+        throw refreshError
+    }
+
+    func commitRefreshedSession(_ result: AuthSessionRefreshResult) async throws {}
+
+    func handleRefreshFailure() async {
+        mutableState.handleRefreshFailureCallCount += 1
+    }
+}
+
+private actor SequentialTokenLoader {
+    private var tokens: [Token]
+
+    init(tokens: [Token]) {
+        self.tokens = tokens
+    }
+
+    func next() throws -> Token {
+        guard !tokens.isEmpty else {
+            throw NetworkWiringTestError.expectedJSONObject
+        }
+
+        return tokens.removeFirst()
+    }
+}
+
+private func makeClient(session: any NetworkSession) -> NetworkClient {
+    NetworkClient(
+            environment: try! NetworkEnvironment(
+            baseURL: URL(string: "https://api.mavio.test")!,
+            isDebug: false
+        ),
+        authSession: nil,
+        deviceInfo: StaticDeviceInfoProvider(
+            appId: "com.mavio.test",
+            appVersion: "1.0",
+            osName: "iOS",
+            osVersion: "26.0",
+            deviceModel: "iPhone"
+        ),
+        logger: NoopNetworkLogger(),
+        networkSession: session
+    )
+}
+
+private func appNetworkClientSource() throws -> String {
+    let testFileURL = URL(fileURLWithPath: #filePath)
+    let sourceURL = testFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Mavio/Networking/NetworkClient.swift")
+    return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private func appNetworkLoggerSource() throws -> String {
+    let testFileURL = URL(fileURLWithPath: #filePath)
+    let sourceURL = testFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Mavio/Networking/AppNetworkLogger.swift")
+    return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private func appDeviceInfoProviderSource() throws -> String {
+    let testFileURL = URL(fileURLWithPath: #filePath)
+    let sourceURL = testFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Mavio/Networking/AppDeviceInfoProvider.swift")
+    return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private func appRequestSource(named fileName: String) throws -> String {
+    let testFileURL = URL(fileURLWithPath: #filePath)
+    let sourceURL = testFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Mavio/Requests/\(fileName)")
+    return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private extension String {
+    func matches(_ pattern: String) -> Bool {
+        range(of: pattern, options: .regularExpression) != nil
+    }
+
+    func matchCount(for pattern: String) -> Int {
+        let regex = try! NSRegularExpression(pattern: pattern)
+        let range = NSRange(startIndex..<endIndex, in: self)
+        return regex.numberOfMatches(in: self, range: range)
+    }
+
+    func staticFunctionBody(named functionName: String) -> String? {
+        guard let signatureRange = range(
+            of: #"\bstatic\s+func\s+\#(functionName)\b"#,
+            options: .regularExpression
+        ) else {
+            return nil
+        }
+
+        guard let openingBrace = self[signatureRange.upperBound...].firstIndex(of: "{") else {
+            return nil
+        }
+
+        var depth = 0
+        var index = openingBrace
+        while index < endIndex {
+            let character = self[index]
+            if character == "{" {
+                depth += 1
+            } else if character == "}" {
+                depth -= 1
+                if depth == 0 {
+                    return String(self[self.index(after: openingBrace)..<index])
+                }
+            }
+            index = self.index(after: index)
+        }
+
+        return nil
+    }
+}
+
+private func networkResponse(
+    status: HTTPStatusCode,
+    data: Data,
+    headerFields: [String: String]? = nil
+) -> (Data, HTTPURLResponse) {
+    (
+        data,
+        HTTPURLResponse(
+            url: URL(string: "https://storage.googleapis.com/upload/session")!,
+            statusCode: status.rawValue,
+            httpVersion: nil,
+            headerFields: headerFields
+        )!
+    )
+}
+
+private actor StubNetworkSession: NetworkSession {
+    private let dataResponse: (Data, HTTPURLResponse)
+    private let uploadResponse: (Data, HTTPURLResponse)
+
+    init(
+        dataResponse: (Data, HTTPURLResponse) = networkResponse(status: .ok, data: Data()),
+        uploadResponse: (Data, HTTPURLResponse) = networkResponse(status: .ok, data: Data())
+    ) {
+        self.dataResponse = dataResponse
+        self.uploadResponse = uploadResponse
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        dataResponse
+    }
+
+    func upload(
+        for request: URLRequest,
+        body: UploadBody,
+        progress: (@Sendable (Double) -> Void)?
+    ) async throws -> (Data, HTTPURLResponse) {
+        uploadResponse
+    }
+}
+
+private func jsonBodyObject(from task: NetworkTask) throws -> [String: Any] {
+    guard case .body(.json(let body)) = task else {
+        throw NetworkWiringTestError.expectedJSONBody
+    }
+
+    let data = try JSONEncoder().encode(body)
+    guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        throw NetworkWiringTestError.expectedJSONObject
+    }
+
+    return object
+}
