@@ -1,5 +1,5 @@
 import Foundation
-@testable import MavioNetwork
+@_spi(AuthSessionRefreshLoading) @testable import MavioNetwork
 import XCTest
 @testable import Mavio
 
@@ -1019,7 +1019,7 @@ private final class FactoryRefreshURLProtocolState: @unchecked Sendable {
     }
 }
 
-private actor RefreshFailureTrackingAuthSession: AuthSessionCoordinating {
+private actor RefreshFailureTrackingAuthSession: AuthSessionRefreshing, AuthSessionRefreshLoading {
     struct State: Equatable {
         var currentAccessTokenCallCount = 0
         var loadCallCount = 0
@@ -1039,6 +1039,21 @@ private actor RefreshFailureTrackingAuthSession: AuthSessionCoordinating {
 
     var state: State {
         mutableState
+    }
+
+    func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
+        switch policy {
+        case .reuseIfValid:
+            if !nearlyExpired,
+               !token.isEmpty {
+                return .current(token)
+            }
+        case .forceRefresh:
+            break
+        }
+
+        let result = try await loadRefreshedSession()
+        return .refreshed(result)
     }
 
     func currentAccessToken() async -> String? {

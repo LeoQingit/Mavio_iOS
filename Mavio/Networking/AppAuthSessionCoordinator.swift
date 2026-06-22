@@ -1,13 +1,16 @@
 import Foundation
+@_spi(AuthSessionRefreshLoading)
 import MavioNetwork
 
 public enum AppAuthSessionCoordinatorError: Error, Equatable {
     case staleRefreshCommit
 }
 
-public actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionCoordinating {
+actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionRefreshing, MavioNetwork.AuthSessionRefreshLoading {
     private let userCore: UserCore
     private let refreshTokenLoader: @Sendable () async throws -> Token
+    private let refreshCoordinator = MavioNetwork.TokenRefreshCoordinator()
+    private let refreshScope = MavioNetwork.TokenRefreshScope()
     private var mostRecentLoadedSession: (refreshID: UInt64, token: Token)?
     private var nextRefreshID: UInt64 = 0
 
@@ -19,15 +22,23 @@ public actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionCoordinating {
         self.refreshTokenLoader = refreshTokenLoader
     }
 
-    public func currentAccessToken() async -> String? {
-        await userCore.currentToken()?.token
+    func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
+        switch policy {
+        case .reuseIfValid:
+            if !(await userCore.isTokenNearlyExpired()),
+               let token = await userCore.currentToken()?.token,
+               !token.isEmpty {
+                return .current(token)
+            }
+        case .forceRefresh:
+            break
+        }
+
+        let refreshFlight = try await refreshCoordinator.refreshFlight(using: self, scope: refreshScope)
+        return .refreshed(refreshFlight.result)
     }
 
-    public func isAccessTokenNearlyExpired() async -> Bool {
-        await userCore.isTokenNearlyExpired()
-    }
-
-    public func loadRefreshedSession() async throws -> AuthSessionRefreshResult {
+    func loadRefreshedSession() async throws -> AuthSessionRefreshResult {
         let token = try await refreshTokenLoader()
         nextRefreshID &+= 1
         let refreshID = nextRefreshID
@@ -35,7 +46,7 @@ public actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionCoordinating {
         return AuthSessionRefreshResult(accessToken: token.token, refreshID: refreshID)
     }
 
-    public func commitRefreshedSession(_ result: AuthSessionRefreshResult) async throws {
+    func commitRefreshedSession(_ result: AuthSessionRefreshResult) async throws {
         try Task.checkCancellation()
 
         guard let session = mostRecentLoadedSession,
@@ -46,7 +57,7 @@ public actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionCoordinating {
         await userCore.update(token: session.token)
     }
 
-    public func handleRefreshFailure() async {
+    func handleRefreshFailure() async {
         await userCore.clearSession()
         await userCore.setLoginVC()
     }

@@ -6,14 +6,14 @@ public enum MavioAPIClient {
         let environmentProvider: any NetworkEnvironmentProviding
         let environment: MavioNetwork.NetworkEnvironment
         let deviceInfoProvider: any MavioNetwork.DeviceInfoProviding
-        let authSession: any MavioNetwork.AuthSessionCoordinating
+        let authSession: any MavioNetwork.AuthSessionRefreshing
         let logger: any MavioNetwork.NetworkLogging
         let managedSession: ManagedURLSession
 
         init(
             environmentProvider: any NetworkEnvironmentProviding = AppNetworkEnvironmentProvider.shared,
             deviceInfoProvider: any MavioNetwork.DeviceInfoProviding = AppDeviceInfoProvider(),
-            authSession: (any MavioNetwork.AuthSessionCoordinating)? = nil,
+            authSession: (any MavioNetwork.AuthSessionRefreshing)? = nil,
             logger: any MavioNetwork.NetworkLogging = AppNetworkLogger(),
             sessionConfiguration: SessionConfiguration = .default,
             managedSession: ManagedURLSession? = nil
