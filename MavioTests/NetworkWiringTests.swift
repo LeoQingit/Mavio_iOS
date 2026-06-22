@@ -922,6 +922,32 @@ final class NetworkWiringTests: XCTestCase {
         await UserCore.shared.clearSession()
     }
 
+    func testAppAuthSessionCoordinatorReuseRefreshFailureCarriesCurrentToken() async throws {
+        await UserCore.shared.update(token: Token(
+            token: "stale-token",
+            expiresAt: Date().addingTimeInterval(-3600)
+        ))
+        let coordinator = AppAuthSessionCoordinator {
+            throw NetworkError.requestFailed(NetworkWiringTestError.expectedJSONObject)
+        }
+
+        do {
+            _ = try await coordinator.accessToken(policy: .reuseIfValid)
+            XCTFail("Expected reuse refresh failure")
+        } catch let error as AuthSessionReuseRefreshFailure {
+            XCTAssertEqual(error.currentAccessToken, "stale-token")
+            guard case .requestFailed = error.refreshError.underlying as? NetworkError else {
+                return XCTFail("Expected requestFailed refresh error, got \(error.refreshError.underlying)")
+            }
+        } catch {
+            XCTFail("Expected AuthSessionReuseRefreshFailure, got \(error)")
+        }
+
+        let currentToken = await UserCore.shared.currentToken()?.token
+        XCTAssertEqual(currentToken, "stale-token")
+        await UserCore.shared.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorRefreshFailureCanClearSessionAndReturnToLogin() async throws {
         await UserCore.shared.update(token: Token(
             token: "expired-token",

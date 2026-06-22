@@ -23,6 +23,7 @@ actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionRefreshing, MavioNetwor
     }
 
     func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
+        var currentToken: String?
         switch policy {
         case .reuseIfValid:
             if !(await userCore.isTokenNearlyExpired()),
@@ -30,12 +31,17 @@ actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionRefreshing, MavioNetwor
                !token.isEmpty {
                 return .current(token)
             }
+            currentToken = await userCore.currentToken()?.token
         case .forceRefresh:
             break
         }
 
-        let refreshFlight = try await refreshCoordinator.refreshFlight(using: self, scope: refreshScope)
-        return .refreshed(refreshFlight.result)
+        do {
+            let refreshFlight = try await refreshCoordinator.refreshFlight(using: self, scope: refreshScope)
+            return .refreshed(refreshFlight.result)
+        } catch let error as TokenRefreshFlightError where policy == .reuseIfValid {
+            throw AuthSessionReuseRefreshFailure(currentAccessToken: currentToken, refreshError: error)
+        }
     }
 
     func loadRefreshedSession() async throws -> AuthSessionRefreshResult {
