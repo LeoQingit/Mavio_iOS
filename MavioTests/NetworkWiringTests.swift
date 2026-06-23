@@ -1031,7 +1031,7 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
-    func testAppAuthSessionCoordinatorAccessTokenStagesTokenUntilRefreshCommit() async throws {
+    func testAppAuthSessionCoordinatorAccessTokenCommitsLoadedTokenThroughRefreshPipeline() async throws {
         await UserCore.shared.clearSession()
         let loadedToken = Token(token: "fresh-token", expiresAt: Date().addingTimeInterval(3600))
         let coordinator = AppAuthSessionCoordinator {
@@ -1040,12 +1040,17 @@ final class NetworkWiringTests: XCTestCase {
             return loadedToken
         }
 
-        let result = try await coordinator.accessToken(policy: .forceRefresh)
+        do {
+            let result = try await coordinator.accessToken(policy: .forceRefresh)
 
-        XCTAssertEqual(result.accessToken, "fresh-token")
-        let storedToken = await UserCore.shared.currentToken()
-        XCTAssertEqual(storedToken, loadedToken)
-        await UserCore.shared.clearSession()
+            XCTAssertEqual(result.accessToken, "fresh-token")
+            let storedToken = await UserCore.shared.currentToken()
+            XCTAssertEqual(storedToken, loadedToken)
+            await UserCore.shared.clearSession()
+        } catch {
+            await UserCore.shared.clearSession()
+            throw error
+        }
     }
 
     func testAppAuthSessionCoordinatorCommitsMatchingStagedRefreshIDsIndependently() async throws {
@@ -1101,6 +1106,30 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAuthSessionCoordinatorRejectsNilRefreshIDCommit() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            Token(token: "unused-token", expiresAt: Date().addingTimeInterval(3600))
+        }
+
+        do {
+            await XCTAssertThrowsErrorAsync({
+                try await coordinator.commitRefreshedSession(
+                    AuthSessionRefreshResult(accessToken: "orphan-token")
+                )
+            }) { error in
+                XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+            }
+            let storedToken = await userCore.currentToken()
+            XCTAssertNil(storedToken)
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
     func testAppAuthSessionCoordinatorBoundsAbandonedStagedRefreshes() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -1136,7 +1165,8 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testAppAuthSessionCoordinatorReuseRefreshFailureKeepsCurrentToken() async throws {
-        await UserCore.shared.update(token: Token(
+        let userCore = UserCore.shared
+        await userCore.update(token: Token(
             token: "stale-token",
             expiresAt: Date().addingTimeInterval(-3600)
         ))
@@ -1144,18 +1174,24 @@ final class NetworkWiringTests: XCTestCase {
             throw NetworkError.requestFailed(NetworkWiringTestError.expectedJSONObject)
         }
 
-        let refreshError = await thrownErrorAsync("Expected reuse refresh failure") {
-            _ = try await coordinator.accessToken(policy: .reuseIfValid)
-        }
-        XCTAssertNotNil(refreshError)
+        do {
+            let refreshError = await thrownErrorAsync("Expected reuse refresh failure") {
+                _ = try await coordinator.accessToken(policy: .reuseIfValid)
+            }
+            XCTAssertNotNil(refreshError)
 
-        let currentToken = await UserCore.shared.currentToken()?.token
-        XCTAssertEqual(currentToken, "stale-token")
-        await UserCore.shared.clearSession()
+            let currentToken = await userCore.currentToken()?.token
+            XCTAssertEqual(currentToken, "stale-token")
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
     }
 
     func testAppAuthSessionCoordinatorRefreshFailureCanClearSessionAndReturnToLogin() async throws {
-        await UserCore.shared.update(token: Token(
+        let userCore = UserCore.shared
+        await userCore.update(token: Token(
             token: "expired-token",
             expiresAt: Date().addingTimeInterval(-3600)
         ))
@@ -1163,18 +1199,23 @@ final class NetworkWiringTests: XCTestCase {
             throw NetworkError.unauthorized(nil, data: Data())
         }
 
-        let refreshError = await thrownErrorAsync("Expected refresh failure") {
-            _ = try await coordinator.accessToken(policy: .forceRefresh)
+        do {
+            let refreshError = await thrownErrorAsync("Expected refresh failure") {
+                _ = try await coordinator.accessToken(policy: .forceRefresh)
+            }
+            XCTAssertNotNil(refreshError)
+
+            let tokenBeforeFailureHandling = await userCore.currentToken()?.token
+            XCTAssertEqual(tokenBeforeFailureHandling, "expired-token")
+
+            await coordinator.handleRefreshFailure()
+            let currentToken = await userCore.currentToken()
+            XCTAssertNil(currentToken)
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
         }
-        XCTAssertNotNil(refreshError)
-
-        let tokenBeforeFailureHandling = await UserCore.shared.currentToken()?.token
-        XCTAssertEqual(tokenBeforeFailureHandling, "expired-token")
-
-        await coordinator.handleRefreshFailure()
-        let currentToken = await UserCore.shared.currentToken()
-        XCTAssertNil(currentToken)
-        await UserCore.shared.clearSession()
     }
 }
 
