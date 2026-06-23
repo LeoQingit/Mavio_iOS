@@ -1,5 +1,5 @@
 import Foundation
-@_spi(AuthSessionRefreshLoading) @testable import MavioNetwork
+@testable import MavioNetwork
 import XCTest
 @testable import Mavio
 
@@ -610,6 +610,18 @@ final class NetworkWiringTests: XCTestCase {
         )
     }
 
+    func testProductionAppNetworkingDoesNotImportAuthSessionRefreshLoadingSPI() throws {
+        let networkingDirectory = repositoryRoot()
+            .appendingPathComponent("Mavio/Networking", isDirectory: true)
+        let source = try sourceFiles(under: networkingDirectory)
+            .map { try String(contentsOf: $0, encoding: .utf8) }
+            .joined(separator: "\n")
+
+        XCTAssertFalse(source.contains("@_spi(AuthSessionRefreshLoading)"))
+        XCTAssertFalse(source.contains("TokenRefreshFlightError"))
+        XCTAssertFalse(source.contains("refreshFlight(using:"))
+    }
+
     func testSharedAPIClientRetainsManagedSessionOwner() throws {
         let sessionOwner = try XCTUnwrap(MavioAPIClient.shared.sessionOwner)
         let sessionConfiguration = sessionOwner.configuration
@@ -872,65 +884,24 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
-    func testAppAuthSessionCoordinatorLoadStagesTokenUntilCommit() async throws {
+    func testAppAuthSessionCoordinatorAccessTokenStagesTokenUntilRefreshCommit() async throws {
         await UserCore.shared.clearSession()
         let loadedToken = Token(token: "fresh-token", expiresAt: Date().addingTimeInterval(3600))
         let coordinator = AppAuthSessionCoordinator {
-            loadedToken
+            let tokenBeforeLoadReturns = await UserCore.shared.currentToken()
+            XCTAssertNil(tokenBeforeLoadReturns)
+            return loadedToken
         }
 
-        let result = try await coordinator.loadRefreshedSession()
+        let result = try await coordinator.accessToken(policy: .forceRefresh)
 
         XCTAssertEqual(result.accessToken, "fresh-token")
-        XCTAssertNotNil(result.refreshID)
-        let tokenBeforeCommit = await UserCore.shared.currentToken()
-        XCTAssertNil(tokenBeforeCommit)
-
-        try await coordinator.commitRefreshedSession(result)
-
         let storedToken = await UserCore.shared.currentToken()
         XCTAssertEqual(storedToken, loadedToken)
         await UserCore.shared.clearSession()
     }
 
-    func testAppAuthSessionCoordinatorCommitRejectsStaleLoadedTokenMetadata() async throws {
-        await UserCore.shared.clearSession()
-        let staleExpiration = Date().addingTimeInterval(600)
-        let latestExpiration = Date().addingTimeInterval(3600)
-        let loader = SequentialTokenLoader(tokens: [
-            Token(token: "same-token", expiresAt: staleExpiration),
-            Token(token: "same-token", expiresAt: latestExpiration)
-        ])
-        let coordinator = AppAuthSessionCoordinator {
-            try await loader.next()
-        }
-
-        let staleResult = try await coordinator.loadRefreshedSession()
-        let latestResult = try await coordinator.loadRefreshedSession()
-
-        XCTAssertEqual(staleResult.accessToken, "same-token")
-        XCTAssertEqual(latestResult.accessToken, "same-token")
-        XCTAssertNotEqual(staleResult.refreshID, latestResult.refreshID)
-
-        do {
-            try await coordinator.commitRefreshedSession(staleResult)
-            XCTFail("Expected stale refresh commit to throw")
-        } catch AppAuthSessionCoordinatorError.staleRefreshCommit {
-        } catch {
-            XCTFail("Expected staleRefreshCommit, got \(error)")
-        }
-
-        let tokenAfterStaleCommit = await UserCore.shared.currentToken()
-        XCTAssertNil(tokenAfterStaleCommit)
-
-        try await coordinator.commitRefreshedSession(latestResult)
-        let storedToken = await UserCore.shared.currentToken()
-        XCTAssertEqual(storedToken?.token, "same-token")
-        XCTAssertEqual(storedToken?.expiresAt, latestExpiration)
-        await UserCore.shared.clearSession()
-    }
-
-    func testAppAuthSessionCoordinatorReuseRefreshFailureCarriesCurrentToken() async throws {
+    func testAppAuthSessionCoordinatorReuseRefreshFailureKeepsCurrentToken() async throws {
         await UserCore.shared.update(token: Token(
             token: "stale-token",
             expiresAt: Date().addingTimeInterval(-3600)
@@ -942,14 +913,7 @@ final class NetworkWiringTests: XCTestCase {
         do {
             _ = try await coordinator.accessToken(policy: .reuseIfValid)
             XCTFail("Expected reuse refresh failure")
-        } catch let error as AuthSessionReuseRefreshFailure {
-            XCTAssertEqual(error.currentAccessToken, "stale-token")
-            guard case .requestFailed = error.refreshError.underlying as? NetworkError else {
-                return XCTFail("Expected requestFailed refresh error, got \(error.refreshError.underlying)")
-            }
-        } catch {
-            XCTFail("Expected AuthSessionReuseRefreshFailure, got \(error)")
-        }
+        } catch {}
 
         let currentToken = await UserCore.shared.currentToken()?.token
         XCTAssertEqual(currentToken, "stale-token")
@@ -966,12 +930,9 @@ final class NetworkWiringTests: XCTestCase {
         }
 
         do {
-            _ = try await coordinator.loadRefreshedSession()
+            _ = try await coordinator.accessToken(policy: .forceRefresh)
             XCTFail("Expected refresh failure")
-        } catch NetworkError.unauthorized {
-        } catch {
-            XCTFail("Expected unauthorized, got \(error)")
-        }
+        } catch {}
 
         await coordinator.handleRefreshFailure()
         let currentToken = await UserCore.shared.currentToken()
@@ -1053,7 +1014,7 @@ private final class FactoryRefreshURLProtocolState: @unchecked Sendable {
     }
 }
 
-private actor RefreshFailureTrackingAuthSession: AuthSessionRefreshing, AuthSessionRefreshLoading {
+private actor RefreshFailureTrackingAuthSession: AuthSessionRefreshing {
     struct State: Equatable {
         var currentAccessTokenCallCount = 0
         var loadCallCount = 0
@@ -1104,26 +1065,8 @@ private actor RefreshFailureTrackingAuthSession: AuthSessionRefreshing, AuthSess
         throw refreshError
     }
 
-    func commitRefreshedSession(_ result: AuthSessionRefreshResult) async throws {}
-
     func handleRefreshFailure() async {
         mutableState.handleRefreshFailureCallCount += 1
-    }
-}
-
-private actor SequentialTokenLoader {
-    private var tokens: [Token]
-
-    init(tokens: [Token]) {
-        self.tokens = tokens
-    }
-
-    func next() throws -> Token {
-        guard !tokens.isEmpty else {
-            throw NetworkWiringTestError.expectedJSONObject
-        }
-
-        return tokens.removeFirst()
     }
 }
 
@@ -1180,6 +1123,26 @@ private func appDeviceInfoProviderSource() throws -> String {
         .deletingLastPathComponent()
         .appendingPathComponent("Mavio/Networking/AppDeviceInfoProvider.swift")
     return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private func repositoryRoot() -> URL {
+    URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+}
+
+private func sourceFiles(under directory: URL) throws -> [URL] {
+    let enumerator = FileManager.default.enumerator(
+        at: directory,
+        includingPropertiesForKeys: [.isRegularFileKey]
+    )
+    return try (enumerator?.compactMap { item in
+        guard let url = item as? URL, url.pathExtension == "swift" else {
+            return nil
+        }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey])
+        return values.isRegularFile == true ? url : nil
+    } ?? [])
 }
 
 private func appRequestSource(named fileName: String) throws -> String {

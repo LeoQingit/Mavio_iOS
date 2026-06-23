@@ -1,16 +1,14 @@
 import Foundation
-@_spi(AuthSessionRefreshLoading)
 import MavioNetwork
 
 public enum AppAuthSessionCoordinatorError: Error, Equatable {
     case staleRefreshCommit
 }
 
-actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionRefreshing, MavioNetwork.AuthSessionRefreshLoading {
+actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionRefreshing {
     private let userCore: UserCore
     private let refreshTokenLoader: @Sendable () async throws -> Token
-    private let refreshCoordinator = MavioNetwork.TokenRefreshCoordinator()
-    private let refreshScope = MavioNetwork.TokenRefreshScope()
+    private var coordinatedSession: MavioNetwork.CoordinatedAuthSession?
     private var mostRecentLoadedSession: (refreshID: UInt64, token: Token)?
     private var nextRefreshID: UInt64 = 0
 
@@ -20,31 +18,49 @@ actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionRefreshing, MavioNetwor
     ) {
         self.userCore = userCore
         self.refreshTokenLoader = refreshTokenLoader
+        self.coordinatedSession = MavioNetwork.CoordinatedAuthSession(
+            callbacks: MavioNetwork.AuthSessionRefreshCallbacks(
+                currentAccessToken: { [weak self] in
+                    await self?.currentAccessToken()
+                },
+                isAccessTokenNearlyExpired: { [weak self] in
+                    await self?.isAccessTokenNearlyExpired() ?? true
+                },
+                loadRefreshedSession: { [weak self] in
+                    guard let self else {
+                        throw CancellationError()
+                    }
+                    return try await self.loadRefreshedSession()
+                },
+                commitRefreshedSession: { [weak self] result in
+                    guard let self else {
+                        throw CancellationError()
+                    }
+                    try await self.commitRefreshedSession(result)
+                },
+                handleRefreshFailure: { [weak self] in
+                    await self?.handleRefreshFailure()
+                }
+            )
+        )
     }
 
     func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
-        var currentToken: String?
-        switch policy {
-        case .reuseIfValid:
-            if !(await userCore.isTokenNearlyExpired()),
-               let token = await userCore.currentToken()?.token,
-               !token.isEmpty {
-                return .current(token)
-            }
-            currentToken = await userCore.currentToken()?.token
-        case .forceRefresh:
-            break
+        guard let coordinatedSession else {
+            throw CancellationError()
         }
-
-        do {
-            let refreshFlight = try await refreshCoordinator.refreshFlight(using: self, scope: refreshScope)
-            return .refreshed(refreshFlight.result)
-        } catch let error as TokenRefreshFlightError where policy == .reuseIfValid {
-            throw AuthSessionReuseRefreshFailure(currentAccessToken: currentToken, refreshError: error)
-        }
+        return try await coordinatedSession.accessToken(policy: policy)
     }
 
-    func loadRefreshedSession() async throws -> AuthSessionRefreshResult {
+    private func currentAccessToken() async -> String? {
+        await userCore.currentToken()?.token
+    }
+
+    private func isAccessTokenNearlyExpired() async -> Bool {
+        await userCore.isTokenNearlyExpired()
+    }
+
+    private func loadRefreshedSession() async throws -> AuthSessionRefreshResult {
         let token = try await refreshTokenLoader()
         nextRefreshID &+= 1
         let refreshID = nextRefreshID
@@ -52,7 +68,7 @@ actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionRefreshing, MavioNetwor
         return AuthSessionRefreshResult(accessToken: token.token, refreshID: refreshID)
     }
 
-    func commitRefreshedSession(_ result: AuthSessionRefreshResult) async throws {
+    private func commitRefreshedSession(_ result: AuthSessionRefreshResult) async throws {
         try Task.checkCancellation()
 
         guard let session = mostRecentLoadedSession,
