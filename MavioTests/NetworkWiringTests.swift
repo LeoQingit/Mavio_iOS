@@ -759,7 +759,7 @@ final class NetworkWiringTests: XCTestCase {
     func testAppNetworkEnvironmentProviderUsesStoredValidatedEnvironment() throws {
         let source = try appNetworkEnvironmentProviderSource()
 
-        XCTAssertTrue(source.matches(#"public\s+let\s+environment\s*:\s*MavioNetwork\.NetworkEnvironment"#))
+        XCTAssertTrue(source.matches(#"let\s+environment\s*:\s*MavioNetwork\.NetworkEnvironment"#))
         XCTAssertFalse(source.contains("try! MavioNetwork.NetworkEnvironment"))
         XCTAssertFalse(source.contains("URL(string: baseURLString)!"))
     }
@@ -769,11 +769,11 @@ final class NetworkWiringTests: XCTestCase {
         let defaultConstructionSource = source.components(separatedBy: "@MainActor").first ?? source
         let defaultProvider = AppDeviceInfoProvider()
 
-        XCTAssertTrue(source.matches(#"public\s+let\s+appId\s*:\s*String"#))
-        XCTAssertTrue(source.matches(#"public\s+let\s+appVersion\s*:\s*String"#))
-        XCTAssertTrue(source.matches(#"public\s+let\s+osName\s*:\s*String"#))
-        XCTAssertTrue(source.matches(#"public\s+let\s+osVersion\s*:\s*String"#))
-        XCTAssertTrue(source.matches(#"public\s+let\s+deviceModel\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"let\s+appId\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"let\s+appVersion\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"let\s+osName\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"let\s+osVersion\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"let\s+deviceModel\s*:\s*String"#))
         XCTAssertFalse(defaultProvider.osVersion.isEmpty)
         XCTAssertNotEqual(defaultProvider.osVersion, "unknown")
         XCTAssertFalse(defaultProvider.deviceModel.isEmpty)
@@ -793,6 +793,31 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertFalse(
             defaultConstructionSource.matches(#"public\s+init\s*\(\s*\)\s*\{[\s\S]*UIDevice\.current"#),
             "AppDeviceInfoProvider default initializer body must not read UIDevice.current from arbitrary executors"
+        )
+    }
+
+    func testAppNetworkingImplementationTypesAreNotPublic() throws {
+        let sourceByType = [
+            "AppAuthSessionCoordinatorError": try appAuthSessionCoordinatorSource(),
+            "AppAuthSessionCoordinator": try appAuthSessionCoordinatorSource(),
+            "TokenRefreshEndpoint": try appAuthSessionCoordinatorSource(),
+            "AppDeviceInfoProvider": try appDeviceInfoProviderSource(),
+            "NetworkEnvironmentProviding": try appNetworkEnvironmentProviderSource(),
+            "AppNetworkEnvironmentProvider": try appNetworkEnvironmentProviderSource(),
+            "AppNetworkLogger": try appNetworkLoggerSource()
+        ]
+
+        for (typeName, source) in sourceByType {
+            XCTAssertFalse(
+                source.matches(#"public\s+(?:struct|actor|enum|protocol)\s+\#(typeName)\b"#),
+                "\(typeName) is app-local networking implementation and must not be public."
+            )
+        }
+
+        let apiClientSource = try appNetworkClientSource()
+        XCTAssertTrue(
+            apiClientSource.matches(#"public\s+enum\s+MavioAPIClient\b"#),
+            "MavioAPIClient is the app networking facade and should remain public."
         )
     }
 
@@ -1290,6 +1315,15 @@ private func appDeviceInfoProviderSource() throws -> String {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
         .appendingPathComponent("Mavio/Networking/AppDeviceInfoProvider.swift")
+    return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private func appAuthSessionCoordinatorSource() throws -> String {
+    let testFileURL = URL(fileURLWithPath: #filePath)
+    let sourceURL = testFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Mavio/Networking/AppAuthSessionCoordinator.swift")
     return try String(contentsOf: sourceURL, encoding: .utf8)
 }
 

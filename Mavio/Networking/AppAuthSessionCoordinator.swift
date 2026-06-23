@@ -1,7 +1,7 @@
 import Foundation
 import MavioNetwork
 
-public enum AppAuthSessionCoordinatorError: Error, Equatable {
+enum AppAuthSessionCoordinatorError: Error, Equatable {
     case staleRefreshCommit
 }
 

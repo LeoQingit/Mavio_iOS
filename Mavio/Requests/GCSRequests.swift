@@ -18,7 +18,10 @@ public enum GCSEndpoints {
         size: Int64
     ) throws -> Endpoint<GCSCheckUploadRangeResponse> {
         Endpoint(
-            destination: .external(try ExternalDestination.https(url)),
+            destination: .external(try ExternalDestination.https(
+                url,
+                allowedHosts: GCSUploadURLValidator.allowedHosts
+            )),
             method: .put,
             headers: [
                 "Content-Length": "0",
@@ -98,8 +101,10 @@ public struct GCSCheckUploadRangeResponse: Codable, Equatable, Sendable {
 }
 
 private enum GCSUploadURLValidator {
+    static let allowedHosts = ["storage.googleapis.com"]
+
     static func validate(_ url: URL) throws {
-        try UploadURLValidator.validate(url, host: "storage.googleapis.com")
+        try UploadURLValidator.validate(url, host: allowedHosts[0])
     }
 }
 

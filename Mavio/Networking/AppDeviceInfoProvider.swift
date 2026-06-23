@@ -3,14 +3,14 @@ import MavioNetwork
 import Darwin
 import UIKit
 
-public struct AppDeviceInfoProvider: MavioNetwork.DeviceInfoProviding {
-    public let appId: String
-    public let appVersion: String
-    public let osName: String
-    public let osVersion: String
-    public let deviceModel: String
+struct AppDeviceInfoProvider: MavioNetwork.DeviceInfoProviding {
+    let appId: String
+    let appVersion: String
+    let osName: String
+    let osVersion: String
+    let deviceModel: String
 
-    public init() {
+    init() {
         self.init(
             appId: Bundle.main.bundleIdentifier ?? "com.mavio.tennis",
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0",
@@ -20,7 +20,7 @@ public struct AppDeviceInfoProvider: MavioNetwork.DeviceInfoProviding {
         )
     }
 
-    public init(
+    init(
         appId: String,
         appVersion: String,
         osName: String,
@@ -35,7 +35,7 @@ public struct AppDeviceInfoProvider: MavioNetwork.DeviceInfoProviding {
     }
 
     @MainActor
-    public static func live(bundle: Bundle = .main) -> AppDeviceInfoProvider {
+    static func live(bundle: Bundle = .main) -> AppDeviceInfoProvider {
         let device = UIDevice.current
 
         return AppDeviceInfoProvider(

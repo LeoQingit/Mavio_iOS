@@ -3,12 +3,9 @@ import MavioNetwork
 
 enum UploadURLValidator {
     static func validate(_ url: URL, host expectedHost: String) throws {
-        guard url.scheme?.lowercased() == "https",
-              url.user == nil,
-              url.password == nil,
-              url.fragment == nil,
-              let host = url.host?.lowercased(),
-              host == expectedHost,
+        try ExternalDestination.https(url, allowedHosts: [expectedHost])
+
+        guard
               let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
               isValidUploadPath(path) else {
             throw NetworkError.invalidURL

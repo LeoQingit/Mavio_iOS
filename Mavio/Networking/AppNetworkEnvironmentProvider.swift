@@ -1,16 +1,16 @@
 import Foundation
 import MavioNetwork
 
-public protocol NetworkEnvironmentProviding: Sendable {
+protocol NetworkEnvironmentProviding: Sendable {
     var environment: MavioNetwork.NetworkEnvironment { get }
 }
 
-public struct AppNetworkEnvironmentProvider: NetworkEnvironmentProviding {
-    public static let shared = AppNetworkEnvironmentProvider()
+struct AppNetworkEnvironmentProvider: NetworkEnvironmentProviding {
+    static let shared = AppNetworkEnvironmentProvider()
 
-    public let environment: MavioNetwork.NetworkEnvironment
+    let environment: MavioNetwork.NetworkEnvironment
 
-    public init() {
+    init() {
         self.environment = Self.makeEnvironment()
     }
 

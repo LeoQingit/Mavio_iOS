@@ -2,17 +2,17 @@ import Foundation
 import MavioNetwork
 import OSLog
 
-public struct AppNetworkLogger: MavioNetwork.NetworkLogging {
+struct AppNetworkLogger: MavioNetwork.NetworkLogging {
     private let logger: Logger
 
-    public init(
+    init(
         subsystem: String = Bundle.main.bundleIdentifier ?? "com.mavio.app",
         category: String = "network"
     ) {
         self.logger = Logger(subsystem: subsystem, category: category)
     }
 
-    public func log(_ event: NetworkObservationEvent) {
+    func log(_ event: NetworkObservationEvent) {
         let requestID = event.requestID
         let method = event.request.method
         let scheme = event.request.url.scheme

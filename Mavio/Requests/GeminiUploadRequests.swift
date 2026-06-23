@@ -14,7 +14,10 @@ public enum GeminiUploadEndpoints {
     ) throws -> Endpoint<GeminiUploadInitResponse> {
         try validateFileSize(fileSize)
         return Endpoint(
-            destination: .external(try! ExternalDestination.https(URL(string: GeminiUploadConfig.uploadBaseURL)!)),
+            destination: .external(try ExternalDestination.https(
+                URL(string: GeminiUploadConfig.uploadBaseURL)!,
+                allowedHosts: GeminiUploadURLValidator.allowedHosts
+            )),
             method: .post,
             headers: initHeaders(fileSize: fileSize, mimeType: mimeType).merging([
                 "x-goog-api-key": apiKey
@@ -50,7 +53,7 @@ public enum GeminiUploadEndpoints {
         fileData: Data
     ) throws -> Endpoint<GeminiFileUploadResponse> {
         try GeminiUploadURLValidator.validate(uploadURL)
-        return makeDirectFileUpload(
+        return try makeDirectFileUpload(
             uploadURL: uploadURL,
             contentLength: fileData.count,
             task: .uploadData(fileData)
@@ -63,7 +66,7 @@ public enum GeminiUploadEndpoints {
     ) throws -> Endpoint<GeminiFileUploadResponse> {
         try GeminiUploadURLValidator.validate(uploadURL)
         let fileSize = try uploadFileSize(fileURL)
-        return makeDirectFileUpload(
+        return try makeDirectFileUpload(
             uploadURL: uploadURL,
             contentLength: fileSize,
             task: .uploadFile(fileURL)
@@ -107,9 +110,12 @@ public enum GeminiUploadEndpoints {
         uploadURL: URL,
         contentLength: Int,
         task: NetworkTask
-    ) -> Endpoint<GeminiFileUploadResponse> {
+    ) throws -> Endpoint<GeminiFileUploadResponse> {
         Endpoint(
-            destination: .external(try! ExternalDestination.https(uploadURL)),
+            destination: .external(try ExternalDestination.https(
+                uploadURL,
+                allowedHosts: GeminiUploadURLValidator.allowedHosts
+            )),
             method: .post,
             headers: [
                 "Content-Length": "\(contentLength)",
@@ -145,8 +151,10 @@ public enum GeminiUploadEndpoints {
 }
 
 private enum GeminiUploadURLValidator {
+    static let allowedHosts = ["generativelanguage.googleapis.com"]
+
     static func validate(_ url: URL) throws {
-        try UploadURLValidator.validate(url, host: "generativelanguage.googleapis.com")
+        try UploadURLValidator.validate(url, host: allowedHosts[0])
     }
 }
 
