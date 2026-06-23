@@ -794,6 +794,18 @@ final class NetworkWiringTests: XCTestCase {
             defaultConstructionSource.matches(#"public\s+init\s*\(\s*\)\s*\{[\s\S]*UIDevice\.current"#),
             "AppDeviceInfoProvider default initializer body must not read UIDevice.current from arbitrary executors"
         )
+        XCTAssertFalse(
+            source.contains("UIDevice.current"),
+            "AppDeviceInfoProvider must use one non-main-actor device-info semantics path"
+        )
+        XCTAssertFalse(
+            source.contains("@MainActor"),
+            "AppDeviceInfoProvider must not require main actor construction for default app networking dependencies"
+        )
+        XCTAssertTrue(
+            source.contains("init(bundle: Bundle)"),
+            "AppDeviceInfoProvider should keep bundle injection for deterministic tests"
+        )
     }
 
     func testAppNetworkingImplementationTypesAreNotPublic() throws {
@@ -1231,6 +1243,10 @@ private actor RefreshFailureTrackingAuthSession: AuthSessionRefreshing {
 
     func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
         switch policy {
+        case .currentOnly:
+            if !token.isEmpty {
+                return .current(token)
+            }
         case .reuseIfValid:
             if !nearlyExpired,
                !token.isEmpty {

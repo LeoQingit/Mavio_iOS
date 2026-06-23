@@ -1,7 +1,6 @@
 import Foundation
 import MavioNetwork
 import Darwin
-import UIKit
 
 struct AppDeviceInfoProvider: MavioNetwork.DeviceInfoProviding {
     let appId: String
@@ -11,9 +10,13 @@ struct AppDeviceInfoProvider: MavioNetwork.DeviceInfoProviding {
     let deviceModel: String
 
     init() {
+        self.init(bundle: .main)
+    }
+
+    init(bundle: Bundle) {
         self.init(
-            appId: Bundle.main.bundleIdentifier ?? "com.mavio.tennis",
-            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0",
+            appId: bundle.bundleIdentifier ?? "com.mavio.tennis",
+            appVersion: bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0",
             osName: "iOS",
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             deviceModel: Self.machineIdentifier()
@@ -32,19 +35,6 @@ struct AppDeviceInfoProvider: MavioNetwork.DeviceInfoProviding {
         self.osName = osName
         self.osVersion = osVersion
         self.deviceModel = deviceModel
-    }
-
-    @MainActor
-    static func live(bundle: Bundle = .main) -> AppDeviceInfoProvider {
-        let device = UIDevice.current
-
-        return AppDeviceInfoProvider(
-            appId: bundle.bundleIdentifier ?? "com.mavio.tennis",
-            appVersion: bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0",
-            osName: "iOS",
-            osVersion: device.systemVersion,
-            deviceModel: device.model
-        )
     }
 
     private static func machineIdentifier() -> String {
