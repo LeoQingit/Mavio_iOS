@@ -185,9 +185,12 @@ final class NetworkWiringTests: XCTestCase {
     func testGCSCheckRangeEndpointMapsExternalClientAndServerFailuresToHTTPStatus() async throws {
         for status in [HTTPStatusCode.badRequest, .internalServerError] {
             let body = #"{"code":"BackendShaped","msg":"must stay generic"}"#.data(using: .utf8)!
-            let client = makeClient(session: StubNetworkSession(
-                uploadResponse: networkResponse(status: status, data: body)
-            ))
+            ExternalUploadFailureURLProtocol.state.reset(status: status, body: body)
+            let managedSession = URLSessionNetworkSession.makeCustomSession { configuration in
+                configuration.protocolClasses = [ExternalUploadFailureURLProtocol.self]
+            }
+            defer { managedSession.invalidateAndCancel() }
+            let client = makeClient(managedSession: managedSession)
             let endpoint = try GCSEndpoints.checkUploadRange(
                 url: URL(string: "https://storage.googleapis.com/upload/session")!,
                 size: 42
@@ -1128,6 +1131,57 @@ private final class FactoryRefreshURLProtocolState: @unchecked Sendable {
     }
 }
 
+private final class ExternalUploadFailureURLProtocol: URLProtocol {
+    static let state = ExternalUploadFailureURLProtocolState()
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "storage.googleapis.com"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        let responseState = Self.state.response()
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: responseState.statusCode,
+            httpVersion: nil,
+            headerFields: nil
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: responseState.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class ExternalUploadFailureURLProtocolState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var statusCode = HTTPStatusCode.badRequest.rawValue
+    private var body = Data()
+
+    func reset(status: HTTPStatusCode, body: Data) {
+        lock.withLock {
+            statusCode = status.rawValue
+            self.body = body
+        }
+    }
+
+    func response() -> (statusCode: Int, body: Data) {
+        lock.withLock {
+            (statusCode, body)
+        }
+    }
+}
+
 private actor RefreshFailureTrackingAuthSession: AuthSessionRefreshing {
     struct State: Equatable {
         var currentAccessTokenCallCount = 0
@@ -1184,9 +1238,9 @@ private actor RefreshFailureTrackingAuthSession: AuthSessionRefreshing {
     }
 }
 
-private func makeClient(session: any NetworkSession) -> NetworkClient {
+private func makeClient(managedSession: ManagedURLSession) -> NetworkClient {
     NetworkClient(
-            environment: try! NetworkEnvironment(
+        environment: try! NetworkEnvironment(
             baseURL: URL(string: "https://api.mavio.test")!,
             isDebug: false
         ),
@@ -1199,7 +1253,7 @@ private func makeClient(session: any NetworkSession) -> NetworkClient {
             deviceModel: "iPhone"
         ),
         logger: NoopNetworkLogger(),
-        networkSession: session
+        managedSession: managedSession
     )
 }
 
@@ -1307,51 +1361,6 @@ private extension String {
         }
 
         return nil
-    }
-}
-
-private func networkResponse(
-    status: HTTPStatusCode,
-    data: Data,
-    headerFields: [String: String]? = nil
-) -> (Data, HTTPURLResponse) {
-    (
-        data,
-        HTTPURLResponse(
-            url: URL(string: "https://storage.googleapis.com/upload/session")!,
-            statusCode: status.rawValue,
-            httpVersion: nil,
-            headerFields: headerFields
-        )!
-    )
-}
-
-private actor StubNetworkSession: NetworkSession {
-    private let dataResponse: (Data, HTTPURLResponse)
-    private let uploadResponse: (Data, HTTPURLResponse)
-
-    init(
-        dataResponse: (Data, HTTPURLResponse) = networkResponse(status: .ok, data: Data()),
-        uploadResponse: (Data, HTTPURLResponse) = networkResponse(status: .ok, data: Data())
-    ) {
-        self.dataResponse = dataResponse
-        self.uploadResponse = uploadResponse
-    }
-
-    func data(
-        for request: URLRequest,
-        responseBodyLimit: ResponseBodyLimit
-    ) async throws -> (Data, HTTPURLResponse) {
-        dataResponse
-    }
-
-    func upload(
-        for request: URLRequest,
-        body: UploadBody,
-        responseBodyLimit: ResponseBodyLimit,
-        progress: (@Sendable (Double) -> Void)?
-    ) async throws -> (Data, HTTPURLResponse) {
-        uploadResponse
     }
 }
 
