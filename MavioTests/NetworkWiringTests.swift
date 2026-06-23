@@ -1048,6 +1048,48 @@ final class NetworkWiringTests: XCTestCase {
         await UserCore.shared.clearSession()
     }
 
+    func testAppAuthSessionCoordinatorCommitsMatchingStagedRefreshIDsIndependently() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let first = Token(token: "first-token", expiresAt: Date().addingTimeInterval(3600))
+        let second = Token(token: "second-token", expiresAt: Date().addingTimeInterval(3600))
+        let loader = QueuedTokenRefreshLoader(tokens: [first, second])
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore, refreshTokenLoader: {
+            try await loader.load()
+        })
+
+        let firstResult = try await coordinator.loadRefreshedSession()
+        let secondResult = try await coordinator.loadRefreshedSession()
+
+        try await coordinator.commitRefreshedSession(firstResult)
+        let firstStoredToken = await userCore.currentToken()?.token
+        XCTAssertEqual(firstStoredToken, "first-token")
+        try await coordinator.commitRefreshedSession(secondResult)
+        let secondStoredToken = await userCore.currentToken()?.token
+        XCTAssertEqual(secondStoredToken, "second-token")
+        await userCore.clearSession()
+    }
+
+    func testAppAuthSessionCoordinatorRejectsStaleRefreshCommitAfterExactEntryWasConsumed() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let token = Token(token: "token", expiresAt: Date().addingTimeInterval(3600))
+        let loader = QueuedTokenRefreshLoader(tokens: [token])
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore, refreshTokenLoader: {
+            try await loader.load()
+        })
+        let result = try await coordinator.loadRefreshedSession()
+
+        try await coordinator.commitRefreshedSession(result)
+
+        await XCTAssertThrowsErrorAsync({
+            try await coordinator.commitRefreshedSession(result)
+        }) { error in
+            XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+        }
+        await userCore.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorReuseRefreshFailureKeepsCurrentToken() async throws {
         await UserCore.shared.update(token: Token(
             token: "stale-token",
@@ -1091,6 +1133,20 @@ final class NetworkWiringTests: XCTestCase {
     }
 }
 
+private func XCTAssertThrowsErrorAsync<T>(
+    _ expression: () async throws -> T,
+    _ verify: (Error) -> Void,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async {
+    do {
+        _ = try await expression()
+        XCTFail("Expected error", file: file, line: line)
+    } catch {
+        verify(error)
+    }
+}
+
 private func decodeCustom<Response: Sendable>(
     _ responseDecoder: ResponseDecoder<Response>,
     response: HTTPURLResponse,
@@ -1117,6 +1173,21 @@ private func thrownErrorAsync<T>(
 private enum NetworkWiringTestError: Error {
     case expectedJSONBody
     case expectedJSONObject
+}
+
+private actor QueuedTokenRefreshLoader {
+    private var tokens: [Token]
+
+    init(tokens: [Token]) {
+        self.tokens = tokens
+    }
+
+    func load() async throws -> Token {
+        guard !tokens.isEmpty else {
+            throw NetworkError.invalidRequest(reason: "No queued token")
+        }
+        return tokens.removeFirst()
+    }
 }
 
 private struct StaticNetworkEnvironmentProvider: NetworkEnvironmentProviding {
