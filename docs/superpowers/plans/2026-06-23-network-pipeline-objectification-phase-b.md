@@ -425,7 +425,7 @@ Expected: FAIL because `ResponseDecoderRunner.swift` does not exist.
 
 - [ ] **Step 3: Create the decoder runner**
 
-Create `ResponseDecoderRunner.swift`. Move the current diagnostic helper bodies from `NetworkClient+EndpointPipeline.swift` into this file.
+Create `ResponseDecoderRunner.swift`. Move the current diagnostic helpers from `NetworkClient+EndpointPipeline.swift` into this file. Decode diagnostics include decode error kind and sanitized coding path only; arbitrary `DecodingError` debugDescription is not logged.
 
 ```swift
 //  ResponseDecoderRunner.swift
@@ -464,7 +464,7 @@ struct ResponseDecoderRunner: Sendable {
             .joined(separator: " ")
     }
 
-    func bodyDiagnosticSummary(for body: RetainedResponseBody) -> String {
+    private func bodyDiagnosticSummary(for body: RetainedResponseBody) -> String {
         [
             "retainedBodyBytes=\(body.data.count)",
             "originalBodyBytes=\(body.originalByteCount)",
@@ -472,7 +472,7 @@ struct ResponseDecoderRunner: Sendable {
         ].joined(separator: " ")
     }
 
-    func decodingErrorDiagnosticSummary(for error: Error) -> String? {
+    private func decodingErrorDiagnosticSummary(for error: Error) -> String? {
         guard let decodingError = error as? DecodingError else {
             return nil
         }
@@ -484,7 +484,7 @@ struct ResponseDecoderRunner: Sendable {
             return decodingErrorDiagnosticSummary(kind: "valueNotFound", context: context)
         case .keyNotFound(let key, let context):
             let contextPath = context.codingPath + [key]
-            return decodingErrorDiagnosticSummary(kind: "keyNotFound", codingPath: contextPath, debugDescription: context.debugDescription)
+            return decodingErrorDiagnosticSummary(kind: "keyNotFound", codingPath: contextPath)
         case .dataCorrupted(let context):
             return decodingErrorDiagnosticSummary(kind: "dataCorrupted", context: context)
         @unknown default:
@@ -492,27 +492,24 @@ struct ResponseDecoderRunner: Sendable {
         }
     }
 
-    func decodingErrorDiagnosticSummary(kind: String, context: DecodingError.Context) -> String {
+    private func decodingErrorDiagnosticSummary(kind: String, context: DecodingError.Context) -> String {
         decodingErrorDiagnosticSummary(
             kind: kind,
-            codingPath: context.codingPath,
-            debugDescription: context.debugDescription
+            codingPath: context.codingPath
         )
     }
 
-    func decodingErrorDiagnosticSummary(
+    private func decodingErrorDiagnosticSummary(
         kind: String,
-        codingPath: [any CodingKey],
-        debugDescription: String
+        codingPath: [any CodingKey]
     ) -> String {
         [
             "decodingError=\(kind)",
-            "codingPath=\(diagnosticToken(codingPath.map(\.stringValue).joined(separator: "."), empty: "<root>"))",
-            "debug=\(diagnosticToken(debugDescription, empty: "empty"))"
+            "codingPath=\(diagnosticToken(codingPath.map(\.stringValue).joined(separator: "."), empty: "<root>"))"
         ].joined(separator: " ")
     }
 
-    func diagnosticToken(_ value: String, empty: String) -> String {
+    private func diagnosticToken(_ value: String, empty: String) -> String {
         var result = String.UnicodeScalarView()
         var pendingSeparator = false
         let allowedPunctuation = CharacterSet(charactersIn: "._-<>")
