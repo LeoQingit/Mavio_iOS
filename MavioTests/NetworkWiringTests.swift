@@ -1058,16 +1058,21 @@ final class NetworkWiringTests: XCTestCase {
             try await loader.load()
         })
 
-        let firstResult = try await coordinator.loadRefreshedSession()
-        let secondResult = try await coordinator.loadRefreshedSession()
+        do {
+            let firstResult = try await coordinator.loadRefreshedSession()
+            let secondResult = try await coordinator.loadRefreshedSession()
 
-        try await coordinator.commitRefreshedSession(firstResult)
-        let firstStoredToken = await userCore.currentToken()?.token
-        XCTAssertEqual(firstStoredToken, "first-token")
-        try await coordinator.commitRefreshedSession(secondResult)
-        let secondStoredToken = await userCore.currentToken()?.token
-        XCTAssertEqual(secondStoredToken, "second-token")
-        await userCore.clearSession()
+            try await coordinator.commitRefreshedSession(firstResult)
+            let firstStoredToken = await userCore.currentToken()?.token
+            XCTAssertEqual(firstStoredToken, "first-token")
+            try await coordinator.commitRefreshedSession(secondResult)
+            let secondStoredToken = await userCore.currentToken()?.token
+            XCTAssertEqual(secondStoredToken, "second-token")
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
     }
 
     func testAppAuthSessionCoordinatorRejectsStaleRefreshCommitAfterExactEntryWasConsumed() async throws {
@@ -1078,16 +1083,56 @@ final class NetworkWiringTests: XCTestCase {
         let coordinator = AppAuthSessionCoordinator(userCore: userCore, refreshTokenLoader: {
             try await loader.load()
         })
-        let result = try await coordinator.loadRefreshedSession()
 
-        try await coordinator.commitRefreshedSession(result)
+        do {
+            let result = try await coordinator.loadRefreshedSession()
 
-        await XCTAssertThrowsErrorAsync({
             try await coordinator.commitRefreshedSession(result)
-        }) { error in
-            XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+
+            await XCTAssertThrowsErrorAsync({
+                try await coordinator.commitRefreshedSession(result)
+            }) { error in
+                XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+            }
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
         }
+    }
+
+    func testAppAuthSessionCoordinatorBoundsAbandonedStagedRefreshes() async throws {
+        let userCore = UserCore.shared
         await userCore.clearSession()
+        let tokens = (0..<9).map { index in
+            Token(token: "token-\(index)", expiresAt: Date().addingTimeInterval(3600))
+        }
+        let loader = QueuedTokenRefreshLoader(tokens: tokens)
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore, refreshTokenLoader: {
+            try await loader.load()
+        })
+
+        do {
+            var results: [AuthSessionRefreshResult] = []
+            for _ in tokens {
+                results.append(try await coordinator.loadRefreshedSession())
+            }
+
+            await XCTAssertThrowsErrorAsync({
+                try await coordinator.commitRefreshedSession(results[0])
+            }) { error in
+                XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+            }
+
+            let newestResult = try XCTUnwrap(results.last)
+            try await coordinator.commitRefreshedSession(newestResult)
+            let newestStoredToken = await userCore.currentToken()?.token
+            XCTAssertEqual(newestStoredToken, "token-8")
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
     }
 
     func testAppAuthSessionCoordinatorReuseRefreshFailureKeepsCurrentToken() async throws {

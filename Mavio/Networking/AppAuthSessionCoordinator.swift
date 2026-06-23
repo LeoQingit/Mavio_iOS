@@ -9,6 +9,8 @@ actor AppAuthSessionCoordinator:
     MavioNetwork.AuthSessionRefreshing,
     MavioNetwork.AuthSessionAccessContextProviding,
     MavioNetwork.AuthSessionCurrentAccessTokenProviding {
+    private static let maxStagedLoadedSessionCount = 8
+
     private let userCore: UserCore
     private let refreshTokenLoader: @Sendable () async throws -> Token
     private var coordinatedSession: MavioNetwork.CoordinatedAuthSession?
@@ -81,10 +83,27 @@ actor AppAuthSessionCoordinator:
         try Task.checkCancellation()
         let token = try await refreshTokenLoader()
         try Task.checkCancellation()
+        let refreshID = stageLoadedSession(token)
+        return AuthSessionRefreshResult(accessToken: token.token, refreshID: refreshID)
+    }
+
+    private func stageLoadedSession(_ token: Token) -> UInt64 {
         nextRefreshID &+= 1
         let refreshID = nextRefreshID
         stagedLoadedSessions[refreshID] = token
-        return AuthSessionRefreshResult(accessToken: token.token, refreshID: refreshID)
+        purgeStagedLoadedSessionsIfNeeded()
+        return refreshID
+    }
+
+    private func purgeStagedLoadedSessionsIfNeeded() {
+        let overflowCount = stagedLoadedSessions.count - Self.maxStagedLoadedSessionCount
+        guard overflowCount > 0 else {
+            return
+        }
+
+        for refreshID in stagedLoadedSessions.keys.sorted().prefix(overflowCount) {
+            stagedLoadedSessions.removeValue(forKey: refreshID)
+        }
     }
 
     func commitRefreshedSession(_ result: AuthSessionRefreshResult) async throws {
