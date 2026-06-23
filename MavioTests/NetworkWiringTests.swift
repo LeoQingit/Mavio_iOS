@@ -910,10 +910,10 @@ final class NetworkWiringTests: XCTestCase {
             throw NetworkError.requestFailed(NetworkWiringTestError.expectedJSONObject)
         }
 
-        do {
+        let refreshError = await thrownErrorAsync("Expected reuse refresh failure") {
             _ = try await coordinator.accessToken(policy: .reuseIfValid)
-            XCTFail("Expected reuse refresh failure")
-        } catch {}
+        }
+        XCTAssertNotNil(refreshError)
 
         let currentToken = await UserCore.shared.currentToken()?.token
         XCTAssertEqual(currentToken, "stale-token")
@@ -929,10 +929,13 @@ final class NetworkWiringTests: XCTestCase {
             throw NetworkError.unauthorized(nil, data: Data())
         }
 
-        do {
+        let refreshError = await thrownErrorAsync("Expected refresh failure") {
             _ = try await coordinator.accessToken(policy: .forceRefresh)
-            XCTFail("Expected refresh failure")
-        } catch {}
+        }
+        XCTAssertNotNil(refreshError)
+
+        let tokenBeforeFailureHandling = await UserCore.shared.currentToken()?.token
+        XCTAssertEqual(tokenBeforeFailureHandling, "expired-token")
 
         await coordinator.handleRefreshFailure()
         let currentToken = await UserCore.shared.currentToken()
@@ -947,6 +950,21 @@ private func decodeCustom<Response: Sendable>(
     data: Data
 ) throws -> Response {
     try responseDecoder.decode(response: response, data: data)
+}
+
+private func thrownErrorAsync<T>(
+    _ message: String,
+    _ expression: () async throws -> T,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async -> Error? {
+    do {
+        _ = try await expression()
+        XCTFail(message, file: file, line: line)
+        return nil
+    } catch {
+        return error
+    }
 }
 
 private enum NetworkWiringTestError: Error {
