@@ -15,6 +15,7 @@
 - Modify `Packages/MavioNetwork/Sources/MavioNetwork/Auth/AuthSessionCoordinating.swift`
   - Add `AuthTokenRefreshPolicy.currentOnly`.
   - Add SPI access context carrying token plus optional `TokenRefreshFailureReportGate`.
+  - Add SPI contextual-access refinement without adding SPI requirements to the public `AuthSessionRefreshing` protocol.
   - Add gated terminal failure reporting overload.
   - Implement context-aware access in `CoordinatedAuthSession`.
 
@@ -43,6 +44,7 @@
 
 - Modify `Packages/MavioNetwork/Tests/MavioNetworkTests/EndpointModelTests.swift`
   - Update source-shape expectations for `AuthTokenRefreshPolicy.currentOnly`.
+  - Add an external compile probe proving ordinary public `AuthSessionRefreshing` conformers do not need SPI contextual access.
 
 - Modify `Mavio/Networking/AppDeviceInfoProvider.swift`
   - Remove `UIDevice.current` semantics and keep one immutable non-main-actor construction path.
@@ -168,8 +170,6 @@ In `AuthSessionCoordinating.swift`, change the protocol and policy definitions t
 ```swift
 public protocol AuthSessionRefreshing: Sendable {
     func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken
-    @_spi(AuthSessionRefreshLoading)
-    func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext
     func handleRefreshFailure() async
 }
 
@@ -198,12 +198,21 @@ public enum AuthTokenRefreshPolicy: Sendable {
 }
 ```
 
-Add default SPI implementations:
+Add an SPI refinement protocol and helper. Do not add `accessTokenContext(policy:)` to the public `AuthSessionRefreshing` protocol, because ordinary public conformers must compile without importing SPI.
 
 ```swift
 @_spi(AuthSessionRefreshLoading)
+public protocol AuthSessionAccessContextProviding: AuthSessionRefreshing {
+    func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext
+}
+
+@_spi(AuthSessionRefreshLoading)
 public extension AuthSessionRefreshing {
-    func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext {
+    func accessTokenContextIfAvailable(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext {
+        if let contextual = self as? any AuthSessionAccessContextProviding {
+            return try await contextual.accessTokenContext(policy: policy)
+        }
+
         AuthSessionAccessContext(
             token: try await accessToken(policy: policy),
             failureReportGate: nil
@@ -229,40 +238,44 @@ public extension AuthSessionRefreshing {
 }
 ```
 
-Update `CoordinatedAuthSession` so `accessToken(policy:)` delegates to `accessTokenContext(policy:)`, and `accessTokenContext(policy:)` returns the real gate for refreshes:
+Update `CoordinatedAuthSession` so `accessToken(policy:)` delegates to `accessTokenContext(policy:)`. Make the actor conform to `AuthSessionAccessContextProviding` in an SPI extension, and return the real gate for refreshes:
 
 ```swift
 public func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
     try await accessTokenContext(policy: policy).token
 }
+```
 
+```swift
 @_spi(AuthSessionRefreshLoading)
-public func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext {
-    var currentToken: String?
-    switch policy {
-    case .currentOnly:
-        let token = await callbacks.currentAccessToken() ?? ""
-        return AuthSessionAccessContext(token: .current(token), failureReportGate: nil)
-    case .reuseIfValid:
-        if !(await callbacks.isAccessTokenNearlyExpired()),
-           let token = await callbacks.currentAccessToken(),
-           !token.isEmpty {
+extension CoordinatedAuthSession: AuthSessionAccessContextProviding {
+    public func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext {
+        var currentToken: String?
+        switch policy {
+        case .currentOnly:
+            let token = await callbacks.currentAccessToken() ?? ""
             return AuthSessionAccessContext(token: .current(token), failureReportGate: nil)
+        case .reuseIfValid:
+            if !(await callbacks.isAccessTokenNearlyExpired()),
+               let token = await callbacks.currentAccessToken(),
+               !token.isEmpty {
+                return AuthSessionAccessContext(token: .current(token), failureReportGate: nil)
+            }
+            currentToken = await callbacks.currentAccessToken()
+        case .forceRefresh:
+            break
         }
-        currentToken = await callbacks.currentAccessToken()
-    case .forceRefresh:
-        break
-    }
 
-    do {
-        let refresh = try await refreshCoordinator.refreshFlight(using: self, scope: refreshScope)
-        try Task.checkCancellation()
-        return AuthSessionAccessContext(
-            token: .refreshed(refresh.result),
-            failureReportGate: refresh.failureReportGate
-        )
-    } catch let error as TokenRefreshFlightError where policy == .reuseIfValid {
-        throw AuthSessionReuseRefreshFailure(currentAccessToken: currentToken, refreshError: error)
+        do {
+            let refresh = try await refreshCoordinator.refreshFlight(using: self, scope: refreshScope)
+            try Task.checkCancellation()
+            return AuthSessionAccessContext(
+                token: .refreshed(refresh.result),
+                failureReportGate: refresh.failureReportGate
+            )
+        } catch let error as TokenRefreshFlightError where policy == .reuseIfValid {
+            throw AuthSessionReuseRefreshFailure(currentAccessToken: currentToken, refreshError: error)
+        }
     }
 }
 ```
@@ -270,6 +283,12 @@ public func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> A
 - [ ] **Step 4: Update test auth support**
 
 In `TestAuthSessionSupport.swift`, replace the current `accessToken(policy:)` body with a context-aware version:
+
+Make the shared test protocol inherit the SPI refinement:
+
+```swift
+protocol TestAuthSession: AnyObject, AuthSessionRefreshing, AuthSessionRefreshLoading, AuthSessionAccessContextProviding {
+```
 
 ```swift
 extension TestAuthSession {
@@ -356,7 +375,7 @@ guard !hasRetriedAfterRefresh, let authSession else {
 For force refresh success:
 
 ```swift
-let context = try await authSession.accessTokenContext(policy: .forceRefresh)
+let context = try await authSession.accessTokenContextIfAvailable(policy: .forceRefresh)
 return .retry(
     AuthRetryTokenContext(
         authorizationToken: context.accessToken,
@@ -433,6 +452,106 @@ Update source-shape tests in `EndpointModelTests` if they assert the enum cases:
 XCTAssertTrue(authSessionSource.contains("case currentOnly"))
 XCTAssertTrue(authSessionSource.contains("case reuseIfValid"))
 XCTAssertTrue(authSessionSource.contains("case forceRefresh"))
+```
+
+Add a compile probe in `testEndpointPublicStoredPropertiesAreImmutableForPackageConsumers` after the managed-session public consumer succeeds. The probe must import only `MavioNetwork` and define an ordinary conformer without SPI:
+
+```swift
+let authSessionConformerProbe = """
+import Foundation
+import MavioNetwork
+
+actor ExternalAuthSession: AuthSessionRefreshing {
+    func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
+        .current("token")
+    }
+
+    func handleRefreshFailure() async {}
+}
+
+let authSession: any AuthSessionRefreshing = ExternalAuthSession()
+_ = authSession
+"""
+try authSessionConformerProbe.write(
+    to: sourceDirectory.appendingPathComponent("main.swift"),
+    atomically: true,
+    encoding: .utf8
+)
+
+let authSessionConformerResult = try runSwiftBuild(
+    packagePath: temporaryDirectory,
+    scratchPath: temporaryDirectory.appendingPathComponent(".build", isDirectory: true)
+)
+
+XCTAssertEqual(
+    authSessionConformerResult.exitCode,
+    0,
+    "Expected ordinary public AuthSessionRefreshing conformer to compile without SPI contextual access.\n\(authSessionConformerResult.output)"
+)
+```
+
+Also add a concurrent terminal body-limit sibling test to cover the exact gated path:
+
+```swift
+func testConcurrentSharedRefreshReplayUnauthorizedBodyLimitReportsRefreshFailureOnce() async throws {
+    let refreshGate = EndpointAuthRefreshGate(requiredRequestCount: 3)
+    let provider = EndpointTokenProviderSpy(
+        refreshResult: .success("new-token"),
+        refreshGate: refreshGate,
+        updatesTokenOnRefresh: false
+    )
+    let expiredBody = #"{"code":"Unauthorized","detail":null,"msg":"expired"}"#.data(using: .utf8)!
+    let replayBody = #"{"code":"Unauthorized","detail":{"reason":"retry"},"msg":"still expired"}"#.data(using: .utf8)!
+    XCTAssertGreaterThan(replayBody.count, 20)
+    let session = EndpointAuthStubSession { request in
+        switch request.value(forHTTPHeaderField: "Authorization") {
+        case "Bearer old-token":
+            await refreshGate.recordRequest()
+            return endpointAuthResponse(status: .unauthorized, data: expiredBody)
+        case "Bearer new-token":
+            return endpointAuthResponse(status: .unauthorized, data: replayBody)
+        default:
+            XCTFail("Expected old token or refreshed token")
+            return endpointAuthResponse(status: .internalServerError, data: Data())
+        }
+    }
+    let client = makeEndpointAuthClient(provider: provider, session: session)
+    let endpoint = Endpoint<EndpointAuthSampleResponse>(
+        destination: .mavio(path: MavioCorePath.currentUser.mavioPath, auth: .refreshable),
+        method: .get,
+        responseBodyLimit: .bytes(20),
+        responseDecoder: .json()
+    )
+
+    async let first: Void = {
+        do {
+            _ = try await client.send(endpoint)
+            XCTFail("Expected responseTooLarge")
+        } catch NetworkError.responseTooLarge {
+        }
+    }()
+    async let second: Void = {
+        do {
+            _ = try await client.send(endpoint)
+            XCTFail("Expected responseTooLarge")
+        } catch NetworkError.responseTooLarge {
+        }
+    }()
+    async let third: Void = {
+        do {
+            _ = try await client.send(endpoint)
+            XCTFail("Expected responseTooLarge")
+        } catch NetworkError.responseTooLarge {
+        }
+    }()
+
+    _ = await (first, second, third)
+
+    let refreshCallCount = await provider.refreshCallCountValue()
+    let onRefreshFailedCallCount = await provider.onRefreshFailedCallCountValue()
+    XCTAssertEqual(refreshCallCount, 1)
+    XCTAssertEqual(onRefreshFailedCallCount, 1)
+}
 ```
 
 - [ ] **Step 8: Run focused tests**
