@@ -13,15 +13,16 @@
 ## File Structure
 
 - Modify `Packages/MavioNetwork/Sources/MavioNetwork/Auth/AuthSessionCoordinating.swift`
-  - Add `AuthTokenRefreshPolicy.currentOnly`.
+  - Keep `AuthTokenRefreshPolicy` public cases limited to `.reuseIfValid` and `.forceRefresh`.
   - Add SPI access context carrying token plus optional `TokenRefreshFailureReportGate`.
   - Add SPI contextual-access refinement without adding SPI requirements to the public `AuthSessionRefreshing` protocol.
+  - Add SPI current-token access refinement for no-refresh request preparation.
   - Add gated terminal failure reporting overload.
   - Implement context-aware access in `CoordinatedAuthSession`.
 
 - Modify `Packages/MavioNetwork/Sources/MavioNetwork/Core/AuthRetryHandler.swift`
   - Return retry decisions with `AuthRetryTokenContext` instead of raw `String`.
-  - Use `.currentOnly` for `.noRefresh`.
+  - Use SPI current-token access for `.noRefresh`.
   - Gate terminal replay failure notifications.
 
 - Modify `Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift`
@@ -30,20 +31,20 @@
   - Delegate terminal refresh failure notification back to `AuthRetryHandler`.
 
 - Modify `Packages/MavioNetwork/Tests/MavioNetworkTests/TestAuthSessionSupport.swift`
-  - Update test auth sessions for `.currentOnly`.
+  - Update test auth sessions for SPI current-token access.
   - Return refresh context with the real refresh flight gate.
   - Replace static mutable flight dictionary with a locked registry class.
 
 - Modify `Packages/MavioNetwork/Tests/MavioNetworkTests/EndpointAuthPolicyTests.swift`
   - Add failing auth regression tests.
-  - Update policy recording switch for `.currentOnly`.
+  - Keep policy recording switches exhaustive over the two public cases.
 
 - Modify `Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
   - Harden strict-concurrency test doubles.
   - Remove exactly three brittle pipeline source-shape tests.
 
 - Modify `Packages/MavioNetwork/Tests/MavioNetworkTests/EndpointModelTests.swift`
-  - Update source-shape expectations for `AuthTokenRefreshPolicy.currentOnly`.
+  - Update source-shape expectations to assert `AuthTokenRefreshPolicy.currentOnly` is not public.
   - Add an external compile probe proving ordinary public `AuthSessionRefreshing` conformers do not need SPI contextual access.
 
 - Modify `Mavio/Networking/AppDeviceInfoProvider.swift`
@@ -163,7 +164,7 @@ Expected:
 - First test fails with refresh failure callback called more than once, or fails because gate context is not preserved.
 - Second test fails with `refreshCallCount == 1` under current `.reuseIfValid` behavior.
 
-- [ ] **Step 3: Add auth access context and `.currentOnly`**
+- [ ] **Step 3: Add auth access context and SPI current-token access**
 
 In `AuthSessionCoordinating.swift`, change the protocol and policy definitions to this shape. Keep `AuthSessionAccessToken` cases unchanged.
 
@@ -192,7 +193,6 @@ public struct AuthSessionAccessContext: Sendable {
 }
 
 public enum AuthTokenRefreshPolicy: Sendable {
-    case currentOnly
     case reuseIfValid
     case forceRefresh
 }
@@ -207,6 +207,11 @@ public protocol AuthSessionAccessContextProviding: AuthSessionRefreshing {
 }
 
 @_spi(AuthSessionRefreshLoading)
+public protocol AuthSessionCurrentAccessTokenProviding: AuthSessionRefreshing {
+    func currentAccessTokenContext() async throws -> AuthSessionAccessContext
+}
+
+@_spi(AuthSessionRefreshLoading)
 public extension AuthSessionRefreshing {
     func accessTokenContextIfAvailable(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext {
         if let contextual = self as? any AuthSessionAccessContextProviding {
@@ -217,6 +222,13 @@ public extension AuthSessionRefreshing {
             token: try await accessToken(policy: policy),
             failureReportGate: nil
         )
+    }
+
+    func currentAccessTokenContextIfAvailable() async throws -> AuthSessionAccessContext {
+        if let contextual = self as? any AuthSessionCurrentAccessTokenProviding {
+            return try await contextual.currentAccessTokenContext()
+        }
+        return AuthSessionAccessContext(token: .current(""), failureReportGate: nil)
     }
 
     func handleRefreshFailureIfNeeded(for failureReportGate: TokenRefreshFailureReportGate?) async {
@@ -238,7 +250,7 @@ public extension AuthSessionRefreshing {
 }
 ```
 
-Update `CoordinatedAuthSession` so `accessToken(policy:)` delegates to `accessTokenContext(policy:)`. Make the actor conform to `AuthSessionAccessContextProviding` in an SPI extension, and return the real gate for refreshes:
+Update `CoordinatedAuthSession` so `accessToken(policy:)` delegates to `accessTokenContext(policy:)`. Make the actor conform to `AuthSessionAccessContextProviding` and `AuthSessionCurrentAccessTokenProviding` in an SPI extension, and return the real gate for refreshes:
 
 ```swift
 public func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
@@ -248,13 +260,17 @@ public func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSess
 
 ```swift
 @_spi(AuthSessionRefreshLoading)
-extension CoordinatedAuthSession: AuthSessionAccessContextProviding {
+extension CoordinatedAuthSession: AuthSessionAccessContextProviding, AuthSessionCurrentAccessTokenProviding {
+    public func currentAccessTokenContext() async throws -> AuthSessionAccessContext {
+        AuthSessionAccessContext(
+            token: .current(await callbacks.currentAccessToken() ?? ""),
+            failureReportGate: nil
+        )
+    }
+
     public func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext {
         var currentToken: String?
         switch policy {
-        case .currentOnly:
-            let token = await callbacks.currentAccessToken() ?? ""
-            return AuthSessionAccessContext(token: .current(token), failureReportGate: nil)
         case .reuseIfValid:
             if !(await callbacks.isAccessTokenNearlyExpired()),
                let token = await callbacks.currentAccessToken(),
@@ -287,7 +303,7 @@ In `TestAuthSessionSupport.swift`, replace the current `accessToken(policy:)` bo
 Make the shared test protocol inherit the SPI refinement:
 
 ```swift
-protocol TestAuthSession: AnyObject, AuthSessionRefreshing, AuthSessionRefreshLoading, AuthSessionAccessContextProviding {
+protocol TestAuthSession: AnyObject, AuthSessionRefreshing, AuthSessionRefreshLoading, AuthSessionAccessContextProviding, AuthSessionCurrentAccessTokenProviding {
 ```
 
 ```swift
@@ -296,13 +312,12 @@ extension TestAuthSession {
         try await accessTokenContext(policy: policy).token
     }
 
+    func currentAccessTokenContext() async throws -> AuthSessionAccessContext {
+        AuthSessionAccessContext(token: .current(await currentAccessToken() ?? ""), failureReportGate: nil)
+    }
+
     func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext {
         switch policy {
-        case .currentOnly:
-            return AuthSessionAccessContext(
-                token: .current(await currentAccessToken() ?? ""),
-                failureReportGate: nil
-            )
         case .reuseIfValid:
             if !(await isAccessTokenNearlyExpired()),
                let token = await currentAccessToken(),
@@ -351,9 +366,9 @@ switch destination {
 case .mavio(_, .none):
     return .none
 case .mavio(_, .noRefresh):
-    let token = try await authSession.accessToken(policy: .currentOnly)
+    let context = try await authSession.currentAccessTokenContextIfAvailable()
     try Task.checkCancellation()
-    return .token(token.accessToken)
+    return .token(context.accessToken)
 case .mavio(_, .refreshable):
     break
 case .external:
@@ -439,17 +454,12 @@ await authRetryHandler.reportTerminalRefreshFailureIfNeeded(authorizationTokenOv
 
 - [ ] **Step 7: Update policy recording tests**
 
-In `PolicyRecordingAuthSession`, add `.currentOnly`:
-
-```swift
-case .currentOnly:
-    return .current("old-token")
-```
+In `PolicyRecordingAuthSession`, keep switches exhaustive over the public cases only:
 
 Update source-shape tests in `EndpointModelTests` if they assert the enum cases:
 
 ```swift
-XCTAssertTrue(authSessionSource.contains("case currentOnly"))
+XCTAssertFalse(authSessionSource.contains("case currentOnly"))
 XCTAssertTrue(authSessionSource.contains("case reuseIfValid"))
 XCTAssertTrue(authSessionSource.contains("case forceRefresh"))
 ```

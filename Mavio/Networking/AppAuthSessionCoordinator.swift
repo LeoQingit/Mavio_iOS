@@ -1,11 +1,14 @@
 import Foundation
-import MavioNetwork
+@_spi(AuthSessionRefreshLoading) import MavioNetwork
 
 enum AppAuthSessionCoordinatorError: Error, Equatable {
     case staleRefreshCommit
 }
 
-actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionRefreshing {
+actor AppAuthSessionCoordinator:
+    MavioNetwork.AuthSessionRefreshing,
+    MavioNetwork.AuthSessionAccessContextProviding,
+    MavioNetwork.AuthSessionCurrentAccessTokenProviding {
     private let userCore: UserCore
     private let refreshTokenLoader: @Sendable () async throws -> Token
     private var coordinatedSession: MavioNetwork.CoordinatedAuthSession?
@@ -50,6 +53,20 @@ actor AppAuthSessionCoordinator: MavioNetwork.AuthSessionRefreshing {
             throw CancellationError()
         }
         return try await coordinatedSession.accessToken(policy: policy)
+    }
+
+    func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext {
+        guard let coordinatedSession else {
+            throw CancellationError()
+        }
+        return try await coordinatedSession.accessTokenContext(policy: policy)
+    }
+
+    func currentAccessTokenContext() async throws -> AuthSessionAccessContext {
+        guard let coordinatedSession else {
+            throw CancellationError()
+        }
+        return try await coordinatedSession.currentAccessTokenContext()
     }
 
     private func currentAccessToken() async -> String? {

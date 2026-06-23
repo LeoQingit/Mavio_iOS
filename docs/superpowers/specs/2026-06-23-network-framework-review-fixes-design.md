@@ -39,15 +39,11 @@ Expected behavior:
 
 ### 2. `.noRefresh` Token Policy
 
-`.noRefresh` currently calls `.reuseIfValid`. That policy allows refresh when the token is nearly expired, so the endpoint name and behavior diverge.
+`.noRefresh` previously called `.reuseIfValid`. That policy allows refresh when the token is nearly expired, so the endpoint name and behavior diverge.
 
-The fix is to add `AuthTokenRefreshPolicy.currentOnly`:
+The compatibility-preserving fix is to keep the public `AuthTokenRefreshPolicy` enum unchanged with only `.reuseIfValid` and `.forceRefresh`, and add an SPI current-token access protocol for implementations that can read the current access token without refreshing. `CoordinatedAuthSession` implements that SPI provider.
 
-- `.currentOnly`: read the current access token only; never refresh.
-- `.reuseIfValid`: reuse current token when valid; refresh when needed.
-- `.forceRefresh`: force refresh.
-
-`.noRefresh` endpoints will use `.currentOnly`. If no token exists, request preparation should omit `Authorization` as it already does for empty/nil token values.
+`.noRefresh` endpoints use the SPI current-token helper. If the auth session does not opt into SPI current-token access, the fallback returns an empty current token so request preparation omits `Authorization` instead of violating no-refresh semantics.
 
 Expected behavior:
 
@@ -123,6 +119,6 @@ Focused regression tests:
 
 ## Risks
 
-Adding `.currentOnly` to the public `AuthTokenRefreshPolicy` enum can affect exhaustive switches in downstream code. This repository's conformers and tests will be updated in the same batch.
+Adding a public `AuthTokenRefreshPolicy.currentOnly` case would affect exhaustive switches in downstream code, so current-token access remains behind SPI and the public enum stays source compatible.
 
 The refresh context must not expose unsafe mutable state. Only the existing `TokenRefreshFailureReportGate` should cross the retry boundary, and it remains lock protected.
