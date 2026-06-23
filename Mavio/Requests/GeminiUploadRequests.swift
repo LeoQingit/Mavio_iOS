@@ -78,13 +78,9 @@ public enum GeminiUploadEndpoints {
 
     private static func uploadFileSize(_ fileURL: URL) throws -> Int {
         let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: fileURL.path) else {
-            throw NetworkError.fileNotFound(fileURL.path)
-        }
-
-        let values: URLResourceValues
+        let attributes: [FileAttributeKey: Any]
         do {
-            values = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            attributes = try fileManager.attributesOfItem(atPath: fileURL.path)
         } catch {
             if !fileManager.fileExists(atPath: fileURL.path) {
                 throw NetworkError.fileNotFound(fileURL.path)
@@ -92,15 +88,19 @@ public enum GeminiUploadEndpoints {
             throw NetworkError.invalidRequest(reason: "Upload file attributes are unavailable.")
         }
 
-        guard values.isRegularFile == true else {
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
             throw NetworkError.invalidRequest(reason: "Upload file must be a regular file.")
         }
 
-        guard let fileSize = values.fileSize, fileSize >= 0 else {
+        guard let size = attributes[.size] as? NSNumber else {
             throw NetworkError.invalidRequest(reason: "Upload file size is unavailable.")
         }
 
-        return fileSize
+        guard size.uint64Value <= UInt64(Int.max) else {
+            throw NetworkError.invalidRequest(reason: "Upload file size is too large.")
+        }
+
+        return Int(size.uint64Value)
     }
 
     private static func makeDirectFileUpload(

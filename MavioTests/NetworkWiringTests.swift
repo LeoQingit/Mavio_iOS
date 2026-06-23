@@ -462,6 +462,36 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testGeminiDirectFileUploadRejectsNonRegularLocalFile() throws {
+        let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
+        let directoryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+
+        XCTAssertThrowsError(
+            try GeminiUploadEndpoints.directFileUpload(
+                uploadURL: uploadURL,
+                fileURL: directoryURL
+            )
+        ) { error in
+            guard case NetworkError.invalidRequest(let reason) = error else {
+                return XCTFail("Expected invalidRequest, got \(error)")
+            }
+            XCTAssertTrue(reason.localizedCaseInsensitiveContains("regular file"))
+        }
+    }
+
+    func testGeminiDirectFileUploadDerivesSizeFromFileManagerAttributes() throws {
+        let source = try appRequestSource(named: "GeminiUploadRequests.swift")
+
+        XCTAssertTrue(source.contains("attributesOfItem(atPath: fileURL.path)"))
+        XCTAssertTrue(source.contains("[.size] as? NSNumber"))
+        XCTAssertTrue(source.contains("size.uint64Value <= UInt64(Int.max)"))
+        XCTAssertFalse(source.contains(".resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])"))
+        XCTAssertFalse(source.contains("values.fileSize"))
+    }
+
     func testUploadURLValidatorsSharePathPolicy() throws {
         let gcsSource = try appRequestSource(named: "GCSRequests.swift")
         let geminiSource = try appRequestSource(named: "GeminiUploadRequests.swift")
