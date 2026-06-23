@@ -709,14 +709,25 @@ final class NetworkWiringTests: XCTestCase {
         )
     }
 
-    func testProductionAppNetworkingDoesNotImportAuthSessionRefreshLoadingSPI() throws {
+    func testProductionAppNetworkingRestrictsAuthSessionRefreshLoadingSPI() throws {
         let networkingDirectory = repositoryRoot()
             .appendingPathComponent("Mavio/Networking", isDirectory: true)
-        let source = try sourceFiles(under: networkingDirectory)
-            .map { try String(contentsOf: $0, encoding: .utf8) }
-            .joined(separator: "\n")
+        let sources = try sourceFiles(under: networkingDirectory)
+            .map { fileURL in
+                (
+                    fileName: fileURL.lastPathComponent,
+                    source: try String(contentsOf: fileURL, encoding: .utf8)
+                )
+            }
+        let source = sources.map(\.source).joined(separator: "\n")
+        let spiImportFiles = sources
+            .filter { $0.source.contains("@_spi(AuthSessionRefreshLoading)") }
+            .map(\.fileName)
+            .sorted()
 
-        XCTAssertFalse(source.contains("@_spi(AuthSessionRefreshLoading)"))
+        XCTAssertEqual(spiImportFiles, ["AppAuthSessionCoordinator.swift"])
+        XCTAssertTrue(try appAuthSessionCoordinatorSource().contains("AuthSessionAccessContextProviding"))
+        XCTAssertTrue(try appAuthSessionCoordinatorSource().contains("AuthSessionCurrentAccessTokenProviding"))
         XCTAssertFalse(source.contains("TokenRefreshFlightError"))
         XCTAssertFalse(source.contains("refreshFlight(using:"))
     }
