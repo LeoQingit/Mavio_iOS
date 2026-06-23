@@ -1244,9 +1244,7 @@ private actor RefreshFailureTrackingAuthSession: AuthSessionRefreshing {
     func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
         switch policy {
         case .currentOnly:
-            if !token.isEmpty {
-                return .current(token)
-            }
+            return .current(token)
         case .reuseIfValid:
             if !nearlyExpired,
                !token.isEmpty {
