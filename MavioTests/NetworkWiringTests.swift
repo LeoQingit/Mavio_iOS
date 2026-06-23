@@ -248,8 +248,20 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testGCSCheckUploadRangeRejectsNegativeSize() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+
+        XCTAssertThrowsError(
+            try GCSEndpoints.checkUploadRange(url: uploadURL, size: -1)
+        ) { error in
+            guard case NetworkError.invalidRequest = error else {
+                return XCTFail("Expected invalidRequest, got \(error)")
+            }
+        }
+    }
+
     func testGeminiUploadEndpointsKeepDestinationBoundariesExplicit() throws {
-        let directInit = GeminiUploadEndpoints.directInit(
+        let directInit = try GeminiUploadEndpoints.directInit(
             apiKey: "key",
             fileSize: 10,
             mimeType: "video/mp4",
@@ -259,7 +271,7 @@ final class NetworkWiringTests: XCTestCase {
             uploadURL: URL(string: "https://generativelanguage.googleapis.com/upload")!,
             fileData: Data([1, 2, 3])
         )
-        let forwardedInit = GeminiUploadEndpoints.forwardedInit(
+        let forwardedInit = try GeminiUploadEndpoints.forwardedInit(
             path: try MavioPath.dynamic("/gemini/upload"),
             fileSize: 10,
             mimeType: "video/mp4",
@@ -286,7 +298,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testGeminiDirectInitBuildsStartHeadersAndDisplayNameBody() throws {
-        let endpoint = GeminiUploadEndpoints.directInit(
+        let endpoint = try GeminiUploadEndpoints.directInit(
             apiKey: "api-key",
             fileSize: 123,
             mimeType: "video/mp4",
@@ -304,6 +316,36 @@ final class NetworkWiringTests: XCTestCase {
         let body = try jsonBodyObject(from: endpoint.task)
         let file = try XCTUnwrap(body["file"] as? [String: Any])
         XCTAssertEqual(file["display_name"] as? String, "Demo Clip")
+    }
+
+    func testGeminiInitRejectsNegativeFileSize() throws {
+        XCTAssertThrowsError(
+            try GeminiUploadEndpoints.directInit(
+                apiKey: "api-key",
+                fileSize: -1,
+                mimeType: "video/mp4",
+                displayName: "Demo Clip"
+            )
+        ) { error in
+            guard case NetworkError.invalidRequest = error else {
+                return XCTFail("Expected invalidRequest, got \(error)")
+            }
+        }
+    }
+
+    func testGeminiForwardedInitRejectsNegativeFileSize() throws {
+        XCTAssertThrowsError(
+            try GeminiUploadEndpoints.forwardedInit(
+                path: try MavioPath.dynamic("/gemini/upload"),
+                fileSize: -1,
+                mimeType: "video/mp4",
+                displayName: "Demo Clip"
+            )
+        ) { error in
+            guard case NetworkError.invalidRequest = error else {
+                return XCTFail("Expected invalidRequest, got \(error)")
+            }
+        }
     }
 
     func testGeminiDirectDataUploadThrowingFactoryRejectsPollutedURLsAndBuildsFinalizeHeaders() throws {
@@ -365,14 +407,19 @@ final class NetworkWiringTests: XCTestCase {
 
     func testGeminiDirectFileUploadThrowingFactoryUsesUploadFileTask() throws {
         let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
-        let fileURL = URL(fileURLWithPath: "/tmp/demo-clip.mp4")
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("mp4")
+        let fileData = Data([1, 2, 3, 4, 5])
+        try fileData.write(to: fileURL)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+
         let endpoint = try GeminiUploadEndpoints.directFileUpload(
             uploadURL: uploadURL,
-            fileURL: fileURL,
-            fileSize: 987
+            fileURL: fileURL
         )
 
-        XCTAssertEqual(endpoint.headers["Content-Length"], "987")
+        XCTAssertEqual(endpoint.headers["Content-Length"], "\(fileData.count)")
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Offset"], "0")
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Command"], "upload, finalize")
 
@@ -386,13 +433,32 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertThrowsError(
             try GeminiUploadEndpoints.directFileUpload(
                 uploadURL: URL(string: "https://evil.example/upload/session")!,
-                fileURL: fileURL,
-                fileSize: 987
+                fileURL: fileURL
             )
         ) { error in
             guard case NetworkError.invalidURL = error else {
                 return XCTFail("Expected invalidURL, got \(error)")
             }
+        }
+    }
+
+    func testGeminiDirectFileUploadRejectsMissingLocalFile() throws {
+        let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
+        let missingFileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("mp4")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingFileURL.path))
+
+        XCTAssertThrowsError(
+            try GeminiUploadEndpoints.directFileUpload(
+                uploadURL: uploadURL,
+                fileURL: missingFileURL
+            )
+        ) { error in
+            guard case NetworkError.fileNotFound(let path) = error else {
+                return XCTFail("Expected fileNotFound, got \(error)")
+            }
+            XCTAssertEqual(path, missingFileURL.path)
         }
     }
 
@@ -475,7 +541,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testGeminiUploadInitDecoderRequiresUploadHeader() throws {
-        let endpoint = GeminiUploadEndpoints.directInit(
+        let endpoint = try GeminiUploadEndpoints.directInit(
             apiKey: "key",
             fileSize: 10,
             mimeType: "video/mp4",

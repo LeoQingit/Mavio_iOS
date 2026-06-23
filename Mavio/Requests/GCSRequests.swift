@@ -7,6 +7,9 @@ public enum GCSEndpoints {
         size: Int64
     ) throws -> Endpoint<GCSCheckUploadRangeResponse> {
         try GCSUploadURLValidator.validate(url)
+        guard size >= 0 else {
+            throw NetworkError.invalidRequest(reason: "Upload file size must be non-negative.")
+        }
         return try makeCheckUploadRange(url: url, size: size)
     }
 

@@ -11,8 +11,9 @@ public enum GeminiUploadEndpoints {
         fileSize: Int,
         mimeType: String,
         displayName: String
-    ) -> Endpoint<GeminiUploadInitResponse> {
-        Endpoint(
+    ) throws -> Endpoint<GeminiUploadInitResponse> {
+        try validateFileSize(fileSize)
+        return Endpoint(
             destination: .external(try! ExternalDestination.https(URL(string: GeminiUploadConfig.uploadBaseURL)!)),
             method: .post,
             headers: initHeaders(fileSize: fileSize, mimeType: mimeType).merging([
@@ -31,8 +32,9 @@ public enum GeminiUploadEndpoints {
         mimeType: String,
         displayName: String,
         auth: MavioAuthPolicy = .refreshable
-    ) -> Endpoint<GeminiUploadInitResponse> {
-        Endpoint(
+    ) throws -> Endpoint<GeminiUploadInitResponse> {
+        try validateFileSize(fileSize)
+        return Endpoint(
             destination: .mavio(path: path, auth: auth),
             method: .post,
             headers: initHeaders(fileSize: fileSize, mimeType: mimeType),
@@ -57,15 +59,48 @@ public enum GeminiUploadEndpoints {
 
     public static func directFileUpload(
         uploadURL: URL,
-        fileURL: URL,
-        fileSize: Int
+        fileURL: URL
     ) throws -> Endpoint<GeminiFileUploadResponse> {
         try GeminiUploadURLValidator.validate(uploadURL)
+        let fileSize = try uploadFileSize(fileURL)
         return makeDirectFileUpload(
             uploadURL: uploadURL,
             contentLength: fileSize,
             task: .uploadFile(fileURL)
         )
+    }
+
+    private static func validateFileSize(_ fileSize: Int) throws {
+        guard fileSize >= 0 else {
+            throw NetworkError.invalidRequest(reason: "Upload file size must be non-negative.")
+        }
+    }
+
+    private static func uploadFileSize(_ fileURL: URL) throws -> Int {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: fileURL.path) else {
+            throw NetworkError.fileNotFound(fileURL.path)
+        }
+
+        let values: URLResourceValues
+        do {
+            values = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        } catch {
+            if !fileManager.fileExists(atPath: fileURL.path) {
+                throw NetworkError.fileNotFound(fileURL.path)
+            }
+            throw NetworkError.invalidRequest(reason: "Upload file attributes are unavailable.")
+        }
+
+        guard values.isRegularFile == true else {
+            throw NetworkError.invalidRequest(reason: "Upload file must be a regular file.")
+        }
+
+        guard let fileSize = values.fileSize, fileSize >= 0 else {
+            throw NetworkError.invalidRequest(reason: "Upload file size is unavailable.")
+        }
+
+        return fileSize
     }
 
     private static func makeDirectFileUpload(
