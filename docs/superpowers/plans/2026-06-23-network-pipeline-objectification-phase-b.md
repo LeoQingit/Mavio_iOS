@@ -58,9 +58,10 @@ func testNetworkEventRecorderOwnsLoggingHelpers() throws {
     XCTAssertTrue(recorderSource.contains("func logFailure("))
     XCTAssertTrue(recorderSource.contains("func logCancellation("))
     XCTAssertTrue(recorderSource.contains("func logRefreshDiagnosticIfNeeded("))
-    XCTAssertTrue(recorderSource.contains("func checkCancellationAndLog("))
-    XCTAssertTrue(recorderSource.contains("func safeErrorCategory("))
-    XCTAssertTrue(recorderSource.contains("var sensitiveHeaderNames: Set<String>"))
+    XCTAssertTrue(recorderSource.contains("private func safeErrorCategory("))
+    XCTAssertTrue(recorderSource.contains("private var sensitiveHeaderNames: Set<String>"))
+    XCTAssertFalse(recorderSource.contains("func checkCancellationAndLog("))
+    XCTAssertTrue(pipelineSource.contains("func checkCancellationAndLog("))
 
     XCTAssertFalse(pipelineSource.contains("func logRequest("))
     XCTAssertFalse(pipelineSource.contains("func logResponse("))
@@ -101,7 +102,7 @@ struct NetworkRequestContext: Sendable {
 }
 
 struct NetworkEventRecorder: Sendable {
-    let logger: any NetworkLogging
+    private let logger: any NetworkLogging
 
     init(logger: any NetworkLogging) {
         self.logger = logger
@@ -189,20 +190,6 @@ struct NetworkEventRecorder: Sendable {
         )
     }
 
-    func checkCancellationAndLog(
-        request: URLRequest,
-        context: NetworkRequestContext,
-        attempt: Int,
-        startTime: Date
-    ) throws {
-        do {
-            try Task.checkCancellation()
-        } catch {
-            logCancellation(error, request: request, context: context, attempt: attempt, startTime: startTime)
-            throw error
-        }
-    }
-
     func logRefreshDiagnosticIfNeeded(
         _ error: TokenRefreshFlightError?,
         request: URLRequest,
@@ -228,11 +215,11 @@ struct NetworkEventRecorder: Sendable {
         )
     }
 
-    func durationMilliseconds(since startTime: Date) -> Double {
+    private func durationMilliseconds(since startTime: Date) -> Double {
         Date().timeIntervalSince(startTime) * 1000
     }
 
-    func safeErrorCategory(_ error: Error) -> String {
+    private func safeErrorCategory(_ error: Error) -> String {
         if error.isNetworkCancellation {
             return "cancelled"
         }
@@ -269,11 +256,11 @@ struct NetworkEventRecorder: Sendable {
         }
     }
 
-    func safeDiagnosticSummary(_ error: Error) -> String? {
+    private func safeDiagnosticSummary(_ error: Error) -> String? {
         (error as? NetworkError)?.diagnosticSummary
     }
 
-    func safeUnderlyingTypeName(_ error: Error) -> String {
+    private func safeUnderlyingTypeName(_ error: Error) -> String {
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain {
             return "URLError"
@@ -282,7 +269,7 @@ struct NetworkEventRecorder: Sendable {
         return String(describing: type(of: error))
     }
 
-    var sensitiveHeaderNames: Set<String> {
+    private var sensitiveHeaderNames: Set<String> {
         [
             "authorization",
             "proxy-authorization",
@@ -294,7 +281,7 @@ struct NetworkEventRecorder: Sendable {
         ]
     }
 
-    func urlObservation(_ url: URL?) -> URLObservation {
+    private func urlObservation(_ url: URL?) -> URLObservation {
         guard let url,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return URLObservation(scheme: "", host: "", port: nil, pathSegmentCount: 0, queryItemCount: 0, hasFragment: false)
@@ -314,7 +301,7 @@ struct NetworkEventRecorder: Sendable {
         )
     }
 
-    func requestObservation(_ request: URLRequest) -> NetworkRequestObservation {
+    private func requestObservation(_ request: URLRequest) -> NetworkRequestObservation {
         NetworkRequestObservation(
             method: request.httpMethod ?? "",
             url: urlObservation(request.url)
@@ -349,7 +336,9 @@ eventRecorder.logRefreshDiagnosticIfNeeded(proactiveRefresh.failure, request: pr
 eventRecorder.logRequest(prepared.urlRequest, context: context, attempt: attempt)
 ```
 
-Apply the same `eventRecorder.` prefix replacement for `logResponse`, `logFailure`, `logCancellation`, and `checkCancellationAndLog`.
+Apply the same `eventRecorder.` prefix replacement for `logResponse`, `logFailure`, and `logCancellation`.
+
+Keep `checkCancellationAndLog` in `NetworkClient+EndpointPipeline.swift` while the pipeline still lives there. This helper owns cancellation timing: it should run `Task.checkCancellation()` and call `eventRecorder.logCancellation(...)` in the catch path before rethrowing.
 
 Remove these functions from `NetworkClient+EndpointPipeline.swift` after all call sites compile:
 
@@ -358,7 +347,6 @@ logRequest
 logResponse
 logFailure
 logCancellation
-checkCancellationAndLog
 logRefreshDiagnosticIfNeeded
 durationMilliseconds
 safeErrorCategory
@@ -585,12 +573,12 @@ func decodeAndLogFailure<Response: Sendable>(
         throw error
     }
 
-    try eventRecorder.checkCancellationAndLog(request: request, context: context, attempt: attempt, startTime: startTime)
+    try checkCancellationAndLog(request: request, context: context, attempt: attempt, startTime: startTime)
     return decoded
 }
 ```
 
-Remove the moved diagnostic helper functions from `NetworkClient+EndpointPipeline.swift`.
+Remove the moved diagnostic helper functions from `NetworkClient+EndpointPipeline.swift`. Keep the pipeline-owned cancellation helper; it should continue to call `eventRecorder.logCancellation(...)`.
 
 - [ ] **Step 5: Run focused tests**
 
