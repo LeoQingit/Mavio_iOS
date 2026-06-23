@@ -404,7 +404,10 @@ func testResponseDecoderRunnerOwnsDecodeDiagnostics() throws {
     XCTAssertTrue(runnerSource.contains("func diagnosticSummary("))
     XCTAssertTrue(runnerSource.contains("func bodyDiagnosticSummary("))
     XCTAssertTrue(runnerSource.contains("func decodingErrorDiagnosticSummary("))
-    XCTAssertTrue(runnerSource.contains("func diagnosticToken("))
+    XCTAssertTrue(runnerSource.contains("func codingPathDiagnosticSummary("))
+    XCTAssertTrue(runnerSource.contains("codingPathDepth="))
+    XCTAssertFalse(runnerSource.contains("diagnosticToken("))
+    XCTAssertFalse(runnerSource.contains(".stringValue"))
 
     XCTAssertFalse(pipelineSource.contains("func decodingDiagnosticSummary("))
     XCTAssertFalse(pipelineSource.contains("func bodyDiagnosticSummary("))
@@ -425,7 +428,7 @@ Expected: FAIL because `ResponseDecoderRunner.swift` does not exist.
 
 - [ ] **Step 3: Create the decoder runner**
 
-Create `ResponseDecoderRunner.swift`. Move the current diagnostic helpers from `NetworkClient+EndpointPipeline.swift` into this file. Decode diagnostics include decode error kind and sanitized coding path only; arbitrary `DecodingError` debugDescription is not logged.
+Create `ResponseDecoderRunner.swift`. Move the current diagnostic helpers from `NetworkClient+EndpointPipeline.swift` into this file. Decode diagnostics include decode error kind and structural coding path metadata only; raw coding path segment names and arbitrary `DecodingError` debugDescription are not logged.
 
 ```swift
 //  ResponseDecoderRunner.swift
@@ -505,29 +508,12 @@ struct ResponseDecoderRunner: Sendable {
     ) -> String {
         [
             "decodingError=\(kind)",
-            "codingPath=\(diagnosticToken(codingPath.map(\.stringValue).joined(separator: "."), empty: "<root>"))"
+            codingPathDiagnosticSummary(for: codingPath)
         ].joined(separator: " ")
     }
 
-    private func diagnosticToken(_ value: String, empty: String) -> String {
-        var result = String.UnicodeScalarView()
-        var pendingSeparator = false
-        let allowedPunctuation = CharacterSet(charactersIn: "._-<>")
-
-        for scalar in value.unicodeScalars {
-            if CharacterSet.alphanumerics.contains(scalar) || allowedPunctuation.contains(scalar) {
-                if pendingSeparator, !result.isEmpty {
-                    result.append("_")
-                }
-                result.append(scalar)
-                pendingSeparator = false
-            } else {
-                pendingSeparator = !result.isEmpty
-            }
-        }
-
-        let token = String(result)
-        return token.isEmpty ? empty : token
+    private func codingPathDiagnosticSummary(for codingPath: [any CodingKey]) -> String {
+        "codingPathDepth=\(codingPath.count)"
     }
 }
 ```
@@ -584,6 +570,8 @@ Run:
 ```bash
 swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testResponseDecoderRunnerOwnsDecodeDiagnostics
 swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testDecodingFailureObservationIncludesStatusBodyAndCodingPathWithoutBodyText
+swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testDecodingFailureObservationDoesNotLeakDebugDescription
+swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testDecodingFailureObservationDoesNotLeakDynamicCodingPathKey
 swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testResponseDecoderCustomFactoryPreservesCancellation
 ```
 

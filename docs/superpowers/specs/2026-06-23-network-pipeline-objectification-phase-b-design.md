@@ -181,7 +181,7 @@ Responsibilities:
 - call the existing public `ResponseDecoder<Response>`
 - preserve `ResponseDecoder` error semantics
 - surface cancellation as cancellation
-- build safe decode diagnostic summaries containing status code, retained body byte count, original body byte count, truncation flag, decode error kind and sanitized coding path only; arbitrary `DecodingError` debugDescription is not logged
+- build safe decode diagnostic summaries containing status code, retained body byte count, original body byte count, truncation flag, decode error kind, and structural coding path metadata only; raw coding path segment names and arbitrary `DecodingError` debugDescription are not logged
 
 It does not own logging and does not expose response body text.
 
@@ -233,7 +233,7 @@ Attempt numbers must remain consistent with current tests.
 
 Logging must not include raw URL path, query keys, query values, fragments, header values, or body text.
 
-Decode diagnostics may include metadata, decode error kind, and sanitized coding path only; arbitrary `DecodingError` debugDescription is not logged.
+Decode diagnostics may include metadata, decode error kind, and structural coding path metadata only; raw coding path segment names and arbitrary `DecodingError` debugDescription are not logged.
 
 ## Testing Strategy
 
