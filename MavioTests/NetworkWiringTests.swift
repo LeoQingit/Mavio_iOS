@@ -1261,13 +1261,17 @@ private actor StubNetworkSession: NetworkSession {
         self.uploadResponse = uploadResponse
     }
 
-    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func data(
+        for request: URLRequest,
+        responseBodyLimit: ResponseBodyLimit
+    ) async throws -> (Data, HTTPURLResponse) {
         dataResponse
     }
 
     func upload(
         for request: URLRequest,
         body: UploadBody,
+        responseBodyLimit: ResponseBodyLimit,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> (Data, HTTPURLResponse) {
         uploadResponse
