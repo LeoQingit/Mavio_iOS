@@ -100,6 +100,7 @@ iOSInjectionProject/
 
 # Local analysis/cache output
 .understand-anything/
+.worktrees/
 
 # Editor settings
 .vscode/
