@@ -19,7 +19,7 @@ public struct Token: Codable, Equatable, Sendable {
 
     public func nearlyExpired(threshold: TimeInterval = 300) -> Bool {
         guard let expiresAt else {
-            return false
+            return true
         }
 
         return expiresAt.timeIntervalSinceNow < threshold

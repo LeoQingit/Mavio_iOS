@@ -1054,6 +1054,33 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAuthSessionCoordinatorRefreshesTokenWithUnknownExpiry() async throws {
+        let userCore = UserCore.shared
+        await userCore.update(token: Token(
+            token: "unknown-expiry-token",
+            expiresAt: nil
+        ))
+        let refreshedToken = Token(
+            token: "refreshed-token",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            refreshedToken
+        }
+
+        do {
+            let result = try await coordinator.accessToken(policy: .reuseIfValid)
+
+            XCTAssertEqual(result.accessToken, "refreshed-token")
+            let storedToken = await userCore.currentToken()
+            XCTAssertEqual(storedToken, refreshedToken)
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
     func testAppAuthSessionCoordinatorAccessTokenCommitsLoadedTokenThroughRefreshPipeline() async throws {
         await UserCore.shared.clearSession()
         let loadedToken = Token(token: "fresh-token", expiresAt: Date().addingTimeInterval(3600))
