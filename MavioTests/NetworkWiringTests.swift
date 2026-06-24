@@ -445,6 +445,29 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testGeminiDirectFileUploadStoresExpectedFileSizeInUploadOptions() throws {
+        let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("mp4")
+        let fileData = Data([1, 2, 3, 4, 5])
+        try fileData.write(to: fileURL)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+
+        let endpoint = try GeminiUploadEndpoints.directFileUpload(
+            uploadURL: uploadURL,
+            fileURL: fileURL
+        )
+
+        XCTAssertEqual(endpoint.headers["Content-Length"], "\(fileData.count)")
+        guard case .uploadFile(let url, let options) = endpoint.task else {
+            XCTFail("Direct Gemini file upload must use uploadFile")
+            return
+        }
+        XCTAssertEqual(url, fileURL)
+        XCTAssertEqual(options.expectedFileSize, Int64(fileData.count))
+    }
+
     func testGeminiDirectFileUploadRejectsMissingLocalFile() throws {
         let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
         let missingFileURL = FileManager.default.temporaryDirectory
