@@ -224,6 +224,9 @@ boot_simulator() {
 if [[ -n "${MAVIO_REAL_BACKEND_SIM_ID:-}" ]]; then
   simulator_id="$MAVIO_REAL_BACKEND_SIM_ID"
   printf "Using simulator from MAVIO_REAL_BACKEND_SIM_ID\n"
+elif [[ -n "${SIM_ID:-}" ]]; then
+  simulator_id="$SIM_ID"
+  printf "Using simulator from SIM_ID\n"
 else
   printf "Discovering available iPhone simulator\n"
   if simulator_id="$(find_existing_simulator)"; then

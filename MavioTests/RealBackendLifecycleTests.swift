@@ -101,9 +101,11 @@ private struct RealBackendConfiguration: Sendable {
     let verificationCode: String
 
     static func load(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
-        let baseURLString = environment["MAVIO_REAL_BACKEND_BASE_URL"] ?? "http://testing.api.mavio.ai:9000"
+        let baseURLString = environment["MAVIO_REAL_BACKEND_BASE_URL"]
+            ?? environment["MAVIO_TEST_BASE_URL"]
+            ?? "http://testing.api.mavio.ai:9000"
         guard let baseURL = URL(string: baseURLString) else {
-            XCTFail("Invalid MAVIO_REAL_BACKEND_BASE_URL: \(baseURLString)")
+            XCTFail("Invalid real backend base URL: \(baseURLString)")
             throw NetworkError.invalidURL
         }
 
