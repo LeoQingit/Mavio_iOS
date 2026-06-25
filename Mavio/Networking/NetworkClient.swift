@@ -2,6 +2,10 @@ import Foundation
 import MavioNetwork
 
 public enum MavioAPIClient {
+    private final class RefreshClientBox: @unchecked Sendable {
+        var client: MavioNetwork.NetworkClient?
+    }
+
     struct Dependencies {
         let environmentProvider: any NetworkEnvironmentProviding
         let environment: MavioNetwork.NetworkEnvironment
@@ -43,17 +47,22 @@ public enum MavioAPIClient {
             logger: any MavioNetwork.NetworkLogging,
             managedSession: ManagedURLSession
         ) -> AppAuthSessionCoordinator {
-            let refreshClient = MavioNetwork.NetworkClient(
+            let refreshClientBox = RefreshClientBox()
+            let coordinator = AppAuthSessionCoordinator {
+                guard let refreshClient = refreshClientBox.client else {
+                    throw NetworkError.invalidRequest(reason: "Refresh client is not configured.")
+                }
+                return try await refreshClient.send(MavioAuthAPI.refreshSession())
+            }
+            refreshClientBox.client = MavioNetwork.NetworkClient(
                 environment: environment,
-                authSession: nil,
+                authSession: coordinator,
                 deviceInfo: deviceInfoProvider,
                 logger: logger,
                 managedSession: managedSession
             )
 
-            return AppAuthSessionCoordinator {
-                try await refreshClient.send(TokenRefreshEndpoint.endpoint)
-            }
+            return coordinator
         }
     }
 

@@ -12,14 +12,14 @@ actor AppAuthSessionCoordinator:
     private static let maxStagedLoadedSessionCount = 8
 
     private let userCore: UserCore
-    private let refreshTokenLoader: @Sendable () async throws -> Token
+    private let refreshTokenLoader: @Sendable () async throws -> JwtDetail
     private var coordinatedSession: MavioNetwork.CoordinatedAuthSession?
     private var stagedLoadedSessions: [UInt64: Token] = [:]
     private var nextRefreshID: UInt64 = 0
 
     init(
         userCore: UserCore = .shared,
-        refreshTokenLoader: @escaping @Sendable () async throws -> Token
+        refreshTokenLoader: @escaping @Sendable () async throws -> JwtDetail
     ) {
         self.userCore = userCore
         self.refreshTokenLoader = refreshTokenLoader
@@ -81,7 +81,8 @@ actor AppAuthSessionCoordinator:
 
     func loadRefreshedSession() async throws -> AuthSessionRefreshResult {
         try Task.checkCancellation()
-        let token = try await refreshTokenLoader()
+        let jwt = try await refreshTokenLoader()
+        let token = Token(token: jwt.token, expiresAt: jwt.expiresAtDate)
         try Task.checkCancellation()
         let refreshID = stageLoadedSession(token)
         return AuthSessionRefreshResult(accessToken: token.token, refreshID: refreshID)
@@ -120,16 +121,5 @@ actor AppAuthSessionCoordinator:
     func handleRefreshFailure() async {
         await userCore.clearSession()
         await userCore.setLoginVC()
-    }
-}
-
-enum TokenRefreshEndpoint {
-    static var endpoint: Endpoint<Token> {
-        Endpoint(
-            destination: .mavio(path: MavioCorePath.refreshToken.mavioPath, auth: .none),
-            method: .post,
-            cachePolicy: .noStore,
-            responseDecoder: .json()
-        )
     }
 }

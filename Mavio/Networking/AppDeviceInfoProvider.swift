@@ -3,38 +3,54 @@ import MavioNetwork
 import Darwin
 
 struct AppDeviceInfoProvider: MavioNetwork.DeviceInfoProviding {
-    let appId: String
+    let appCode: String
     let appVersion: String
-    let osName: String
-    let osVersion: String
-    let deviceModel: String
+    let appPlatform: String
+    let appPlatformVersion: String
 
     init() {
         self.init(bundle: .main)
     }
 
     init(bundle: Bundle) {
+        let machine = Self.machineIdentifier()
+        let operatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+
         self.init(
-            appId: bundle.bundleIdentifier ?? "com.mavio.tennis",
+            appCode: bundle.bundleIdentifier ?? "com.mavio.tennis",
             appVersion: bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0",
-            osName: "iOS",
-            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            deviceModel: Self.machineIdentifier()
+            appPlatform: Self.platform(from: machine),
+            appPlatformVersion: [
+                operatingSystemVersion.majorVersion,
+                operatingSystemVersion.minorVersion,
+                operatingSystemVersion.patchVersion
+            ].map(String.init).joined(separator: ".")
         )
     }
 
     init(
-        appId: String,
+        appCode: String,
         appVersion: String,
-        osName: String,
-        osVersion: String,
-        deviceModel: String
+        appPlatform: String,
+        appPlatformVersion: String
     ) {
-        self.appId = appId
+        self.appCode = appCode
         self.appVersion = appVersion
-        self.osName = osName
-        self.osVersion = osVersion
-        self.deviceModel = deviceModel
+        self.appPlatform = appPlatform
+        self.appPlatformVersion = appPlatformVersion
+    }
+
+    private static func platform(from machine: String) -> String {
+        if machine.hasPrefix("iPad") {
+            return "iPad"
+        }
+        if machine.hasPrefix("iPhone") {
+            return "iPhone"
+        }
+        if machine.hasPrefix("iPod") {
+            return "iPod"
+        }
+        return "iOS"
     }
 
     private static func machineIdentifier() -> String {

@@ -798,27 +798,32 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertFalse(source.contains("URL(string: baseURLString)!"))
     }
 
-    func testAppDeviceInfoProviderCapturesImmutableDeviceValues() throws {
+    func testAppDeviceInfoProviderCapturesDocumentedImmutableDeviceValues() throws {
         let source = try appDeviceInfoProviderSource()
         let defaultConstructionSource = source.components(separatedBy: "@MainActor").first ?? source
         let defaultProvider = AppDeviceInfoProvider()
+        let expectedVersion = ProcessInfo.processInfo.operatingSystemVersion
+        let expectedPlatformVersion = [
+            expectedVersion.majorVersion,
+            expectedVersion.minorVersion,
+            expectedVersion.patchVersion
+        ].map(String.init).joined(separator: ".")
 
-        XCTAssertTrue(source.matches(#"let\s+appId\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"let\s+appCode\s*:\s*String"#))
         XCTAssertTrue(source.matches(#"let\s+appVersion\s*:\s*String"#))
-        XCTAssertTrue(source.matches(#"let\s+osName\s*:\s*String"#))
-        XCTAssertTrue(source.matches(#"let\s+osVersion\s*:\s*String"#))
-        XCTAssertTrue(source.matches(#"let\s+deviceModel\s*:\s*String"#))
-        XCTAssertFalse(defaultProvider.osVersion.isEmpty)
-        XCTAssertNotEqual(defaultProvider.osVersion, "unknown")
-        XCTAssertFalse(defaultProvider.deviceModel.isEmpty)
-        XCTAssertNotEqual(defaultProvider.deviceModel, "unknown")
+        XCTAssertTrue(source.matches(#"let\s+appPlatform\s*:\s*String"#))
+        XCTAssertTrue(source.matches(#"let\s+appPlatformVersion\s*:\s*String"#))
+        XCTAssertFalse(defaultProvider.appCode.isEmpty)
+        XCTAssertFalse(defaultProvider.appVersion.isEmpty)
+        XCTAssertTrue(["iPad", "iPhone", "iPod", "iOS"].contains(defaultProvider.appPlatform))
+        XCTAssertEqual(defaultProvider.appPlatformVersion, expectedPlatformVersion)
         XCTAssertFalse(
-            source.matches(#"public\s+var\s+(?:osVersion|deviceModel)\s*:\s*String\s*\{[\s\S]*UIDevice\.current"#),
+            source.matches(#"public\s+var\s+(?:appPlatform|appPlatformVersion)\s*:\s*String\s*\{[\s\S]*UIDevice\.current"#),
             "AppDeviceInfoProvider request preparation must read immutable stored values, not UIDevice.current computed properties"
         )
         XCTAssertFalse(
-            source.matches(#"(?:osVersion|deviceModel)\s*:\s*String\s*=\s*"unknown""#),
-            "AppDeviceInfoProvider default production values must not send unknown OS version or device model"
+            source.matches(#"(?:appPlatform|appPlatformVersion)\s*:\s*String\s*=\s*"unknown""#),
+            "AppDeviceInfoProvider default production values must not send unknown platform values"
         )
         XCTAssertFalse(
             defaultConstructionSource.matches(#"public\s+init\s*\((?:(?!\)\s*\{)[\s\S])*UIDevice\.current"#),
@@ -837,6 +842,10 @@ final class NetworkWiringTests: XCTestCase {
             "AppDeviceInfoProvider must not require main actor construction for default app networking dependencies"
         )
         XCTAssertTrue(
+            source.contains("operatingSystemVersion"),
+            "AppDeviceInfoProvider should capture a stable numeric platform version"
+        )
+        XCTAssertTrue(
             source.contains("init(bundle: Bundle)"),
             "AppDeviceInfoProvider should keep bundle injection for deterministic tests"
         )
@@ -846,7 +855,6 @@ final class NetworkWiringTests: XCTestCase {
         let sourceByType = [
             "AppAuthSessionCoordinatorError": try appAuthSessionCoordinatorSource(),
             "AppAuthSessionCoordinator": try appAuthSessionCoordinatorSource(),
-            "TokenRefreshEndpoint": try appAuthSessionCoordinatorSource(),
             "AppDeviceInfoProvider": try appDeviceInfoProviderSource(),
             "NetworkEnvironmentProviding": try appNetworkEnvironmentProviderSource(),
             "AppNetworkEnvironmentProvider": try appNetworkEnvironmentProviderSource(),
@@ -947,11 +955,10 @@ final class NetworkWiringTests: XCTestCase {
                 )
             ),
             deviceInfoProvider: StaticDeviceInfoProvider(
-                appId: "com.mavio.test",
+                appCode: "com.mavio.test",
                 appVersion: "1.0",
-                osName: "iOS",
-                osVersion: "26.0",
-                deviceModel: "iPhone"
+                appPlatform: "iPhone",
+                appPlatformVersion: "26.0.0"
             ),
             authSession: authSession,
             logger: NoopNetworkLogger(),
@@ -994,11 +1001,10 @@ final class NetworkWiringTests: XCTestCase {
                 )
             ),
             deviceInfoProvider: StaticDeviceInfoProvider(
-                appId: "com.mavio.test",
+                appCode: "com.mavio.test",
                 appVersion: "1.0",
-                osName: "iOS",
-                osVersion: "26.0",
-                deviceModel: "iPhone"
+                appPlatform: "iPhone",
+                appPlatformVersion: "26.0.0"
             ),
             logger: NoopNetworkLogger(),
             managedSession: managedSession
@@ -1012,7 +1018,10 @@ final class NetworkWiringTests: XCTestCase {
 
             XCTAssertEqual(token, "factory-refresh-token")
             XCTAssertEqual(FactoryRefreshURLProtocol.state.loadedURLs.map(\.absoluteString), [
-                "https://refresh.custom.test/api/users/me/.refresh-token"
+                "https://refresh.custom.test/api/sessions/current/refresh"
+            ])
+            XCTAssertEqual(FactoryRefreshURLProtocol.state.authorizationHeaders, [
+                "Bearer expired-token"
             ])
             let storedToken = await UserCore.shared.currentToken()?.token
             XCTAssertEqual(storedToken, "factory-refresh-token")
@@ -1023,8 +1032,8 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
-    func testTokenRefreshEndpointUsesCoreBackendPathAndNoAuth() {
-        let endpoint = TokenRefreshEndpoint.endpoint
+    func testTokenRefreshEndpointUsesSDKRefreshPathAndNoRecursiveRefresh() {
+        let endpoint = MavioAuthAPI.refreshSession()
 
         guard case .mavio(let path, let auth) = endpoint.destination else {
             XCTFail("Token refresh must use a Mavio destination")
@@ -1032,7 +1041,8 @@ final class NetworkWiringTests: XCTestCase {
         }
 
         XCTAssertEqual(path, MavioCorePath.refreshToken.mavioPath)
-        XCTAssertEqual(auth, .none)
+        XCTAssertEqual(path.value, "/sessions/current/refresh")
+        XCTAssertEqual(auth, .noRefresh)
         XCTAssertEqual(endpoint.method, .post)
         XCTAssertEqual(endpoint.cachePolicy, .noStore)
     }
@@ -1060,10 +1070,11 @@ final class NetworkWiringTests: XCTestCase {
             token: "unknown-expiry-token",
             expiresAt: nil
         ))
-        let refreshedToken = Token(
+        let refreshedToken = jwtDetail(
             token: "refreshed-token",
-            expiresAt: Date().addingTimeInterval(3600)
+            expiresAtUnixSeconds: 4_102_444_800
         )
+        let expectedToken = Token(token: "refreshed-token", expiresAt: refreshedToken.expiresAtDate)
         let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
             refreshedToken
         }
@@ -1073,7 +1084,7 @@ final class NetworkWiringTests: XCTestCase {
 
             XCTAssertEqual(result.accessToken, "refreshed-token")
             let storedToken = await userCore.currentToken()
-            XCTAssertEqual(storedToken, refreshedToken)
+            XCTAssertEqual(storedToken, expectedToken)
             await userCore.clearSession()
         } catch {
             await userCore.clearSession()
@@ -1083,11 +1094,12 @@ final class NetworkWiringTests: XCTestCase {
 
     func testAppAuthSessionCoordinatorAccessTokenCommitsLoadedTokenThroughRefreshPipeline() async throws {
         await UserCore.shared.clearSession()
-        let loadedToken = Token(token: "fresh-token", expiresAt: Date().addingTimeInterval(3600))
+        let loadedJWT = jwtDetail(token: "fresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        let expectedToken = Token(token: "fresh-token", expiresAt: loadedJWT.expiresAtDate)
         let coordinator = AppAuthSessionCoordinator {
             let tokenBeforeLoadReturns = await UserCore.shared.currentToken()
             XCTAssertNil(tokenBeforeLoadReturns)
-            return loadedToken
+            return loadedJWT
         }
 
         do {
@@ -1095,7 +1107,7 @@ final class NetworkWiringTests: XCTestCase {
 
             XCTAssertEqual(result.accessToken, "fresh-token")
             let storedToken = await UserCore.shared.currentToken()
-            XCTAssertEqual(storedToken, loadedToken)
+            XCTAssertEqual(storedToken, expectedToken)
             await UserCore.shared.clearSession()
         } catch {
             await UserCore.shared.clearSession()
@@ -1106,8 +1118,8 @@ final class NetworkWiringTests: XCTestCase {
     func testAppAuthSessionCoordinatorCommitsMatchingStagedRefreshIDsIndependently() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
-        let first = Token(token: "first-token", expiresAt: Date().addingTimeInterval(3600))
-        let second = Token(token: "second-token", expiresAt: Date().addingTimeInterval(3600))
+        let first = jwtDetail(token: "first-token", expiresAtUnixSeconds: 4_102_444_800)
+        let second = jwtDetail(token: "second-token", expiresAtUnixSeconds: 4_102_448_400)
         let loader = QueuedTokenRefreshLoader(tokens: [first, second])
         let coordinator = AppAuthSessionCoordinator(userCore: userCore, refreshTokenLoader: {
             try await loader.load()
@@ -1133,7 +1145,7 @@ final class NetworkWiringTests: XCTestCase {
     func testAppAuthSessionCoordinatorRejectsStaleRefreshCommitAfterExactEntryWasConsumed() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
-        let token = Token(token: "token", expiresAt: Date().addingTimeInterval(3600))
+        let token = jwtDetail(token: "token", expiresAtUnixSeconds: 4_102_444_800)
         let loader = QueuedTokenRefreshLoader(tokens: [token])
         let coordinator = AppAuthSessionCoordinator(userCore: userCore, refreshTokenLoader: {
             try await loader.load()
@@ -1160,7 +1172,7 @@ final class NetworkWiringTests: XCTestCase {
         let userCore = UserCore.shared
         await userCore.clearSession()
         let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
-            Token(token: "unused-token", expiresAt: Date().addingTimeInterval(3600))
+            jwtDetail(token: "unused-token", expiresAtUnixSeconds: 4_102_444_800)
         }
 
         do {
@@ -1184,7 +1196,7 @@ final class NetworkWiringTests: XCTestCase {
         let userCore = UserCore.shared
         await userCore.clearSession()
         let tokens = (0..<9).map { index in
-            Token(token: "token-\(index)", expiresAt: Date().addingTimeInterval(3600))
+            jwtDetail(token: "token-\(index)", expiresAtUnixSeconds: 4_102_444_800 + Int64(index))
         }
         let loader = QueuedTokenRefreshLoader(tokens: tokens)
         let coordinator = AppAuthSessionCoordinator(userCore: userCore, refreshTokenLoader: {
@@ -1311,14 +1323,22 @@ private enum NetworkWiringTestError: Error {
     case expectedJSONObject
 }
 
-private actor QueuedTokenRefreshLoader {
-    private var tokens: [Token]
+private func jwtDetail(token: String, expiresAtUnixSeconds: Int64) -> JwtDetail {
+    JwtDetail(
+        token: token,
+        tokenType: "Bearer",
+        expiresAtUnixSeconds: expiresAtUnixSeconds
+    )
+}
 
-    init(tokens: [Token]) {
+private actor QueuedTokenRefreshLoader {
+    private var tokens: [JwtDetail]
+
+    init(tokens: [JwtDetail]) {
         self.tokens = tokens
     }
 
-    func load() async throws -> Token {
+    func load() async throws -> JwtDetail {
         guard !tokens.isEmpty else {
             throw NetworkError.invalidRequest(reason: "No queued token")
         }
@@ -1347,14 +1367,15 @@ private final class FactoryRefreshURLProtocol: URLProtocol {
             return
         }
 
-        Self.state.record(url)
+        Self.state.record(url, authorizationHeader: request.value(forHTTPHeaderField: "Authorization"))
         let response = HTTPURLResponse(
             url: url,
             statusCode: HTTPStatusCode.ok.rawValue,
             httpVersion: nil,
             headerFields: nil
         )!
-        let body = #"{"token":"factory-refresh-token","expiresAt":4070908800}"#.data(using: .utf8)!
+        let body = #"{"token":"factory-refresh-token","token_type":"Bearer","expires_at":4102444800}"#
+            .data(using: .utf8)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
@@ -1366,6 +1387,7 @@ private final class FactoryRefreshURLProtocol: URLProtocol {
 private final class FactoryRefreshURLProtocolState: @unchecked Sendable {
     private let lock = NSLock()
     private var urls: [URL] = []
+    private var authorizationHeaderValues: [String?] = []
 
     var loadedURLs: [URL] {
         lock.withLock {
@@ -1373,15 +1395,23 @@ private final class FactoryRefreshURLProtocolState: @unchecked Sendable {
         }
     }
 
-    func reset() {
+    var authorizationHeaders: [String?] {
         lock.withLock {
-            urls = []
+            authorizationHeaderValues
         }
     }
 
-    func record(_ url: URL) {
+    func reset() {
+        lock.withLock {
+            urls = []
+            authorizationHeaderValues = []
+        }
+    }
+
+    func record(_ url: URL, authorizationHeader: String?) {
         lock.withLock {
             urls.append(url)
+            authorizationHeaderValues.append(authorizationHeader)
         }
     }
 }
@@ -1501,11 +1531,10 @@ private func makeClient(managedSession: ManagedURLSession) -> NetworkClient {
         ),
         authSession: nil,
         deviceInfo: StaticDeviceInfoProvider(
-            appId: "com.mavio.test",
+            appCode: "com.mavio.test",
             appVersion: "1.0",
-            osName: "iOS",
-            osVersion: "26.0",
-            deviceModel: "iPhone"
+            appPlatform: "iPhone",
+            appPlatformVersion: "26.0.0"
         ),
         logger: NoopNetworkLogger(),
         managedSession: managedSession
