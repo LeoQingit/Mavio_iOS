@@ -168,6 +168,42 @@ create_simulator() {
     xcrun simctl create "$SIMULATOR_NAME" "$device_type_identifier" "$runtime_identifier"
 }
 
+boot_simulator() {
+  local boot_output boot_status
+
+  set +e
+  boot_output="$(run_with_timeout "$BOOT_TIMEOUT" xcrun simctl boot "$simulator_id" 2>&1)"
+  boot_status="$?"
+  set -e
+
+  if [[ "$boot_status" -eq 0 ]]; then
+    if [[ -n "$boot_output" ]]; then
+      printf "%s\n" "$boot_output"
+    fi
+
+    return 0
+  fi
+
+  if [[ "$boot_output" == *"already booted"* ||
+        "$boot_output" == *"Already Booted"* ||
+        "$boot_output" == *"Unable to boot device in current state: Booted"* ||
+        "$boot_output" == *"current state: Booted"* ]]; then
+    printf "Simulator is already booted; continuing\n"
+    if [[ -n "$boot_output" ]]; then
+      printf "%s\n" "$boot_output" >&2
+    fi
+
+    return 0
+  fi
+
+  printf "Failed to boot simulator (exit %s)\n" "$boot_status" >&2
+  if [[ -n "$boot_output" ]]; then
+    printf "%s\n" "$boot_output" >&2
+  fi
+
+  return "$boot_status"
+}
+
 if [[ -n "${MAVIO_REAL_BACKEND_SIM_ID:-}" ]]; then
   simulator_id="$MAVIO_REAL_BACKEND_SIM_ID"
   printf "Using simulator from MAVIO_REAL_BACKEND_SIM_ID\n"
@@ -195,7 +231,7 @@ printf "Project: %s\n" "$PROJECT"
 printf "Scheme: %s\n" "$SCHEME"
 
 printf "Booting simulator\n"
-run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl boot "$simulator_id" || true
+boot_simulator
 
 printf "Waiting for simulator bootstatus\n"
 run_with_timeout "$BOOT_TIMEOUT" xcrun simctl bootstatus "$simulator_id" -b
