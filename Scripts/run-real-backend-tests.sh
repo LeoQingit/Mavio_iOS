@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCHEME="Mavio"
+DEFAULT_BASE_URL="http://testing.api.mavio.ai:9000"
+SIMULATOR_NAME="${MAVIO_REAL_BACKEND_SIM_NAME:-Mavio Real Backend iPhone}"
+DISCOVERY_TIMEOUT="${MAVIO_REAL_BACKEND_DISCOVERY_TIMEOUT:-45}"
+BOOT_TIMEOUT="${MAVIO_REAL_BACKEND_BOOT_TIMEOUT:-180}"
+TEST_TIMEOUT="${MAVIO_REAL_BACKEND_TEST_TIMEOUT:-1200}"
+export SIMULATOR_NAME
+
+if [[ -n "${MAVIO_REAL_BACKEND_BASE_URL:-}" ]]; then
+  BASE_URL="$MAVIO_REAL_BACKEND_BASE_URL"
+elif [[ -n "${MAVIO_TEST_BASE_URL:-}" ]]; then
+  BASE_URL="$MAVIO_TEST_BASE_URL"
+else
+  BASE_URL="$DEFAULT_BASE_URL"
+fi
+
+quote_command() {
+  local quoted=()
+  local arg
+
+  for arg in "$@"; do
+    printf -v arg "%q" "$arg"
+    quoted+=("$arg")
+  done
+
+  printf "%s" "${quoted[*]}"
+}
+
+run_with_timeout() {
+  local timeout_seconds="$1"
+  shift
+
+  local stdout_file stderr_file pid start now status
+  stdout_file="$(mktemp)"
+  stderr_file="$(mktemp)"
+
+  "$@" >"$stdout_file" 2>"$stderr_file" &
+  pid="$!"
+  start="$(date +%s)"
+
+  while kill -0 "$pid" 2>/dev/null; do
+    now="$(date +%s)"
+    if (( now - start >= timeout_seconds )); then
+      printf "Command timed out after %ss: %s\n" "$timeout_seconds" "$(quote_command "$@")" >&2
+
+      kill -TERM "$pid" 2>/dev/null || true
+      sleep 2
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+
+      if [[ -s "$stdout_file" ]]; then
+        printf "\n--- stdout ---\n" >&2
+        cat "$stdout_file" >&2
+      fi
+
+      if [[ -s "$stderr_file" ]]; then
+        printf "\n--- stderr ---\n" >&2
+        cat "$stderr_file" >&2
+      fi
+
+      rm -f "$stdout_file" "$stderr_file"
+      return 124
+    fi
+
+    sleep 1
+  done
+
+  set +e
+  wait "$pid"
+  status="$?"
+  set -e
+
+  if [[ -s "$stdout_file" ]]; then
+    cat "$stdout_file"
+  fi
+
+  if [[ -s "$stderr_file" ]]; then
+    cat "$stderr_file" >&2
+  fi
+
+  rm -f "$stdout_file" "$stderr_file"
+  return "$status"
+}
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+repo_root="$script_dir"
+
+while [[ "$repo_root" != "/" && ! -d "$repo_root/Mavio.xcodeproj" ]]; do
+  repo_root="$(dirname "$repo_root")"
+done
+
+if [[ ! -d "$repo_root/Mavio.xcodeproj" ]]; then
+  printf "error: could not locate Mavio.xcodeproj from %s\n" "$script_dir" >&2
+  exit 1
+fi
+
+PROJECT="$repo_root/Mavio.xcodeproj"
+
+find_existing_simulator() {
+  local devices_json
+  devices_json="$(run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl list -j devices available)" || return "$?"
+
+  run_with_timeout "$DISCOVERY_TIMEOUT" ruby -rjson -e '
+    devices = JSON.parse($stdin.read).fetch("devices", {})
+    iphones = devices.values.flatten.select do |device|
+      device["isAvailable"] != false && device["name"].to_s.include?("iPhone")
+    end
+
+    preferred_name = ENV.fetch("SIMULATOR_NAME")
+    selected =
+      iphones.find { |device| device["name"] == preferred_name } ||
+      iphones.find { |device| device["state"] == "Booted" } ||
+      iphones.first
+
+    puts selected["udid"] if selected
+  ' <<<"$devices_json"
+}
+
+latest_ios_runtime_identifier() {
+  local runtimes_json
+  runtimes_json="$(run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl list -j runtimes)" || return "$?"
+
+  run_with_timeout "$DISCOVERY_TIMEOUT" ruby -rjson -e '
+    runtimes = JSON.parse($stdin.read).fetch("runtimes", [])
+    ios_runtimes = runtimes.select do |runtime|
+      platform = runtime["platform"]
+      runtime["isAvailable"] != false &&
+        (platform.nil? || platform == "iOS") &&
+        runtime["identifier"].to_s.include?("iOS")
+    end
+
+    selected = ios_runtimes.max_by do |runtime|
+      runtime["version"].to_s.split(".").map { |part| part.to_i }
+    end
+
+    abort "error: no available iOS simulator runtime found" unless selected
+    puts selected.fetch("identifier")
+  ' <<<"$runtimes_json"
+}
+
+iphone_device_type_identifier() {
+  local device_types_json
+  device_types_json="$(run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl list -j devicetypes)" || return "$?"
+
+  run_with_timeout "$DISCOVERY_TIMEOUT" ruby -rjson -e '
+    device_types = JSON.parse($stdin.read).fetch("devicetypes", [])
+    iphones = device_types.select { |device_type| device_type["name"].to_s.include?("iPhone") }
+    selected =
+      iphones.find { |device_type| device_type["name"] == "iPhone 16" } ||
+      iphones.first
+
+    abort "error: no iPhone simulator device type found" unless selected
+    puts selected.fetch("identifier")
+  ' <<<"$device_types_json"
+}
+
+create_simulator() {
+  local runtime_identifier device_type_identifier
+  runtime_identifier="$(latest_ios_runtime_identifier)"
+  device_type_identifier="$(iphone_device_type_identifier)"
+
+  printf "Creating simulator '%s' with runtime %s and device type %s\n" \
+    "$SIMULATOR_NAME" "$runtime_identifier" "$device_type_identifier" >&2
+  run_with_timeout "$DISCOVERY_TIMEOUT" \
+    xcrun simctl create "$SIMULATOR_NAME" "$device_type_identifier" "$runtime_identifier"
+}
+
+if [[ -n "${MAVIO_REAL_BACKEND_SIM_ID:-}" ]]; then
+  simulator_id="$MAVIO_REAL_BACKEND_SIM_ID"
+  printf "Using simulator from MAVIO_REAL_BACKEND_SIM_ID\n"
+else
+  printf "Discovering available iPhone simulator\n"
+  if simulator_id="$(find_existing_simulator)"; then
+    :
+  else
+    exit "$?"
+  fi
+
+  if [[ -z "$simulator_id" ]]; then
+    printf "No available iPhone simulator found; creating one\n"
+    if simulator_id="$(create_simulator)"; then
+      :
+    else
+      exit "$?"
+    fi
+  fi
+fi
+
+printf "Base URL: %s\n" "$BASE_URL"
+printf "Simulator ID: %s\n" "$simulator_id"
+printf "Project: %s\n" "$PROJECT"
+printf "Scheme: %s\n" "$SCHEME"
+
+printf "Booting simulator\n"
+run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl boot "$simulator_id" || true
+
+printf "Waiting for simulator bootstatus\n"
+run_with_timeout "$BOOT_TIMEOUT" xcrun simctl bootstatus "$simulator_id" -b
+
+printf "Running real backend XCTest\n"
+cd "$repo_root"
+export MAVIO_RUN_REAL_BACKEND_TESTS=1
+export MAVIO_REAL_BACKEND_BASE_URL="$BASE_URL"
+
+run_with_timeout "$TEST_TIMEOUT" \
+  xcodebuild test \
+    -project "$PROJECT" \
+    -scheme "$SCHEME" \
+    -destination "id=$simulator_id" \
+    -only-testing:"MavioTests/RealBackendLifecycleTests" \
+    -parallel-testing-enabled NO \
+    CODE_SIGNING_ALLOWED=NO
