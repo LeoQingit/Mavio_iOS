@@ -29,6 +29,17 @@ quote_command() {
   printf "%s" "${quoted[*]}"
 }
 
+terminate_timed_out_process() {
+  local pid="$1"
+
+  kill -TERM -- "-$pid" 2>/dev/null || true
+  kill -TERM "$pid" 2>/dev/null || true
+  sleep 2
+  kill -KILL -- "-$pid" 2>/dev/null || true
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
 run_with_timeout() {
   local timeout_seconds="$1"
   shift
@@ -46,10 +57,7 @@ run_with_timeout() {
     if (( now - start >= timeout_seconds )); then
       printf "Command timed out after %ss: %s\n" "$timeout_seconds" "$(quote_command "$@")" >&2
 
-      kill -TERM "$pid" 2>/dev/null || true
-      sleep 2
-      kill -KILL "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
+      terminate_timed_out_process "$pid"
 
       if [[ -s "$stdout_file" ]]; then
         printf "\n--- stdout ---\n" >&2
@@ -182,6 +190,15 @@ boot_simulator() {
     fi
 
     return 0
+  fi
+
+  if [[ "$boot_status" -eq 124 ]]; then
+    printf "Timed out booting simulator (exit 124)\n" >&2
+    if [[ -n "$boot_output" ]]; then
+      printf "%s\n" "$boot_output" >&2
+    fi
+
+    return 124
   fi
 
   if [[ "$boot_output" == *"already booted"* ||
