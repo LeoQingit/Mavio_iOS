@@ -48,7 +48,7 @@ run_with_timeout() {
   stdout_file="$(mktemp)"
   stderr_file="$(mktemp)"
 
-  "$@" >"$stdout_file" 2>"$stderr_file" &
+  /usr/bin/perl -e 'setpgrp(0, 0) or die "setpgrp: $!\n"; exec @ARGV or die "exec @ARGV: $!\n";' "$@" >"$stdout_file" 2>"$stderr_file" &
   pid="$!"
   start="$(date +%s)"
 
@@ -167,8 +167,8 @@ iphone_device_type_identifier() {
 
 create_simulator() {
   local runtime_identifier device_type_identifier
-  runtime_identifier="$(latest_ios_runtime_identifier)"
-  device_type_identifier="$(iphone_device_type_identifier)"
+  runtime_identifier="$(latest_ios_runtime_identifier)" || return "$?"
+  device_type_identifier="$(iphone_device_type_identifier)" || return "$?"
 
   printf "Creating simulator '%s' with runtime %s and device type %s\n" \
     "$SIMULATOR_NAME" "$runtime_identifier" "$device_type_identifier" >&2
