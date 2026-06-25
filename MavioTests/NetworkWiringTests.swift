@@ -1032,7 +1032,7 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
-    func testTokenRefreshEndpointUsesSDKRefreshPathAndNoRecursiveRefresh() {
+    func testSDKRefreshSessionUsesRefreshPathAndNoRecursiveRefresh() {
         let endpoint = MavioAuthAPI.refreshSession()
 
         guard case .mavio(let path, let auth) = endpoint.destination else {

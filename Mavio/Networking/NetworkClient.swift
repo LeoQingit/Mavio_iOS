@@ -1,9 +1,35 @@
 import Foundation
-import MavioNetwork
+@_spi(AuthSessionRefreshLoading) import MavioNetwork
 
 public enum MavioAPIClient {
     private final class RefreshClientBox: @unchecked Sendable {
         var client: MavioNetwork.NetworkClient?
+    }
+
+    private final class CurrentTokenAuthSession: MavioNetwork.AuthSessionRefreshing,
+        MavioNetwork.AuthSessionCurrentAccessTokenProviding,
+        @unchecked Sendable {
+        private weak var coordinator: AppAuthSessionCoordinator?
+
+        init(coordinator: AppAuthSessionCoordinator) {
+            self.coordinator = coordinator
+        }
+
+        func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
+            try await currentAccessTokenContext().token
+        }
+
+        func currentAccessTokenContext() async throws -> AuthSessionAccessContext {
+            guard let coordinator else {
+                throw CancellationError()
+            }
+
+            return try await coordinator.currentAccessTokenContext()
+        }
+
+        func handleRefreshFailure() async {
+            await coordinator?.handleRefreshFailure()
+        }
     }
 
     struct Dependencies {
@@ -54,9 +80,10 @@ public enum MavioAPIClient {
                 }
                 return try await refreshClient.send(MavioAuthAPI.refreshSession())
             }
+            let currentTokenAuthSession = CurrentTokenAuthSession(coordinator: coordinator)
             refreshClientBox.client = MavioNetwork.NetworkClient(
                 environment: environment,
-                authSession: coordinator,
+                authSession: currentTokenAuthSession,
                 deviceInfo: deviceInfoProvider,
                 logger: logger,
                 managedSession: managedSession
