@@ -5,12 +5,43 @@ enum AppAuthSessionCoordinatorError: Error, Equatable {
     case staleRefreshCommit
 }
 
+private final class AppAuthSessionCoordinatorCallbackTarget: @unchecked Sendable {
+    weak var coordinator: AppAuthSessionCoordinator?
+
+    func makeRefreshCallbacks() -> MavioNetwork.AuthSessionRefreshCallbacks {
+        MavioNetwork.AuthSessionRefreshCallbacks(
+            currentAccessToken: { [weak self] in
+                await self?.coordinator?.currentAccessToken()
+            },
+            isAccessTokenNearlyExpired: { [weak self] in
+                await self?.coordinator?.isAccessTokenNearlyExpired() ?? true
+            },
+            loadRefreshedSession: { [weak self] in
+                guard let coordinator = self?.coordinator else {
+                    throw CancellationError()
+                }
+                return try await coordinator.loadRefreshedSession()
+            },
+            commitRefreshedSession: { [weak self] result in
+                guard let coordinator = self?.coordinator else {
+                    throw CancellationError()
+                }
+                try await coordinator.commitRefreshedSession(result)
+            },
+            handleRefreshFailure: { [weak self] in
+                await self?.coordinator?.handleRefreshFailure()
+            }
+        )
+    }
+}
+
 actor AppAuthSessionCoordinator:
     MavioNetwork.AuthSessionRefreshing,
     MavioNetwork.AuthSessionAccessContextProviding,
     MavioNetwork.AuthSessionCurrentAccessTokenProviding {
     private static let maxStagedLoadedSessionCount = 8
 
+    private let callbackTarget: AppAuthSessionCoordinatorCallbackTarget
     private let userCore: UserCore
     private let refreshTokenLoader: @Sendable () async throws -> JwtDetail
     private var coordinatedSession: MavioNetwork.CoordinatedAuthSession?
@@ -21,33 +52,14 @@ actor AppAuthSessionCoordinator:
         userCore: UserCore = .shared,
         refreshTokenLoader: @escaping @Sendable () async throws -> JwtDetail
     ) {
+        let callbackTarget = AppAuthSessionCoordinatorCallbackTarget()
+        self.callbackTarget = callbackTarget
         self.userCore = userCore
         self.refreshTokenLoader = refreshTokenLoader
         self.coordinatedSession = MavioNetwork.CoordinatedAuthSession(
-            callbacks: MavioNetwork.AuthSessionRefreshCallbacks(
-                currentAccessToken: { [weak self] in
-                    await self?.currentAccessToken()
-                },
-                isAccessTokenNearlyExpired: { [weak self] in
-                    await self?.isAccessTokenNearlyExpired() ?? true
-                },
-                loadRefreshedSession: { [weak self] in
-                    guard let self else {
-                        throw CancellationError()
-                    }
-                    return try await self.loadRefreshedSession()
-                },
-                commitRefreshedSession: { [weak self] result in
-                    guard let self else {
-                        throw CancellationError()
-                    }
-                    try await self.commitRefreshedSession(result)
-                },
-                handleRefreshFailure: { [weak self] in
-                    await self?.handleRefreshFailure()
-                }
-            )
+            callbacks: callbackTarget.makeRefreshCallbacks()
         )
+        callbackTarget.coordinator = self
     }
 
     func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
@@ -71,11 +83,11 @@ actor AppAuthSessionCoordinator:
         return try await coordinatedSession.currentAccessTokenContext()
     }
 
-    private func currentAccessToken() async -> String? {
+    fileprivate func currentAccessToken() async -> String? {
         await userCore.currentToken()?.token
     }
 
-    private func isAccessTokenNearlyExpired() async -> Bool {
+    fileprivate func isAccessTokenNearlyExpired() async -> Bool {
         await userCore.isTokenNearlyExpired()
     }
 

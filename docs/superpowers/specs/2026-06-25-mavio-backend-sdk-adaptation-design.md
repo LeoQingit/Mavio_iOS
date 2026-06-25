@@ -60,14 +60,22 @@ chosen direction is an SDK-style package rather than a generic transport-only pa
 
 ### Base URL
 
-The App target keeps the existing debug base URL:
+The App target uses the backend-document host for debug builds:
 
 ```text
-https://testing.api.mavio.ai
+http://testing.api.mavio.ai:9000
 ```
 
-The Scalar documentation host and port are used as the source of the contract, not as the App API base URL.
-Manual checks showed business endpoints respond through the existing HTTPS host.
+Release builds keep the production HTTPS host:
+
+```text
+https://api.mavio.ai
+```
+
+The earlier assumption that `https://testing.api.mavio.ai` could serve the new sessions contract was wrong:
+manual smoke checks showed `/sessions/current/refresh` returns 404 on that host but returns the documented
+401 JSON envelope on `http://testing.api.mavio.ai:9000`. Debug builds therefore need a narrowly scoped ATS
+exception for `testing.api.mavio.ai`.
 
 ### Authentication
 

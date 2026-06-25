@@ -1202,8 +1202,8 @@ Expected: App network wiring tests pass.
 Run:
 
 ```bash
-curl -fsSI 'https://testing.api.mavio.ai/users/me'
-curl -fsSI -X POST 'https://testing.api.mavio.ai/sessions/current/refresh'
+curl -sS -i 'http://testing.api.mavio.ai:9000/users/me' | sed -n '1,20p'
+curl -sS -i -X POST 'http://testing.api.mavio.ai:9000/sessions/current/refresh' | sed -n '1,20p'
 ```
 
 Expected: both commands reach the backend and return HTTP 401 without transport failure. Do not add these checks to automated tests.

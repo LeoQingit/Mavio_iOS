@@ -774,6 +774,8 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertTrue(dependencies.deviceInfoProvider is AppDeviceInfoProvider)
         XCTAssertTrue(dependencies.logger is AppNetworkLogger)
         XCTAssertEqual(dependencies.environment.baseURL.host, "testing.api.mavio.ai")
+        XCTAssertEqual(dependencies.environment.baseURL.scheme, "http")
+        XCTAssertEqual(dependencies.environment.baseURL.port, 9000)
         XCTAssertTrue(dependencies.environment.isDebug)
 
         let client = MavioAPIClient.makeClient(dependencies: dependencies)

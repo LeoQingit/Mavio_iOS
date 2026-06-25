@@ -11,7 +11,7 @@ Sweep the codebase for stale old backend contract references and run final verif
 - [ ] Search finds no production references to old Mavio headers, old device-info fields, the old refresh path, or `TokenRefreshEndpoint`.
 - [ ] Package tests pass with `swift test --package-path Packages/MavioNetwork`.
 - [ ] App network wiring tests pass with `xcodebuild test -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' -only-testing:MavioTests/NetworkWiringTests`.
-- [ ] Optional manual smoke checks reach `https://testing.api.mavio.ai/users/me` and `https://testing.api.mavio.ai/sessions/current/refresh` and return HTTP 401 without transport failure.
+- [ ] Optional manual smoke checks reach `http://testing.api.mavio.ai:9000/users/me` and `http://testing.api.mavio.ai:9000/sessions/current/refresh` and return HTTP 401 without transport failure.
 - [ ] Final diff review shows only intentional adaptation changes plus any explicitly reported pre-existing package changes.
 
 ## Blocked by
