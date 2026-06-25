@@ -188,31 +188,59 @@ private final class SmokeRunner: @unchecked Sendable {
     }
 
     private func cleanupAfterFailure() async {
-        guard let cleanupToken, verifiedDisposableAccount else {
+        guard verifiedDisposableAccount else {
             return
         }
 
-        await authSession.update(token: cleanupToken)
+        if let cleanupToken {
+            do {
+                await authSession.update(token: cleanupToken)
+                try await deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
+                fputs("[smoke] cleanup deleted verified disposable account email=\(account.email)\n", stderr)
+                return
+            } catch {
+                fputs(
+                    "[smoke] cleanup current token failed email=\(account.email) diagnostic=\(diagnosticDescription(for: error))\n",
+                    stderr
+                )
+            }
+        }
 
         do {
-            let profile = try await client.send(MavioUserAPI.me())
-            let expectedUsername = profile.username == account.updatedUsername
-                ? account.updatedUsername
-                : account.username
-            try verifyDisposableAccountIdentity(profile, email: account.email, username: expectedUsername)
-            _ = try await client.send(MavioUserAPI.deleteAccount())
-            fputs("[smoke] cleanup deleted verified disposable account email=\(account.email)\n", stderr)
+            let fallbackSignIn = try await client.send(
+                MavioAuthAPI.signIn(.emailPassword(
+                    email: account.email,
+                    passwordHash: account.updatedPasswordHash
+                ))
+            )
+            try validateBearerToken(fallbackSignIn)
+            await authSession.update(token: fallbackSignIn.token)
+            try await deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
+            fputs(
+                "[smoke] cleanup fallback deleted verified disposable account email=\(account.email)\n",
+                stderr
+            )
         } catch {
             fputs(
-                "[smoke] cleanup failed email=\(account.email) diagnostic=\(diagnosticDescription(for: error))\n",
+                "[smoke] cleanup fallback failed email=\(account.email) diagnostic=\(diagnosticDescription(for: error))\n",
                 stderr
             )
         }
     }
 
+    private var cleanupUsernames: [String] {
+        [account.updatedUsername, account.username]
+    }
+
     private func deleteVerifiedDisposableAccount(expectedUsername: String) async throws {
         let profile = try await client.send(MavioUserAPI.me())
         try verifyDisposableAccountIdentity(profile, email: account.email, username: expectedUsername)
+        _ = try await client.send(MavioUserAPI.deleteAccount())
+    }
+
+    private func deleteVerifiedDisposableAccount(acceptedUsernames: [String]) async throws {
+        let profile = try await client.send(MavioUserAPI.me())
+        try verifyDisposableAccountIdentity(profile, email: account.email, acceptedUsernames: acceptedUsernames)
         _ = try await client.send(MavioUserAPI.deleteAccount())
     }
 
@@ -381,6 +409,22 @@ private func verifyDisposableAccountIdentity(_ profile: UserView, email: String,
     }
     guard profile.username == username else {
         throw SmokeError.profileUsernameMismatch(expected: username, actual: profile.username)
+    }
+}
+
+private func verifyDisposableAccountIdentity(
+    _ profile: UserView,
+    email: String,
+    acceptedUsernames: [String]
+) throws {
+    guard profile.email?.lowercased() == email.lowercased() else {
+        throw SmokeError.profileEmailMismatch(expected: email, actual: profile.email)
+    }
+    guard acceptedUsernames.contains(profile.username) else {
+        throw SmokeError.profileUsernameMismatch(
+            expected: acceptedUsernames.joined(separator: "|"),
+            actual: profile.username
+        )
     }
 }
 
