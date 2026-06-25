@@ -108,11 +108,14 @@ fi
 PROJECT="$repo_root/Mavio.xcodeproj"
 
 find_existing_simulator() {
-  local devices_json
+  local devices_json devices_file status
   devices_json="$(run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl list -j devices available)" || return "$?"
+  devices_file="$(mktemp)"
+  printf "%s" "$devices_json" >"$devices_file"
 
+  set +e
   run_with_timeout "$DISCOVERY_TIMEOUT" ruby -rjson -e '
-    devices = JSON.parse($stdin.read).fetch("devices", {})
+    devices = JSON.parse(File.read(ARGV.fetch(0))).fetch("devices", {})
     iphones = devices.values.flatten.select do |device|
       device["isAvailable"] != false && device["name"].to_s.include?("iPhone")
     end
@@ -124,15 +127,22 @@ find_existing_simulator() {
       iphones.first
 
     puts selected["udid"] if selected
-  ' <<<"$devices_json"
+  ' "$devices_file"
+  status="$?"
+  set -e
+  rm -f "$devices_file"
+  return "$status"
 }
 
 latest_ios_runtime_identifier() {
-  local runtimes_json
+  local runtimes_json runtimes_file status
   runtimes_json="$(run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl list -j runtimes)" || return "$?"
+  runtimes_file="$(mktemp)"
+  printf "%s" "$runtimes_json" >"$runtimes_file"
 
+  set +e
   run_with_timeout "$DISCOVERY_TIMEOUT" ruby -rjson -e '
-    runtimes = JSON.parse($stdin.read).fetch("runtimes", [])
+    runtimes = JSON.parse(File.read(ARGV.fetch(0))).fetch("runtimes", [])
     ios_runtimes = runtimes.select do |runtime|
       platform = runtime["platform"]
       runtime["isAvailable"] != false &&
@@ -146,15 +156,22 @@ latest_ios_runtime_identifier() {
 
     abort "error: no available iOS simulator runtime found" unless selected
     puts selected.fetch("identifier")
-  ' <<<"$runtimes_json"
+  ' "$runtimes_file"
+  status="$?"
+  set -e
+  rm -f "$runtimes_file"
+  return "$status"
 }
 
 iphone_device_type_identifier() {
-  local device_types_json
+  local device_types_json device_types_file status
   device_types_json="$(run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl list -j devicetypes)" || return "$?"
+  device_types_file="$(mktemp)"
+  printf "%s" "$device_types_json" >"$device_types_file"
 
+  set +e
   run_with_timeout "$DISCOVERY_TIMEOUT" ruby -rjson -e '
-    device_types = JSON.parse($stdin.read).fetch("devicetypes", [])
+    device_types = JSON.parse(File.read(ARGV.fetch(0))).fetch("devicetypes", [])
     iphones = device_types.select { |device_type| device_type["name"].to_s.include?("iPhone") }
     selected =
       iphones.find { |device_type| device_type["name"] == "iPhone 16" } ||
@@ -162,7 +179,11 @@ iphone_device_type_identifier() {
 
     abort "error: no iPhone simulator device type found" unless selected
     puts selected.fetch("identifier")
-  ' <<<"$device_types_json"
+  ' "$device_types_file"
+  status="$?"
+  set -e
+  rm -f "$device_types_file"
+  return "$status"
 }
 
 create_simulator() {
@@ -256,10 +277,18 @@ boot_simulator
 printf "Waiting for simulator bootstatus\n"
 run_with_timeout "$BOOT_TIMEOUT" xcrun simctl bootstatus "$simulator_id" -b
 
+printf "Configuring simulator test environment\n"
+run_with_timeout "$DISCOVERY_TIMEOUT" \
+  xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_RUN_REAL_BACKEND_TESTS 1
+run_with_timeout "$DISCOVERY_TIMEOUT" \
+  xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_REAL_BACKEND_BASE_URL "$BASE_URL"
+
 printf "Running real backend XCTest\n"
 cd "$repo_root"
 export MAVIO_RUN_REAL_BACKEND_TESTS=1
 export MAVIO_REAL_BACKEND_BASE_URL="$BASE_URL"
+export SIMCTL_CHILD_MAVIO_RUN_REAL_BACKEND_TESTS=1
+export SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL="$BASE_URL"
 
 run_with_timeout "$TEST_TIMEOUT" \
   xcodebuild test \
