@@ -94,8 +94,8 @@ The backend returns:
 ```
 
 The SDK adds `JwtDetail` with `token`, `tokenType`, and `expiresAtUnixSeconds`.
-It also exposes a conversion to the App target's existing `Token(token:expiresAt:)` model, where `expiresAt`
-is `Date(timeIntervalSince1970:)`.
+It also exposes `expiresAtDate` as `Date(timeIntervalSince1970:)`. The App target converts `JwtDetail` into
+its existing `Token(token:expiresAt:)` model, keeping the package independent from App target types.
 
 The SDK decodes `token_type` and exposes it, but request authorization continues to use the package's existing
 Bearer formatting. If the backend changes `token_type`, product code can inspect the model before saving it.
