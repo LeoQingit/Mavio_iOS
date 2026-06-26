@@ -57,6 +57,9 @@ final class RealBackendLifecycleTests: XCTestCase {
             cleanupToken = refreshedSession.token
             await context.authSession.update(token: refreshedSession.token)
 
+            step = "running concurrent protected reads"
+            try await assertConcurrentProtectedReadsSucceed(with: context.client, account: account)
+
             step = "listing sessions"
             let sessions = try await context.client.send(MavioAuthAPI.listSessions())
             guard sessions.contains(where: \.current) else {
@@ -257,6 +260,24 @@ private func verifyDisposableAccountIdentity(
             expected: account.username,
             actual: profile.username
         )
+    }
+}
+
+private func assertConcurrentProtectedReadsSucceed(
+    with client: MavioNetwork.NetworkClient,
+    account: DisposableRealBackendAccount
+) async throws {
+    async let profile = client.send(MavioUserAPI.me())
+    async let sessions = client.send(MavioAuthAPI.listSessions())
+    async let credits = client.send(MavioUserAPI.listCredits())
+
+    let loadedProfile = try await profile
+    let loadedSessions = try await sessions
+    _ = try await credits
+
+    try verifyDisposableAccountIdentity(loadedProfile, matches: account)
+    guard loadedSessions.contains(where: \.current) else {
+        throw RealBackendLifecycleError.currentSessionMissing
     }
 }
 
