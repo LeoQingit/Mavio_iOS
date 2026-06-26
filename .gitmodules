@@ -1,0 +1,3 @@
+[submodule "Packages/MavioNetwork"]
+	path = Packages/MavioNetwork
+	url = https://github.com/LeoQingit/MavioNetwork.git
