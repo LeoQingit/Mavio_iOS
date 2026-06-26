@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,11 +12,15 @@ Remove Android's refresh discard API and behavior so auth refresh staging semant
 
 ## Acceptance criteria
 
-- [ ] Android network auth interfaces no longer expose `discardRefreshedSession`.
-- [ ] `TokenRefreshCoordinator` cancellation after load but before commit no longer calls a discard hook.
-- [ ] Android app glue no longer wires or implements refresh discard.
-- [ ] Existing cancellation and commit invariants remain covered by tests.
-- [ ] Android root records the updated `mavio-network` submodule pointer after the submodule commit.
+- [x] Android network auth interfaces no longer expose `discardRefreshedSession`.
+- [x] `TokenRefreshCoordinator` cancellation after load but before commit no longer calls a discard hook.
+- [x] Android app glue no longer wires or implements refresh discard.
+- [x] Existing cancellation and commit invariants remain covered by tests.
+- [x] Android root records the updated `mavio-network` submodule pointer after the submodule commit.
+
+## Completion notes
+
+Implemented and reviewed during the network runtime parity follow-up. Focused tests passed for this slice.
 
 ## Blocked by
 

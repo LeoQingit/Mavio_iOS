@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -10,10 +10,14 @@ Centralize iOS sensitive and protocol-owned header policy so request preparation
 
 ## Acceptance criteria
 
-- [ ] Request preparation uses the shared policy for sensitive/protocol-owned header checks.
-- [ ] Event logging uses the same shared sensitive-header policy.
-- [ ] Existing behavior for `Authorization`, cookies, forwarding headers, `x-api-key`, and `x-goog-api-key` remains covered.
-- [ ] Swift tests pass without adding URL input validation behavior.
+- [x] Request preparation uses the shared policy for sensitive/protocol-owned header checks.
+- [x] Event logging uses the same shared sensitive-header policy.
+- [x] Existing behavior for `Authorization`, cookies, forwarding headers, `x-api-key`, and `x-goog-api-key` remains covered.
+- [x] Swift tests pass without adding URL input validation behavior.
+
+## Completion notes
+
+Implemented in the network runtime hardening work and re-verified during the runtime parity follow-up. The corresponding submodule commits and parent gitlinks are recorded in git history.
 
 ## Blocked by
 

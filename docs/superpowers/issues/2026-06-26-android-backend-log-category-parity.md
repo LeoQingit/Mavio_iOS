@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,9 +12,13 @@ Align Android backend failure log categories with iOS by changing backend failur
 
 ## Acceptance criteria
 
-- [ ] `NetworkError.Backend` failures log category `backend_status:<code>`.
-- [ ] Diagnostic summaries remain unchanged and do not leak backend body content.
-- [ ] Android logging and pipeline tests cover the category rename.
+- [x] `NetworkError.Backend` failures log category `backend_status:<code>`.
+- [x] Diagnostic summaries remain unchanged and do not leak backend body content.
+- [x] Android logging and pipeline tests cover the category rename.
+
+## Completion notes
+
+Implemented and reviewed during the network runtime parity follow-up. Focused tests passed for this slice.
 
 ## Blocked by
 

@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -10,10 +10,14 @@ Align iOS transient transport retry semantics with Android by making `.retryTran
 
 ## Acceptance criteria
 
-- [ ] Replay-safe POST/body with `.retryTransientFailures` still retries transient transport failures.
-- [ ] `.never` replay policy with `.retryTransientFailures` does not retry.
-- [ ] Automatic GET/plain retry behavior remains unchanged.
-- [ ] Swift tests reflect the stricter retry contract.
+- [x] Replay-safe POST/body with `.retryTransientFailures` still retries transient transport failures.
+- [x] `.never` replay policy with `.retryTransientFailures` does not retry.
+- [x] Automatic GET/plain retry behavior remains unchanged.
+- [x] Swift tests reflect the stricter retry contract.
+
+## Completion notes
+
+Implemented in the network runtime hardening work and re-verified during the runtime parity follow-up. The corresponding submodule commits and parent gitlinks are recorded in git history.
 
 ## Blocked by
 

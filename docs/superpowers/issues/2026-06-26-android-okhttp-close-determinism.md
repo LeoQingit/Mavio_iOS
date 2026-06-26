@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -10,11 +10,15 @@ Make Android `OkHttpNetworkTransport.close()` deterministically complete suspend
 
 ## Acceptance criteria
 
-- [ ] Closing after call registration but before enqueue completes the suspended caller and does not enqueue the call.
-- [ ] Closing queued or active calls completes suspended callers without hanging.
-- [ ] `Call.enqueue(...)` is outside the lifecycle critical section.
-- [ ] Injected/shared OkHttp clients are not shut down by borrowed transports.
-- [ ] Gradle tests cover the close paths.
+- [x] Closing after call registration but before enqueue completes the suspended caller and does not enqueue the call.
+- [x] Closing queued or active calls completes suspended callers without hanging.
+- [x] `Call.enqueue(...)` is outside the lifecycle critical section.
+- [x] Injected/shared OkHttp clients are not shut down by borrowed transports.
+- [x] Gradle tests cover the close paths.
+
+## Completion notes
+
+Implemented in the network runtime hardening work and re-verified during the runtime parity follow-up. The corresponding submodule commits and parent gitlinks are recorded in git history.
 
 ## Blocked by
 

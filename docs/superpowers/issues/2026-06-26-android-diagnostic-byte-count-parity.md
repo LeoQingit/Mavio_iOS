@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,10 +12,14 @@ Align Android diagnostic response-body accounting with iOS. When a diagnostic-ca
 
 ## Acceptance criteria
 
-- [ ] Diagnostic cap early return reports actual read bytes.
-- [ ] Known `Content-Length` no longer inflates diagnostic `observedByteCount`.
-- [ ] Terminal-enforced `Content-Length` preflight behavior remains unchanged.
-- [ ] Android transport tests cover the new byte-count contract.
+- [x] Diagnostic cap early return reports actual read bytes.
+- [x] Known `Content-Length` no longer inflates diagnostic `observedByteCount`.
+- [x] Terminal-enforced `Content-Length` preflight behavior remains unchanged.
+- [x] Android transport tests cover the new byte-count contract.
+
+## Completion notes
+
+Implemented and reviewed during the network runtime parity follow-up. Focused tests passed for this slice.
 
 ## Blocked by
 

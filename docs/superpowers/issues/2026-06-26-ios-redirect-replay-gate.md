@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -10,10 +10,14 @@ Prevent iOS managed URL sessions from automatically following same-origin redire
 
 ## Acceptance criteria
 
-- [ ] Same-origin GET redirect behavior remains unchanged.
-- [ ] Same-origin POST/body redirect is not automatically followed.
-- [ ] Redirect decision checks the source task/request, not only the redirected target URL.
-- [ ] Swift network tests cover the replay gate.
+- [x] Same-origin GET redirect behavior remains unchanged.
+- [x] Same-origin POST/body redirect is not automatically followed.
+- [x] Redirect decision checks the source task/request, not only the redirected target URL.
+- [x] Swift network tests cover the replay gate.
+
+## Completion notes
+
+Implemented in the network runtime hardening work and re-verified during the runtime parity follow-up. The corresponding submodule commits and parent gitlinks are recorded in git history.
 
 ## Blocked by
 

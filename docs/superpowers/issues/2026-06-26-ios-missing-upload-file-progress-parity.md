@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,11 +12,15 @@ Align iOS missing-upload-file progress behavior with Android. A missing upload f
 
 ## Acceptance criteria
 
-- [ ] Missing upload file failure emits no progress callback.
-- [ ] Missing upload file still throws `NetworkError.fileNotFound`.
-- [ ] The URL loading protocol is not started for the missing-file case.
-- [ ] Pre-cancelled missing upload behavior remains cancellation without progress.
-- [ ] iOS root records the updated `Packages/MavioNetwork` submodule pointer after the submodule commit.
+- [x] Missing upload file failure emits no progress callback.
+- [x] Missing upload file still throws `NetworkError.fileNotFound`.
+- [x] The URL loading protocol is not started for the missing-file case.
+- [x] Pre-cancelled missing upload behavior remains cancellation without progress.
+- [x] iOS root records the updated `Packages/MavioNetwork` submodule pointer after the submodule commit.
+
+## Completion notes
+
+Implemented and reviewed during the network runtime parity follow-up. Focused tests passed for this slice.
 
 ## Blocked by
 
