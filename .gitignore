@@ -107,6 +107,7 @@ iOSInjectionProject/
 
 # Build logs
 build.log
+.real-backend-test-logs/
 
 # Mac file system files
 .DS_Store

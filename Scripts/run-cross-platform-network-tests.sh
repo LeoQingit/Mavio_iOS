@@ -11,6 +11,7 @@ ANDROID_BOOT_TIMEOUT_SECONDS="${MAVIO_ANDROID_BOOT_TIMEOUT_SECONDS:-240}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 IOS_REPO="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+SCRIPT_PATH="$SCRIPT_DIR/run-cross-platform-network-tests.sh"
 LOG_DIR="${MAVIO_TEST_LOG_DIR:-$IOS_REPO/.real-backend-test-logs/$(date +%Y%m%d-%H%M%S)}"
 
 if [[ -n "${ANDROID_HOME:-}" ]]; then
@@ -132,10 +133,10 @@ run_phase() {
   printf "Log: %s\n" "$log_file"
 
   set +e
-  (
-    set -euo pipefail
-    MAVIO_PHASE_TIMEOUT_SECONDS="$timeout_seconds" "$@"
-  ) >"$log_file" 2>&1
+  run_with_timeout "$timeout_seconds" \
+    env \
+      MAVIO_TEST_LOG_DIR="$LOG_DIR" \
+      "$BASH" "$SCRIPT_PATH" __run_phase_function "$@" >"$log_file" 2>&1
   status="$?"
   set -e
 
@@ -269,7 +270,9 @@ preflight() {
     return 1
   fi
 
-  if [[ ! -x "$EMULATOR" ]]; then
+  if [[ "${MAVIO_SKIP_DEVICE_TESTS:-}" == "1" ]]; then
+    printf "Device phases are skipped by MAVIO_SKIP_DEVICE_TESTS=1; skipping Android emulator check.\n"
+  elif [[ ! -x "$EMULATOR" ]]; then
     printf "missing emulator at %s. Install Android Emulator or fix Android SDK env vars.\n" "$EMULATOR" >&2
     return 1
   fi
@@ -432,6 +435,12 @@ android_instrumentation() {
 
   return "$status"
 }
+
+if [[ "${1:-}" == "__run_phase_function" ]]; then
+  shift
+  "$@"
+  exit "$?"
+fi
 
 final_status=0
 
