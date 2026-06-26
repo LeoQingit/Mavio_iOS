@@ -1094,6 +1094,65 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAuthSessionCoordinatorConcurrentAppRefreshCallersShareOneLoadedSession() async throws {
+        let userCore = UserCore.shared
+        await userCore.update(token: Token(
+            token: "expired-app-token",
+            expiresAt: Date().addingTimeInterval(-3600)
+        ))
+        let callersReady = expectation(description: "all app refresh callers are ready")
+        callersReady.expectedFulfillmentCount = 3
+        let callersStartGate = AsyncGate()
+        let loaderGate = AsyncGate()
+        let loaderCallCounter = ProtectedCounter()
+        let loadedJWT = jwtDetail(token: "fresh-app-token", expiresAtUnixSeconds: 4_102_444_800)
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore, refreshTokenLoader: {
+            await loaderCallCounter.increment()
+            await loaderGate.wait()
+            return loadedJWT
+        })
+        var tasks: [Task<AuthSessionAccessToken, Error>] = []
+
+        do {
+            let refreshFlightObserver = try appAuthSessionRefreshFlightObserver(for: coordinator)
+            let policies: [AuthTokenRefreshPolicy] = [.forceRefresh, .forceRefresh, .forceRefresh]
+            tasks = policies.map { policy in
+                Task {
+                    callersReady.fulfill()
+                    await callersStartGate.wait()
+                    return try await coordinator.accessToken(policy: policy)
+                }
+            }
+
+            await fulfillment(of: [callersReady], timeout: 1.0)
+            await callersStartGate.open()
+            try await waitForAppAuthRefreshWaiterCount(refreshFlightObserver, expectedCount: 3)
+            await loaderGate.open()
+
+            var results: [AuthSessionAccessToken] = []
+            for task in tasks {
+                results.append(try await task.value)
+            }
+
+            XCTAssertEqual(results.map(\.accessToken), [
+                "fresh-app-token",
+                "fresh-app-token",
+                "fresh-app-token"
+            ])
+            let loaderCallCount = await loaderCallCounter.value
+            XCTAssertEqual(loaderCallCount, 1)
+            let storedToken = await userCore.currentToken()?.token
+            XCTAssertEqual(storedToken, "fresh-app-token")
+            await userCore.clearSession()
+        } catch {
+            await callersStartGate.open()
+            await loaderGate.open()
+            await cancelAndDrain(tasks)
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
     func testAppAuthSessionCoordinatorAccessTokenCommitsLoadedTokenThroughRefreshPipeline() async throws {
         await UserCore.shared.clearSession()
         let loadedJWT = jwtDetail(token: "fresh-token", expiresAtUnixSeconds: 4_102_444_800)
@@ -1323,6 +1382,8 @@ private func thrownErrorAsync<T>(
 private enum NetworkWiringTestError: Error {
     case expectedJSONBody
     case expectedJSONObject
+    case missingAppAuthSessionRefreshFlightObserver
+    case timedOutWaitingForRefreshWaiters(expected: Int, actual: Int)
 }
 
 private func jwtDetail(token: String, expiresAtUnixSeconds: Int64) -> JwtDetail {
@@ -1345,6 +1406,115 @@ private actor QueuedTokenRefreshLoader {
             throw NetworkError.invalidRequest(reason: "No queued token")
         }
         return tokens.removeFirst()
+    }
+}
+
+private struct AppAuthSessionRefreshFlightObserver {
+    let coordinator: TokenRefreshCoordinator
+    let scope: TokenRefreshScope
+}
+
+private func appAuthSessionRefreshFlightObserver(
+    for coordinator: AppAuthSessionCoordinator
+) throws -> AppAuthSessionRefreshFlightObserver {
+    let appCoordinatorMirror = Mirror(reflecting: coordinator)
+    guard let coordinatedSessionValue = appCoordinatorMirror.childValue(named: "coordinatedSession"),
+          let coordinatedSession = unwrapOptional(coordinatedSessionValue) as? CoordinatedAuthSession else {
+        throw NetworkWiringTestError.missingAppAuthSessionRefreshFlightObserver
+    }
+
+    let sessionMirror = Mirror(reflecting: coordinatedSession)
+    guard let refreshCoordinator = sessionMirror.childValue(named: "refreshCoordinator") as? TokenRefreshCoordinator,
+          let refreshScope = sessionMirror.childValue(named: "refreshScope") as? TokenRefreshScope else {
+        throw NetworkWiringTestError.missingAppAuthSessionRefreshFlightObserver
+    }
+
+    return AppAuthSessionRefreshFlightObserver(coordinator: refreshCoordinator, scope: refreshScope)
+}
+
+private func waitForAppAuthRefreshWaiterCount(
+    _ observer: AppAuthSessionRefreshFlightObserver,
+    expectedCount: Int,
+    timeoutNanoseconds: UInt64 = 1_000_000_000,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async throws {
+    let start = DispatchTime.now().uptimeNanoseconds
+    while DispatchTime.now().uptimeNanoseconds - start < timeoutNanoseconds {
+        if await observer.coordinator.activeWaiterCount(for: observer.scope) >= expectedCount {
+            return
+        }
+        try await Task.sleep(nanoseconds: 1_000_000)
+    }
+
+    let actualCount = await observer.coordinator.activeWaiterCount(for: observer.scope)
+    XCTFail(
+        "Expected at least \(expectedCount) active refresh waiters, got \(actualCount)",
+        file: file,
+        line: line
+    )
+    throw NetworkWiringTestError.timedOutWaitingForRefreshWaiters(
+        expected: expectedCount,
+        actual: actualCount
+    )
+}
+
+private func unwrapOptional(_ value: Any) -> Any? {
+    let mirror = Mirror(reflecting: value)
+    guard mirror.displayStyle == .optional else {
+        return value
+    }
+    return mirror.children.first?.value
+}
+
+private extension Mirror {
+    func childValue(named name: String) -> Any? {
+        children.first { $0.label == name }?.value
+    }
+}
+
+private func cancelAndDrain<T>(_ tasks: [Task<T, Error>]) async {
+    for task in tasks {
+        task.cancel()
+    }
+    for task in tasks {
+        _ = try? await task.value
+    }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        isOpen = true
+        let pendingContinuations = continuations
+        continuations.removeAll()
+        for continuation in pendingContinuations {
+            continuation.resume()
+        }
+    }
+
+    func wait() async {
+        if isOpen {
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            continuations.append(continuation)
+        }
+    }
+}
+
+private actor ProtectedCounter {
+    private var count = 0
+
+    var value: Int {
+        count
+    }
+
+    func increment() {
+        count += 1
     }
 }
 
