@@ -175,6 +175,7 @@ print_summary() {
   local index
 
   printf "\n== Cross-platform real backend summary ==\n"
+  printf "Base URL: %s\n" "$BASE_URL"
   printf "Logs: %s\n" "$LOG_DIR"
 
   for index in "${!phase_names[@]}"; do
@@ -188,7 +189,104 @@ print_summary() {
     return 0
   fi
 
+  print_failure_attribution
   return 1
+}
+
+phase_status() {
+  local name="$1"
+  local index
+
+  for index in "${!phase_names[@]}"; do
+    if [[ "${phase_names[$index]}" == "$name" ]]; then
+      printf "%s" "${phase_statuses[$index]}"
+      return 0
+    fi
+  done
+
+  printf "SKIP"
+}
+
+phase_log() {
+  local name="$1"
+  local index
+
+  for index in "${!phase_names[@]}"; do
+    if [[ "${phase_names[$index]}" == "$name" ]]; then
+      printf "%s" "${phase_logs[$index]}"
+      return 0
+    fi
+  done
+
+  printf "-"
+}
+
+phase_command_label() {
+  case "$1" in
+    "preflight")
+      printf "toolchain preflight"
+      ;;
+    "iOS CLI smoke")
+      printf "swift build && Tools/MavioBackendSmoke/.build/debug/MavioBackendSmoke"
+      ;;
+    "Android JVM smoke")
+      printf "./gradlew :mavio-network:test --tests com.mavio.network.RealBackendLifecycleSmokeTest"
+      ;;
+    "iOS App XCTest")
+      printf "Scripts/run-real-backend-tests.sh"
+      ;;
+    "Android instrumentation")
+      printf "./gradlew :mavio-android-test-host:connectedDebugAndroidTest"
+      ;;
+    *)
+      printf "%s" "$1"
+      ;;
+  esac
+}
+
+print_failed_phase_context() {
+  local index name
+
+  printf "Failed phase context:\n"
+  for index in "${!phase_names[@]}"; do
+    if [[ "${phase_statuses[$index]}" == "FAIL" ]]; then
+      name="${phase_names[$index]}"
+      printf "%s\n" "- $name: command='$(phase_command_label "$name")' log='${phase_logs[$index]}'"
+    fi
+  done
+}
+
+print_failure_attribution() {
+  local preflight ios_cli android_jvm ios_xctest android_instrumentation
+
+  preflight="$(phase_status "preflight")"
+  ios_cli="$(phase_status "iOS CLI smoke")"
+  android_jvm="$(phase_status "Android JVM smoke")"
+  ios_xctest="$(phase_status "iOS App XCTest")"
+  android_instrumentation="$(phase_status "Android instrumentation")"
+
+  printf "\nFailure attribution:\n"
+  if [[ "$preflight" == "FAIL" ]]; then
+    printf "Local toolchain likely. Fix the preflight failure before interpreting backend or platform behavior. Log: %s\n" "$(phase_log "preflight")"
+    print_failed_phase_context
+    return
+  fi
+
+  if [[ "$ios_cli" == "FAIL" && "$android_jvm" == "FAIL" ]]; then
+    printf "Backend contract or backend availability likely. Both fast control groups failed against %s.\n" "$BASE_URL"
+  elif [[ "$ios_cli" == "FAIL" ]]; then
+    printf "iOS platform implementation likely. Android JVM control group did not fail, but iOS CLI did.\n"
+  elif [[ "$android_jvm" == "FAIL" ]]; then
+    printf "Android platform implementation likely. iOS CLI control group did not fail, but Android JVM did.\n"
+  elif [[ "$ios_cli" == "PASS" && "$ios_xctest" == "FAIL" ]]; then
+    printf "iOS Simulator or app wiring likely. iOS CLI passed but App XCTest failed.\n"
+  elif [[ "$android_jvm" == "PASS" && "$android_instrumentation" == "FAIL" ]]; then
+    printf "Android Emulator, APK install, or app wiring likely. Android JVM smoke passed but instrumentation failed.\n"
+  else
+    printf "One or more requested phases failed. Use the failed phase context below.\n"
+  fi
+
+  print_failed_phase_context
 }
 
 cleanup_emulator() {
