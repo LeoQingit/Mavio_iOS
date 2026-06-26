@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,11 +12,15 @@ Clean up local project governance records after the runtime parity work. Previou
 
 ## Acceptance criteria
 
-- [ ] The five completed runtime-hardening issue files are marked `Status: complete`.
-- [ ] Their acceptance criteria are checked.
-- [ ] Each completed issue includes completion notes.
-- [ ] `docs/superpowers/plans/2026-06-24-network-raw-urlsession-entry-removal.md` is tracked.
-- [ ] Android and iOS parent repositories have current submodule pointers after runtime tasks.
+- [x] The five completed runtime-hardening issue files are marked `Status: complete`.
+- [x] Their acceptance criteria are checked.
+- [x] Each completed issue includes completion notes.
+- [x] `docs/superpowers/plans/2026-06-24-network-raw-urlsession-entry-removal.md` is tracked.
+- [x] Android and iOS parent repositories have current submodule pointers after runtime tasks.
+
+## Completion notes
+
+Implemented and reviewed during the network runtime parity follow-up. Historical plan tracking, stale Android docs cleanup, and parent submodule pointers are recorded in git history.
 
 ## Blocked by
 
