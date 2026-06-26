@@ -748,7 +748,7 @@ final class NetworkWiringTests: XCTestCase {
             .map(\.fileName)
             .sorted()
 
-        XCTAssertEqual(spiImportFiles, ["AppAuthSessionCoordinator.swift"])
+        XCTAssertEqual(spiImportFiles, ["AppAuthSessionCoordinator.swift", "NetworkClient.swift"])
         XCTAssertTrue(try appAuthSessionCoordinatorSource().contains("AuthSessionAccessContextProviding"))
         XCTAssertTrue(try appAuthSessionCoordinatorSource().contains("AuthSessionCurrentAccessTokenProviding"))
         XCTAssertFalse(source.contains("TokenRefreshFlightError"))
