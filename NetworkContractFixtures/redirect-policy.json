@@ -1,4 +1,50 @@
 {
   "version": 1,
-  "cases": []
+  "cases": [
+    {
+      "name": "same-origin GET follows",
+      "method": "GET",
+      "task": "plain",
+      "location": "sameOrigin",
+      "expectedStatus": 200,
+      "expectedBody": "arrived",
+      "expectedLoadedPaths": ["/start", "/final"]
+    },
+    {
+      "name": "same-origin POST does not follow",
+      "method": "POST",
+      "task": "plain",
+      "location": "sameOrigin",
+      "expectedStatus": 302,
+      "expectedBody": "",
+      "expectedLoadedPaths": ["/start"]
+    },
+    {
+      "name": "body POST does not follow",
+      "method": "POST",
+      "task": "body",
+      "location": "sameOrigin",
+      "expectedStatus": 302,
+      "expectedBody": "",
+      "expectedLoadedPaths": ["/start"]
+    },
+    {
+      "name": "uploadData POST does not follow",
+      "method": "POST",
+      "task": "uploadData",
+      "location": "sameOrigin",
+      "expectedStatus": 302,
+      "expectedBody": "",
+      "expectedLoadedPaths": ["/start"]
+    },
+    {
+      "name": "cross-origin GET does not follow",
+      "method": "GET",
+      "task": "plain",
+      "location": "crossOrigin",
+      "expectedStatus": 302,
+      "expectedBody": "",
+      "expectedLoadedPaths": ["/start"]
+    }
+  ]
 }

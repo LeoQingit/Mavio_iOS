@@ -1,6 +1,6 @@
 # Network Test System: Redirect Policy Fixture Parity
 
-Status: open
+Status: implemented; Android local verification blocked by missing JDK 17
 
 ## Parent
 
@@ -31,6 +31,13 @@ cd /Users/leoqin/Developer/Mavio/mavio_android
 ./gradlew :mavio-network:test --tests '*Redirect*'
 ```
 
+## Verification notes
+
+- Shared fixture covers same-origin GET follow, same-origin POST no-follow, body POST no-follow, uploadData POST no-follow, and cross-origin GET no-follow.
+- `swift test --package-path Packages/MavioNetwork --filter RedirectPolicyContractFixture` passes.
+- `swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testDefaultManagedSession` passes.
+- Android fixture driver is implemented but local Gradle execution is blocked by missing Java Runtime/JDK 17.
+
 ## Blocked by
 
-- `docs/superpowers/issues/2026-06-27-network-contract-fixture-loader.md`
+None - implementation is present; Android local execution needs JDK 17.
