@@ -1,6 +1,6 @@
 # Network Test System: Risk Follow-Up Issues
 
-Status: open
+Status: complete
 
 ## Parent
 
@@ -32,3 +32,7 @@ rg -n "upload URL port|nil-expiry|retry idempotency|decoder/error|close/stress|c
 ## Blocked by
 
 None - can start immediately.
+
+## Completion notes
+
+Created follow-up issues for upload URL port parity, nil-expiry token parity, retry idempotency fixtures, decoder/error mapping fixtures, close/stress determinism, coverage baseline thresholds, and Android CI cross-repo checkout/secrets.
