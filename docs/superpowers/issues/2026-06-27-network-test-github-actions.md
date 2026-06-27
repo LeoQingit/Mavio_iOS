@@ -1,6 +1,6 @@
 # Network Test System: GitHub Actions Thin Wrappers
 
-Status: open
+Status: implemented; Android CI execution requires repository variable/secrets
 
 ## Parent
 
@@ -29,7 +29,14 @@ cd /Users/leoqin/Developer/Mavio/mavio_ios
 ruby -e 'require "yaml"; Dir[".github/workflows/*.yml"].each { |f| YAML.load_file(f); puts f }'
 ```
 
+## Verification notes
+
+- Workflow YAML parses successfully with Ruby YAML.
+- iOS jobs call `Scripts/run-network-unit-tests.sh` and `Scripts/run-network-coverage.sh` with `MAVIO_SKIP_ANDROID=1`.
+- Android unit job is enabled when `vars.MAVIO_ANDROID_REPOSITORY` is configured.
+- Manual real-backend workflow remains `workflow_dispatch` only and defaults device phases off.
+- Private Android checkout requires `secrets.MAVIO_ANDROID_REPO_TOKEN`; public checkout can fall back to `github.token`.
+
 ## Blocked by
 
-- `docs/superpowers/issues/2026-06-27-network-test-local-unit-gate.md`
-- `docs/superpowers/issues/2026-06-27-network-test-coverage-artifacts.md`
+None - implementation is present; CI runtime needs repository configuration.
