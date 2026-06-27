@@ -1,6 +1,6 @@
 # Network Test System: Coverage Artifacts
 
-Status: open
+Status: implemented; Android local verification blocked by missing JDK 17
 
 ## Parent
 
@@ -30,6 +30,12 @@ bash -n Scripts/run-network-coverage.sh
 MAVIO_SKIP_ANDROID=1 Scripts/run-network-coverage.sh
 MAVIO_SKIP_IOS=1 Scripts/run-network-coverage.sh
 ```
+
+## Verification notes
+
+- `bash -n Scripts/run-network-coverage.sh` passes.
+- `MAVIO_SKIP_ANDROID=1 MAVIO_TEST_TIMEOUT_SECONDS=300 Scripts/run-network-coverage.sh` passes iOS package coverage and iOS app `xccov` coverage.
+- `MAVIO_SKIP_IOS=1 MAVIO_TEST_TIMEOUT_SECONDS=120 Scripts/run-network-coverage.sh` reaches Android preflight and fails with `missing JDK 17`, confirming the local blocker is toolchain setup.
 
 ## Blocked by
 
