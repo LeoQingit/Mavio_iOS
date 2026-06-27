@@ -1,6 +1,6 @@
 # Network Test System: Shared Contract Fixture Loader
 
-Status: open
+Status: implemented; Android local verification blocked by missing JDK 17
 
 ## Parent
 
@@ -30,6 +30,12 @@ swift test --package-path Packages/MavioNetwork --filter ContractFixtureLoader
 cd /Users/leoqin/Developer/Mavio/mavio_android
 ./gradlew :mavio-network:test --tests '*ContractFixtureLoader*'
 ```
+
+## Verification notes
+
+- `swift test --package-path Packages/MavioNetwork --filter ContractFixtureLoader` passes.
+- Android loader and smoke test are implemented in `mavio-network`, with `mavio.networkContractFixtures` forwarded to the test JVM.
+- `./gradlew :mavio-network:test --tests '*ContractFixtureLoader*'` is blocked locally because this machine cannot locate a Java Runtime/JDK 17.
 
 ## Blocked by
 
