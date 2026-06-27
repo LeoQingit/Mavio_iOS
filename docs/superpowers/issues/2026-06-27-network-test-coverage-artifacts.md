@@ -1,6 +1,6 @@
 # Network Test System: Coverage Artifacts
 
-Status: implemented; Android local verification blocked by missing JDK 17
+Status: implemented; verified locally
 
 ## Parent
 
@@ -14,13 +14,13 @@ Add `Scripts/run-network-coverage.sh` and any minimal Gradle wiring needed to pr
 
 ## Acceptance criteria
 
-- [ ] Script writes artifacts under `.network-test-logs/coverage/<timestamp>/`.
-- [ ] iOS package tests run with Swift coverage enabled.
-- [ ] iOS app/network XCTest produces an `.xcresult`.
-- [ ] `xcrun xccov view --report` output is captured when available.
-- [ ] Android JVM coverage or test reports are copied into the artifact directory.
-- [ ] Coverage failures are diagnostic, not threshold-based.
-- [ ] Script supports `MAVIO_SKIP_IOS=1` and `MAVIO_SKIP_ANDROID=1`.
+- [x] Script writes artifacts under `.network-test-logs/coverage/<timestamp>/`.
+- [x] iOS package tests run with Swift coverage enabled.
+- [x] iOS app/network XCTest produces an `.xcresult`.
+- [x] `xcrun xccov view --report` output is captured when available.
+- [x] Android JVM coverage or test reports are copied into the artifact directory.
+- [x] Coverage failures are diagnostic, not threshold-based.
+- [x] Script supports `MAVIO_SKIP_IOS=1` and `MAVIO_SKIP_ANDROID=1`.
 
 ## Verification
 
@@ -35,7 +35,7 @@ MAVIO_SKIP_IOS=1 Scripts/run-network-coverage.sh
 
 - `bash -n Scripts/run-network-coverage.sh` passes.
 - `MAVIO_SKIP_ANDROID=1 MAVIO_TEST_TIMEOUT_SECONDS=300 Scripts/run-network-coverage.sh` passes iOS package coverage and iOS app `xccov` coverage.
-- `MAVIO_SKIP_IOS=1 MAVIO_TEST_TIMEOUT_SECONDS=120 Scripts/run-network-coverage.sh` reaches Android preflight and fails with `missing JDK 17`, confirming the local blocker is toolchain setup.
+- `env -u JAVA_HOME MAVIO_SKIP_IOS=1 MAVIO_TEST_TIMEOUT_SECONDS=600 Scripts/run-network-coverage.sh` passes Android JVM report collection after adding Homebrew `openjdk@17` discovery.
 
 ## Blocked by
 

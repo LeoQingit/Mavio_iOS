@@ -1,6 +1,6 @@
 # Network Test System: Local Unit Gate
 
-Status: implemented; Android local verification blocked by missing JDK 17
+Status: implemented; verified locally
 
 ## Parent
 
@@ -14,14 +14,14 @@ Add a canonical local PR/unit test script at `Scripts/run-network-unit-tests.sh`
 
 ## Acceptance criteria
 
-- [ ] Script discovers the iOS repo from its own path.
-- [ ] Script defaults `MAVIO_ANDROID_REPO` to `/Users/leoqin/Developer/Mavio/mavio_android`.
-- [ ] Script writes per-phase logs under `.network-test-logs/unit/<timestamp>/`.
-- [ ] Script supports `MAVIO_SKIP_IOS=1` and `MAVIO_SKIP_ANDROID=1`.
-- [ ] Script runs iOS package tests for `Packages/MavioNetwork`.
-- [ ] Script runs a stable iOS app network wiring XCTest subset.
-- [ ] Script runs Android JVM tests for `:mavio-network` and `:mavio-app-networking`.
-- [ ] Script prints PASS/FAIL/SKIP summary with log paths.
+- [x] Script discovers the iOS repo from its own path.
+- [x] Script defaults `MAVIO_ANDROID_REPO` to `/Users/leoqin/Developer/Mavio/mavio_android`.
+- [x] Script writes per-phase logs under `.network-test-logs/unit/<timestamp>/`.
+- [x] Script supports `MAVIO_SKIP_IOS=1` and `MAVIO_SKIP_ANDROID=1`.
+- [x] Script runs iOS package tests for `Packages/MavioNetwork`.
+- [x] Script runs a stable iOS app network wiring XCTest subset.
+- [x] Script runs Android JVM tests for `:mavio-network` and `:mavio-app-networking`.
+- [x] Script prints PASS/FAIL/SKIP summary with log paths.
 
 ## Verification
 
@@ -36,7 +36,7 @@ MAVIO_SKIP_IOS=1 Scripts/run-network-unit-tests.sh
 
 - `bash -n Scripts/run-network-unit-tests.sh` passes.
 - `MAVIO_SKIP_ANDROID=1 MAVIO_TEST_TIMEOUT_SECONDS=180 Scripts/run-network-unit-tests.sh` passes iOS package tests and `MavioTests/NetworkWiringTests`.
-- `MAVIO_SKIP_IOS=1 MAVIO_TEST_TIMEOUT_SECONDS=120 Scripts/run-network-unit-tests.sh` reaches Android preflight and fails with `missing JDK 17`, confirming the local blocker is toolchain setup rather than script dispatch.
+- `env -u JAVA_HOME MAVIO_SKIP_IOS=1 MAVIO_TEST_TIMEOUT_SECONDS=600 Scripts/run-network-unit-tests.sh` passes Android JVM network tests after adding Homebrew `openjdk@17` discovery.
 
 ## Blocked by
 

@@ -186,6 +186,34 @@ ios_destination() {
   printf "id=%s" "$simulator_id"
 }
 
+find_jdk17_home() {
+  local candidate
+
+  if candidate="$(/usr/libexec/java_home -v 17 2>/dev/null)"; then
+    printf "%s" "$candidate"
+    return 0
+  fi
+
+  for candidate in \
+    "/opt/homebrew/opt/openjdk@17" \
+    "/usr/local/opt/openjdk@17"; do
+    if [[ -x "$candidate/bin/java" ]]; then
+      printf "%s" "$candidate"
+      return 0
+    fi
+  done
+
+  if command -v brew >/dev/null 2>&1; then
+    candidate="$(brew --prefix openjdk@17 2>/dev/null || true)"
+    if [[ -n "$candidate" && -x "$candidate/bin/java" ]]; then
+      printf "%s" "$candidate"
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
 phase_ios_package_tests() {
   cd "$IOS_REPO"
   swift test --package-path Packages/MavioNetwork
@@ -220,7 +248,7 @@ phase_android_jvm_network_tests() {
       printf "error: JAVA_HOME must point to JDK 17 for Android Gradle tests, got version '%s' at %s.\n" "$java_version" "$JAVA_HOME" >&2
       return 1
     fi
-  elif java_home="$(/usr/libexec/java_home -v 17 2>/dev/null)"; then
+  elif java_home="$(find_jdk17_home)"; then
     export JAVA_HOME="$java_home"
   else
     printf "error: missing JDK 17. Install JDK 17 or export JAVA_HOME before running Android Gradle tests.\n" >&2

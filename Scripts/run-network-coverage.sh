@@ -204,12 +204,40 @@ require_jdk17() {
     return 1
   fi
 
-  if java_home="$(/usr/libexec/java_home -v 17 2>/dev/null)"; then
+  if java_home="$(find_jdk17_home)"; then
     export JAVA_HOME="$java_home"
     return 0
   fi
 
   printf "error: missing JDK 17. Install JDK 17 or export JAVA_HOME before running Android Gradle tests.\n" >&2
+  return 1
+}
+
+find_jdk17_home() {
+  local candidate
+
+  if candidate="$(/usr/libexec/java_home -v 17 2>/dev/null)"; then
+    printf "%s" "$candidate"
+    return 0
+  fi
+
+  for candidate in \
+    "/opt/homebrew/opt/openjdk@17" \
+    "/usr/local/opt/openjdk@17"; do
+    if [[ -x "$candidate/bin/java" ]]; then
+      printf "%s" "$candidate"
+      return 0
+    fi
+  done
+
+  if command -v brew >/dev/null 2>&1; then
+    candidate="$(brew --prefix openjdk@17 2>/dev/null || true)"
+    if [[ -n "$candidate" && -x "$candidate/bin/java" ]]; then
+      printf "%s" "$candidate"
+      return 0
+    fi
+  fi
+
   return 1
 }
 

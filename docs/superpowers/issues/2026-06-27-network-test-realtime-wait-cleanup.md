@@ -1,6 +1,6 @@
 # Network Test System: Realtime Wait Cleanup
 
-Status: implemented; Android local verification blocked by missing JDK 17
+Status: implemented; verified locally
 
 ## Parent
 
@@ -14,12 +14,12 @@ Remove realtime sleeps and uncontrolled dispatchers from network unit tests befo
 
 ## Acceptance criteria
 
-- [ ] `DispatchQueue.global().asyncAfter` in network XCTest code is replaced with deterministic synchronization.
-- [ ] `usleep` in network XCTest code is removed.
-- [ ] Android `Thread.sleep` in network JVM tests is removed.
-- [ ] Android test use of `Dispatchers.Default` is replaced where it creates timing nondeterminism.
-- [ ] Affected iOS filters pass three consecutive times.
-- [ ] Affected Android filters pass three consecutive times.
+- [x] `DispatchQueue.global().asyncAfter` in network XCTest code is replaced with deterministic synchronization.
+- [x] `usleep` in network XCTest code is removed.
+- [x] Android `Thread.sleep` in network JVM tests is removed.
+- [x] Android test use of `Dispatchers.Default` is replaced where it creates timing nondeterminism.
+- [x] Affected iOS filters pass three consecutive times.
+- [x] Affected Android filters pass three consecutive times.
 
 ## Verification
 
@@ -41,8 +41,11 @@ for i in 1 2 3; do ./gradlew :mavio-network:test --tests '*TokenRefreshCoordinat
 - `swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testDefaultManagedSession` passes.
 - `swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testNetworkClientSendStopsStreamingDataAtEndpointResponseBodyLimit` passes.
 - `swift test --package-path Packages/MavioNetwork --filter EndpointAuthPolicyTests` passes.
-- Android local Gradle execution is blocked by missing Java Runtime/JDK 17.
+- `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ./gradlew :mavio-network:test --tests '*TokenRefreshCoordinatorTest.completed refresh flight is cleared before later caller starts new flight*' --tests '*ContractFixtureLoaderTest*' --tests '*RedirectPolicyContractFixtureTest*'` passes.
+- `env -u JAVA_HOME MAVIO_SKIP_IOS=1 MAVIO_TEST_TIMEOUT_SECONDS=600 Scripts/run-network-unit-tests.sh` passes Android JVM network tests.
+- `for i in 1 2 3; do JAVA_HOME=/opt/homebrew/opt/openjdk@17 ./gradlew :mavio-network:test --rerun-tasks --tests '*TokenRefreshCoordinatorTest*' --tests '*OkHttpTransportTest*'; done` passes.
+- `for i in 1 2 3; do swift test --package-path Packages/MavioNetwork --filter RedirectPolicyContractFixture; swift test --package-path Packages/MavioNetwork --filter EndpointAuthPolicyTests; done` passes.
 
 ## Blocked by
 
-None - implementation is present; Android local execution needs JDK 17.
+None.
