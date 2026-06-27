@@ -1,4 +1,132 @@
 {
   "version": 1,
-  "cases": []
+  "cases": [
+    {
+      "name": "protected Mavio endpoint",
+      "destination": "mavio",
+      "auth": "refreshable",
+      "method": "GET",
+      "task": "plain",
+      "callerHeaders": {
+        "Authorization": "Bearer caller-token",
+        "X-App-Code": "caller.app",
+        "X-App-Version": "caller-version",
+        "X-App-Platform": "caller-platform",
+        "X-App-Platform-Version": "caller-platform-version",
+        "X-App-Time": "caller-time",
+        "X-Client-Time": "retired",
+        "X-App-Id": "retired",
+        "X-OS-Name": "retired",
+        "X-OS-Version": "retired",
+        "X-Device-Model": "retired",
+        "X-Forwarded-For": "203.0.113.10",
+        "X-Product-Trace": "kept"
+      },
+      "requiredHeaders": {
+        "Authorization": "Bearer fixture-token",
+        "X-App-Code": "com.mavio.test",
+        "X-App-Version": "1.0",
+        "X-App-Platform": "iPhone",
+        "X-App-Platform-Version": "17.0",
+        "X-Product-Trace": "kept"
+      },
+      "requiredDynamicHeaders": [
+        "X-App-Time"
+      ],
+      "absentHeaders": [
+        "X-Client-Time",
+        "X-App-Id",
+        "X-OS-Name",
+        "X-OS-Version",
+        "X-Device-Model",
+        "X-Forwarded-For"
+      ]
+    },
+    {
+      "name": "public Mavio endpoint",
+      "destination": "mavio",
+      "auth": "none",
+      "method": "GET",
+      "task": "plain",
+      "callerHeaders": {
+        "Authorization": "Bearer caller-token",
+        "X-App-Code": "caller.app",
+        "X-Client-Time": "retired"
+      },
+      "requiredHeaders": {
+        "X-App-Code": "com.mavio.test",
+        "X-App-Version": "1.0",
+        "X-App-Platform": "iPhone",
+        "X-App-Platform-Version": "17.0"
+      },
+      "requiredDynamicHeaders": [
+        "X-App-Time"
+      ],
+      "absentHeaders": [
+        "Authorization",
+        "X-Client-Time",
+        "X-App-Id",
+        "X-OS-Name",
+        "X-OS-Version",
+        "X-Device-Model"
+      ]
+    },
+    {
+      "name": "Mavio upload endpoint",
+      "destination": "mavio",
+      "auth": "refreshable",
+      "method": "POST",
+      "task": "uploadData",
+      "callerHeaders": {
+        "X-App-Time": "caller-time",
+        "X-Device-Model": "retired",
+        "X-Upload-Trace": "kept"
+      },
+      "requiredHeaders": {
+        "Authorization": "Bearer fixture-token",
+        "X-App-Code": "com.mavio.test",
+        "X-App-Version": "1.0",
+        "X-App-Platform": "iPhone",
+        "X-App-Platform-Version": "17.0",
+        "X-Upload-Trace": "kept"
+      },
+      "requiredDynamicHeaders": [
+        "X-App-Time"
+      ],
+      "absentHeaders": [
+        "X-Device-Model",
+        "X-Client-Time",
+        "X-App-Id",
+        "X-OS-Name",
+        "X-OS-Version"
+      ]
+    },
+    {
+      "name": "external destination endpoint",
+      "destination": "external",
+      "auth": "none",
+      "method": "GET",
+      "task": "plain",
+      "callerHeaders": {
+        "Authorization": "Bearer caller-token",
+        "Cookie": "session=secret",
+        "X-Forwarded-For": "203.0.113.10",
+        "X-Goog-Api-Key": "product-key"
+      },
+      "requiredHeaders": {
+        "X-Goog-Api-Key": "product-key"
+      },
+      "requiredDynamicHeaders": [],
+      "absentHeaders": [
+        "Authorization",
+        "Cookie",
+        "X-Forwarded-For",
+        "X-App-Code",
+        "X-App-Version",
+        "X-App-Platform",
+        "X-App-Platform-Version",
+        "X-App-Time"
+      ]
+    }
+  ]
 }

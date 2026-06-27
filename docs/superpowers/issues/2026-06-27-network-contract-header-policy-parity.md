@@ -1,6 +1,6 @@
 # Network Test System: Header Policy Fixture Parity
 
-Status: open
+Status: implemented; Android local verification blocked by missing JDK 17
 
 ## Parent
 
@@ -30,6 +30,14 @@ cd /Users/leoqin/Developer/Mavio/mavio_android
 ./gradlew :mavio-network:test :mavio-app-networking:test --tests '*Header*'
 ```
 
+## Verification notes
+
+- Shared fixture now covers protected Mavio, public Mavio, Mavio upload, and external destination endpoints.
+- Fixture asserts new document headers are present and retired headers are absent.
+- `swift test --package-path Packages/MavioNetwork --filter HeaderPolicyContractFixture` passes.
+- `swift test --package-path Packages/MavioNetwork --filter EndpointPreparationTests/testMavio` passes.
+- Android fixture driver is implemented but local Gradle execution is blocked by missing Java Runtime/JDK 17.
+
 ## Blocked by
 
-- `docs/superpowers/issues/2026-06-27-network-contract-fixture-loader.md`
+None - implementation is present; Android local execution needs JDK 17.
