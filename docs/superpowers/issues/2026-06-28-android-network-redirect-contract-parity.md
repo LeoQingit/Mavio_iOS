@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,11 +12,20 @@ Restore Android shared contract fixture test health and align Android non-follow
 
 ## Acceptance criteria
 
-- [ ] `ContractFixtureLoaderTest` asserts version and minimum real fixture case counts instead of requiring empty fixtures.
-- [ ] `RedirectPolicyContractFixtureTest` passes against `NetworkContractFixtures/redirect-policy.json`.
-- [ ] Android non-followed redirect responses retain status and headers but expose an empty body.
-- [ ] Focused `:mavio-network:test` runs for contract loader and redirect policy pass.
+- [x] `ContractFixtureLoaderTest` asserts version and minimum real fixture case counts instead of requiring empty fixtures.
+- [x] `RedirectPolicyContractFixtureTest` passes against `NetworkContractFixtures/redirect-policy.json`.
+- [x] Android non-followed redirect responses retain status and headers but expose an empty body.
+- [x] Focused `:mavio-network:test` runs for contract loader and redirect policy pass.
 
 ## Blocked by
 
 None - can start immediately.
+
+## Completion notes
+
+- Android network submodule commit: `2826a919ea2d9ac6a470532ce9f8f8b50cd35e97`.
+- Android root submodule pointer commit: `e3d4b90`.
+- Verified locally:
+  `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-network:test --tests com.mavio.network.RedirectPolicyContractFixtureTest --tests com.mavio.network.OkHttpTransportTest --rerun-tasks`
+- Spec review: PASS.
+- Code quality review: no Critical, Important, or Minor findings.
