@@ -1,6 +1,6 @@
 # Network Test System: Local Unit Gate
 
-Status: open
+Status: implemented; Android local verification blocked by missing JDK 17
 
 ## Parent
 
@@ -31,6 +31,12 @@ bash -n Scripts/run-network-unit-tests.sh
 MAVIO_SKIP_ANDROID=1 Scripts/run-network-unit-tests.sh
 MAVIO_SKIP_IOS=1 Scripts/run-network-unit-tests.sh
 ```
+
+## Verification notes
+
+- `bash -n Scripts/run-network-unit-tests.sh` passes.
+- `MAVIO_SKIP_ANDROID=1 MAVIO_TEST_TIMEOUT_SECONDS=180 Scripts/run-network-unit-tests.sh` passes iOS package tests and `MavioTests/NetworkWiringTests`.
+- `MAVIO_SKIP_IOS=1 MAVIO_TEST_TIMEOUT_SECONDS=120 Scripts/run-network-unit-tests.sh` reaches Android preflight and fails with `missing JDK 17`, confirming the local blocker is toolchain setup rather than script dispatch.
 
 ## Blocked by
 
