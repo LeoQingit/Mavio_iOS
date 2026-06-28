@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,13 +12,24 @@ Harden Android close and auth lifecycle behavior without changing the accepted r
 
 ## Acceptance criteria
 
-- [ ] `NetworkClient.close()` closes auth session even when owned transport close throws.
-- [ ] Multiple close failures preserve the primary failure and attach suppressed failures.
-- [ ] `AppAuthSessionCoordinator.loadRefreshedSession()` fails after close.
-- [ ] `AppAuthSessionCoordinator.commitRefreshedSession(...)` fails after close without updating `UserCore`.
-- [ ] `MavioAPIClient` clears the retained refresh client reference after closing it.
-- [ ] Focused `:mavio-network:test` and `:mavio-app-networking:test` lifecycle tests pass.
+- [x] `NetworkClient.close()` closes auth session even when owned transport close throws.
+- [x] Multiple close failures preserve the primary failure and attach suppressed failures.
+- [x] `AppAuthSessionCoordinator.loadRefreshedSession()` fails after close.
+- [x] `AppAuthSessionCoordinator.commitRefreshedSession(...)` fails after close without updating `UserCore`.
+- [x] `MavioAPIClient` clears the retained refresh client reference after closing it.
+- [x] Focused `:mavio-network:test` and `:mavio-app-networking:test` lifecycle tests pass.
 
 ## Blocked by
 
 None - can start immediately.
+
+## Completion notes
+
+- Android network submodule commit: `ef945f3`.
+- Android root commit: `b04dbef`.
+- Verified locally:
+  `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-network:test --tests 'com.mavio.network.NetworkPipelineTest.network client close attempts auth session when owned transport close fails' --rerun-tasks`
+- Verified locally:
+  `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-app-networking:test --tests com.mavio.app.networking.AppAuthSessionCoordinatorTest --tests com.mavio.app.networking.MavioAPIClientTest --rerun-tasks`
+- Spec review: PASS.
+- Code quality review: no Critical or Important findings. Minor observations were non-blocking.
