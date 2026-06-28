@@ -27,7 +27,10 @@ public enum GCSEndpoints {
                 "Content-Length": "0",
                 "Content-Range": "bytes */\(size)"
             ],
-            task: .uploadData(Data()),
+            task: .uploadData(
+                Data(),
+                options: UploadOptions(timeoutProfile: .uploadOptimized)
+            ),
             acceptableStatusCodes: .success.adding(HTTPStatusCode.permanentRedirect.rawValue),
             responseDecoder: .custom { response, data in
                 if response.httpStatusCode == .ok || response.httpStatusCode == .created {

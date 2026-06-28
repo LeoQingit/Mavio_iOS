@@ -40,6 +40,19 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(decoded.uploadedBytes, 41)
     }
 
+    func testGCSCheckRangeEndpointUsesUploadOptimizedTimeoutProfile() throws {
+        let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
+        let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
+
+        guard case .uploadData(let data, let options) = endpoint.task else {
+            XCTFail("GCS check-range must use uploadData")
+            return
+        }
+
+        XCTAssertTrue(data.isEmpty)
+        XCTAssertEqual(options.timeoutProfile, .uploadOptimized)
+    }
+
     func testGCSCheckRangeEndpointDistinguishesCompletedUpload() throws {
         let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
         let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
@@ -408,6 +421,23 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testGeminiDirectDataUploadUsesLargeFileTimeoutProfile() throws {
+        let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
+        let fileData = Data([1, 2, 3])
+        let endpoint = try GeminiUploadEndpoints.directFileUpload(
+            uploadURL: uploadURL,
+            fileData: fileData
+        )
+
+        guard case .uploadData(let data, let options) = endpoint.task else {
+            XCTFail("Direct Gemini data upload must use uploadData")
+            return
+        }
+
+        XCTAssertEqual(data, fileData)
+        XCTAssertEqual(options.timeoutProfile, .largeFileUploadOptimized)
+    }
+
     func testGeminiDirectFileUploadThrowingFactoryUsesUploadFileTask() throws {
         let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
         let fileURL = FileManager.default.temporaryDirectory
@@ -443,6 +473,27 @@ final class NetworkWiringTests: XCTestCase {
                 return XCTFail("Expected invalidURL, got \(error)")
             }
         }
+    }
+
+    func testGeminiDirectFileUploadUsesLargeFileTimeoutProfile() throws {
+        let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
+        let fileData = Data([1, 2, 3, 4, 5])
+        let fileURL = try temporaryUploadFile(data: fileData)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+
+        let endpoint = try GeminiUploadEndpoints.directFileUpload(
+            uploadURL: uploadURL,
+            fileURL: fileURL
+        )
+
+        guard case .uploadFile(let url, let options) = endpoint.task else {
+            XCTFail("Direct Gemini file upload must use uploadFile")
+            return
+        }
+
+        XCTAssertEqual(url, fileURL)
+        XCTAssertEqual(options.expectedFileSize, Int64(fileData.count))
+        XCTAssertEqual(options.timeoutProfile, .largeFileUploadOptimized)
     }
 
     func testGeminiDirectFileUploadStoresExpectedFileSizeInUploadOptions() throws {
@@ -1840,4 +1891,15 @@ private func jsonBodyObject(from task: NetworkTask) throws -> [String: Any] {
     }
 
     return object
+}
+
+private func temporaryUploadFile(
+    data: Data,
+    fileExtension: String = "mp4"
+) throws -> URL {
+    let fileURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString)
+        .appendingPathExtension(fileExtension)
+    try data.write(to: fileURL)
+    return fileURL
 }

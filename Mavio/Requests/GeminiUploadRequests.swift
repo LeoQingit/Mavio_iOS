@@ -56,7 +56,10 @@ public enum GeminiUploadEndpoints {
         return try makeDirectFileUpload(
             uploadURL: uploadURL,
             contentLength: fileData.count,
-            task: .uploadData(fileData)
+            task: .uploadData(
+                fileData,
+                options: UploadOptions(timeoutProfile: .largeFileUploadOptimized)
+            )
         )
     }
 
@@ -71,7 +74,10 @@ public enum GeminiUploadEndpoints {
             contentLength: fileSize,
             task: .uploadFile(
                 fileURL,
-                options: UploadOptions(expectedFileSize: Int64(fileSize))
+                options: UploadOptions(
+                    expectedFileSize: Int64(fileSize),
+                    timeoutProfile: .largeFileUploadOptimized
+                )
             )
         )
     }
