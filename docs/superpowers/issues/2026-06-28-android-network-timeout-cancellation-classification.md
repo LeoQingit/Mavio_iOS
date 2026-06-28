@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,12 +12,22 @@ Separate Android caller/transport-close cancellation from OkHttp timeout failure
 
 ## Acceptance criteria
 
-- [ ] OkHttp call timeout is surfaced as request failure, not cancellation, when it is not caused by caller cancellation or transport close.
-- [ ] Replay-safe GET/plain request retries a call timeout and succeeds when the retry succeeds.
-- [ ] Internal cancellation classifier recursively recognizes `CancellationException` wrapped in network errors.
-- [ ] Token refresh loading stops on wrapped cancellation without exhausting refresh retries or falling back to stale-token behavior.
-- [ ] Focused `NetworkPipelineTest` and `TokenRefreshCoordinatorTest` cases pass.
+- [x] OkHttp call timeout is surfaced as request failure, not cancellation, when it is not caused by caller cancellation or transport close.
+- [x] Replay-safe GET/plain request retries a call timeout and succeeds when the retry succeeds.
+- [x] Internal cancellation classifier recursively recognizes `CancellationException` wrapped in network errors.
+- [x] Token refresh loading stops on wrapped cancellation without exhausting refresh retries or falling back to stale-token behavior.
+- [x] Focused `NetworkPipelineTest` and `TokenRefreshCoordinatorTest` cases pass.
 
 ## Blocked by
 
 - `docs/superpowers/issues/2026-06-28-android-network-redirect-contract-parity.md`
+
+## Completion notes
+
+- Android network submodule commit: `5ec949cceea35bea55adbd91b8df6acb17825e42`.
+- Android root submodule pointer commit: `5e2060a`.
+- Verified TDD red: nested wrapped cancellation tests failed before recursive cancellation classification.
+- Verified locally:
+  `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-network:test --tests com.mavio.network.NetworkPipelineTest --tests com.mavio.network.TokenRefreshCoordinatorTest --tests com.mavio.network.OkHttpTransportTest --rerun-tasks`
+- Spec review: PASS.
+- Code quality review: no Critical or Important findings. Minor observations were non-blocking.
