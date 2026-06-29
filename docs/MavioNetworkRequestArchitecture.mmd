@@ -1,0 +1,239 @@
+%% MavioNetwork 一次请求全流程架构总图
+%% 可编辑 Mermaid 源文件。渲染命令示例：
+%% npx -y @mermaid-js/mermaid-cli -i docs/MavioNetworkRequestArchitecture.mmd -o docs/MavioNetworkRequestArchitecture.svg -b white
+
+flowchart LR
+    %% =====================================================================
+    %% Legend
+    %% =====================================================================
+    Legend["<b>图例</b><br/>实线箭头: 主请求时序<br/>虚线箭头: 协议/依赖/回调关系<br/>橙色节点: 关键设计意图<br/>绿色节点: 安全边界<br/>紫色节点: 错误/诊断/日志"]:::legend
+
+    %% =====================================================================
+    %% 1 API Definition
+    %% =====================================================================
+    subgraph L1["1. API 定义层: 业务接口被声明为 Endpoint"]
+        direction TB
+        APIEnums["<b>MavioAuthAPI / MavioUserAPI / MavioVerificationAPI</b><br/>类型: public enum endpoint factory<br/>方法: signIn, refreshSession, signOut, revokeSession<br/>方法: me, updateProfile, deleteAccount, listCredits<br/>方法: requestCode<br/>职责: 把业务接口声明成 Endpoint&lt;Response&gt;"]:::component
+        APIModels["<b>MavioAPIModels</b><br/>模型: JwtDetail, AuthPayload, UserView, SessionView<br/>模型: RequestCodePayload, CreditChangeView, EmptyResponse<br/>职责: 请求/响应 Codable + Sendable 数据结构"]:::data
+        EndpointNode["<b>Endpoint&lt;Response&gt;</b><br/>属性: destination, method, queryItems, headers<br/>属性: task, cachePolicy, replayPolicy<br/>属性: transportRetryPolicy, acceptableStatusCodes<br/>属性: responseBodyLimit, responseDecoder<br/>设计: 请求意图数据化, Pipeline 只消费统一模型"]:::core
+        DestinationNode["<b>NetworkDestination</b><br/>case .mavio(path: MavioPath, auth: MavioAuthPolicy)<br/>case .external(ExternalDestination)<br/>设计: 自有 API 与外部 URL 分边界处理"]:::core
+        MavioPathNode["<b>MavioPath / MavioCorePath</b><br/>属性: value<br/>方法: dynamic, validated<br/>安全: 禁止 scheme/host/query/fragment/路径穿越<br/>MavioCorePath: sessions, currentUser, refreshToken 等固定路径"]:::safe
+        ExternalDestinationNode["<b>ExternalDestination</b><br/>属性: url<br/>方法: https(url), https(url, allowedHosts)<br/>安全: 仅 HTTPS, 禁 user/password/fragment<br/>安全: 拒绝 localhost/private IP/可疑数字 host"]:::safe
+        TaskNode["<b>NetworkTask / RequestBody / UploadOptions</b><br/>NetworkTask: .plain, .body, .uploadFile, .uploadData<br/>RequestBody: .data, .json, .form<br/>UploadOptions: progressCallbackQueue, expectedFileSize<br/>设计: 请求体与上传体分离, replay 判断更明确"]:::core
+        PolicyNode["<b>请求策略枚举</b><br/>HTTPMethod: GET/POST/PUT/DELETE/PATCH<br/>MavioAuthPolicy: refreshable/noRefresh/none<br/>EndpointCachePolicy: sessionDefault/reloadIgnoringLocalCacheData/noStore<br/>EndpointReplayPolicy: automatic/replaySafe/never<br/>EndpointTransportRetryPolicy: automatic/retryTransientFailures/disabled<br/>ResponseBodyLimit: bytes(Int)/unlimited"]:::core
+        DecoderNode["<b>ResponseDecoder&lt;Response&gt;</b><br/>方法: decode(response:data)<br/>工厂: json, rawData, empty, custom<br/>依赖: JSONDecoderFactory<br/>设计: Endpoint 自带返回类型解码策略"]:::core
+    end
+
+    %% =====================================================================
+    %% 2 App Wiring
+    %% =====================================================================
+    subgraph L2["2. App 装配层: 把运行态依赖注入 NetworkClient"]
+        direction TB
+        AppClient["<b>MavioAPIClient</b><br/>方法: send(endpoint, progressHandler)<br/>方法: refreshTokenIfNeeded<br/>方法: createCustomSession<br/>属性: sharedDependencies, shared<br/>职责: App 层网络门面"]:::component
+        Dependencies["<b>MavioAPIClient.Dependencies</b><br/>属性: environmentProvider, environment<br/>属性: deviceInfoProvider, authSession<br/>属性: logger, managedSession<br/>设计: 集中装配 App 运行态依赖"]:::data
+        EnvProvider["<b>AppNetworkEnvironmentProvider</b><br/>协议: NetworkEnvironmentProviding<br/>属性: environment<br/>方法: makeEnvironment<br/>设计: DEBUG 使用 testing.api.mavio.ai:9000, Release 使用 api.mavio.ai"]:::component
+        DeviceProvider["<b>AppDeviceInfoProvider</b><br/>协议: DeviceInfoProviding<br/>属性: appCode, appVersion, appPlatform, appPlatformVersion<br/>方法: machineIdentifier, platform(from)<br/>用于: X-App-* 请求头"]:::component
+        AppLogger["<b>AppNetworkLogger</b><br/>协议: NetworkLogging<br/>属性: OSLog.Logger<br/>方法: log(NetworkObservationEvent)<br/>设计: 结构化日志, diagnostic 私有输出"]:::component
+        AppAuth["<b>AppAuthSessionCoordinator</b><br/>类型: actor<br/>协议: AuthSessionRefreshing, AuthSessionAccessContextProviding, AuthSessionCurrentAccessTokenProviding<br/>属性: userCore, refreshTokenLoader, coordinatedSession<br/>属性: stagedLoadedSessions, nextRefreshID<br/>方法: accessToken, currentAccessTokenContext<br/>方法: loadRefreshedSession, commitRefreshedSession, handleRefreshFailure<br/>设计: token load 与 commit 分离, 防 stale commit"]:::auth
+        CallbackTarget["<b>AppAuthSessionCoordinatorCallbackTarget</b><br/>属性: weak coordinator<br/>方法: makeRefreshCallbacks<br/>设计: 打破 actor 初始化时闭包捕获循环"]:::auth
+        CurrentTokenAuthSession["<b>CurrentTokenAuthSession</b><br/>协议: AuthSessionRefreshing + current token provider<br/>属性: weak coordinator<br/>方法: accessToken, currentAccessTokenContext, handleRefreshFailure<br/>用途: refresh client 发送 refreshSession 时使用当前 token"]:::auth
+        RefreshClientBox["<b>RefreshClientBox</b><br/>属性: client: NetworkClient?<br/>用途: 延迟注入 refresh client, 解决循环依赖"]:::data
+    end
+
+    %% =====================================================================
+    %% 3 Client and Pipeline
+    %% =====================================================================
+    subgraph L3["3. Client + Pipeline: 单次请求状态机"]
+        direction TB
+        NetworkClientNode["<b>NetworkClient</b><br/>类型: public struct Sendable<br/>属性: environment, authSession, deviceInfo, logger<br/>属性: jsonEncoderFactory, networkSession, sessionOwner, retrySleeper<br/>方法: send(endpoint, progress), refreshTokenIfNeeded<br/>设计: 长生命周期依赖容器, 不直接承载请求状态"]:::core
+        ProgressRelay["<b>NetworkProgressRelay</b><br/>属性: progress, isCancelled, lock<br/>方法: emit(value, queue), cancel<br/>设计: 上传 progress 的线程安全中转, 请求结束后切断回调"]:::component
+        Pipeline["<b>EndpointPipeline</b><br/>属性: environment, authSession, deviceInfo, logger<br/>属性: jsonEncoderFactory, networkSession, retrySleeper<br/>派生属性: eventRecorder, authRetryHandler, requestPreparer<br/>方法: send, execute, perform, validateUploadFile<br/>方法: progressCallback, decodeAndLogFailure<br/>方法: validateAuthorizationToken, enforceResponseBodyLimit<br/>设计: 一次请求的主状态机"]:::core
+        RequestContext["<b>NetworkRequestContext</b><br/>属性: requestID<br/>用途: 一次 logical request 的所有 attempt 共享 request id"]:::data
+        PipelineDesign["<b>关键设计: Pipeline 分离两种重试</b><br/>401 鉴权 replay: AuthRetryHandler 管理, attempt +1, transportAttempt 重置<br/>传输 transient retry: TransportRetryPolicy 管理, transportAttempt +1<br/>原因: refresh replay 不消耗 transport retry 预算"]:::design
+    end
+
+    %% =====================================================================
+    %% 4 Auth and Retry
+    %% =====================================================================
+    subgraph L4["4. 鉴权与重试: proactive refresh, 401 replay, transient retry"]
+        direction TB
+        AuthHandler["<b>AuthRetryHandler</b><br/>属性: authSession<br/>方法: refreshTokenBestEffortIfNeeded<br/>方法: retryDecisionAfterUnauthorized<br/>方法: handleRefreshFailure<br/>方法: reportRefreshFailureIfNeeded, reportTerminalRefreshFailureIfNeeded<br/>设计: 把 auth 分支从 Pipeline 主流程拆出"]:::auth
+        ProactiveResult["<b>ProactiveRefreshResult</b><br/>case none / token(String) / failed(TokenRefreshFlightError, fallbackToken)<br/>属性: token<br/>用途: refresh 失败时可带 fallback current token 继续首次请求"]:::auth
+        RetryContext["<b>AuthRetryTokenContext</b><br/>属性: authorizationToken<br/>属性: refreshFailureReportGate<br/>用途: 401 replay 使用强刷后的 token, terminal 401 去重通知"]:::auth
+        AuthDecision["<b>AuthRetryDecision</b><br/>case retry(AuthRetryTokenContext)<br/>case terminalUnauthorized"]:::auth
+        AuthProtocols["<b>AuthSession 协议族</b><br/>AuthSessionRefreshing: accessToken, handleRefreshFailure<br/>AuthSessionAccessContextProviding: accessTokenContext<br/>AuthSessionCurrentAccessTokenProviding: currentAccessTokenContext<br/>AuthSessionRefreshLoading: loadRefreshedSession, commitRefreshedSession"]:::protocol
+        AuthContext["<b>AuthSessionAccessContext / AuthSessionAccessToken</b><br/>AccessContext 属性: token, failureReportGate, accessToken<br/>AccessToken case: current(String), refreshed(AuthSessionRefreshResult)<br/>RefreshPolicy: reuseIfValid / forceRefresh"]:::auth
+        CoordinatedAuth["<b>CoordinatedAuthSession</b><br/>类型: public actor<br/>属性: callbacks, refreshCoordinator, refreshScope<br/>方法: accessToken, accessTokenContext, currentAccessTokenContext<br/>方法: loadRefreshedSession, commitRefreshedSession<br/>设计: 通用 auth session 协调器"]:::auth
+        RefreshCallbacks["<b>AuthSessionRefreshCallbacks</b><br/>闭包: currentAccessToken<br/>闭包: isAccessTokenNearlyExpired<br/>闭包: loadRefreshedSession<br/>闭包: commitRefreshedSession<br/>闭包: handleRefreshFailure"]:::auth
+        RefreshCoordinator["<b>TokenRefreshCoordinator</b><br/>类型: public actor<br/>属性: inFlights, nextFlightID, defaultScope<br/>属性: maxRefreshAttempts<br/>方法: refresh, refreshFlight, activeFlight<br/>方法: startFlight, awaitFlight, clearInFlightIfNeeded<br/>设计: 单航班刷新, 并发请求共享一次 refresh"]:::auth
+        RefreshScope["<b>TokenRefreshScope</b><br/>属性: id: UUID<br/>用途: 按 session/客户端隔离 refresh flight"]:::auth
+        RefreshFlight["<b>TokenRefreshFlight</b><br/>类型: final class<br/>属性: id, failureReportGate, task, operation, onCompletion<br/>属性: activeWaiters, waiters, result<br/>属性: didRequestTaskCancellation, didBeginCommit<br/>方法: value, register, startTaskIfNeeded, cancelWaiter<br/>方法: beginCommitIfObserved, complete, resume<br/>设计: waiters 全取消且未 commit 时取消共享 task; commit 后不再取消"]:::auth
+        FlightContext["<b>TokenRefreshFlightContext / Error</b><br/>Context 属性: result, flightID, failureReportGate, token<br/>Error 属性: flightID, underlying, stage, failureReportGate<br/>Stage: refresh / commit"]:::auth
+        FailureGate["<b>TokenRefreshFailureReportGate</b><br/>属性: hasReported, lock<br/>方法: markReportedIfNeeded<br/>设计: 同一个 refresh failure 只触发一次登出/重登通知"]:::design
+        ReplayRules["<b>EndpointReplayRules</b><br/>方法: allowsReplay(endpoint)<br/>规则: replaySafe 永远允许; never 禁止; automatic 仅 GET + plain<br/>设计: 防止 body/upload 重复提交"]:::design
+        TransportRetry["<b>TransportRetryPolicy</b><br/>方法: decision(error, endpoint, attempt)<br/>方法: allowsTransportRetry, isTransientTransportFailure<br/>规则: attempt &lt; 3, replay-safe, URLError transient<br/>退避: exponential + jitter"]:::design
+    end
+
+    %% =====================================================================
+    %% 5 Request Prepare
+    %% =====================================================================
+    subgraph L5["5. Request 准备: Endpoint 转 URLRequest"]
+        direction TB
+        Preparer["<b>EndpointRequestPreparer</b><br/>属性: environment, deviceInfo, jsonEncoderFactory<br/>方法: prepare<br/>方法: buildURL, headers, applyCachePolicy<br/>方法: mavioClientHeaders, markNonCacheableIfNeeded<br/>方法: containsSensitiveCacheBypassHeader<br/>方法: encodeBody, validateBodyAllowed<br/>设计: URL/header/body/cache 的唯一出站边界"]:::component
+        URLBuild["<b>URL 构建规则</b><br/>Mavio: environment.baseURL + MavioPath<br/>External: 使用 ExternalDestination.url<br/>Query: setQueryItemsEscapingPlus / appendQueryItemsEscapingPlus<br/>设计: 保留 '+' 字面语义, 禁止路径穿越"]:::safe
+        BodyEncoding["<b>Body 编码</b><br/>RequestBody.data -> 原始 Data<br/>RequestBody.json -> JSONEncoderFactory.makeEncoder().encode<br/>RequestBody.form -> FormURLEncoder.encode<br/>validateBodyAllowed: GET/DELETE 禁止 body"]:::component
+        HeaderFieldsNode["<b>HeaderFields + HTTPHeaderValidation</b><br/>属性: storage<br/>方法: merge, set, isExcluded, isValidFieldName<br/>校验: header name token 字符; value 无控制字符<br/>设计: 大小写去重, 无效 header 静默丢弃"]:::safe
+        HeaderPolicies["<b>NetworkHeaderPolicies</b><br/>集合: mavioManagedHeaderNames<br/>集合: retiredMavioClientHeaderNames<br/>集合: externalAmbientHeaderNames<br/>集合: ambientHeaderPrefixes, sensitiveHeaderNames<br/>方法: isSensitive<br/>设计: 防止覆盖 Authorization/Cookie/Host/Forwarded/X-App-*"]:::safe
+        PreparedNode["<b>PreparedRequest</b><br/>属性: urlRequest, destination, task, cachePolicy, responseBodyLimit<br/>方法: markingResponseBodyLimitExemptStatusCodes<br/>方法: markingTerminalResponseBodyLimitStatusCodes<br/>方法: markingDiagnosticResponseBodyLimitStatusCodes<br/>方法: markingResponseBodyLimitStatusCodes"]:::data
+        PropertyKeyNode["<b>URLSessionRequestPropertyKey</b><br/>case nonCacheable<br/>case responseBodyLimitExemptStatusCodes<br/>case terminalResponseBodyLimitStatusCodes<br/>case diagnosticResponseBodyLimitStatusCodes<br/>设计: URLProtocol property key 集中管理"]:::data
+        QueryEncoder["<b>URLQueryEncoder</b><br/>属性: arrayEncoding, nestedStrategy, sortsKeys, jsonEncoder<br/>方法: encode(Encodable), encode([String:String])<br/>用途: 调用方可生成 queryItems"]:::component
+        FormEncoder["<b>FormURLEncoder</b><br/>属性: sortsKeys<br/>方法: encode, encodeString<br/>规则: percentEncode, 空格转 '+'"]:::component
+        JSONEncoderFactoryNode["<b>JSONEncoderFactory / JSONDecoderFactory</b><br/>属性: makeEncoder / makeDecoder<br/>设计: 可注入 JSON 编码/解码策略, 测试和自定义格式更容易"]:::component
+    end
+
+    %% =====================================================================
+    %% 6 Transport
+    %% =====================================================================
+    subgraph L6["6. URLSession 传输: 流式 body limit + 安全 delegate"]
+        direction TB
+        NetworkSessionProto["<b>NetworkSession protocol</b><br/>方法: data(for:responseBodyLimit)<br/>方法: upload(for:body:responseBodyLimit:progress)<br/>方法: removeCachedResponse<br/>设计: transport 抽象, 便于测试替身"]:::protocol
+        CollectedSessionProto["<b>CollectedHTTPBodyNetworkSession protocol</b><br/>继承: NetworkSession<br/>方法: collectedData<br/>方法: collectedUpload<br/>设计: 保留 observedByteCount, 支持诊断与 body limit"]:::protocol
+        ManagedSession["<b>ManagedURLSession</b><br/>属性: urlSession, delegateRouter<br/>属性: invalidationLock, invalidationState<br/>方法: invalidateAndCancel, finishTasksAndInvalidate<br/>设计: 生产 caller 不持有 raw URLSession, 生命周期显式"]:::component
+        SessionConfig["<b>SessionConfiguration</b><br/>属性: timeoutIntervalForRequest/resource<br/>属性: waitsForConnectivity, cellular/expensive/constrained<br/>属性: tlsMinimumVersion/tlsMaximumVersion<br/>属性: requestCachePolicy, urlCache, networkServiceType, cookiePolicy<br/>预设: default, aiOptimized, downloadOptimized, uploadOptimized, largeFileUploadOptimized<br/>设计: 默认无磁盘缓存、禁 cookie、TLS 1.2-1.3"]:::safe
+        URLSessionTransport["<b>URLSessionNetworkSession</b><br/>属性: urlSession, sessionOwner, delegateRouter<br/>方法: makeCustomSession, makeDefaultDelegateQueue<br/>方法: data, upload, collectedData, collectedUpload<br/>方法: collectDataResponse, collectUploadResponse<br/>方法: collectRawSessionDataResponse, makeUploadTask<br/>方法: responseBodyLimitStatusCodes, responseContentLength<br/>设计: 用 delegate path 流式执行 responseBodyLimit"]:::component
+        DelegateRouter["<b>URLSessionDelegateRouter</b><br/>属性: baseDelegate, collectors, lock<br/>方法: register, unregisterCollector, collector(for)<br/>回调: didReceive response/data, didSendBodyData, didCompleteWithError<br/>回调: redirect, challenge, willCacheResponse<br/>设计: baseDelegate 与 ResponseBodyLimitCollector 多路复用"]:::component
+        SafeDelegate["<b>SafeRedirectCompositeDelegate / DefaultSafeRedirectDelegate</b><br/>方法: willPerformHTTPRedirection<br/>方法: willCacheResponse, isNonCacheable<br/>规则: same-origin + replay-safe redirect<br/>规则: nonCacheable marker 禁止缓存并跨 redirect 保留<br/>设计: 默认 redirect/cache 安全, 允许显式 delegate 参与"]:::safe
+        Collector["<b>ResponseBodyLimitCollector</b><br/>属性: responseBodyLimit<br/>属性: exemptStatusCodes, terminalEnforcedStatusCodes, diagnosticBodyLimitStatusCodes<br/>属性: uploadProgressReporter, lock, task, response<br/>属性: isLimitExemptStatus, isTerminalEnforcedStatus, isDiagnosticCappedStatus<br/>属性: observedByteCount, data, continuation, completed, cancelled, unregister<br/>方法: collect, receive(response), receive(data)<br/>方法: sendProgress, completeFromTaskCompletion, cancel, complete<br/>设计: URLSession delegate -> async continuation; 边收边限制 body"]:::component
+        CollectorDesign["<b>关键设计: response body limit 三类状态码</b><br/>exempt: 首次 refreshable 401 不被 endpoint limit 阻断, 需要 body 判断 refresh<br/>terminalEnforced: retry 后 401 必须按 endpoint limit 失败并通知 refresh failure<br/>diagnosticCapped: 首次 401 只保留 maxRetainedBodyBytes 后提前停流<br/>目的: 既支持 auth replay, 又避免巨型错误体占内存"]:::design
+        CollectedBody["<b>CollectedHTTPBody</b><br/>属性: retainedData<br/>属性: observedByteCount<br/>属性: retainedResponseBody<br/>设计: 保留字节与观察到的原始字节分离"]:::data
+        LimitHTTPError["<b>ResponseBodyLimitExceededHTTPError</b><br/>属性: statusCode, response, collectedBody, limit<br/>属性: retainedBody, byteCount<br/>用途: terminal 401 超限时保留 HTTP 上下文"]:::error
+        UploadReporter["<b>UploadProgressReporter</b><br/>属性: expectedBytes, progressHandler, callbackQueue<br/>属性: callbackQueueKey, lastValue, isCancelled<br/>方法: report(totalBytesSent), report(fractionCompleted)<br/>方法: finish, cancel, emit, performOnCallbackQueue<br/>方法: emitOnCallbackQueue<br/>设计: 进度 clamp 0...1, 单调递增, 防重入死锁, cancel 后无回调"]:::component
+    end
+
+    %% =====================================================================
+    %% 7 Response Error Logging
+    %% =====================================================================
+    subgraph L7["7. 响应分类、解码、错误、日志"]
+        direction TB
+        StatusCodes["<b>AcceptableStatusCodes</b><br/>属性: ranges<br/>方法: only, range, adding, contains<br/>默认: success = 200...299"]:::core
+        FailureClassifier["<b>EndpointFailureClassifier</b><br/>方法: classifyFailure, failure<br/>方法: unauthorizedError<br/>规则: Mavio refreshable 401 + replay-safe -> refreshableUnauthorized<br/>规则: external 401 不映射为 App unauthorized<br/>设计: destination 决定错误语义"]:::error
+        UnauthorizedBody["<b>UnauthorizedFailureBody</b><br/>属性: backend, retainedBody, originalByteCount<br/>init: data / CollectedHTTPBody<br/>用途: 401 refresh 决策与最终 unauthorized 错误"]:::error
+        NetworkErrorNode["<b>NetworkError</b><br/>case invalidURL, invalidRequest, requestFailed<br/>case invalidResponse, decodingFailed, unauthorized<br/>case backend, httpStatus, responseTooLarge, fileNotFound, unknown<br/>属性: diagnosticSummary, errorDescription<br/>方法: retainedBodyData, retainedResponseBody<br/>方法: decodeBackendError, fromHTTPFailure<br/>设计: 调用方统一错误面 + 结构化诊断"]:::error
+        RetainedBody["<b>RetainedResponseBody</b><br/>属性: data, originalByteCount, isTruncated<br/>属性: count, isEmpty<br/>规则: maxRetainedBodyBytes = 256 KiB<br/>设计: 错误诊断保留有限 body, 防止内存/隐私风险"]:::error
+        BackendErrorNode["<b>BackendError / BackendErrorSummary</b><br/>BackendError 属性: code, detail, msg<br/>方法: detail(as:decoder)<br/>Summary: code, msg<br/>用途: Mavio 后端错误 envelope 解码"]:::error
+        DecodeRunner["<b>ResponseDecoderRunner</b><br/>方法: decode<br/>方法: diagnosticSummary(for:response:data)<br/>方法: decodingErrorDiagnosticSummary<br/>设计: 解码失败诊断只记录类型、status、body 元数据、codingPathDepth, 不泄漏 body 内容"]:::error
+        EventRecorder["<b>NetworkEventRecorder</b><br/>方法: logRequest, logResponse, logFailure<br/>方法: logCancellation, logRefreshDiagnosticIfNeeded<br/>方法: safeErrorCategory, safeDiagnosticSummary, requestObservation<br/>设计: 每个 attempt 结构化观测, requestID 贯穿所有 retry"]:::logging
+        LoggingTypes["<b>NetworkLogging + Observation types</b><br/>NetworkLogging: log(event)<br/>NetworkObservationEvent: kind, requestID, attempt, request, response, failure, durationMilliseconds, message<br/>URLObservation: scheme, host, port, pathSegmentCount, queryItemCount, hasFragment<br/>NetworkFailureObservation: category, diagnosticSummary<br/>设计: 不记录完整 URL/body/token"]:::logging
+        EmptyResponseNode["<b>EmptyResponse</b><br/>用途: 2xx 空 body 响应模型<br/>ResponseDecoder.empty 接受 empty/null/{}"]:::data
+        CancellationExt["<b>Error.isNetworkCancellation</b><br/>识别: CancellationError<br/>识别: URLError.cancelled<br/>识别: NetworkError.requestFailed/decodingFailed 包装取消<br/>设计: 取消不被当成普通 failure"]:::error
+        FinalReturn["<b>最终结果</b><br/>成功: ResponseDecoder 返回 Response<br/>失败: throws NetworkError 或 CancellationError<br/>日志: request/response/failure/cancellation/refreshDiagnostic"]:::core
+    end
+
+    %% =====================================================================
+    %% Main Flow
+    %% =====================================================================
+    Legend -.-> EndpointNode
+    APIEnums --> EndpointNode
+    APIModels -.-> APIEnums
+    EndpointNode --> DestinationNode
+    EndpointNode --> TaskNode
+    EndpointNode --> PolicyNode
+    EndpointNode --> DecoderNode
+    DestinationNode --> MavioPathNode
+    DestinationNode --> ExternalDestinationNode
+
+    AppClient --> Dependencies
+    Dependencies --> EnvProvider
+    Dependencies --> DeviceProvider
+    Dependencies --> AppLogger
+    Dependencies --> AppAuth
+    Dependencies --> ManagedSession
+    AppAuth --> CallbackTarget
+    AppAuth --> CurrentTokenAuthSession
+    AppAuth --> RefreshClientBox
+
+    EndpointNode --> AppClient
+    AppClient --> NetworkClientNode
+    NetworkClientNode --> ProgressRelay
+    NetworkClientNode --> Pipeline
+    Pipeline --> RequestContext
+    Pipeline --> PipelineDesign
+
+    Pipeline --> AuthHandler
+    AuthHandler --> ProactiveResult
+    AuthHandler --> AuthDecision
+    AuthHandler --> RetryContext
+    AuthHandler -.-> AuthProtocols
+    AuthProtocols -.-> CoordinatedAuth
+    CoordinatedAuth --> RefreshCallbacks
+    CoordinatedAuth --> RefreshCoordinator
+    RefreshCoordinator --> RefreshScope
+    RefreshCoordinator --> RefreshFlight
+    RefreshFlight --> FlightContext
+    RefreshFlight --> FailureGate
+    AuthHandler --> ReplayRules
+    Pipeline --> TransportRetry
+    TransportRetry --> ReplayRules
+
+    Pipeline --> Preparer
+    Preparer --> URLBuild
+    Preparer --> BodyEncoding
+    Preparer --> HeaderFieldsNode
+    HeaderFieldsNode --> HeaderPolicies
+    Preparer --> PreparedNode
+    PreparedNode --> PropertyKeyNode
+    BodyEncoding --> FormEncoder
+    BodyEncoding --> JSONEncoderFactoryNode
+    URLBuild -.-> QueryEncoder
+
+    PreparedNode --> URLSessionTransport
+    URLSessionTransport -.-> NetworkSessionProto
+    URLSessionTransport -.-> CollectedSessionProto
+    URLSessionTransport --> ManagedSession
+    URLSessionTransport --> SessionConfig
+    URLSessionTransport --> DelegateRouter
+    DelegateRouter --> SafeDelegate
+    DelegateRouter --> Collector
+    Collector --> CollectorDesign
+    Collector --> CollectedBody
+    Collector --> LimitHTTPError
+    Collector --> UploadReporter
+    ProgressRelay -. "upload progress" .-> UploadReporter
+
+    URLSessionTransport --> StatusCodes
+    StatusCodes --> FailureClassifier
+    FailureClassifier --> UnauthorizedBody
+    FailureClassifier --> NetworkErrorNode
+    NetworkErrorNode --> RetainedBody
+    NetworkErrorNode --> BackendErrorNode
+    Pipeline --> DecodeRunner
+    DecodeRunner --> DecoderNode
+    DecodeRunner --> EmptyResponseNode
+    Pipeline --> EventRecorder
+    EventRecorder --> LoggingTypes
+    NetworkErrorNode --> CancellationExt
+    DecodeRunner --> FinalReturn
+
+    %% =====================================================================
+    %% Important Back Edges
+    %% =====================================================================
+    FailureClassifier -- "401 refreshableUnauthorized" --> AuthHandler
+    AuthHandler -- "retry with AuthRetryTokenContext" --> Pipeline
+    URLSessionTransport -- "URLError transient" --> TransportRetry
+    TransportRetry -- "retry after backoff" --> Pipeline
+    LimitHTTPError -- "mapped to responseTooLarge" --> NetworkErrorNode
+    EventRecorder -. "logs every attempt" .-> AppLogger
+
+    %% =====================================================================
+    %% Style
+    %% =====================================================================
+    classDef component fill:#eaf4ff,stroke:#2f6fb2,stroke-width:1px,color:#0f172a;
+    classDef core fill:#eef2ff,stroke:#4f46e5,stroke-width:1px,color:#111827;
+    classDef auth fill:#fff7ed,stroke:#ea580c,stroke-width:1px,color:#111827;
+    classDef safe fill:#ecfdf5,stroke:#059669,stroke-width:1px,color:#064e3b;
+    classDef error fill:#fdf2f8,stroke:#be185d,stroke-width:1px,color:#111827;
+    classDef logging fill:#f5f3ff,stroke:#7c3aed,stroke-width:1px,color:#111827;
+    classDef data fill:#f8fafc,stroke:#64748b,stroke-width:1px,color:#111827;
+    classDef protocol fill:#fefce8,stroke:#ca8a04,stroke-width:1px,color:#111827;
+    classDef design fill:#fff1f2,stroke:#e11d48,stroke-width:2px,color:#111827;
+    classDef legend fill:#ffffff,stroke:#111827,stroke-width:2px,color:#111827;

@@ -1,0 +1,107 @@
+%% MavioNetwork endpoint definition - split diagram 01
+%% Render:
+%% npx -y @mermaid-js/mermaid-cli -i docs/network-architecture/01-endpoint-definition.mmd -o docs/network-architecture/01-endpoint-definition.svg -b white
+
+flowchart TB
+    Title["<b>B 版 01: Endpoint 定义层</b><br/>业务 API 被声明为 Endpoint&lt;Response&gt;，Pipeline 只消费统一请求模型。"]:::legend
+
+    subgraph Factories["Endpoint factories"]
+        direction LR
+        AuthAPI["<b>MavioAuthAPI</b><br/>signIn<br/>refreshSession<br/>signOut<br/>revokeSession"]:::component
+        UserAPI["<b>MavioUserAPI</b><br/>me<br/>updateProfile<br/>deleteAccount<br/>listCredits"]:::component
+        VerificationAPI["<b>MavioVerificationAPI</b><br/>requestCode"]:::component
+        AppRequests["<b>App-side request builders</b><br/>GCSRequests<br/>GeminiUploadRequests<br/>UploadURLValidator"]:::component
+    end
+
+    subgraph DataModels["Codable model surface"]
+        direction LR
+        Models["<b>MavioAPIModels</b><br/>JwtDetail, AuthPayload, SessionView<br/>UserView, RequestCodePayload<br/>CreditChangeView, EmptyResponse"]:::data
+        Empty["<b>EmptyResponse</b><br/>accepted by ResponseDecoder.empty<br/>empty / null / {}"]:::data
+    end
+
+    subgraph EndpointModel["Endpoint&lt;Response&gt;"]
+        direction TB
+        Endpoint["<b>Endpoint&lt;Response&gt;</b><br/>destination<br/>method<br/>queryItems<br/>headers<br/>task<br/>cachePolicy<br/>replayPolicy<br/>transportRetryPolicy<br/>acceptableStatusCodes<br/>responseBodyLimit<br/>responseDecoder"]:::core
+        Method["<b>HTTPMethod</b><br/>GET / POST / PUT / DELETE / PATCH"]:::core
+        Cache["<b>EndpointCachePolicy</b><br/>sessionDefault<br/>reloadIgnoringLocalCacheData<br/>noStore"]:::core
+        Replay["<b>EndpointReplayPolicy</b><br/>automatic<br/>replaySafe<br/>never"]:::design
+        Retry["<b>EndpointTransportRetryPolicy</b><br/>automatic<br/>retryTransientFailures<br/>disabled"]:::design
+        StatusCodes["<b>AcceptableStatusCodes</b><br/>success = 200...299<br/>only / range / adding / contains"]:::core
+        BodyLimit["<b>ResponseBodyLimit</b><br/>bytes(Int)<br/>unlimited"]:::safe
+    end
+
+    subgraph Destination["Destination boundary"]
+        direction TB
+        NetworkDestination["<b>NetworkDestination</b><br/>.mavio(path:auth:)<br/>.external(ExternalDestination)"]:::core
+        MavioPath["<b>MavioPath / MavioCorePath</b><br/>dynamic / validated<br/>fixed core paths: sessions, currentUser, refreshToken<br/>rejects scheme, host, query, fragment, traversal"]:::safe
+        AuthPolicy["<b>MavioAuthPolicy</b><br/>refreshable<br/>noRefresh<br/>none"]:::auth
+        External["<b>ExternalDestination</b><br/>https(url)<br/>https(url, allowedHosts)<br/>rejects user/pass, fragment, localhost/private IP, suspicious numeric hosts"]:::safe
+    end
+
+    subgraph Task["Task and body"]
+        direction TB
+        NetworkTask["<b>NetworkTask</b><br/>plain<br/>body(RequestBody)<br/>uploadFile(fileURL, options)<br/>uploadData(data, options)"]:::core
+        RequestBody["<b>RequestBody</b><br/>data<br/>json<br/>form"]:::core
+        UploadOptions["<b>UploadOptions</b><br/>progressCallbackQueue<br/>expectedFileSize"]:::component
+        JSONFactory["<b>JSONEncoderFactory</b><br/>makeEncoder"]:::component
+        FormEncoder["<b>FormURLEncoder</b><br/>percent encode<br/>space -> +<br/>sorted keys option"]:::component
+    end
+
+    subgraph Decode["Response decoding"]
+        direction TB
+        Decoder["<b>ResponseDecoder&lt;Response&gt;</b><br/>decode(response:data)<br/>json / rawData / empty / custom"]:::core
+        JSONDecoderFactory["<b>JSONDecoderFactory</b><br/>makeDecoder"]:::component
+        CustomDecoder["<b>Custom decoder examples</b><br/>GCS 308 / Range handling<br/>Gemini header-driven upload URL decoding"]:::component
+    end
+
+    subgraph Query["Query and header helpers"]
+        direction LR
+        QueryEncoder["<b>URLQueryEncoder</b><br/>encode Encodable -> URLQueryItem<br/>array encoding<br/>nested strategy<br/>sorts keys"]:::component
+        HeaderFields["<b>HeaderFields</b><br/>case-insensitive storage<br/>valid field names<br/>control-character rejection"]:::safe
+        HeaderPolicies["<b>NetworkHeaderPolicies</b><br/>managed Mavio headers<br/>retired client headers<br/>ambient external headers<br/>sensitive header detection"]:::safe
+    end
+
+    Title -.-> Endpoint
+    AuthAPI --> Endpoint
+    UserAPI --> Endpoint
+    VerificationAPI --> Endpoint
+    AppRequests --> Endpoint
+    Models -.-> AuthAPI
+    Models -.-> UserAPI
+    Empty -.-> Decoder
+
+    Endpoint --> NetworkDestination
+    Endpoint --> Method
+    Endpoint --> Cache
+    Endpoint --> Replay
+    Endpoint --> Retry
+    Endpoint --> StatusCodes
+    Endpoint --> BodyLimit
+    Endpoint --> NetworkTask
+    Endpoint --> Decoder
+    Endpoint -.-> QueryEncoder
+    Endpoint -.-> HeaderFields
+
+    NetworkDestination --> MavioPath
+    NetworkDestination --> AuthPolicy
+    NetworkDestination --> External
+
+    NetworkTask --> RequestBody
+    NetworkTask --> UploadOptions
+    RequestBody --> JSONFactory
+    RequestBody --> FormEncoder
+
+    Decoder --> JSONDecoderFactory
+    Decoder --> CustomDecoder
+    HeaderFields --> HeaderPolicies
+
+    classDef component fill:#eaf4ff,stroke:#2f6fb2,stroke-width:1px,color:#0f172a;
+    classDef core fill:#eef2ff,stroke:#4f46e5,stroke-width:1px,color:#111827;
+    classDef auth fill:#fff7ed,stroke:#ea580c,stroke-width:1px,color:#111827;
+    classDef safe fill:#ecfdf5,stroke:#059669,stroke-width:1px,color:#064e3b;
+    classDef error fill:#fdf2f8,stroke:#be185d,stroke-width:1px,color:#111827;
+    classDef logging fill:#f5f3ff,stroke:#7c3aed,stroke-width:1px,color:#111827;
+    classDef data fill:#f8fafc,stroke:#64748b,stroke-width:1px,color:#111827;
+    classDef protocol fill:#fefce8,stroke:#ca8a04,stroke-width:1px,color:#111827;
+    classDef design fill:#fff1f2,stroke:#e11d48,stroke-width:2px,color:#111827;
+    classDef legend fill:#ffffff,stroke:#111827,stroke-width:2px,color:#111827;

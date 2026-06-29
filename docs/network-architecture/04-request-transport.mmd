@@ -1,0 +1,89 @@
+%% MavioNetwork request preparation and transport - split diagram 04
+%% Render:
+%% npx -y @mermaid-js/mermaid-cli -i docs/network-architecture/04-request-transport.mmd -o docs/network-architecture/04-request-transport.svg -b white
+
+flowchart LR
+    Title["<b>B 版 04: Request 准备与 URLSession 传输</b><br/>出站 URL/header/body 在 Preparer 收口；response body limit 在 delegate path 流式执行。"]:::legend
+
+    subgraph Prepare["EndpointRequestPreparer"]
+        direction TB
+        Preparer["<b>EndpointRequestPreparer</b><br/>environment, deviceInfo, jsonEncoderFactory<br/>prepare<br/>buildURL<br/>headers<br/>applyCachePolicy<br/>encodeBody<br/>validateBodyAllowed"]:::component
+        URLRules["<b>URL build rules</b><br/>Mavio: environment.baseURL + MavioPath<br/>External: ExternalDestination.url<br/>set/append query items escaping plus<br/>preserves literal '+' semantics"]:::safe
+        HeaderFields["<b>HeaderFields + HTTPHeaderValidation</b><br/>case-insensitive storage<br/>merge / set / isExcluded<br/>valid token field name<br/>no control characters in values"]:::safe
+        HeaderPolicies["<b>NetworkHeaderPolicies</b><br/>mavioManagedHeaderNames<br/>retiredMavioClientHeaderNames<br/>externalAmbientHeaderNames<br/>ambientHeaderPrefixes<br/>sensitiveHeaderNames"]:::safe
+        BodyRules["<b>Body encoding</b><br/>data -> raw Data<br/>json -> JSONEncoderFactory.makeEncoder().encode<br/>form -> FormURLEncoder.encode<br/>GET/DELETE cannot carry body"]:::component
+        CacheRules["<b>Cache markers</b><br/>noStore or sensitive cache-bypass headers<br/>mark nonCacheable URLProtocol property"]:::safe
+        Prepared["<b>PreparedRequest</b><br/>urlRequest<br/>destination<br/>task<br/>cachePolicy<br/>responseBodyLimit<br/>mark responseBodyLimit status-code sets"]:::data
+        PropertyKeys["<b>URLSessionRequestPropertyKey</b><br/>nonCacheable<br/>responseBodyLimitExemptStatusCodes<br/>terminalResponseBodyLimitStatusCodes<br/>diagnosticResponseBodyLimitStatusCodes"]:::data
+    end
+
+    subgraph SessionAbstraction["Session abstraction"]
+        direction TB
+        NetworkSession["<b>NetworkSession protocol</b><br/>data(for:responseBodyLimit)<br/>upload(for:body:responseBodyLimit:progress)<br/>removeCachedResponse"]:::protocol
+        CollectedSession["<b>CollectedHTTPBodyNetworkSession</b><br/>collectedData<br/>collectedUpload<br/>retains observed byte count for diagnostics"]:::protocol
+        URLSessionNetwork["<b>URLSessionNetworkSession</b><br/>urlSession, sessionOwner, delegateRouter<br/>makeCustomSession<br/>makeDefaultDelegateQueue<br/>collectedData / collectedUpload"]:::component
+        Managed["<b>ManagedURLSession</b><br/>explicit lifecycle owner<br/>invalidateAndCancel<br/>finishTasksAndInvalidate"]:::component
+        SessionConfig["<b>SessionConfiguration</b><br/>timeouts, waitsForConnectivity<br/>cellular/expensive/constrained flags<br/>TLS min/max<br/>no disk cache, no cookies by default"]:::safe
+    end
+
+    subgraph DelegatePath["Delegate routing and safety"]
+        direction TB
+        Router["<b>URLSessionDelegateRouter</b><br/>baseDelegate, collectors, lock<br/>register / unregisterCollector<br/>didReceive response/data<br/>didSendBodyData<br/>didCompleteWithError"]:::component
+        SafeDelegate["<b>SafeRedirectCompositeDelegate</b><br/>base delegate + safe redirect/cache defaults"]:::safe
+        RedirectRules["<b>DefaultSafeRedirectDelegate</b><br/>same-origin redirect<br/>replay-safe redirect only<br/>nonCacheable marker survives redirect<br/>willCacheResponse returns nil for non-cacheable"]:::safe
+        Proxyman["<b>ProxymanDelegate</b><br/>debug-only explicit proxy trust path<br/>not part of default production wiring"]:::component
+    end
+
+    subgraph BodyLimit["Response body limit collector"]
+        direction TB
+        Collector["<b>ResponseBodyLimitCollector</b><br/>responseBodyLimit<br/>status-code limit sets<br/>uploadProgressReporter<br/>task / response / data<br/>observedByteCount<br/>continuation / completed / cancelled"]:::component
+        Receive["<b>Streaming callbacks</b><br/>receive(response)<br/>receive(data)<br/>completeFromTaskCompletion<br/>cancel<br/>complete"]:::component
+        LimitDesign["<b>Status-code limit design</b><br/>exempt: first refreshable 401 can be read for auth decision<br/>terminalEnforced: replayed/terminal 401 still honors endpoint limit<br/>diagnosticCapped: first 401 retains only capped diagnostic body"]:::design
+        CollectedBody["<b>CollectedHTTPBody</b><br/>retainedData<br/>observedByteCount<br/>retainedResponseBody"]:::data
+        LimitError["<b>ResponseBodyLimitExceededHTTPError</b><br/>statusCode, response, collectedBody, limit<br/>retainedBody, byteCount"]:::error
+    end
+
+    subgraph Upload["Upload progress"]
+        direction TB
+        UploadReporter["<b>UploadProgressReporter</b><br/>expectedBytes<br/>progressHandler<br/>callbackQueue<br/>lastValue, isCancelled"]:::component
+        UploadRules["<b>Progress rules</b><br/>clamp to 0...1<br/>monotonic progress<br/>finish emits completion<br/>cancel prevents later callbacks<br/>queue-specific dispatch avoids reentrancy deadlock"]:::design
+        ProgressRelay["<b>NetworkProgressRelay</b><br/>thread-safe emit/cancel bridge<br/>owned by NetworkClient send"]:::component
+    end
+
+    Title -.-> Preparer
+    Preparer --> URLRules
+    Preparer --> HeaderFields
+    HeaderFields --> HeaderPolicies
+    Preparer --> BodyRules
+    Preparer --> CacheRules
+    Preparer --> Prepared
+    Prepared --> PropertyKeys
+
+    Prepared --> NetworkSession
+    NetworkSession -.-> CollectedSession
+    CollectedSession -.-> URLSessionNetwork
+    URLSessionNetwork --> Managed
+    URLSessionNetwork --> SessionConfig
+    URLSessionNetwork --> Router
+    Router --> SafeDelegate
+    SafeDelegate --> RedirectRules
+    SafeDelegate -.-> Proxyman
+    Router --> Collector
+    Collector --> Receive
+    Collector --> LimitDesign
+    Collector --> CollectedBody
+    Collector --> LimitError
+    Router --> UploadReporter
+    ProgressRelay -.-> UploadReporter
+    UploadReporter --> UploadRules
+
+    classDef component fill:#eaf4ff,stroke:#2f6fb2,stroke-width:1px,color:#0f172a;
+    classDef core fill:#eef2ff,stroke:#4f46e5,stroke-width:1px,color:#111827;
+    classDef auth fill:#fff7ed,stroke:#ea580c,stroke-width:1px,color:#111827;
+    classDef safe fill:#ecfdf5,stroke:#059669,stroke-width:1px,color:#064e3b;
+    classDef error fill:#fdf2f8,stroke:#be185d,stroke-width:1px,color:#111827;
+    classDef logging fill:#f5f3ff,stroke:#7c3aed,stroke-width:1px,color:#111827;
+    classDef data fill:#f8fafc,stroke:#64748b,stroke-width:1px,color:#111827;
+    classDef protocol fill:#fefce8,stroke:#ca8a04,stroke-width:1px,color:#111827;
+    classDef design fill:#fff1f2,stroke:#e11d48,stroke-width:2px,color:#111827;
+    classDef legend fill:#ffffff,stroke:#111827,stroke-width:2px,color:#111827;

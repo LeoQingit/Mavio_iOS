@@ -1,0 +1,84 @@
+%% MavioNetwork app wiring - split diagram 02
+%% Render:
+%% npx -y @mermaid-js/mermaid-cli -i docs/network-architecture/02-app-wiring.mmd -o docs/network-architecture/02-app-wiring.svg -b white
+
+flowchart LR
+    Title["<b>B 版 02: App 装配层</b><br/>App 提供运行态依赖，Package 保持为可测试的网络核心。"]:::legend
+
+    subgraph AppFacade["App facade"]
+        direction TB
+        APIClient["<b>MavioAPIClient</b><br/>sharedDependencies<br/>shared<br/>send(endpoint, progressHandler)<br/>refreshTokenIfNeeded<br/>createCustomSession"]:::component
+        Dependencies["<b>MavioAPIClient.Dependencies</b><br/>environmentProvider / environment<br/>deviceInfoProvider<br/>authSession<br/>logger<br/>managedSession"]:::data
+    end
+
+    subgraph RuntimeProviders["Runtime providers"]
+        direction TB
+        Environment["<b>AppNetworkEnvironmentProvider</b><br/>NetworkEnvironmentProviding<br/>DEBUG: testing.api.mavio.ai:9000<br/>Release: api.mavio.ai"]:::component
+        Device["<b>AppDeviceInfoProvider</b><br/>DeviceInfoProviding<br/>appCode, appVersion<br/>appPlatform, appPlatformVersion<br/>machineIdentifier"]:::component
+        Logger["<b>AppNetworkLogger</b><br/>NetworkLogging<br/>OSLog.Logger<br/>diagnostic output remains structured"]:::logging
+        Managed["<b>ManagedURLSession</b><br/>retained by app client<br/>invalidateAndCancel<br/>finishTasksAndInvalidate"]:::component
+    end
+
+    subgraph AuthWiring["App auth session"]
+        direction TB
+        AppAuth["<b>AppAuthSessionCoordinator</b><br/>actor<br/>AuthSessionRefreshing<br/>AuthSessionAccessContextProviding<br/>AuthSessionCurrentAccessTokenProviding<br/>userCore + refreshTokenLoader<br/>stagedLoadedSessions + nextRefreshID"]:::auth
+        CallbackTarget["<b>AppAuthSessionCoordinatorCallbackTarget</b><br/>weak coordinator<br/>makeRefreshCallbacks<br/>avoids actor init capture cycle"]:::auth
+        CurrentToken["<b>CurrentTokenAuthSession</b><br/>weak coordinator<br/>current token for refresh client<br/>prevents recursive refresh behavior"]:::auth
+        RefreshBox["<b>RefreshClientBox</b><br/>client: NetworkClient?<br/>late injection to break dependency cycle"]:::data
+    end
+
+    subgraph PackageAuth["Package auth abstractions"]
+        direction TB
+        Protocols["<b>AuthSession protocol family</b><br/>AuthSessionRefreshing<br/>AuthSessionAccessContextProviding<br/>AuthSessionCurrentAccessTokenProviding<br/>AuthSessionRefreshLoading"]:::protocol
+        Coordinated["<b>CoordinatedAuthSession</b><br/>actor<br/>accessToken / accessTokenContext<br/>currentAccessTokenContext<br/>loadRefreshedSession<br/>commitRefreshedSession"]:::auth
+        Callbacks["<b>AuthSessionRefreshCallbacks</b><br/>currentAccessToken<br/>isAccessTokenNearlyExpired<br/>loadRefreshedSession<br/>commitRefreshedSession<br/>handleRefreshFailure"]:::auth
+        RefreshCoordinator["<b>TokenRefreshCoordinator</b><br/>single-flight refresh per scope<br/>shared waiters for concurrent requests"]:::auth
+        RefreshScope["<b>TokenRefreshScope</b><br/>UUID scope<br/>isolates session/client refresh flights"]:::auth
+    end
+
+    subgraph PackageClient["Network package client"]
+        direction TB
+        NetworkClient["<b>NetworkClient</b><br/>environment<br/>authSession<br/>deviceInfo<br/>logger<br/>jsonEncoderFactory<br/>networkSession<br/>sessionOwner<br/>retrySleeper"]:::core
+        URLSessionNetwork["<b>URLSessionNetworkSession</b><br/>makeCustomSession(configuration:)<br/>makeDefaultDelegateQueue<br/>uses retained ManagedURLSession owner"]:::component
+        SessionConfig["<b>SessionConfiguration</b><br/>default / aiOptimized<br/>downloadOptimized / uploadOptimized<br/>largeFileUploadOptimized<br/>no disk cache, no cookies, TLS 1.2-1.3"]:::safe
+    end
+
+    Title -.-> APIClient
+    APIClient --> Dependencies
+    Dependencies --> Environment
+    Dependencies --> Device
+    Dependencies --> Logger
+    Dependencies --> AppAuth
+    Dependencies --> Managed
+
+    AppAuth --> CallbackTarget
+    AppAuth --> CurrentToken
+    AppAuth --> RefreshBox
+    AppAuth -.-> Protocols
+    CallbackTarget --> Callbacks
+    Protocols -.-> Coordinated
+    Coordinated --> Callbacks
+    Coordinated --> RefreshCoordinator
+    RefreshCoordinator --> RefreshScope
+
+    Dependencies --> NetworkClient
+    Environment -.-> NetworkClient
+    Device -.-> NetworkClient
+    Logger -.-> NetworkClient
+    AppAuth -.-> NetworkClient
+    Managed -.-> URLSessionNetwork
+    SessionConfig --> URLSessionNetwork
+    URLSessionNetwork --> NetworkClient
+    RefreshBox -. "refresh client" .-> NetworkClient
+    CurrentToken -. "used by refreshSession endpoint" .-> NetworkClient
+
+    classDef component fill:#eaf4ff,stroke:#2f6fb2,stroke-width:1px,color:#0f172a;
+    classDef core fill:#eef2ff,stroke:#4f46e5,stroke-width:1px,color:#111827;
+    classDef auth fill:#fff7ed,stroke:#ea580c,stroke-width:1px,color:#111827;
+    classDef safe fill:#ecfdf5,stroke:#059669,stroke-width:1px,color:#064e3b;
+    classDef error fill:#fdf2f8,stroke:#be185d,stroke-width:1px,color:#111827;
+    classDef logging fill:#f5f3ff,stroke:#7c3aed,stroke-width:1px,color:#111827;
+    classDef data fill:#f8fafc,stroke:#64748b,stroke-width:1px,color:#111827;
+    classDef protocol fill:#fefce8,stroke:#ca8a04,stroke-width:1px,color:#111827;
+    classDef design fill:#fff1f2,stroke:#e11d48,stroke-width:2px,color:#111827;
+    classDef legend fill:#ffffff,stroke:#111827,stroke-width:2px,color:#111827;

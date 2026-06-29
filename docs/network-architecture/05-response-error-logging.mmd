@@ -1,0 +1,100 @@
+%% MavioNetwork response/error/logging - split diagram 05
+%% Render:
+%% npx -y @mermaid-js/mermaid-cli -i docs/network-architecture/05-response-error-logging.mmd -o docs/network-architecture/05-response-error-logging.svg -b white
+
+flowchart TB
+    Title["<b>B 版 05: 响应分类、错误与日志</b><br/>状态码语义由 endpoint + destination 决定；日志只保留结构化安全摘要。"]:::legend
+
+    subgraph HTTPResult["HTTP result classification"]
+        direction TB
+        Response["<b>HTTPURLResponse + body</b><br/>from URLSessionNetworkSession<br/>may be CollectedHTTPBody with observedByteCount"]:::data
+        Acceptable["<b>AcceptableStatusCodes</b><br/>default success 200...299<br/>endpoint-local only/range/adding"]:::core
+        Classifier["<b>EndpointFailureClassifier</b><br/>classifyFailure<br/>failure<br/>unauthorizedError<br/>destination-aware semantics"]:::error
+        Refreshable401["<b>refreshableUnauthorized</b><br/>Mavio destination<br/>auth policy refreshable<br/>endpoint replay-safe<br/>401 response"]:::auth
+        External401["<b>external 401</b><br/>not mapped to app unauthorized<br/>treated as endpoint HTTP failure"]:::error
+        UnauthorizedBody["<b>UnauthorizedFailureBody</b><br/>backend<br/>retainedBody<br/>originalByteCount<br/>init from Data or CollectedHTTPBody"]:::error
+    end
+
+    subgraph Decode["Successful response decoding"]
+        direction TB
+        DecoderRunner["<b>ResponseDecoderRunner</b><br/>decode<br/>diagnosticSummary(for response/data)<br/>decodingErrorDiagnosticSummary"]:::error
+        ResponseDecoder["<b>ResponseDecoder&lt;Response&gt;</b><br/>json<br/>rawData<br/>empty<br/>custom"]:::core
+        EmptyResponse["<b>EmptyResponse</b><br/>2xx empty body model<br/>empty decoder accepts empty/null/{}"]:::data
+        DecodeFailure["<b>decodingFailed</b><br/>diagnostic only includes type/status/body metadata/codingPathDepth<br/>does not log body contents"]:::error
+    end
+
+    subgraph Errors["NetworkError surface"]
+        direction TB
+        NetworkError["<b>NetworkError</b><br/>invalidURL<br/>invalidRequest<br/>requestFailed<br/>invalidResponse<br/>decodingFailed<br/>unauthorized<br/>backend<br/>httpStatus<br/>responseTooLarge<br/>fileNotFound<br/>unknown"]:::error
+        RetainedBody["<b>RetainedResponseBody</b><br/>data<br/>originalByteCount<br/>isTruncated<br/>maxRetainedBodyBytes = 256 KiB"]:::error
+        BackendError["<b>BackendError / BackendErrorSummary</b><br/>code<br/>detail<br/>msg<br/>detail(as:decoder)"]:::error
+        HTTPFailure["<b>HTTP failure mapping</b><br/>decodeBackendError<br/>fromHTTPFailure<br/>retainedBodyData<br/>retainedResponseBody"]:::error
+        TooLarge["<b>responseTooLarge</b><br/>from ResponseBodyLimitExceededHTTPError<br/>keeps status and bounded body context"]:::error
+    end
+
+    subgraph Cancellation["Cancellation handling"]
+        direction TB
+        CancellationExt["<b>Error.isNetworkCancellation</b><br/>CancellationError<br/>URLError.cancelled<br/>NetworkError.requestFailed wrapping cancel<br/>NetworkError.decodingFailed wrapping cancel"]:::error
+        CancellationRule["<b>Cancellation rule</b><br/>logged as cancellation<br/>not treated as ordinary failure"]:::design
+    end
+
+    subgraph Logging["Structured observation"]
+        direction TB
+        Recorder["<b>NetworkEventRecorder</b><br/>logRequest<br/>logResponse<br/>logFailure<br/>logCancellation<br/>logRefreshDiagnosticIfNeeded"]:::logging
+        Observation["<b>NetworkObservationEvent</b><br/>kind<br/>requestID<br/>attempt<br/>request<br/>response<br/>failure<br/>durationMilliseconds<br/>message"]:::logging
+        URLObs["<b>URLObservation</b><br/>scheme, host, port<br/>pathSegmentCount<br/>queryItemCount<br/>hasFragment"]:::logging
+        FailureObs["<b>NetworkFailureObservation</b><br/>category<br/>diagnosticSummary"]:::logging
+        Logger["<b>NetworkLogging</b><br/>log(event)<br/>AppNetworkLogger -> OSLog.Logger"]:::logging
+        Safety["<b>Logging safety</b><br/>no full URL<br/>no body<br/>no token<br/>safe category and summary only"]:::safe
+    end
+
+    subgraph Final["Caller boundary"]
+        direction LR
+        Success["<b>Success</b><br/>typed Response"]:::core
+        Failure["<b>Failure</b><br/>throws NetworkError<br/>or CancellationError"]:::error
+    end
+
+    Title -.-> Response
+    Response --> Acceptable
+    Acceptable -- "contains status" --> DecoderRunner
+    Acceptable -- "rejects status" --> Classifier
+    Classifier --> Refreshable401
+    Classifier --> External401
+    Classifier --> UnauthorizedBody
+    Refreshable401 -. "handled by AuthRetryHandler" .-> Failure
+
+    DecoderRunner --> ResponseDecoder
+    ResponseDecoder --> EmptyResponse
+    DecoderRunner -- "decode success" --> Success
+    DecoderRunner -- "decode error" --> DecodeFailure
+    DecodeFailure --> NetworkError
+
+    Classifier --> NetworkError
+    NetworkError --> RetainedBody
+    NetworkError --> BackendError
+    NetworkError --> HTTPFailure
+    TooLarge --> NetworkError
+    NetworkError --> Failure
+
+    CancellationExt --> CancellationRule
+    CancellationRule --> Failure
+
+    Recorder --> Observation
+    Observation --> URLObs
+    Observation --> FailureObs
+    Recorder --> Logger
+    Recorder --> Safety
+    DecoderRunner -. "diagnostic summary" .-> Recorder
+    NetworkError -. "safe failure category" .-> Recorder
+    CancellationExt -. "cancellation event" .-> Recorder
+
+    classDef component fill:#eaf4ff,stroke:#2f6fb2,stroke-width:1px,color:#0f172a;
+    classDef core fill:#eef2ff,stroke:#4f46e5,stroke-width:1px,color:#111827;
+    classDef auth fill:#fff7ed,stroke:#ea580c,stroke-width:1px,color:#111827;
+    classDef safe fill:#ecfdf5,stroke:#059669,stroke-width:1px,color:#064e3b;
+    classDef error fill:#fdf2f8,stroke:#be185d,stroke-width:1px,color:#111827;
+    classDef logging fill:#f5f3ff,stroke:#7c3aed,stroke-width:1px,color:#111827;
+    classDef data fill:#f8fafc,stroke:#64748b,stroke-width:1px,color:#111827;
+    classDef protocol fill:#fefce8,stroke:#ca8a04,stroke-width:1px,color:#111827;
+    classDef design fill:#fff1f2,stroke:#e11d48,stroke-width:2px,color:#111827;
+    classDef legend fill:#ffffff,stroke:#111827,stroke-width:2px,color:#111827;

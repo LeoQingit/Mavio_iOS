@@ -13,12 +13,17 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   ios-unit:
     name: iOS unit gate
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
 
       - name: Run iOS network unit tests
         env:
@@ -27,7 +32,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ios-network-unit-logs
           path: .network-test-logs/**
@@ -37,7 +42,9 @@ jobs:
     name: iOS coverage artifacts
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
 
       - name: Collect iOS network coverage
         env:
@@ -46,7 +53,7 @@ jobs:
 
       - name: Upload coverage artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ios-network-coverage
           path: .network-test-logs/**
@@ -55,22 +62,32 @@ jobs:
   android-unit:
     name: Android JVM unit gate
     runs-on: ubuntu-latest
-    if: ${{ vars.MAVIO_ANDROID_REPOSITORY != '' }}
     steps:
       - name: Checkout iOS scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           path: mavio_ios
+          persist-credentials: false
+
+      - name: Validate Android CI repository configuration
+        env:
+          MAVIO_ANDROID_REPOSITORY: ${{ vars.MAVIO_ANDROID_REPOSITORY }}
+        run: |
+          if [ -z "$MAVIO_ANDROID_REPOSITORY" ]; then
+            echo "::error title=Missing Android CI configuration::Set repository variable MAVIO_ANDROID_REPOSITORY so the Android JVM unit gate cannot be skipped."
+            exit 1
+          fi
 
       - name: Checkout Android repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           repository: ${{ vars.MAVIO_ANDROID_REPOSITORY }}
           token: ${{ secrets.MAVIO_ANDROID_REPO_TOKEN || github.token }}
           path: mavio_android
+          persist-credentials: false
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with:
           distribution: temurin
           java-version: "17"
@@ -84,7 +101,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: android-network-unit-logs
           path: mavio_ios/.network-test-logs/**

@@ -1,0 +1,102 @@
+%% MavioNetwork request lifecycle - split diagram 00
+%% Render:
+%% npx -y @mermaid-js/mermaid-cli -i docs/network-architecture/00-request-lifecycle.mmd -o docs/network-architecture/00-request-lifecycle.svg -b white
+
+flowchart LR
+    Legend["<b>B 版 00: 一次 logical request 总览</b><br/>实线: 主时序<br/>虚线: 依赖/观测/回调<br/>回环: replay 或 retry<br/>每个 attempt 共享同一个 requestID"]:::legend
+
+    subgraph API["API definition"]
+        direction TB
+        Factories["<b>MavioAuthAPI / MavioUserAPI / MavioVerificationAPI</b><br/>业务方法返回 Endpoint&lt;Response&gt;<br/>signIn / refreshSession / me / requestCode"]:::component
+        Endpoint["<b>Endpoint&lt;Response&gt;</b><br/>destination, method, queryItems, headers<br/>task, cachePolicy, replayPolicy<br/>transportRetryPolicy, acceptableStatusCodes<br/>responseBodyLimit, responseDecoder"]:::core
+        Models["<b>MavioAPIModels</b><br/>AuthPayload, JwtDetail, UserView<br/>SessionView, EmptyResponse 等 Codable DTO"]:::data
+    end
+
+    subgraph App["App runtime"]
+        direction TB
+        AppClient["<b>MavioAPIClient</b><br/>App 层门面<br/>send(endpoint, progressHandler)<br/>refreshTokenIfNeeded"]:::component
+        Dependencies["<b>Dependencies</b><br/>environment, authSession, deviceInfo<br/>logger, managedSession"]:::data
+        AppAuth["<b>AppAuthSessionCoordinator</b><br/>actor<br/>load refreshed session<br/>commit latest loaded session<br/>handle refresh failure"]:::auth
+        AppLogger["<b>AppNetworkLogger</b><br/>NetworkLogging -> OSLog.Logger"]:::logging
+    end
+
+    subgraph Client["Package core"]
+        direction TB
+        NetworkClient["<b>NetworkClient</b><br/>long-lived dependency container<br/>send(endpoint, progress)<br/>refreshTokenIfNeeded"]:::core
+        ProgressRelay["<b>NetworkProgressRelay</b><br/>thread-safe upload progress bridge<br/>cancel after request ends"]:::component
+        Pipeline["<b>EndpointPipeline</b><br/>per-request state machine<br/>send -> execute -> perform<br/>validate upload file<br/>decode and log failure"]:::core
+        Context["<b>NetworkRequestContext</b><br/>requestID shared by all attempts"]:::data
+        Preparer["<b>EndpointRequestPreparer</b><br/>Endpoint -> PreparedRequest<br/>URL + headers + body + cache markers"]:::component
+    end
+
+    subgraph AuthRetry["Auth and retry loops"]
+        direction TB
+        AuthHandler["<b>AuthRetryHandler</b><br/>proactive refresh<br/>401 retry decision<br/>refresh failure reporting"]:::auth
+        RefreshCoordinator["<b>TokenRefreshCoordinator</b><br/>actor single-flight refresh<br/>same scope shares in-flight task"]:::auth
+        ReplayRules["<b>EndpointReplayRules</b><br/>automatic: only GET + plain<br/>replaySafe: always<br/>never: never"]:::design
+        TransportRetry["<b>TransportRetryPolicy</b><br/>transient URLError retry<br/>max 3 attempts<br/>exponential backoff + jitter"]:::design
+    end
+
+    subgraph Transport["Transport"]
+        direction TB
+        Prepared["<b>PreparedRequest</b><br/>urlRequest, destination, task<br/>cachePolicy, responseBodyLimit<br/>body-limit status-code markers"]:::data
+        Session["<b>URLSessionNetworkSession</b><br/>collectedData / collectedUpload<br/>delegate path for body limits"]:::component
+        Router["<b>URLSessionDelegateRouter</b><br/>routes response/data/progress/completion<br/>base delegate + collectors"]:::component
+        Collector["<b>ResponseBodyLimitCollector</b><br/>streams body into retained bytes<br/>tracks observed byte count<br/>cancels when limit is exceeded"]:::component
+    end
+
+    subgraph Result["Response surface"]
+        direction TB
+        Status["<b>AcceptableStatusCodes</b><br/>default success: 200...299<br/>endpoint-local additions allowed"]:::core
+        Classifier["<b>EndpointFailureClassifier</b><br/>destination-aware HTTP failure mapping<br/>refreshable 401 only for Mavio auth"]:::error
+        Decoder["<b>ResponseDecoderRunner</b><br/>uses endpoint ResponseDecoder<br/>diagnostic-only decode summaries"]:::error
+        NetworkError["<b>NetworkError</b><br/>invalidURL / invalidRequest / requestFailed<br/>backend / httpStatus / unauthorized<br/>responseTooLarge / decodingFailed / unknown"]:::error
+        Recorder["<b>NetworkEventRecorder</b><br/>request / response / failure / cancellation<br/>refresh diagnostic events"]:::logging
+        Return["<b>Caller result</b><br/>success: Response<br/>failure: NetworkError or CancellationError"]:::core
+    end
+
+    Legend -.-> Endpoint
+    Factories --> Endpoint
+    Models -.-> Factories
+    Endpoint --> AppClient
+    AppClient --> Dependencies
+    Dependencies --> AppAuth
+    Dependencies --> AppLogger
+    AppClient --> NetworkClient
+    NetworkClient --> ProgressRelay
+    NetworkClient --> Pipeline
+    Pipeline --> Context
+    Pipeline --> AuthHandler
+    AuthHandler --> RefreshCoordinator
+    AuthHandler --> ReplayRules
+    Pipeline --> Preparer
+    Preparer --> Prepared
+    Prepared --> Session
+    Session --> Router
+    Router --> Collector
+    Collector --> Status
+    Status --> Classifier
+    Classifier --> Decoder
+    Decoder --> Return
+    Classifier --> NetworkError
+    NetworkError --> Return
+    Pipeline -.-> Recorder
+    Recorder -.-> AppLogger
+    ProgressRelay -. "upload progress" .-> Session
+
+    Classifier -- "Mavio refreshable 401" --> AuthHandler
+    AuthHandler -- "replay with refreshed token<br/>attempt +1, transportAttempt reset" --> Pipeline
+    Session -- "transient URLError" --> TransportRetry
+    TransportRetry -- "transportAttempt +1" --> Pipeline
+    Session -- "body exceeds limit" --> NetworkError
+
+    classDef component fill:#eaf4ff,stroke:#2f6fb2,stroke-width:1px,color:#0f172a;
+    classDef core fill:#eef2ff,stroke:#4f46e5,stroke-width:1px,color:#111827;
+    classDef auth fill:#fff7ed,stroke:#ea580c,stroke-width:1px,color:#111827;
+    classDef safe fill:#ecfdf5,stroke:#059669,stroke-width:1px,color:#064e3b;
+    classDef error fill:#fdf2f8,stroke:#be185d,stroke-width:1px,color:#111827;
+    classDef logging fill:#f5f3ff,stroke:#7c3aed,stroke-width:1px,color:#111827;
+    classDef data fill:#f8fafc,stroke:#64748b,stroke-width:1px,color:#111827;
+    classDef protocol fill:#fefce8,stroke:#ca8a04,stroke-width:1px,color:#111827;
+    classDef design fill:#fff1f2,stroke:#e11d48,stroke-width:2px,color:#111827;
+    classDef legend fill:#ffffff,stroke:#111827,stroke-width:2px,color:#111827;

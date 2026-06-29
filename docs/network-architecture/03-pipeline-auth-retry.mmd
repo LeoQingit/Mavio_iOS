@@ -1,0 +1,108 @@
+%% MavioNetwork pipeline/auth/retry - split diagram 03
+%% Render:
+%% npx -y @mermaid-js/mermaid-cli -i docs/network-architecture/03-pipeline-auth-retry.mmd -o docs/network-architecture/03-pipeline-auth-retry.svg -b white
+
+flowchart TB
+    Title["<b>B 版 03: Pipeline、鉴权与重试</b><br/>401 replay 与 transport retry 是两套预算：refresh replay 不消耗 transport retry 次数。"]:::legend
+
+    subgraph Entry["Request entry"]
+        direction LR
+        NetworkClient["<b>NetworkClient.send</b><br/>creates EndpointPipeline<br/>creates NetworkProgressRelay"]:::core
+        ProgressRelay["<b>NetworkProgressRelay</b><br/>progress callback bridge<br/>cancel after request completes"]:::component
+        Context["<b>NetworkRequestContext</b><br/>requestID shared by all attempts"]:::data
+    end
+
+    subgraph PipelineBox["EndpointPipeline"]
+        direction TB
+        Pipeline["<b>EndpointPipeline</b><br/>environment, authSession, deviceInfo, logger<br/>jsonEncoderFactory, networkSession, retrySleeper<br/>eventRecorder, authRetryHandler, requestPreparer"]:::core
+        Send["<b>send</b><br/>starts logical request<br/>sets attempt counters"]:::core
+        Execute["<b>execute loop</b><br/>attempt increments for logical replay<br/>transportAttempt increments for transient retry"]:::core
+        Proactive["<b>refreshTokenBestEffortIfNeeded</b><br/>reuse current token or refresh before first attempt<br/>may return fallback token on refresh failure"]:::auth
+        Prepare["<b>EndpointRequestPreparer.prepare</b><br/>build URLRequest and markers"]:::component
+        Perform["<b>perform</b><br/>validate upload file<br/>call NetworkSession<br/>classify HTTP failure<br/>decode success"]:::core
+        Finish["<b>finish</b><br/>ResponseDecoderRunner returns Response<br/>or throws NetworkError / CancellationError"]:::core
+    end
+
+    subgraph AuthBox["AuthRetryHandler"]
+        direction TB
+        AuthHandler["<b>AuthRetryHandler</b><br/>authSession<br/>proactive refresh<br/>401 retry decision<br/>refresh failure reporting"]:::auth
+        ProactiveResult["<b>ProactiveRefreshResult</b><br/>none<br/>token(String)<br/>failed(TokenRefreshFlightError, fallbackToken)"]:::auth
+        TokenContext["<b>AuthRetryTokenContext</b><br/>authorizationToken<br/>refreshFailureReportGate"]:::auth
+        RetryDecision["<b>AuthRetryDecision</b><br/>retry(AuthRetryTokenContext)<br/>terminalUnauthorized"]:::auth
+        FailureGate["<b>TokenRefreshFailureReportGate</b><br/>markReportedIfNeeded<br/>deduplicates logout/re-auth notification"]:::design
+    end
+
+    subgraph RefreshBox["Single-flight token refresh"]
+        direction TB
+        AuthProtocols["<b>AuthSession protocol family</b><br/>accessToken(policy)<br/>accessTokenContext(policy)<br/>currentAccessTokenContext<br/>handleRefreshFailure"]:::protocol
+        Coordinated["<b>CoordinatedAuthSession</b><br/>actor<br/>wraps callbacks and coordinator"]:::auth
+        Coordinator["<b>TokenRefreshCoordinator</b><br/>actor<br/>inFlights, nextFlightID, defaultScope<br/>maxRefreshAttempts"]:::auth
+        Scope["<b>TokenRefreshScope</b><br/>UUID id<br/>isolates refresh flights"]:::auth
+        Flight["<b>TokenRefreshFlight</b><br/>final class<br/>id, failureReportGate, task<br/>operation, onCompletion<br/>activeWaiters, result<br/>didRequestTaskCancellation<br/>didBeginCommit"]:::auth
+        FlightContext["<b>TokenRefreshFlightContext / Error</b><br/>context: result, flightID, failureReportGate, token<br/>error: underlying, stage(refresh/commit)"]:::auth
+        CommitRule["<b>Commit/cancel rule</b><br/>waiters all cancel + commit not begun -> cancel shared task<br/>commit begun -> do not cancel shared task"]:::design
+    end
+
+    subgraph ReplayRetry["Replay and retry policies"]
+        direction TB
+        ReplayRules["<b>EndpointReplayRules</b><br/>automatic: GET + plain only<br/>replaySafe: always allowed<br/>never: blocked"]:::design
+        TransportRetry["<b>TransportRetryPolicy</b><br/>allowsTransportRetry<br/>isTransientTransportFailure<br/>attempt &lt; 3<br/>endpoint must be replay-safe"]:::design
+        Backoff["<b>Backoff</b><br/>exponential delay<br/>jitter<br/>retrySleeper injectable for tests"]:::design
+    end
+
+    subgraph FailureSignals["Failure signals"]
+        direction LR
+        Unauthorized["<b>refreshable 401</b><br/>only Mavio refreshable auth<br/>requires replay-safe endpoint"]:::error
+        Terminal401["<b>terminal 401</b><br/>after replay denied or refresh failed<br/>refresh failure reported once"]:::error
+        Transient["<b>transient transport error</b><br/>URLError network cases<br/>may retry with same request model"]:::error
+    end
+
+    Title -.-> Pipeline
+    NetworkClient --> ProgressRelay
+    NetworkClient --> Context
+    NetworkClient --> Pipeline
+    Pipeline --> Send
+    Send --> Execute
+    Execute --> Proactive
+    Proactive --> AuthHandler
+    AuthHandler --> ProactiveResult
+    Proactive --> Prepare
+    Prepare --> Perform
+    Perform --> Finish
+
+    Perform -- "HTTP 401 classified" --> Unauthorized
+    Unauthorized --> AuthHandler
+    AuthHandler --> RetryDecision
+    RetryDecision --> TokenContext
+    TokenContext --> FailureGate
+    RetryDecision -- "retry" --> ReplayRules
+    ReplayRules -- "allowed" --> Execute
+    ReplayRules -- "denied" --> Terminal401
+    RetryDecision -- "terminalUnauthorized" --> Terminal401
+    Terminal401 --> Finish
+
+    AuthHandler -.-> AuthProtocols
+    AuthProtocols -.-> Coordinated
+    Coordinated --> Coordinator
+    Coordinator --> Scope
+    Coordinator --> Flight
+    Flight --> FlightContext
+    Flight --> CommitRule
+    FlightContext --> TokenContext
+
+    Perform -- "URLError transient" --> Transient
+    Transient --> TransportRetry
+    TransportRetry --> Backoff
+    Backoff -- "transportAttempt +1" --> Execute
+    TransportRetry -- "budget exhausted / not replay-safe" --> Finish
+
+    classDef component fill:#eaf4ff,stroke:#2f6fb2,stroke-width:1px,color:#0f172a;
+    classDef core fill:#eef2ff,stroke:#4f46e5,stroke-width:1px,color:#111827;
+    classDef auth fill:#fff7ed,stroke:#ea580c,stroke-width:1px,color:#111827;
+    classDef safe fill:#ecfdf5,stroke:#059669,stroke-width:1px,color:#064e3b;
+    classDef error fill:#fdf2f8,stroke:#be185d,stroke-width:1px,color:#111827;
+    classDef logging fill:#f5f3ff,stroke:#7c3aed,stroke-width:1px,color:#111827;
+    classDef data fill:#f8fafc,stroke:#64748b,stroke-width:1px,color:#111827;
+    classDef protocol fill:#fefce8,stroke:#ca8a04,stroke-width:1px,color:#111827;
+    classDef design fill:#fff1f2,stroke:#e11d48,stroke-width:2px,color:#111827;
+    classDef legend fill:#ffffff,stroke:#111827,stroke-width:2px,color:#111827;

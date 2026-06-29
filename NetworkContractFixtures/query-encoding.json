@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "aligned reserved and optional values",
+      "destination": "mavio",
+      "path": "/fixture/query",
+      "queryItems": [
+        {
+          "name": "space",
+          "value": "a b"
+        },
+        {
+          "name": "plus",
+          "value": "a+b"
+        },
+        {
+          "name": "equals",
+          "value": "a=b"
+        },
+        {
+          "name": "ampersand",
+          "value": "a&b"
+        },
+        {
+          "name": "empty",
+          "value": ""
+        },
+        {
+          "name": "nil",
+          "value": null
+        },
+        {
+          "name": "missing"
+        },
+        {
+          "name": "repeat",
+          "value": "one"
+        },
+        {
+          "name": "repeat",
+          "value": "two"
+        }
+      ],
+      "expectedIOSPercentEncodedQuery": "space=a%20b&plus=a%2Bb&equals=a%3Db&ampersand=a%26b&empty=&nil&missing&repeat=one&repeat=two",
+      "expectedAndroidRawQuery": "space=a%20b&plus=a%2Bb&equals=a%3Db&ampersand=a%26b&empty=&nil&missing&repeat=one&repeat=two"
+    },
+    {
+      "name": "documented full reserved character encoding",
+      "destination": "mavio",
+      "path": "/fixture/query",
+      "queryItems": [
+        {
+          "name": "reserved",
+          "value": ":/?#[]@!$&'()*+,;="
+        },
+        {
+          "name": ":/?#[]@!$&'()*+,;=",
+          "value": "reserved"
+        }
+      ],
+      "expectedIOSPercentEncodedQuery": "reserved=:/?%23%5B%5D@!$%26'()*%2B,;%3D&:/?%23%5B%5D@!$%26'()*%2B,;%3D=reserved",
+      "expectedAndroidRawQuery": "reserved=%3A%2F%3F%23%5B%5D%40%21%24%26%27%28%29%2A%2B%2C%3B%3D&%3A%2F%3F%23%5B%5D%40%21%24%26%27%28%29%2A%2B%2C%3B%3D=reserved",
+      "platformDifferenceReason": "iOS URLComponents leaves several reserved characters unescaped inside query names and values, while Android encodes every non-unreserved query byte. This fixture documents the current byte-level contract without changing runtime encoding."
+    },
+    {
+      "name": "documented slash and question mark platform difference",
+      "destination": "mavio",
+      "path": "/fixture/query",
+      "queryItems": [
+        {
+          "name": "name/part",
+          "value": "value?part"
+        },
+        {
+          "name": "slash",
+          "value": "a/b"
+        },
+        {
+          "name": "question",
+          "value": "a?b"
+        }
+      ],
+      "expectedIOSPercentEncodedQuery": "name/part=value?part&slash=a/b&question=a?b",
+      "expectedAndroidRawQuery": "name%2Fpart=value%3Fpart&slash=a%2Fb&question=a%3Fb",
+      "platformDifferenceReason": "iOS URLComponents leaves slash and question mark unescaped inside query names and values; Android encodes every non-unreserved query byte. This fixture documents current behavior without changing runtime encoding."
+    },
+    {
+      "name": "external signed raw query is preserved when appending encoded items",
+      "destination": "external",
+      "url": "https://storage.googleapis.com/upload/session?X-Goog-Credential=proj%2F20260617%2Fauto%2Fstorage%2Fgoog4_request&upload_id=AEnB2Up%2FxyZ",
+      "queryItems": [
+        {
+          "name": "label",
+          "value": "a+b c"
+        },
+        {
+          "name": "flag",
+          "value": null
+        }
+      ],
+      "expectedIOSPercentEncodedQuery": "X-Goog-Credential=proj%2F20260617%2Fauto%2Fstorage%2Fgoog4_request&upload_id=AEnB2Up%2FxyZ&label=a%2Bb%20c&flag",
+      "expectedAndroidRawQuery": "X-Goog-Credential=proj%2F20260617%2Fauto%2Fstorage%2Fgoog4_request&upload_id=AEnB2Up%2FxyZ&label=a%2Bb%20c&flag"
+    }
+  ]
+}

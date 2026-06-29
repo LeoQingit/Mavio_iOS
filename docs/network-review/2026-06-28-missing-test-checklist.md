@@ -1,0 +1,103 @@
+# Mavio 网络框架 · 缺失测试清单（可执行骨架）
+
+- 日期：2026-06-28
+- 来源：三轮评审（见 `2026-06-28-three-round-network-review.md`）
+- 性质：测试设计清单。**本文档不写测试代码、不改生产代码**——每条给出文件、用例名、setup、要强制的交错/输入、断言，供后续落地。
+- 优先级：P1 = 守护高危修复或安全/正确性路径且当前无有效守护；P2/P3 递减。
+
+---
+
+## A. 并发 / 生命周期（最高价值）
+
+### A1 [P1] auth commit 已消费 token 后并发 close → drain 完成并更新 UserCore
+- 文件：`mavio-app-networking/src/test/.../AppAuthSessionCoordinatorTest.kt`
+- 用例：`commit that consumed token before close drains and updates user core`
+- setup：注入一个 `UserCore` 测试替身，其 `update()` 在一个 `CompletableDeferred` 上挂起。让 commit 抢到 app mutex、移除 staged token，停在 `userCore.update` 前。
+- 强制交错：在另一 dispatcher 调 `close()` 并断言其返回；随后放行 `update`。
+- 断言：commit 正常完成 **且** `userCore.currentToken() == "fresh"`（证明"已开始的提交排空到底，token 在 close 之后落库"——这是当前最反直觉、最该钉死的契约）。
+
+### A2 [P1] close 先抢到锁 → 晚到的 commit 被放弃，UserCore 不变
+- 文件：同上
+- 用例：`close winning the lock abandons a later commit`
+- 强制交错：用 barrier 保证 `close()` 的 `mutex.withLock{clear}` 先进入，commit 后到锁。
+- 断言：commit 抛 `StaleRefreshCommit` **且** `userCore.currentToken()` 维持 `original`（无丢更新的有害后果，调用方得到刷新失败）。
+
+### A3 [P2] app 层 commit 内重入 close 不死锁
+- 文件：同上
+- 用例：`reentrant close from within commit does not deadlock (app)`
+- setup：`refreshTokenLoader`/commit 路径在提交窗口内同步调 `coordinator.close()`，跑在 daemon 线程，`probe.join(1_000)`。
+- 断言：线程在 1s 内结束、token 已提交。（防"未来有人把 `userCore.update` 挪回锁内"导致 `runBlocking{mutex.withLock}` 与持锁提交线程互锁的回归。）
+
+### A4 [P1] iOS 取消上传不报 1.0（行为测试，替换源码字符串测试）
+- 文件：`Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
+- 用例：`testCancelledUploadNeverEmitsFullProgress`
+- 现状：iOS 当前只有 `source.contains("reporter?.finish()")` 这类脆弱源码探针（`NetworkPipelineTests.swift:3209-3232`）。
+- setup：用现有 URLProtocol/mock session，上传途中取消（或响应失败）。
+- 断言：观察到的 progress 序列中 `1.0` 从未出现。与 Android `OkHttpTransportTest.kt:743,881,939,986`（`assertFalse(1.0 in progress)`）对齐。
+
+### A5 [P2] 共享 owner 跨独立 client 的 over-close（Android）
+- 文件：`mavio-app-networking/src/test/.../MavioAPIClientTest.kt`
+- 用例：`closing one client does not close a shared injected session owner used by another`
+- setup：构造两个独立 app client，注入**同一个** `sessionOwner`（默认 `closeSessionOwner`）。
+- 断言：关闭 client A 后，client B 仍能成功 `send`（当前会失败——这正是 C12 footgun，测试应在修复后转绿）。
+
+### A6 [P2] iOS 便利 init 的 owned session 可确定性失效 / 不泄漏
+- 文件：`Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
+- 用例：`testConvenienceInitClientInvalidatesOwnedSessionDeterministically`
+- 前提：依赖 C8 修复（给 `NetworkClient` 加 `close()`）。
+- 断言：调用 `close()` 后 `ManagedURLSession` 被 invalidate（弱引用断言对象释放 / invalidation 状态）。
+
+---
+
+## B. 超时 / 上传（依赖 §3 决策）
+
+### B1 [P1] 慢但在期限内的上传成功；超期上传被掐断（同一断言对照）
+- 文件：`mavio-network/src/test/.../OkHttpTransportTest.kt`
+- 用例：`upload within callTimeout succeeds and upload exceeding callTimeout aborts`
+- setup：MockWebServer + 节流 dispatcher；一例 body 写入耗时 < callTimeout，一例 > callTimeout。
+- 断言：前者成功、后者 `NetworkError.RequestFailed(InterruptedIOException)`。锁死"上传/期限"交互（现有测试分散覆盖，缺一个对照断言）。
+- 关联：若决策为"上传接长档"，再加 `upload endpoint uses long-upload profile callTimeout` 断言上传端点拿到的是长档而非 60s。
+
+---
+
+## C. 复刻一致性（跨端断言）
+
+### C1 [P1] query 编码跨端 byte-equality（非分歧项）
+- 文件：`QueryEncodingContractFixtureTest.kt`（Android）/ `QueryEncodingContractFixtureTests.swift`（iOS）
+- 现状：fixture 有 `expectedIOSPercentEncodedQuery` 与 `expectedAndroidRawQuery` 两列，**各测各列**，无跨端比对。
+- 增补：对**没有** `platformDifferenceReason` 的 case 断言 `expectedIOS == expectedAndroid`；并使"两列不同"必须带 `platformDifferenceReason`（让分歧成为被 review 的显式选择，而非意外）。
+- 关联：若决策为"对齐 iOS 到 unreserved-only"，所有 case 都应变为单列相等。
+
+### C2 [P2] 重定向多跳上限跨端一致
+- 文件：iOS/Android 各自 transport 测试 + 共享 `redirect-policy.json`
+- 增补：加一个 6 跳同源 GET 重定向链 fixture。
+- 断言：两端在同一跳数上限行为一致（当前 iOS ~16 / Android 5 会分叉）。需先做 §4 的"对齐重定向上限"。
+
+### C3 [P3] X-App-Time 格式一致
+- 文件：`EndpointPreparationTest.kt` / `EndpointPreparationTests.swift`
+- 断言：两端 `X-App-Time` 匹配同一正则（建议统一到秒精度 `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`）。需先统一实现。
+
+### C4 [P2] 敏感/剥离头集合跨端同步守卫
+- 文件：新增 `NetworkHeaderPoliciesParityTest`
+- 现状：iOS 已集中到 `NetworkHeaderPolicies`，但两端集合无机制保证同步。
+- 断言：用共享 fixture 列出 managed/retired/ambient/sensitive 头名，两端都断言一致（防一端新增转发头另一端漏剥的头走私）。
+
+---
+
+## D. CI / Gate（让测试真正卡门）
+
+### D1 [P1] 覆盖率门槛（merge-blocking）
+- Android：`mavio-network/build.gradle.kts` 加 Jacoco `jacocoTestCoverageVerification` + `violationRules { rule { minimum = ... } }`，核心安全模块（`NetworkDestination`/`EndpointRequestPreparer`/`EndpointReplayRules`/`TransportRetryPolicy`）设 ≥90%。
+- iOS：`Scripts/run-network-coverage.sh` 解析 `xccov view --report --json`，低于阈值 `exit 1`（现仅采集不卡门）。
+
+### D2 [P2] required-check + 跨仓钉死
+- 提交当前未提交的 workflow；把 required status check 名字记成文档/ruleset；Android checkout 钉 ref/SHA，并在 CI 显式传 `MAVIO_NETWORK_CONTRACT_FIXTURES` 而非靠相对路径发现。
+
+---
+
+## 已是强项（无需补，勿弱化）
+- 单飞 token 刷新：两端 8 并发等待者共享一航班、提交一次、per-waiter 取消不杀航班、commit-fail 广播、once-only 失败上报——真并发断言、非 smoke。
+- 体积上限边界：`==limit` 放行、`limit-1` 拒、`0/-1/Int.max`、流式中断——精确覆盖。
+- SSRF 字面量：八/十六/十进制 IPv4、mapped/compatible IPv6、Teredo、6to4、NAT64、`%` 编码 authority、Unicode 点等价——由共享 fixture 驱动。
+- callTimeout：有行为断言（500ms 延迟 + 100ms callTimeout → `InterruptedIOException`）+ `Duration.ZERO` 逃生口保留。
+- 去掉固定 `sleep` 后用 `CompletableDeferred` 握手，确定性而非更 flaky。
