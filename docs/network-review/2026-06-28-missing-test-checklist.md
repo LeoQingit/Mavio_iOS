@@ -58,6 +58,15 @@
 - 断言：前者成功、后者 `NetworkError.RequestFailed(InterruptedIOException)`。锁死"上传/期限"交互（现有测试分散覆盖，缺一个对照断言）。
 - 关联：若决策为"上传接长档"，再加 `upload endpoint uses long-upload profile callTimeout` 断言上传端点拿到的是长档而非 60s。
 
+### B2 [P2] iOS 上传长档专用 session 生命周期守护（已补 2026-06-29）
+- 文件：`Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
+- 用例：
+  - `testUploadTimeoutProfileDedicatedSessionIsInvalidatedWithDefer`
+  - `testUploadTimeoutProfileDedicatedSessionCompletesHTTPFailurePath`
+  - `testUploadTimeoutProfileDedicatedSessionCompletesCancellationPath`
+- 断言：非标准上传 timeout profile 仍走 dedicated URLSession，且专用 session 块保留 `defer { sessionOwner.finishTasksAndInvalidate() }`；HTTP failure 与 cancellation 路径用 URLProtocol 真实穿过长档上传路径。
+- 备注：这只关闭第四轮提出的 per-upload session 测试缺口；A6/C8 的 `NetworkClient` owned-session `close()/invalidate()` API 所有权模型仍未关闭。
+
 ---
 
 ## C. 复刻一致性（跨端断言）
