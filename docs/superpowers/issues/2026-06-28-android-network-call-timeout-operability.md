@@ -48,4 +48,7 @@ cd /Users/leoqin/Developer/Mavio/mavio_android
   - Gemini direct data/file upload uses the 3600s large-file upload profile.
 - iOS uses the same profile names through `UploadOptions` and maps them to existing `SessionConfiguration` presets.
 - Android uses the same profile names through `UploadOptions` and applies the selected profile to OkHttp call timeout for upload calls.
+- Timeout durations are aligned, but connectivity behavior remains intentionally platform-native:
+  - MavioNetwork's iOS `SessionConfiguration` presets use `timeoutIntervalForResource` on URLSession configurations with `waitsForConnectivity` enabled by default, so the resource budget can include time spent waiting for network connectivity.
+  - Android uses OkHttp `callTimeout` with `retryOnConnectionFailure(false)` and does not add a URLSession-style connectivity wait layer. In weak-network cases Android may fail according to OkHttp connection/call timeout behavior where iOS may wait and later proceed within the same resource budget.
 - URL/host/path/baseURL input-defense findings remain intentionally deferred.

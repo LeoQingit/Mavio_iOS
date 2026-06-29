@@ -8,6 +8,8 @@ Android now defaults `NetworkSessionConfiguration.callTimeout` to 60 seconds, ma
 
 The product path includes large media uploads. A 60 second whole-call timeout is too short for large files or weak mobile networks. The fix should keep finite deadlines, avoid returning to unbounded uploads, and keep iOS and Android behavior aligned.
 
+The timeout durations are aligned, but the underlying connectivity behavior remains platform-specific. MavioNetwork's iOS `SessionConfiguration` presets apply `timeoutIntervalForResource` on URLSession configurations with connectivity waiting enabled by default. Android applies OkHttp `callTimeout` and keeps `retryOnConnectionFailure(false)`, so it does not add a URLSession-style connectivity wait layer. Weak-network outcomes may therefore differ even when both platforms use the same 60s, 600s, or 3600s budget.
+
 URL, host, path, baseURL, and port input-defense findings remain intentionally out of scope for this design.
 
 ## Decision
@@ -53,6 +55,8 @@ For iOS, the implementation should reuse existing `SessionConfiguration` presets
 
 For Android, the implementation should add equivalent named configuration helpers and ensure the owned OkHttp client actually applies the selected `callTimeout`.
 
+This design intentionally does not add Android connectivity-wait semantics. The runtime contract is finite, explicit upload budgets with preserved platform-native connection behavior.
+
 ## Scope
 
 In scope:
@@ -73,6 +77,7 @@ Out of scope:
 - Android app-glue shared-owner close behavior.
 - Redirect hop limit parity.
 - Coverage threshold gates.
+- Android connectivity-wait parity with iOS `waitsForConnectivity`.
 
 ## Testing Strategy
 
