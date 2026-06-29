@@ -1,6 +1,6 @@
 # Session Invalidation Upgrade
 
-Status: ready-for-agent
+Status: closed
 
 ## What to build
 
@@ -8,10 +8,30 @@ Allow a managed network session that has started graceful invalidation to later 
 
 ## Acceptance criteria
 
-- [ ] Calling graceful finish then force cancel invokes the underlying cancel path.
-- [ ] Repeated force cancel calls remain idempotent.
-- [ ] Deinitialization still force-cancels a session that has only entered graceful finishing.
-- [ ] Existing network package tests pass.
+- [x] Calling graceful finish then force cancel invokes the underlying cancel path.
+- [x] Repeated force cancel calls remain idempotent.
+- [x] Deinitialization still force-cancels a session that has only entered graceful finishing.
+- [x] Existing network package tests pass.
+
+## Resolution
+
+Closed as already satisfied by committed `ManagedURLSession` implementation and tests.
+
+Evidence:
+
+- `ManagedURLSession.finishTasksAndInvalidate()` transitions from active to finishing, while `invalidateAndCancelIfNeeded()` still upgrades any non-cancelled state to `invalidateAndCancel()`.
+- `testManagedURLSessionInvalidateAndCancelUpgradesAfterFinishTasksAndInvalidate` covers graceful finish followed by force cancel.
+- `testManagedURLSessionRepeatedFinishAndCancelInvalidatesEachWayOnce` covers idempotent repeated force cancel.
+- `testManagedURLSessionDeinitCancelsAfterOnlyFinishTasksAndInvalidate` covers deinit after graceful finishing.
+- `testManagedURLSessionSerializesUnderlyingFinishBeforeCancel` covers concurrent finish/cancel ordering.
+
+Verified on 2026-06-29:
+
+```bash
+swift test --package-path Packages/MavioNetwork
+```
+
+Result: 386 tests, 0 failures.
 
 ## Blocked by
 
