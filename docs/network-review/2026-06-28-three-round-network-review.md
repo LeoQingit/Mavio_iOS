@@ -35,7 +35,7 @@
 | C12 | Android | 核心 close 正确（`ownsTransport` 门控）；app-glue 注入同一个共享 owner 时，多个独立 app client 需要按最后一个 close 才释放底层 owner，final close 开始后同 owner 不允许再 acquire | **RESOLVED（Option C）** | ✅ | `MavioAPIClient.kt` 增加 weak-key identity lease registry；`MavioAPIClientTest` 覆盖默认/custom auth/异常/并发 close/closing acquire 拒绝 |
 | C14 | Android | 取消上传仍报 1.0 | **RESOLVED** | ✅ | `finish()` 抽出，仅 `resumeSuccessfulAttempt(shouldFinishUpload)` 内、cancel 检查后调用；重定向传 `false`。`OkHttpNetworkTransport.kt:250-300` |
 | C6 | Android | close 先关 executor 再排空回调 → continuation 挂起 | **RESOLVED** | 🤖 | 每个 continuation 在动 executor 前已 resume；`!ownsClient` 安全 |
-| — | Android | app auth close/commit 竞态 | **SAFE（自洽，缺测试）** | 🤖 | drain-to-completion 契约明确；`AppAuthSessionCoordinator.kt:122-150` |
+| — | Android | app auth close/commit 竞态 | **SAFE / COVERED** | ✅ | `AppAuthSessionCoordinatorTest` 覆盖 commit 已消费 token 后 close drain、close 先赢后的 stale commit、commit 内重入 close 不死锁 |
 | — | both | callTimeout 改 60s；上传专用档**未接生产** | **CONFIRMED** | ✅ | iOS `uploadOptimized/largeFileUploadOptimized` 仅见于 docs/定义/测试；生产用 `.default`（`Mavio/Networking/NetworkClient.swift:48`）。Android app-glue 不选非 Default |
 | — | iOS | 上传进度可中途冒 1.0（Android 封顶 `nextDown(1.0)`） | **CONFIRMED 分歧** | ✅ | iOS `UploadProgressReporter.swift:54` `min(1,max(0,value))` 无 nextDown；Android `UploadProgressRequestBody.kt:52,64` |
 | — | both | query 值百分号编码两端不一致 | **CONFIRMED 仍分歧** | ✅ | fixture `query-encoding.json:62-64` 两列不同 + `platformDifferenceReason` 自述"未改运行时编码" |
@@ -52,6 +52,7 @@
 - 单飞 token 刷新：continuation 恰好一次 resume、提交期不可取消、失败上报 gate 恰好一次（两端经交错分析证明正确）。
 - gradle wrapper 已加 `distributionSha256Sum`；CI actions 已改 SHA 钉死、`permissions: contents:read`、`persist-credentials:false`。
 - iOS 上传取消不发 `1.0` 已由 URLSession 行为测试覆盖；脆弱源码字符串探针已删除。
+- Android app auth close/commit drain 语义已由确定性交错测试覆盖。
 
 ---
 

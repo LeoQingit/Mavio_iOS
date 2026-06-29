@@ -9,23 +9,23 @@
 
 ## A. 并发 / 生命周期（最高价值）
 
-### A1 [P1] auth commit 已消费 token 后并发 close → drain 完成并更新 UserCore
+### A1 [P1] auth commit 已消费 token 后并发 close → drain 完成并更新 UserCore - complete
 - 文件：`mavio-app-networking/src/test/.../AppAuthSessionCoordinatorTest.kt`
 - 用例：`commit that consumed token before close drains and updates user core`
-- setup：注入一个 `UserCore` 测试替身，其 `update()` 在一个 `CompletableDeferred` 上挂起。让 commit 抢到 app mutex、移除 staged token，停在 `userCore.update` 前。
+- setup：通过 app-internal `UserSessionStore` 测试替身，其 `update()` 在一个 `CompletableDeferred` 上挂起。让 commit 抢到 app mutex、移除 staged token，停在 `userCore.update` 前。
 - 强制交错：在另一 dispatcher 调 `close()` 并断言其返回；随后放行 `update`。
 - 断言：commit 正常完成 **且** `userCore.currentToken() == "fresh"`（证明"已开始的提交排空到底，token 在 close 之后落库"——这是当前最反直觉、最该钉死的契约）。
 
-### A2 [P1] close 先抢到锁 → 晚到的 commit 被放弃，UserCore 不变
+### A2 [P1] close 先抢到锁 → 晚到的 commit 被放弃，UserCore 不变 - complete
 - 文件：同上
 - 用例：`close winning the lock abandons a later commit`
-- 强制交错：用 barrier 保证 `close()` 的 `mutex.withLock{clear}` 先进入，commit 后到锁。
+- 强制交错：先调用 `close()`，让 staged token 被清理并把 coordinator 标记为 closed；随后对已加载的 refresh result 执行 commit。
 - 断言：commit 抛 `StaleRefreshCommit` **且** `userCore.currentToken()` 维持 `original`（无丢更新的有害后果，调用方得到刷新失败）。
 
-### A3 [P2] app 层 commit 内重入 close 不死锁
+### A3 [P2] app 层 commit 内重入 close 不死锁 - complete
 - 文件：同上
 - 用例：`reentrant close from within commit does not deadlock (app)`
-- setup：`refreshTokenLoader`/commit 路径在提交窗口内同步调 `coordinator.close()`，跑在 daemon 线程，`probe.join(1_000)`。
+- setup：`UserSessionStore.update(token)` 在提交窗口内同步调 `coordinator.close()`，跑在单线程 executor，`Future.get(1s)` 守住死锁。
 - 断言：线程在 1s 内结束、token 已提交。（防"未来有人把 `userCore.update` 挪回锁内"导致 `runBlocking{mutex.withLock}` 与持锁提交线程互锁的回归。）
 
 ### A4 [P1] iOS 取消上传不报 1.0（行为测试，替换源码字符串测试）- complete
