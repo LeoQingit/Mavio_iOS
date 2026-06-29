@@ -49,6 +49,7 @@ jobs:
       - name: Collect iOS network coverage
         env:
           MAVIO_SKIP_ANDROID: "1"
+          MAVIO_IOS_APP_COVERAGE_MIN_PERCENT: "80.0"
         run: Scripts/run-network-coverage.sh
 
       - name: Upload coverage artifacts

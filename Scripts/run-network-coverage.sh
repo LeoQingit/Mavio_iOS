@@ -10,6 +10,8 @@ LOG_DIR="${MAVIO_TEST_LOG_DIR:-$IOS_REPO/.network-test-logs/coverage/$(date +%Y%
 ARTIFACT_DIR="$LOG_DIR/artifacts"
 IOS_PACKAGE_ARTIFACT_DIR="$ARTIFACT_DIR/ios-package"
 IOS_APP_RESULT_BUNDLE="$ARTIFACT_DIR/Mavio-Network.xcresult"
+IOS_APP_COVERAGE_TARGET_NAME="${MAVIO_IOS_APP_COVERAGE_TARGET_NAME:-Mavio.app}"
+IOS_APP_COVERAGE_MIN_PERCENT="${MAVIO_IOS_APP_COVERAGE_MIN_PERCENT:-80.0}"
 ANDROID_ARTIFACT_DIR="$ARTIFACT_DIR/android"
 
 phase_names=()
@@ -91,7 +93,7 @@ run_phase() {
   printf "Log: %s\n" "$log_file"
 
   set +e
-  run_with_timeout "$TEST_TIMEOUT_SECONDS" "$BASH" "$0" __run_phase "$function_name" >"$log_file" 2>&1
+  MAVIO_TEST_LOG_DIR="$LOG_DIR" run_with_timeout "$TEST_TIMEOUT_SECONDS" "$BASH" "$0" __run_phase "$function_name" >"$log_file" 2>&1
   status="$?"
   set -e
 
@@ -251,6 +253,40 @@ copy_if_exists() {
   fi
 }
 
+enforce_ios_app_coverage_threshold() {
+  local report_json="$1"
+  local target_name="$2"
+  local minimum_percent="$3"
+
+  ruby -rjson -e '
+    report_path, target_name, minimum_text = ARGV
+
+    minimum = Float(minimum_text)
+    if minimum < 0.0 || minimum > 100.0
+      warn "error: coverage minimum must be between 0 and 100, got #{minimum_text}"
+      exit 2
+    end
+
+    report = JSON.parse(File.read(report_path))
+    target = report.fetch("targets", []).find { |candidate| candidate.fetch("name", nil) == target_name }
+    unless target
+      names = report.fetch("targets", []).map { |candidate| candidate.fetch("name", "<unknown>") }.join(", ")
+      warn "error: coverage target #{target_name.inspect} was not found. Available targets: #{names}"
+      exit 2
+    end
+
+    percent = target.fetch("lineCoverage").to_f * 100.0
+    covered = target.fetch("coveredLines", "?")
+    executable = target.fetch("executableLines", "?")
+    puts format("iOS app coverage for %s: %.2f%% (%s/%s), minimum %.2f%%", target_name, percent, covered, executable, minimum)
+
+    if percent + 0.000001 < minimum
+      warn format("error: iOS app coverage %.2f%% is below minimum %.2f%%", percent, minimum)
+      exit 1
+    end
+  ' "$report_json" "$target_name" "$minimum_percent"
+}
+
 phase_ios_package_coverage() {
   cd "$IOS_REPO"
   mkdir -p "$IOS_PACKAGE_ARTIFACT_DIR"
@@ -259,7 +295,7 @@ phase_ios_package_coverage() {
 }
 
 phase_ios_app_coverage() {
-  local destination
+  local destination report_json
 
   cd "$IOS_REPO"
   rm -rf "$IOS_APP_RESULT_BUNDLE"
@@ -275,11 +311,11 @@ phase_ios_app_coverage() {
     -parallel-testing-enabled NO \
     CODE_SIGNING_ALLOWED=NO
 
-  if xcrun xccov view --report "$IOS_APP_RESULT_BUNDLE" > "$ARTIFACT_DIR/ios-xccov-report.txt" 2>"$ARTIFACT_DIR/ios-xccov-report.stderr"; then
-    :
-  else
-    printf "warning: xccov report extraction failed; see %s\n" "$ARTIFACT_DIR/ios-xccov-report.stderr" >&2
-  fi
+  xcrun xccov view --report "$IOS_APP_RESULT_BUNDLE" >"$ARTIFACT_DIR/ios-xccov-report.txt" 2>"$ARTIFACT_DIR/ios-xccov-report.stderr"
+
+  report_json="$ARTIFACT_DIR/ios-xccov-report.json"
+  xcrun xccov view --report --json "$IOS_APP_RESULT_BUNDLE" >"$report_json"
+  enforce_ios_app_coverage_threshold "$report_json" "$IOS_APP_COVERAGE_TARGET_NAME" "$IOS_APP_COVERAGE_MIN_PERCENT"
 }
 
 phase_android_reports() {
@@ -331,6 +367,9 @@ run_main() {
 if [[ "${1:-}" == "__run_phase" ]]; then
   shift
   "$@"
+elif [[ "${1:-}" == "__enforce_ios_app_coverage_threshold" ]]; then
+  shift
+  enforce_ios_app_coverage_threshold "$@"
 else
   run_main
 fi
