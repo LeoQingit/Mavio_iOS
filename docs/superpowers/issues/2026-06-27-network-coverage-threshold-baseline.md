@@ -12,12 +12,12 @@ Plan: `docs/superpowers/plans/2026-06-27-network-test-system-hardening.md`
 
 After several CI coverage artifacts exist, establish explicit baseline thresholds for network modules.
 
-Fourth-round review found that CI still collected coverage without enforcing a threshold. This slice promotes the iOS app `NetworkWiringTests` coverage artifact into a release gate while leaving SwiftPM package and Android coverage/report collection unchanged.
+Fourth-round review found that CI still collected coverage without enforcing a threshold. This slice promotes the iOS app `NetworkWiringTests` coverage artifact and Android critical network-core Jacoco coverage into release gates.
 
 ## Acceptance criteria
 
 - [x] iOS package/app coverage artifacts are available from CI.
-- [ ] Android JVM coverage or test report artifacts are available from CI.
+- [x] Android JVM coverage and test report artifacts are available from CI.
 - [x] Baseline is chosen from observed artifacts, not guessed.
 - [x] Threshold failures are introduced only after baseline agreement.
 - [x] iOS app coverage below the configured minimum fails `Scripts/run-network-coverage.sh`.
@@ -29,13 +29,27 @@ Fourth-round review found that CI still collected coverage without enforcing a t
 - Initial gate: `MAVIO_IOS_APP_COVERAGE_MIN_PERCENT=80.0`.
 - Target: `MAVIO_IOS_APP_COVERAGE_TARGET_NAME=Mavio.app`.
 - SwiftPM package coverage continues to be collected only; this avoids mixing SwiftPM `llvm-cov` parsing into the first enforcement slice.
-- Android report artifact enforcement remains a separate follow-up because the iOS coverage workflow skips Android in CI and the Android unit job currently uploads only the iOS runner logs.
+- Android `mavio-network` critical coverage gate: aggregate Jacoco line covered ratio >= 90% across selected core safety class families in `NetworkDestination.kt`, `EndpointRequestPreparer.kt`, `EndpointReplayRules.kt`, and `TransportRetryPolicy.kt`. This is not a per-class 90% threshold.
+- Android unit CI now runs `:mavio-network:check`, so `jacocoTestCoverageVerification` is merge-blocking when the Android JVM job is a required check.
+- Android coverage collection now runs `:mavio-network:check :mavio-network:jacocoTestReport :mavio-app-networking:test` and copies the `mavio-network` Jacoco report into coverage artifacts.
 
 ## Verification
 
 ```bash
 cd /Users/leoqin/Developer/Mavio/mavio_ios
 Scripts/run-network-coverage.sh
+```
+
+Android focused checks:
+
+```bash
+cd /Users/leoqin/Developer/Mavio/mavio_android
+JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew --no-daemon :mavio-network:jacocoTestCoverageVerification
+JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew --no-daemon :mavio-network:check
+
+cd /Users/leoqin/Developer/Mavio/mavio_ios
+env -u JAVA_HOME MAVIO_SKIP_IOS=1 MAVIO_TEST_TIMEOUT_SECONDS=600 Scripts/run-network-unit-tests.sh
+env -u JAVA_HOME MAVIO_SKIP_IOS=1 MAVIO_TEST_TIMEOUT_SECONDS=600 Scripts/run-network-coverage.sh
 ```
 
 Focused parser checks:

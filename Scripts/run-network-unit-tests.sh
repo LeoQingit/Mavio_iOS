@@ -256,7 +256,7 @@ phase_android_jvm_network_tests() {
   fi
 
   cd "$ANDROID_REPO"
-  ./gradlew :mavio-network:test :mavio-app-networking:test
+  ./gradlew :mavio-network:check :mavio-app-networking:test
 }
 
 run_main() {

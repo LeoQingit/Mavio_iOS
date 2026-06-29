@@ -107,6 +107,7 @@ iOSInjectionProject/
 
 # Build logs
 build.log
+.network-test-logs/
 .real-backend-test-logs/
 
 # Mac file system files

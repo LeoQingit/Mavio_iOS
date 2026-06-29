@@ -118,7 +118,7 @@
 ### P0/P1 — 投产前
 - **上传超时决策**（见 §3）：不定方向，上传功能上线即炸。
 - **iOS 会话所有权 [C8]**：`NetworkClient` 加 `close()/invalidate()` + `ownsSession` 标志，与 Android `AutoCloseable`/`ownsTransport` 对称；便利 init 的 owned session 可确定性失效，借用 init 不失效。
-- **CI 覆盖率门槛**：Android 加 Jacoco `jacocoTestCoverageVerification`；iOS 解析 `xccov --json` 后按阈值 `exit 1`。否则 CI 不是真正的 release gate。
+- **CI 覆盖率门槛**：已完成；Android `mavio-network` 通过 Jacoco 对关键网络安全类族设置 aggregate 90% line coverage gate，iOS 解析 `xccov --json` 后按阈值 `exit 1`。
 - **提交 `gradle.lockfile`**：现 3 个未跟踪 → 依赖锁定在 CI 完全没生效。
 
 ### P2
