@@ -132,7 +132,7 @@
 ### P3
 - `X-App-Time` 格式差异：2026-06-29 选择 Option B，仅文档化差异；后端应按 ISO-8601 instant 解析，不依赖 raw string 精度或字节相等。
 - iOS C14 的源码字符串测试换成行为测试：已完成，见测试清单 A4。
-- Android `mavio-network/build.gradle.kts` 里多余的 `allprojects{}`（与 root 重复）。
+- Android `mavio-network/build.gradle.kts` 里多余的 `allprojects{}`（与 root 重复）：已完成，模块重复块已删除，并由 `GradleSmokeTest` 防回归。
 - 开 iOS `-strict-concurrency=complete` + lint（detekt/ktlint/SwiftLint）+ warnings-as-errors。
 
 ### 已暂缓（用户明确）— URL/host/path/baseURL 输入防御类
