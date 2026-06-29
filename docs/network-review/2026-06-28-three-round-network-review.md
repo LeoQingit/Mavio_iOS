@@ -1,5 +1,7 @@
 # Mavio 网络框架 · 三轮评审总文档
 
+> Historical review record. This document is a point-in-time synthesis from 2026-06-28 and is not the live runtime contract. Start from `docs/network-review/README.md` for current source-of-truth pointers and issue status.
+
 - 日期：2026-06-28
 - 范围：iOS `MavioNetwork`（核心 + app 胶水）与 Android 复刻端 `mavio-network` + `mavio-app-networking`
 - 性质：只读评审 + 自我核验。**本文档不修改任何生产代码。**

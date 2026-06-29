@@ -1,5 +1,7 @@
 # Mavio 网络框架 · 缺失测试清单（可执行骨架）
 
+> Historical test backlog. This checklist reflects review state from 2026-06-28 plus later annotations. Start from `docs/network-review/README.md` and the local issue files for current work status.
+
 - 日期：2026-06-28
 - 来源：三轮评审（见 `2026-06-28-three-round-network-review.md`）
 - 性质：测试设计清单。**本文档不写测试代码、不改生产代码**——每条给出文件、用例名、setup、要强制的交错/输入、断言，供后续落地。

@@ -1,0 +1,37 @@
+# Network Review Documentation Index
+
+Last reconciled: 2026-06-30
+
+This directory contains review records and follow-up checklists. Treat older review documents as audit history unless this index points to them as current source of truth.
+
+## Current Sources Of Truth
+
+- Runtime architecture: `docs/network-architecture/README.md` and the source under `Packages/MavioNetwork/Sources/MavioNetwork`.
+- iOS package tests: `Packages/MavioNetwork/Tests/MavioNetworkTests`.
+- App wiring tests: `MavioTests/NetworkWiringTests.swift`.
+- Cross-platform fixture contracts: `Packages/MavioNetwork/Tests/MavioNetworkTests/*ContractFixtureTests.swift` and the shared fixture files referenced by those tests.
+- Active local issue tracker: `docs/superpowers/issues/`.
+
+## Historical Review Records
+
+- `2026-06-28-three-round-network-review.md` is a point-in-time synthesis of the first three review rounds. It is useful for audit context, but several entries have since been resolved, deferred, or split into child issues.
+- `2026-06-28-missing-test-checklist.md` is a point-in-time test backlog. Items marked complete or deferred in that file are historical notes, not new work instructions.
+
+## Reconciled Follow-Ups
+
+These governance follow-ups were split out of `docs/superpowers/issues/2026-06-24-network-test-documentation-governance-followup.md`:
+
+- `docs/superpowers/issues/2026-06-29-network-source-shape-tests-behavior-conversion.md` - closed.
+- `docs/superpowers/issues/2026-06-29-network-streaming-stop-determinism.md` - closed.
+- `docs/superpowers/issues/2026-06-29-network-compile-probe-timeout-cleanup.md` - closed.
+- `docs/superpowers/issues/2026-06-29-network-stale-docs-state-reconciliation.md` - active until this reconciliation lands.
+- `docs/superpowers/issues/2026-06-29-network-upload-optimized-background-session-docs.md` - active.
+
+## Intentional Deferrals
+
+The following areas are not stale accidentally; they are deferred by explicit decision and should not be treated as missed fixes:
+
+- URL/host/path/baseURL input-defense hardening, tracked by `docs/superpowers/issues/2026-06-28-network-deferred-url-input-defense-backlog.md`.
+- iOS `NetworkClient` owned-session public API changes, tracked by `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`.
+- Query raw-byte parity, redirect hop-count parity, and `X-App-Time` raw formatting parity remain documented differences until the relevant runtime-contract issue is reopened.
+
