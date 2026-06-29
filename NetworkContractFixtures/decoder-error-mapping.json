@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "success-json-decode",
+      "mode": "pipeline",
+      "destination": "mavio",
+      "statusCode": 200,
+      "decoder": "sampleJson",
+      "body": "{\"value\":\"ok\"}",
+      "expectedOutcome": "success",
+      "expectedValue": "ok"
+    },
+    {
+      "name": "empty-response-decode",
+      "mode": "pipeline",
+      "destination": "mavio",
+      "statusCode": 204,
+      "decoder": "empty",
+      "body": "",
+      "expectedOutcome": "success"
+    },
+    {
+      "name": "backend-envelope-maps-to-backend",
+      "mode": "pipeline",
+      "destination": "mavio",
+      "statusCode": 400,
+      "decoder": "empty",
+      "body": "{\"code\":\"MissingRequiredSignUpItem\",\"detail\":null,\"msg\":\"missing\"}",
+      "expectedOutcome": "error",
+      "expectedError": {
+        "type": "backend",
+        "statusCode": 400,
+        "backendCode": "MissingRequiredSignUpItem",
+        "backendMsg": "missing"
+      }
+    },
+    {
+      "name": "invalid-json-maps-to-decoding-failed",
+      "mode": "pipeline",
+      "destination": "mavio",
+      "statusCode": 200,
+      "decoder": "sampleJson",
+      "body": "{\"value\":",
+      "expectedOutcome": "error",
+      "expectedError": {
+        "type": "decodingFailed"
+      }
+    },
+    {
+      "name": "decoder-cancellation-is-preserved",
+      "mode": "pipeline",
+      "destination": "mavio",
+      "statusCode": 200,
+      "decoder": "customCancellation",
+      "body": "{}",
+      "expectedOutcome": "cancellation",
+      "expectedError": {
+        "type": "cancellation"
+      }
+    }
+  ]
+}

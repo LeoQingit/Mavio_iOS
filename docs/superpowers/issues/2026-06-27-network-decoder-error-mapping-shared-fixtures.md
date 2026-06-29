@@ -1,6 +1,6 @@
 # Network Decoder Error Mapping Shared Fixtures
 
-Status: open
+Status: closed
 
 ## Parent
 
@@ -14,12 +14,32 @@ Create shared fixtures for response decoding and error mapping parity across iOS
 
 ## Acceptance criteria
 
-- [ ] Fixture covers success JSON decode.
-- [ ] Fixture covers empty response decode.
-- [ ] Fixture covers backend error envelope mapping.
-- [ ] Fixture covers invalid JSON mapping.
-- [ ] Fixture covers cancellation preservation.
-- [ ] iOS and Android drivers consume the same fixture.
+- [x] Fixture covers success JSON decode.
+- [x] Fixture covers empty response decode.
+- [x] Fixture covers backend error envelope mapping.
+- [x] Fixture covers invalid JSON mapping.
+- [x] Fixture covers cancellation preservation.
+- [x] iOS and Android drivers consume the same fixture.
+
+## Resolution
+
+Implemented a shared decoder/error mapping fixture at `NetworkContractFixtures/decoder-error-mapping.json`.
+
+Added fixture-driven tests on both platforms:
+
+- iOS package commit `3c977d9`: registers `decoder-error-mapping.json` and drives `NetworkClient` response decode/error mapping from the shared fixture.
+- Android package commit `93b8b63`: drives `NetworkClient` response decode/error mapping from the same shared fixture.
+
+The fixture covers JSON success decode, empty success decode, Mavio backend envelope mapping, invalid JSON mapping to decoding failure, and decoder cancellation preservation. Drivers assert only cross-platform canonical behavior and validate `mode == "pipeline"` to prevent silent schema drift.
+
+Reviewed by spec and code-quality subagents. Code-quality feedback required both drivers to validate the fixture `mode` field; that fix was applied before closure.
+
+Verified on 2026-06-29:
+
+```bash
+swift test --package-path Packages/MavioNetwork --filter Decoder
+JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' ./gradlew :mavio-network:test --tests '*Decoder*' --rerun-tasks
+```
 
 ## Verification
 
