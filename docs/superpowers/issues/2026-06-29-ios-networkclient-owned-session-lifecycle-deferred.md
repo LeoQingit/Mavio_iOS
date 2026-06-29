@@ -1,6 +1,6 @@
 # iOS NetworkClient Owned Session Lifecycle
 
-Status: planned
+Status: complete
 
 ## Parent
 
@@ -18,14 +18,14 @@ The accepted design adds `NetworkClient.close()`, `NetworkClientSessionOwnership
 
 ## Acceptance criteria
 
-- [ ] `NetworkClient(... sessionConfiguration:)` owns its managed session and invalidates it on `close()`.
-- [ ] `NetworkClient(... managedSession:)` defaults to borrowed ownership and does not invalidate the supplied session on `close()`.
-- [ ] `NetworkClient(... managedSession:, sessionOwnership: .owned)` invalidates the supplied session on `close()`.
-- [ ] `close()` is synchronous, non-throwing, idempotent, and safe under concurrent calls.
-- [ ] Closing one struct copy closes the shared lifecycle observed by all copies.
-- [ ] New sends after close fail with `NetworkError.invalidRequest(reason: "Network client is closed.")` before auth or transport work.
-- [ ] In-flight owned URLSession requests are cancelled by `close()`.
-- [ ] Upload timeout profile sessions remain managed by `EndpointPipeline` and are not coupled to client lifecycle.
+- [x] `NetworkClient(... sessionConfiguration:)` owns its managed session and invalidates it on `close()`.
+- [x] `NetworkClient(... managedSession:)` defaults to borrowed ownership and does not invalidate the supplied session on `close()`.
+- [x] `NetworkClient(... managedSession:, sessionOwnership: .owned)` invalidates the supplied session on `close()`.
+- [x] `close()` is synchronous, non-throwing, idempotent, and safe under concurrent calls.
+- [x] Closing one struct copy closes the shared lifecycle observed by all copies.
+- [x] New sends after close fail with `NetworkError.invalidRequest(reason: "Network client is closed.")` before auth or transport work.
+- [x] In-flight owned URLSession requests are cancelled by `close()`.
+- [x] Upload timeout profile sessions remain managed by `EndpointPipeline` and are not coupled to client lifecycle.
 
 ## Out of Scope
 
@@ -36,5 +36,6 @@ The accepted design adds `NetworkClient.close()`, `NetworkClientSessionOwnership
 ## Completion notes
 
 - User accepted the first-principles recommended design on 2026-06-29.
-- Implementation should use TDD: first add deterministic owned-session invalidation tests, then introduce the smallest lifecycle API.
+- Implemented with Subagent-Driven + TDD in nested `Packages/MavioNetwork` commits `61ddf91` through `ad9a1a3`.
+- Focused lifecycle, full package, and strict concurrency verification passed before completion.
 - This issue intentionally does not cover URL/host/path/baseURL input-defense work, which remains deferred separately.
