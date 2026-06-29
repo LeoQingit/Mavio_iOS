@@ -32,7 +32,7 @@
 | C2 | iOS | 上传 URL 无端口限制（应只 443） | **CONFIRMED / DEFERRED** | ✅ | `UploadURLValidator.swift:5-13` 仅 pin host + 校验 path，无 port 检查 |
 | C17 | iOS | `NetworkEnvironment` https 分支不做 SSRF host 校验 | **CONFIRMED / DEFERRED** | ✅ | `NetworkEnvironment.swift:30-41` https → `return true` |
 | C8 | iOS | `NetworkClient` 是 struct 无 `close()`，便利 init 拥有的 session 只能靠 deinit 释放 → 泄漏 | **CONFIRMED / DEFERRED** | ✅ | `Core/NetworkClient.swift:12,25-47`（无 close/invalidate/deinit）；2026-06-29 用户选择暂不改公开 API |
-| C12 | Android | 核心 close 正确（`ownsTransport` 门控）；app-glue 注入共享 owner 时默认 `closeSessionOwner={sessionOwner.close()}` → 关 app client 连带关共享 owner | **CONFIRMED（重构后仍在）** | ✅ | `MavioAPIClient.kt:128-129`（public `sessionOwner` 默认参 + 默认关闭策略） |
+| C12 | Android | 核心 close 正确（`ownsTransport` 门控）；app-glue 注入同一个共享 owner 时，多个独立 app client 需要按最后一个 close 才释放底层 owner，final close 开始后同 owner 不允许再 acquire | **RESOLVED（Option C）** | ✅ | `MavioAPIClient.kt` 增加 weak-key identity lease registry；`MavioAPIClientTest` 覆盖默认/custom auth/异常/并发 close/closing acquire 拒绝 |
 | C14 | Android | 取消上传仍报 1.0 | **RESOLVED** | ✅ | `finish()` 抽出，仅 `resumeSuccessfulAttempt(shouldFinishUpload)` 内、cancel 检查后调用；重定向传 `false`。`OkHttpNetworkTransport.kt:250-300` |
 | C6 | Android | close 先关 executor 再排空回调 → continuation 挂起 | **RESOLVED** | 🤖 | 每个 continuation 在动 executor 前已 resume；`!ownsClient` 安全 |
 | — | Android | app auth close/commit 竞态 | **SAFE（自洽，缺测试）** | 🤖 | drain-to-completion 契约明确；`AppAuthSessionCoordinator.kt:122-150` |
@@ -120,7 +120,7 @@
 - **提交 `gradle.lockfile`**：现 3 个未跟踪 → 依赖锁定在 CI 完全没生效。
 
 ### P2
-- **Android app-glue 共享 owner over-close [C12]**：注入型 owner 默认 `closeSessionOwner={}`（借用=调用方关），仅内建 owner 默认 `{sessionOwner.close()}`；或 `NetworkSessionOwner` 引用计数。
+- **Android app-glue 共享 owner over-close [C12]**：已按 Option C 引入 app 层 weak-key identity owner lease registry；多个独立 app client 共享同一 `NetworkSessionOwner` 时，仅最后一个 close 调用底层 closer；final close 已开始或完成后，同一 owner 再创建 app client 会抛 `NetworkError.InvalidRequest`。
 - **query 编码对齐 / 降级契约**（见 §2）。
 - **iOS 上传进度中途 1.0**：对 `UploadProgressReporter.report` 加 `min(value, nextafter(1.0,0))`，1.0 只由 `finish()` 发。
 - **重定向跳数上限对齐**：iOS 显式设上限（如 5）并加多跳 fixture。

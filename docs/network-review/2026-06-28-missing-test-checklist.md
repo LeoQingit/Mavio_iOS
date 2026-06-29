@@ -35,11 +35,16 @@
 - setup：用现有 URLProtocol/mock session，上传途中取消（或响应失败）。
 - 断言：观察到的 progress 序列中 `1.0` 从未出现。与 Android `OkHttpTransportTest.kt:743,881,939,986`（`assertFalse(1.0 in progress)`）对齐。
 
-### A5 [P2] 共享 owner 跨独立 client 的 over-close（Android）
+### A5 [P2] 共享 owner 跨独立 client 的 over-close（Android）- complete
 - 文件：`mavio-app-networking/src/test/.../MavioAPIClientTest.kt`
-- 用例：`closing one client does not close a shared injected session owner used by another`
-- setup：构造两个独立 app client，注入**同一个** `sessionOwner`（默认 `closeSessionOwner`）。
-- 断言：关闭 client A 后，client B 仍能成功 `send`（当前会失败——这正是 C12 footgun，测试应在修复后转绿）。
+- 用例：
+  - `independent clients sharing session owner close owner after final client closes`
+  - `custom auth session clients sharing session owner close owner after final client closes`
+  - `shared session owner close failure is raised only by final client close`
+  - `acquiring shared session owner while final close is in progress is rejected`
+  - `concurrent clients sharing session owner close owner once`
+- setup：构造多个独立 app client，注入**同一个** `NetworkSessionOwner`，覆盖默认 coordinator、custom auth、异常和并发 close。
+- 断言：关闭非最后一个 client 不调用底层 closer；最后一个 client close 才调用一次；重复 close 幂等；final close 进入底层 closer 后，同 owner 新 acquire 被拒绝。
 
 ### A6 [P2] iOS 便利 init 的 owned session 可确定性失效 / 不泄漏
 - 文件：`Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
