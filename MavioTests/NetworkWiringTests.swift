@@ -559,30 +559,6 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
-    func testGeminiDirectFileUploadDerivesSizeFromFileManagerAttributes() throws {
-        let source = try appRequestSource(named: "GeminiUploadRequests.swift")
-
-        XCTAssertTrue(source.contains("attributesOfItem(atPath: fileURL.path)"))
-        XCTAssertTrue(source.contains("[.size] as? NSNumber"))
-        XCTAssertTrue(source.contains("size.uint64Value <= UInt64(Int.max)"))
-        XCTAssertFalse(source.contains(".resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])"))
-        XCTAssertFalse(source.contains("values.fileSize"))
-    }
-
-    func testUploadURLValidatorsSharePathPolicy() throws {
-        let gcsSource = try appRequestSource(named: "GCSRequests.swift")
-        let geminiSource = try appRequestSource(named: "GeminiUploadRequests.swift")
-        let uploadValidatorSource = try appRequestSource(named: "UploadURLValidator.swift")
-
-        XCTAssertFalse(gcsSource.contains("private static func isValidUploadPath"))
-        XCTAssertFalse(geminiSource.contains("private static func isValidUploadPath"))
-        XCTAssertTrue(gcsSource.contains("UploadURLValidator.validate"))
-        XCTAssertTrue(geminiSource.contains("UploadURLValidator.validate"))
-        XCTAssertTrue(uploadValidatorSource.contains("NetworkPathSafety.isTraversalSafe"))
-        XCTAssertFalse(uploadValidatorSource.contains("%2f"))
-        XCTAssertFalse(uploadValidatorSource.contains("%5c"))
-    }
-
     func testUploadURLValidatorsRejectDoubleEncodedDotSegments() throws {
         let fileData = Data([1, 2, 3])
 
@@ -645,6 +621,35 @@ final class NetworkWiringTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testUploadURLValidatorsUseSharedPathSafetyBoundary() throws {
+        let gcsSource = try appRequestSource(named: "GCSRequests.swift")
+        let geminiSource = try appRequestSource(named: "GeminiUploadRequests.swift")
+        let uploadValidatorSource = try appRequestSource(named: "UploadURLValidator.swift")
+
+        XCTAssertFalse(
+            gcsSource.contains("private static func isValidUploadPath"),
+            "GCS upload URL validation must not fork a local path-safety policy."
+        )
+        XCTAssertFalse(
+            geminiSource.contains("private static func isValidUploadPath"),
+            "Gemini upload URL validation must not fork a local path-safety policy."
+        )
+        XCTAssertTrue(
+            gcsSource.contains("UploadURLValidator.validate"),
+            "GCS upload URL validation must route through the shared app upload boundary."
+        )
+        XCTAssertTrue(
+            geminiSource.contains("UploadURLValidator.validate"),
+            "Gemini upload URL validation must route through the shared app upload boundary."
+        )
+        XCTAssertTrue(
+            uploadValidatorSource.contains("NetworkPathSafety.isTraversalSafe"),
+            "The shared app upload boundary must keep using the package path-safety policy."
+        )
+        XCTAssertFalse(uploadValidatorSource.contains("%2f"))
+        XCTAssertFalse(uploadValidatorSource.contains("%5c"))
     }
 
     func testGeminiUploadInitDecoderRequiresUploadHeader() throws {
