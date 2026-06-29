@@ -39,7 +39,7 @@
 | — | both | callTimeout 改 60s；上传专用档**未接生产** | **CONFIRMED** | ✅ | iOS `uploadOptimized/largeFileUploadOptimized` 仅见于 docs/定义/测试；生产用 `.default`（`Mavio/Networking/NetworkClient.swift:48`）。Android app-glue 不选非 Default |
 | — | iOS | 上传进度可中途冒 1.0（Android 封顶 `nextDown(1.0)`） | **CONFIRMED 分歧** | ✅ | iOS `UploadProgressReporter.swift:54` `min(1,max(0,value))` 无 nextDown；Android `UploadProgressRequestBody.kt:52,64` |
 | — | both | query 值百分号编码两端不一致 | **CONFIRMED 仍分歧** | ✅ | fixture `query-encoding.json:62-64` 两列不同 + `platformDifferenceReason` 自述"未改运行时编码" |
-| — | both | `X-App-Time` 格式（秒 vs 毫秒） | **CONFIRMED 分歧** | ✅ | iOS `EndpointRequestPreparer.swift:137` `.iso8601`；Android `:154` `Instant.now().toString()` |
+| — | both | `X-App-Time` 格式（秒 vs 毫秒/小数秒） | **CONFIRMED / DEFERRED（Option B：文档化）** | ✅ | iOS `EndpointRequestPreparer.swift:137` `Date().formatted(.iso8601)`；Android `:154` `Instant.now().toString()`；2026-06-29 决策：暂不改运行时 |
 | — | both | 重定向跳数上限（iOS ~16 隐式 vs Android 5） | **CONFIRMED / DEFERRED（Option B：文档化）** | ✅ | Android `OkHttpNetworkTransport.kt` `MaxRedirectCount=5`；iOS 无显式上限；2026-06-29 决策：暂不改运行时 |
 | — | Android | `gradle.lockfile` 未提交（locking 形同虚设） | **CONFIRMED** | ✅ | `git status`：3 个 lockfile 为 `??` 未跟踪 |
 | — | both | CI 覆盖率只采集、无门槛 | **CONFIRMED** | ✅ | `Scripts/run-network-coverage.sh` 只 `swift test --enable-code-coverage` + `xccov view`，无阈值/`exit 1` |
@@ -128,7 +128,7 @@
 - **CI required-check 钉死 + 跨仓 Android checkout 钉 SHA**：当前 Android job 条件化可被跳过、checkout 用浮动分支。
 
 ### P3
-- `X-App-Time` 两端统一到秒精度。
+- `X-App-Time` 格式差异：2026-06-29 选择 Option B，仅文档化差异；后端应按 ISO-8601 instant 解析，不依赖 raw string 精度或字节相等。
 - iOS C14 的源码字符串测试换成行为测试。
 - Android `mavio-network/build.gradle.kts` 里多余的 `allprojects{}`（与 root 重复）。
 - 开 iOS `-strict-concurrency=complete` + lint（detekt/ktlint/SwiftLint）+ warnings-as-errors。
