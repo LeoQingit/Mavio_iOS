@@ -1,30 +1,40 @@
-# iOS NetworkClient Owned Session Lifecycle Deferred
+# iOS NetworkClient Owned Session Lifecycle
 
-Status: deferred
+Status: planned
 
 ## Parent
 
 Review: 2026-06-29 Claude fourth-round verification and C8 follow-up.
 
+## Spec and Plan
+
+- Spec: `docs/superpowers/specs/2026-06-29-ios-networkclient-owned-session-lifecycle-design.md`
+- Plan: `docs/superpowers/plans/2026-06-29-ios-networkclient-owned-session-lifecycle.md`
+
 ## What to build
 
-Keep C8 open without changing the public iOS `NetworkClient` API in this batch. The current gap is that convenience-created clients own a managed URLSession but do not expose a deterministic `close()` / `invalidate()` surface. Fixing that requires an API ownership decision rather than a small runtime or test-only patch.
+Add deterministic owned-session lifecycle semantics to iOS `NetworkClient`.
+The accepted design adds `NetworkClient.close()`, `NetworkClientSessionOwnership`, and shared close state across `NetworkClient` struct copies.
 
 ## Acceptance criteria
 
-- [x] No runtime or public API change is made in this batch.
-- [x] C8 remains documented as an open deferred ownership issue.
-- [x] A6 remains blocked on a future C8 API decision.
-- [x] Per-upload timeout session invalidation tests remain separate and complete; they do not close C8.
+- [ ] `NetworkClient(... sessionConfiguration:)` owns its managed session and invalidates it on `close()`.
+- [ ] `NetworkClient(... managedSession:)` defaults to borrowed ownership and does not invalidate the supplied session on `close()`.
+- [ ] `NetworkClient(... managedSession:, sessionOwnership: .owned)` invalidates the supplied session on `close()`.
+- [ ] `close()` is synchronous, non-throwing, idempotent, and safe under concurrent calls.
+- [ ] Closing one struct copy closes the shared lifecycle observed by all copies.
+- [ ] New sends after close fail with `NetworkError.invalidRequest(reason: "Network client is closed.")` before auth or transport work.
+- [ ] In-flight owned URLSession requests are cancelled by `close()`.
+- [ ] Upload timeout profile sessions remain managed by `EndpointPipeline` and are not coupled to client lifecycle.
 
-## Blocked by
+## Out of Scope
 
-- A future maintainer decision on whether iOS should expose:
-  - a minimal `NetworkClient.invalidate()` API, or
-  - an explicit `ownsSession` / borrowed-owner model aligned with Android.
+- URL, host, path, and base URL input-defense changes.
+- iOS/Android connectivity timeout semantic alignment.
+- App-level `MavioAPIClient.shared` teardown API.
 
 ## Completion notes
 
-- User selected Option A on 2026-06-29: do not change the API now.
-- The follow-up should use TDD if reopened: first add deterministic owned-session invalidation tests, then introduce the smallest accepted lifecycle API.
+- User accepted the first-principles recommended design on 2026-06-29.
+- Implementation should use TDD: first add deterministic owned-session invalidation tests, then introduce the smallest lifecycle API.
 - This issue intentionally does not cover URL/host/path/baseURL input-defense work, which remains deferred separately.
