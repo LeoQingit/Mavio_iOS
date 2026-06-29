@@ -53,6 +53,12 @@
 - 断言：调用 `close()` 后 `ManagedURLSession` 被 invalidate（弱引用断言对象释放 / invalidation 状态）。
 - 2026-06-29 决策：暂不改 iOS `NetworkClient` 公开 API，A6 保持阻塞；见 `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`。
 
+### A7 [P2] 重定向多跳 fixture（deferred）
+- 文件：`NetworkContractFixtures/redirect-policy.json` 与两端 fixture driver。
+- 原缺口：共享 redirect fixture 覆盖同源/cross-origin/GET/body/upload，但没有覆盖多跳链。
+- 2026-06-29 决策：用户选择 Option B，仅文档化跳数上限差异，暂不改运行时；因此多跳 fixture 暂缓，直到决定把 iOS 显式上限对齐 Android 5 或反向调整 Android 上限。
+- 当前契约：Android 显式 5 跳上限；iOS 依赖 URLSession 平台重定向机制，并继续通过同源、GET、无 body guard 限制可跟随请求。
+
 ---
 
 ## B. 超时 / 上传（依赖 §3 决策）

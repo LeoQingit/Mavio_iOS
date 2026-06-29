@@ -40,7 +40,7 @@
 | — | iOS | 上传进度可中途冒 1.0（Android 封顶 `nextDown(1.0)`） | **CONFIRMED 分歧** | ✅ | iOS `UploadProgressReporter.swift:54` `min(1,max(0,value))` 无 nextDown；Android `UploadProgressRequestBody.kt:52,64` |
 | — | both | query 值百分号编码两端不一致 | **CONFIRMED 仍分歧** | ✅ | fixture `query-encoding.json:62-64` 两列不同 + `platformDifferenceReason` 自述"未改运行时编码" |
 | — | both | `X-App-Time` 格式（秒 vs 毫秒） | **CONFIRMED 分歧** | ✅ | iOS `EndpointRequestPreparer.swift:137` `.iso8601`；Android `:154` `Instant.now().toString()` |
-| — | both | 重定向跳数上限（iOS ~16 隐式 vs Android 5） | **CONFIRMED 分歧** | ✅ | Android `OkHttpNetworkTransport.kt` `MaxRedirectCount=5`；iOS 无显式上限 |
+| — | both | 重定向跳数上限（iOS ~16 隐式 vs Android 5） | **CONFIRMED / DEFERRED（Option B：文档化）** | ✅ | Android `OkHttpNetworkTransport.kt` `MaxRedirectCount=5`；iOS 无显式上限；2026-06-29 决策：暂不改运行时 |
 | — | Android | `gradle.lockfile` 未提交（locking 形同虚设） | **CONFIRMED** | ✅ | `git status`：3 个 lockfile 为 `??` 未跟踪 |
 | — | both | CI 覆盖率只采集、无门槛 | **CONFIRMED** | ✅ | `Scripts/run-network-coverage.sh` 只 `swift test --enable-code-coverage` + `xccov view`，无阈值/`exit 1` |
 
@@ -123,7 +123,7 @@
 - **Android app-glue 共享 owner over-close [C12]**：已按 Option C 引入 app 层 weak-key identity owner lease registry；多个独立 app client 共享同一 `NetworkSessionOwner` 时，仅最后一个 close 调用底层 closer；final close 已开始或完成后，同一 owner 再创建 app client 会抛 `NetworkError.InvalidRequest`。
 - **query 编码对齐 / 降级契约**（见 §2）。
 - **iOS 上传进度中途 1.0**：对 `UploadProgressReporter.report` 加 `min(value, nextafter(1.0,0))`，1.0 只由 `finish()` 发。
-- **重定向跳数上限对齐**：iOS 显式设上限（如 5）并加多跳 fixture。
+- **重定向跳数上限差异**：2026-06-29 选择 Option B，仅文档化差异；Android 保持显式 5 跳上限，iOS 保持 URLSession 平台机制 + 同源/GET/无 body guard，暂不加多跳 fixture 或运行时对齐。
 - **auth close/commit 补 3 个并发测试**（见测试清单文档）。
 - **CI required-check 钉死 + 跨仓 Android checkout 钉 SHA**：当前 Android job 条件化可被跳过、checkout 用浮动分支。
 
