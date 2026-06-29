@@ -127,7 +127,7 @@
 - **iOS 上传进度中途 1.0**：对 `UploadProgressReporter.report` 加 `min(value, nextafter(1.0,0))`，1.0 只由 `finish()` 发。
 - **重定向跳数上限差异**：2026-06-29 选择 Option B，仅文档化差异；Android 保持显式 5 跳上限，iOS 保持 URLSession 平台机制 + 同源/GET/无 body guard，暂不加多跳 fixture 或运行时对齐。
 - **auth close/commit 补 3 个并发测试**（见测试清单文档）。
-- **CI required-check 钉死 + 跨仓 Android checkout 钉 SHA**：当前 Android job 条件化可被跳过、checkout 用浮动分支。
+- **CI required-check 钉死 + 跨仓 Android checkout 钉 SHA**：已完成本地 workflow 收口；Android checkout 需要 `MAVIO_ANDROID_REF` 40 位 SHA，CI 显式传合同 fixtures，并新增 `Network CI config gate`。GitHub branch protection/ruleset 配置仍需管理员在仓库侧启用。
 
 ### P3
 - `X-App-Time` 格式差异：2026-06-29 选择 Option B，仅文档化差异；后端应按 ISO-8601 instant 解析，不依赖 raw string 精度或字节相等。
