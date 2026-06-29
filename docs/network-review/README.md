@@ -38,3 +38,4 @@ The following areas are not stale accidentally; they are deferred by explicit de
 - URL/host/path/baseURL input-defense hardening, tracked by `docs/superpowers/issues/2026-06-28-network-deferred-url-input-defense-backlog.md`.
 - iOS `NetworkClient` owned-session public API changes, tracked by `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`.
 - Query raw-byte parity, redirect hop-count parity, and `X-App-Time` raw formatting parity remain documented differences until the relevant runtime-contract issue is reopened.
+- Upload optimized profiles are finite foreground timeout profiles, not true background transfer APIs. True background upload support would require persisted URLSession task ownership, delegate restoration, app relaunch handling, and explicit lifecycle bookkeeping.
