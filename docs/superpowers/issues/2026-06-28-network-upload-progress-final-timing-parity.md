@@ -41,3 +41,12 @@ swift test --package-path Packages/MavioNetwork --filter Upload
 - Verified on 2026-06-28:
   - `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-network:test --tests com.mavio.network.OkHttpTransportTest --tests com.mavio.network.NetworkPipelineTest --rerun-tasks`
   - `swift test --package-path Packages/MavioNetwork --filter Upload`
+- Fourth-round iOS follow-up on 2026-06-29:
+  - Regular iOS upload byte/fraction progress is capped at `Double(1.0).nextDown`; exact terminal `1.0` is reserved for `UploadProgressReporter.finish()` after successful response collection.
+  - Added reporter tests for over-complete, exact-byte-complete, and non-finite intermediate reports.
+  - Subagent review found a P3 non-finite-value regression in the first cap implementation; fixed by preserving the finite guard before the intermediate cap.
+  - Verified:
+    - `swift test --package-path Packages/MavioNetwork --filter UploadProgressReporter`
+    - `swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testURLSessionUploadWithProgress`
+    - `swift test --package-path Packages/MavioNetwork --filter Upload`
+    - `swift test --package-path Packages/MavioNetwork`
