@@ -1,6 +1,6 @@
 # iOS Upload URL Port Validation Parity
 
-Status: open
+Status: deferred-by-user-url-input-defense
 
 ## Parent
 
@@ -11,6 +11,10 @@ Plan: `docs/superpowers/plans/2026-06-27-network-test-system-hardening.md`
 ## What to build
 
 Add iOS tests that prove upload URL validators reject invalid or unsafe explicit ports with parity to Android external destination validation.
+
+## Scope note
+
+2026-06-29 update: Maintainer explicitly deferred URL/host/path/baseURL input-defense runtime changes while prioritizing framework runtime behavior and iOS/Android network alignment work. Upload URL port validation remains tracked here, but implementation is intentionally skipped in the current batch.
 
 ## Acceptance criteria
 
