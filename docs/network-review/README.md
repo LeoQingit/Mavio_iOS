@@ -16,6 +16,10 @@ This directory contains review records and follow-up checklists. Treat older rev
 
 - `2026-06-28-three-round-network-review.md` is a point-in-time synthesis of the first three review rounds. It is useful for audit context, but several entries have since been resolved, deferred, or split into child issues.
 - `2026-06-28-missing-test-checklist.md` is a point-in-time test backlog. Items marked complete or deferred in that file are historical notes, not new work instructions.
+- `docs/superpowers/specs/2026-06-25-android-network-port-design.md` and `docs/superpowers/plans/2026-06-25-android-network-port.md` describe the initial Android port before the sibling Android repo existed.
+- `docs/superpowers/specs/2026-06-26-network-runtime-parity-followup-design.md` and `docs/superpowers/plans/2026-06-26-network-runtime-parity-followup.md` are a historical parity batch; timeout policy later changed.
+- `docs/superpowers/specs/2026-06-27-network-test-system-hardening-design.md` and `docs/superpowers/plans/2026-06-27-network-test-system-hardening.md` predate later CI and coverage-gate hardening.
+- `docs/superpowers/specs/2026-06-28-network-upload-timeout-profiles-design.md`, `docs/superpowers/plans/2026-06-28-network-upload-timeout-profiles.md`, `docs/superpowers/specs/2026-06-29-ios-networkclient-owned-session-lifecycle-design.md`, and `docs/superpowers/plans/2026-06-29-ios-networkclient-owned-session-lifecycle.md` are retained as design/execution history after implementation.
 
 ## Reconciled Follow-Ups
 
@@ -34,4 +38,3 @@ The following areas are not stale accidentally; they are deferred by explicit de
 - URL/host/path/baseURL input-defense hardening, tracked by `docs/superpowers/issues/2026-06-28-network-deferred-url-input-defense-backlog.md`.
 - iOS `NetworkClient` owned-session public API changes, tracked by `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`.
 - Query raw-byte parity, redirect hop-count parity, and `X-App-Time` raw formatting parity remain documented differences until the relevant runtime-contract issue is reopened.
-

@@ -1,5 +1,7 @@
 # Network Upload Timeout Profiles Implementation Plan
 
+> Implemented. Retained as execution history; do not execute unchecked steps directly. Current runtime truth is source/tests plus `docs/superpowers/issues/2026-06-28-android-network-call-timeout-operability.md`. True background-transfer semantics remain a separate documentation issue: `docs/superpowers/issues/2026-06-29-network-upload-optimized-background-session-docs.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add finite upload timeout profiles on iOS and Android, then explicitly route production GCS/Gemini upload endpoints to 600s or 3600s profiles.

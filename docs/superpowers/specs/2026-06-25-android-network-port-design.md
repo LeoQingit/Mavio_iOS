@@ -1,5 +1,7 @@
 # Android Network Framework Port Design
 
+> Initial Android port historical record. Do not execute as current backlog; the sibling Android repo now exists and has later parity, strict-review, and CI hardening history. Use Android source plus final verification issues as current truth.
+
 ## Goal
 
 Build an Android/Kotlin implementation of the current Mavio iOS network framework under the sibling directory `/Users/leoqin/Developer/Mavio/mavio_android`.

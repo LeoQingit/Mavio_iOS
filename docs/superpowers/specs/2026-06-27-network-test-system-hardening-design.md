@@ -1,5 +1,7 @@
 # Network Test System Hardening Design
 
+> Historical test-system plan. CI and coverage gate state has advanced since this was written; use completed gate/coverage issues, `.github/workflows/`, and `Scripts/*.sh` as current truth.
+
 ## Context
 
 The iOS and Android network stacks now have broad unit, app-wiring, and opt-in real-backend coverage. The latest cross-platform real-backend run passed all phases against `http://testing.api.mavio.ai:9000`: preflight, iOS CLI smoke, Android JVM smoke, iOS App XCTest, and Android instrumentation.

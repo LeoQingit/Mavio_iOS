@@ -1,5 +1,7 @@
 # Android Network Framework Port Implementation Plan
 
+> Initial Android port historical record. Do not execute as current backlog; the sibling Android repo now exists and has later parity, strict-review, and CI hardening history. Use Android source plus final verification issues as current truth.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a Kotlin/OkHttp Android-side port of the current iOS network framework in `/Users/leoqin/Developer/Mavio/mavio_android`, including core network semantics, Mavio backend SDK endpoints, app glue, GCS, and Gemini endpoint factories.

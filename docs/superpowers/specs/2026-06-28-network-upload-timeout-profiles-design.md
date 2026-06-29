@@ -1,5 +1,7 @@
 # Network Upload Timeout Profiles Design
 
+> Implemented. Retained as design history; current runtime truth is source/tests plus `docs/superpowers/issues/2026-06-28-android-network-call-timeout-operability.md`. True background-transfer semantics remain a separate documentation issue: `docs/superpowers/issues/2026-06-29-network-upload-optimized-background-session-docs.md`.
+
 Date: 2026-06-28
 
 ## Context

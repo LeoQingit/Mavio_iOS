@@ -1,5 +1,7 @@
 # Network Runtime Parity Follow-Up Implementation Plan
 
+> Historical parity batch. Timeout policy assumptions in this plan were superseded by later Android call-timeout and upload-profile work; use `docs/superpowers/issues/2026-06-28-android-network-call-timeout-operability.md` plus current source/tests as runtime truth.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Apply the approved iOS/Android runtime parity follow-up decisions without changing URL, host, path, base URL, port, timeout, or redirect-chain policies.

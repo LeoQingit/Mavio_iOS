@@ -39,6 +39,12 @@ Changes:
 - Added directory-level historical guidance:
   - `docs/superpowers/specs/README.md`
   - `docs/superpowers/plans/README.md`
+- Added targeted historical/superseded banners to:
+  - initial Android port spec/plan
+  - runtime parity follow-up spec/plan
+  - network test-system hardening spec/plan
+  - upload timeout profiles spec/plan
+  - iOS owned-session lifecycle spec/plan
 - Updated `docs/superpowers/issues/2026-06-24-network-test-documentation-governance-followup.md` from an untriaged monolithic issue to a split parent pointing at the child issues and their current states.
 
 Inventory summary:

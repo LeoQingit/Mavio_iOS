@@ -1,5 +1,7 @@
 # iOS NetworkClient Owned Session Lifecycle Design
 
+> Implemented on 2026-06-29. Retained as design history; current runtime truth is `Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift`, `NetworkClient+EndpointPipeline.swift`, and `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`.
+
 Date: 2026-06-29
 Status: Approved for implementation planning
 

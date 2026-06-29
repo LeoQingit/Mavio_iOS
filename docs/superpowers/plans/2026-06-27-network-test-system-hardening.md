@@ -1,5 +1,7 @@
 # Network Test System Hardening Implementation Plan
 
+> Historical test-system plan. CI and coverage gate state has advanced since this was written; use completed gate/coverage issues, `.github/workflows/`, and `Scripts/*.sh` as current truth.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:subagent-driven-development` for independent tasks and `tdd` / `superpowers:test-driven-development` for every behavior change. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Turn the current iOS + Android network tests into a synchronized, repeatable test system: local scripts are the source of truth, GitHub Actions calls those scripts, coverage is uploaded as artifacts without thresholds, and shared contract fixtures verify both platforms against the same SSRF, header policy, and redirect expectations.

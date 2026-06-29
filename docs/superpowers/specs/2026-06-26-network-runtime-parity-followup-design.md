@@ -1,5 +1,7 @@
 # Network Runtime Parity Follow-Up Design
 
+> Historical parity batch. Timeout policy text in this document was superseded by later Android call-timeout and upload-profile work; use `docs/superpowers/issues/2026-06-28-android-network-call-timeout-operability.md` plus current source/tests as runtime truth.
+
 ## Goal
 
 Align the iOS and Android network frameworks on the runtime behavior decisions approved after the latest multi-agent review, while keeping URL, host, path, base URL, and port input-defense findings out of this round.

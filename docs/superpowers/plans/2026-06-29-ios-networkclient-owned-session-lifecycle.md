@@ -1,5 +1,7 @@
 # iOS NetworkClient Owned Session Lifecycle Implementation Plan
 
+> Implemented on 2026-06-29. Retained as execution history; do not execute unchecked steps directly. Current runtime truth is `Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift`, `NetworkClient+EndpointPipeline.swift`, and `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add deterministic owned-session lifecycle semantics to iOS `NetworkClient` with a synchronous idempotent `close()` API.
