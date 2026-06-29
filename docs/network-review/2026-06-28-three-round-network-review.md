@@ -31,7 +31,7 @@
 | — | — | "完全没有 CI" | **REFUTED** | ✅ | `.github/workflows/network-unit.yml` + `network-real-backend.yml` 存在 |
 | C2 | iOS | 上传 URL 无端口限制（应只 443） | **CONFIRMED / DEFERRED** | ✅ | `UploadURLValidator.swift:5-13` 仅 pin host + 校验 path，无 port 检查 |
 | C17 | iOS | `NetworkEnvironment` https 分支不做 SSRF host 校验 | **CONFIRMED / DEFERRED** | ✅ | `NetworkEnvironment.swift:30-41` https → `return true` |
-| C8 | iOS | `NetworkClient` 是 struct 无 `close()`，便利 init 拥有的 session 只能靠 deinit 释放 → 泄漏 | **CONFIRMED** | ✅ | `Core/NetworkClient.swift:12,25-47`（无 close/invalidate/deinit） |
+| C8 | iOS | `NetworkClient` 是 struct 无 `close()`，便利 init 拥有的 session 只能靠 deinit 释放 → 泄漏 | **CONFIRMED / DEFERRED** | ✅ | `Core/NetworkClient.swift:12,25-47`（无 close/invalidate/deinit）；2026-06-29 用户选择暂不改公开 API |
 | C12 | Android | 核心 close 正确（`ownsTransport` 门控）；app-glue 注入共享 owner 时默认 `closeSessionOwner={sessionOwner.close()}` → 关 app client 连带关共享 owner | **CONFIRMED（重构后仍在）** | ✅ | `MavioAPIClient.kt:128-129`（public `sessionOwner` 默认参 + 默认关闭策略） |
 | C14 | Android | 取消上传仍报 1.0 | **RESOLVED** | ✅ | `finish()` 抽出，仅 `resumeSuccessfulAttempt(shouldFinishUpload)` 内、cancel 检查后调用；重定向传 `false`。`OkHttpNetworkTransport.kt:250-300` |
 | C6 | Android | close 先关 executor 再排空回调 → continuation 挂起 | **RESOLVED** | 🤖 | 每个 continuation 在动 executor 前已 resume；`!ownsClient` 安全 |

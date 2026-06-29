@@ -46,6 +46,7 @@
 - 用例：`testConvenienceInitClientInvalidatesOwnedSessionDeterministically`
 - 前提：依赖 C8 修复（给 `NetworkClient` 加 `close()`）。
 - 断言：调用 `close()` 后 `ManagedURLSession` 被 invalidate（弱引用断言对象释放 / invalidation 状态）。
+- 2026-06-29 决策：暂不改 iOS `NetworkClient` 公开 API，A6 保持阻塞；见 `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`。
 
 ---
 
