@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "automatic-get-plain-retries-transient-failure",
+      "method": "GET",
+      "task": "plain",
+      "body": "",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "transientFailuresBeforeSuccess": 1,
+      "expectedAttempts": 2,
+      "expectedSleeps": 1,
+      "expectedOutcome": "success",
+      "expectedRequestBodies": []
+    },
+    {
+      "name": "automatic-post-body-does-not-retry-transient-failure",
+      "method": "POST",
+      "task": "body",
+      "body": "body-fixture",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "transientFailuresBeforeSuccess": 1,
+      "expectedAttempts": 1,
+      "expectedSleeps": 0,
+      "expectedOutcome": "failure",
+      "expectedRequestBodies": ["body-fixture"]
+    },
+    {
+      "name": "replay-safe-post-body-retries-transient-failure",
+      "method": "POST",
+      "task": "body",
+      "body": "body-fixture",
+      "replayPolicy": "replaySafe",
+      "transportRetryPolicy": "retryTransientFailures",
+      "transientFailuresBeforeSuccess": 1,
+      "expectedAttempts": 2,
+      "expectedSleeps": 1,
+      "expectedOutcome": "success",
+      "expectedRequestBodies": ["body-fixture", "body-fixture"]
+    },
+    {
+      "name": "replay-safe-upload-data-retries-with-same-bytes",
+      "method": "POST",
+      "task": "uploadData",
+      "body": "upload-fixture",
+      "replayPolicy": "replaySafe",
+      "transportRetryPolicy": "retryTransientFailures",
+      "transientFailuresBeforeSuccess": 1,
+      "expectedAttempts": 2,
+      "expectedSleeps": 1,
+      "expectedOutcome": "success",
+      "expectedRequestBodies": ["upload-fixture", "upload-fixture"]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Network Retry Idempotency Shared Fixtures
 
-Status: open
+Status: closed
 
 ## Parent
 
@@ -14,11 +14,31 @@ Create shared fixtures for retry/replay/idempotency behavior and drive both iOS 
 
 ## Acceptance criteria
 
-- [ ] Fixture covers automatic GET/plain retry.
-- [ ] Fixture covers POST/body no retry by default.
-- [ ] Fixture covers explicit replay-safe POST/body retry.
-- [ ] Fixture covers upload replay behavior.
-- [ ] iOS and Android drivers consume the same fixture.
+- [x] Fixture covers automatic GET/plain retry.
+- [x] Fixture covers POST/body no retry by default.
+- [x] Fixture covers explicit replay-safe POST/body retry.
+- [x] Fixture covers upload replay behavior.
+- [x] iOS and Android drivers consume the same fixture.
+
+## Resolution
+
+Implemented a shared retry/idempotency contract fixture at `NetworkContractFixtures/retry-idempotency.json`.
+
+Added fixture-driven tests on both platforms:
+
+- iOS package commit `ac1a6fd`: registers `retry-idempotency.json` and drives `NetworkClient` retry behavior from the shared fixture.
+- Android package commit `70b79b9`: drives `NetworkClient` retry behavior from the same shared fixture.
+
+The fixture covers automatic GET/plain retry, default POST/body no-retry, explicit replay-safe POST/body retry, and replay-safe `uploadData` retry with the same bytes captured on both attempts.
+
+Reviewed by spec and code-quality subagents. Code-quality feedback required iOS fixture parsing to fail hard on unsupported method/task/policy values instead of falling back to `.get`; that fix was applied before closure.
+
+Verified on 2026-06-29:
+
+```bash
+swift test --package-path Packages/MavioNetwork --filter Retry
+JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' ./gradlew :mavio-network:test --tests '*Retry*' --rerun-tasks
+```
 
 ## Verification
 
