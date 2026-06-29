@@ -1,6 +1,6 @@
 # Android Network Request Preparation And Security
 
-Status: ready-for-agent
+Status: superseded-by-implemented-port
 
 ## What to build
 
@@ -20,3 +20,7 @@ Port request preparation, latest Mavio header injection, managed/retired/ambient
 ## Blocked by
 
 - `docs/superpowers/issues/2026-06-25-android-network-core-models-mavio-sdk.md`
+
+## Superseded
+
+This was an initial Android port slice. Android request preparation, header policy, destination/path safety, and logging redaction have since been implemented and reviewed through later parity and contract-hardening issues. Retain this file as original slice history; do not treat it as permission to change currently deferred URL/host/path/baseURL input-defense behavior.

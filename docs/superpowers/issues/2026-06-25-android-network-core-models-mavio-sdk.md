@@ -1,6 +1,6 @@
 # Android Network Core Models And Mavio SDK
 
-Status: ready-for-agent
+Status: superseded-by-implemented-port
 
 ## What to build
 
@@ -19,3 +19,7 @@ Port the core endpoint model layer and the Mavio backend SDK endpoint contract t
 ## Blocked by
 
 - `docs/superpowers/issues/2026-06-25-android-network-gradle-workspace.md`
+
+## Superseded
+
+This was an initial Android port slice. The Android core model and Mavio SDK surface have since been implemented and reviewed through later runtime parity, strict-review, and contract-hardening work. Retain this file as original slice history; verify against current Android source/tests before reopening any remaining gap.

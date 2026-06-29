@@ -1,6 +1,6 @@
 # Android Network Pipeline Auth Replay
 
-Status: ready-for-agent
+Status: superseded-by-implemented-port
 
 ## What to build
 
@@ -22,3 +22,7 @@ Implement `NetworkClient.send`, endpoint pipeline orchestration, transport retry
 ## Blocked by
 
 - `docs/superpowers/issues/2026-06-25-android-network-okhttp-transport.md`
+
+## Superseded
+
+This was an initial Android port slice. Android `NetworkClient.send`, auth refresh single-flight, 401 replay, retry-budget separation, transport retry, and cancellation semantics have since been implemented and reviewed through later parity and strict-review issues. Retain this file as original slice history.

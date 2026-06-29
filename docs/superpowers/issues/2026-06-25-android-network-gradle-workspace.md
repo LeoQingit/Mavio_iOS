@@ -1,6 +1,6 @@
 # Android Network Gradle Workspace
 
-Status: ready-for-agent
+Status: superseded-by-implemented-port
 
 ## What to build
 
@@ -18,3 +18,7 @@ Initialize the sibling Android workspace as an independent Gradle project with a
 ## Blocked by
 
 None - can start immediately.
+
+## Superseded
+
+This was an initial Android port slice from before the sibling Android workspace existed. The workspace now exists with Gradle Kotlin DSL modules for `:mavio-network`, `:mavio-app-networking`, real-backend support, and test host wiring. Retain this file as original slice history; do not execute it as current backlog without first comparing against the Android source and later parity/strict-review issues.

@@ -1,6 +1,6 @@
 # Android Network App Glue GCS Gemini
 
-Status: ready-for-agent
+Status: superseded-by-implemented-port
 
 ## What to build
 
@@ -20,3 +20,7 @@ Port the app-side network glue, placeholder session store, GCS upload range endp
 ## Blocked by
 
 - `docs/superpowers/issues/2026-06-25-android-network-pipeline-auth-replay.md`
+
+## Superseded
+
+This was an initial Android port slice. Android app networking glue, auth coordination, GCS, Gemini, and upload timeout profile wiring have since been implemented and reviewed through later app-boundary, timeout, and strict-review issues. Retain this file as original slice history; verify against current Android app-networking source before reopening any specific gap.

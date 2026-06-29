@@ -1,6 +1,6 @@
 # Android Network Contract Hardening
 
-Status: ready-for-agent
+Status: superseded-by-later-verification
 
 ## What to build
 
@@ -19,3 +19,7 @@ Expand the Android contract test matrix against the current iOS network test beh
 ## Blocked by
 
 - `docs/superpowers/issues/2026-06-25-android-network-app-glue-gcs-gemini.md`
+
+## Superseded
+
+This was the initial Android port completion gate. Later runtime parity, contract fixture, strict-review, and CI hardening issues superseded this broad gate with more specific verification records. Retain this file as original slice history; use current Android source/tests and later final-verification issues as the source of truth.

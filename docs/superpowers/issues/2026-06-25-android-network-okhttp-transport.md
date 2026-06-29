@@ -1,6 +1,6 @@
 # Android Network OkHttp Transport
 
-Status: ready-for-agent
+Status: superseded-by-implemented-port
 
 ## What to build
 
@@ -21,3 +21,7 @@ Implement the internal OkHttp transport path with streaming response body collec
 ## Blocked by
 
 - `docs/superpowers/issues/2026-06-25-android-network-request-security.md`
+
+## Superseded
+
+This was an initial Android port slice. OkHttp transport, streaming body limits, upload bodies/progress, cancellation mapping, and raw transport API guards have since been implemented and covered by later Android runtime and strict-review issues. Retain this file as original slice history.
