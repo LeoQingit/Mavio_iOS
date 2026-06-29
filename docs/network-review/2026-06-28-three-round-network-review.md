@@ -41,7 +41,7 @@
 | — | both | query 值百分号编码两端不一致 | **CONFIRMED 仍分歧** | ✅ | fixture `query-encoding.json:62-64` 两列不同 + `platformDifferenceReason` 自述"未改运行时编码" |
 | — | both | `X-App-Time` 格式（秒 vs 毫秒/小数秒） | **CONFIRMED / DEFERRED（Option B：文档化）** | ✅ | iOS `EndpointRequestPreparer.swift:137` `Date().formatted(.iso8601)`；Android `:154` `Instant.now().toString()`；2026-06-29 决策：暂不改运行时 |
 | — | both | 重定向跳数上限（iOS ~16 隐式 vs Android 5） | **CONFIRMED / DEFERRED（Option B：文档化）** | ✅ | Android `OkHttpNetworkTransport.kt` `MaxRedirectCount=5`；iOS 无显式上限；2026-06-29 决策：暂不改运行时 |
-| — | Android | `gradle.lockfile` 未提交（locking 形同虚设） | **CONFIRMED** | ✅ | `git status`：3 个 lockfile 为 `??` 未跟踪 |
+| — | Android | `gradle.lockfile` 未提交（locking 形同虚设） | **RESOLVED / VERIFIED** | ✅ | 2026-06-29 复核：父 Android 仓库追踪 `mavio-app-networking` / `mavio-real-backend-test-support` / `mavio-android-test-host` 三个 lockfile；`mavio-network` 是 submodule，当前父仓 gitlink 指向的子仓提交追踪 `gradle.lockfile` |
 | — | both | CI 覆盖率只采集、无门槛 | **CONFIRMED** | ✅ | `Scripts/run-network-coverage.sh` 只 `swift test --enable-code-coverage` + `xccov view`，无阈值/`exit 1` |
 
 ### 已修复 / 已对齐（不要在后续重构里碰坏）
@@ -119,7 +119,7 @@
 - **上传超时决策**（见 §3）：不定方向，上传功能上线即炸。
 - **iOS 会话所有权 [C8]**：`NetworkClient` 加 `close()/invalidate()` + `ownsSession` 标志，与 Android `AutoCloseable`/`ownsTransport` 对称；便利 init 的 owned session 可确定性失效，借用 init 不失效。
 - **CI 覆盖率门槛**：已完成；Android `mavio-network` 通过 Jacoco 对关键网络安全类族设置 aggregate 90% line coverage gate，iOS 解析 `xccov --json` 后按阈值 `exit 1`。
-- **提交 `gradle.lockfile`**：现 3 个未跟踪 → 依赖锁定在 CI 完全没生效。
+- **提交 `gradle.lockfile`**：已复核收口；root 三个模块 lockfile 已在父仓 Git 树中，`mavio-network/gradle.lockfile` 由 submodule 自身追踪，父仓指针已指向包含该 lockfile 的子仓提交。
 
 ### P2
 - **Android app-glue 共享 owner over-close [C12]**：已按 Option C 引入 app 层 weak-key identity owner lease registry；多个独立 app client 共享同一 `NetworkSessionOwner` 时，仅最后一个 close 调用底层 closer；final close 已开始或完成后，同一 owner 再创建 app client 会抛 `NetworkError.InvalidRequest`。
