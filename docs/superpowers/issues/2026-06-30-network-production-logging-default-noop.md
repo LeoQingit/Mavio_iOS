@@ -1,6 +1,6 @@
 # Network Production Logging Default Noop
 
-Status: ready-for-agent
+Status: implemented
 
 ## Parent
 
@@ -16,12 +16,18 @@ Keep production network logging opt-in. Default framework and app wiring must no
 
 ## Acceptance criteria
 
-- [ ] Android `AppNetworkLogger()` does not write to `System.err` by default.
-- [ ] Android explicit `AppNetworkLogger(sink)` still emits sanitized event strings to the supplied sink.
-- [ ] Android app dependency factories continue to default to `NoopNetworkLogger`.
-- [ ] Source audit prevents `System.err.println` from returning as the default network logger sink.
-- [ ] iOS default app dependencies remain `NoopNetworkLogger`; explicit `AppNetworkLogger` remains opt-in.
-- [ ] Focused Android app-networking tests pass.
+- [x] Android `AppNetworkLogger()` does not write to `System.err` by default.
+- [x] Android explicit `AppNetworkLogger(sink)` still emits sanitized event strings to the supplied sink.
+- [x] Android app dependency factories continue to default to `NoopNetworkLogger`.
+- [x] Source audit prevents `System.err.println` from returning as the default network logger sink.
+- [x] iOS default app dependencies remain `NoopNetworkLogger`; explicit `AppNetworkLogger` remains opt-in.
+- [x] Focused Android app-networking tests pass.
+
+## Verification
+
+- `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-app-networking:test --tests 'com.mavio.app.networking.MavioAPIClientTest.app network logger*' --tests 'com.mavio.app.networking.MavioAPIClientTest.app dependencies default to noop network logger'`
+- `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-app-networking:test`
+- `xcodebuild test -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' -only-testing:MavioTests/NetworkWiringTests/testAPIClientDependenciesUseAppDefaults -only-testing:MavioTests/NetworkWiringTests/testAPIClientDependenciesPreserveExplicitAppNetworkLogger`
 
 ## Blocked by
 
