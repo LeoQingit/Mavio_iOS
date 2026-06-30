@@ -828,7 +828,7 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertTrue(dependencies.environmentProvider is AppNetworkEnvironmentProvider)
         XCTAssertTrue(dependencies.authSession is AppAuthSessionCoordinator)
         XCTAssertTrue(dependencies.deviceInfoProvider is AppDeviceInfoProvider)
-        XCTAssertTrue(dependencies.logger is AppNetworkLogger)
+        XCTAssertTrue(dependencies.logger is NoopNetworkLogger)
         XCTAssertEqual(dependencies.environment.baseURL.host, "testing.api.mavio.ai")
         XCTAssertEqual(dependencies.environment.baseURL.scheme, "http")
         XCTAssertEqual(dependencies.environment.baseURL.port, 9000)
@@ -842,10 +842,22 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(client.environment.isDebug, dependencies.environment.isDebug)
         XCTAssertTrue(client.authSession is AppAuthSessionCoordinator)
         XCTAssertTrue(client.deviceInfo is AppDeviceInfoProvider)
-        XCTAssertTrue(client.logger is AppNetworkLogger)
+        XCTAssertTrue(client.logger is NoopNetworkLogger)
         XCTAssertFalse(sessionOwner.configuration.httpShouldSetCookies)
         XCTAssertNil(sessionOwner.configuration.httpCookieStorage)
         XCTAssertEqual(sessionOwner.configuration.httpCookieAcceptPolicy, .never)
+    }
+
+    func testAPIClientDependenciesPreserveExplicitAppNetworkLogger() throws {
+        let dependencies = MavioAPIClient.Dependencies(logger: AppNetworkLogger())
+
+        XCTAssertTrue(dependencies.logger is AppNetworkLogger)
+
+        let client = MavioAPIClient.makeClient(dependencies: dependencies)
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer { sessionOwner.invalidateAndCancel() }
+
+        XCTAssertTrue(client.logger is AppNetworkLogger)
     }
 
     func testAppNetworkEnvironmentProviderUsesStoredValidatedEnvironment() throws {

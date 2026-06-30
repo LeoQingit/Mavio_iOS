@@ -44,7 +44,7 @@ public enum MavioAPIClient {
             environmentProvider: any NetworkEnvironmentProviding = AppNetworkEnvironmentProvider.shared,
             deviceInfoProvider: any MavioNetwork.DeviceInfoProviding = AppDeviceInfoProvider(),
             authSession: (any MavioNetwork.AuthSessionRefreshing)? = nil,
-            logger: any MavioNetwork.NetworkLogging = AppNetworkLogger(),
+            logger: any MavioNetwork.NetworkLogging = NoopNetworkLogger(),
             sessionConfiguration: SessionConfiguration = .default,
             managedSession: ManagedURLSession? = nil
         ) {
