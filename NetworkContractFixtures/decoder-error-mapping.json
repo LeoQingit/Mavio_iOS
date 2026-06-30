@@ -21,6 +21,34 @@
       "expectedOutcome": "success"
     },
     {
+      "name": "json-decode-ignores-non-json-content-type",
+      "mode": "pipeline",
+      "destination": "mavio",
+      "statusCode": 200,
+      "headers": {
+        "Content-Type": "text/plain"
+      },
+      "decoder": "sampleJson",
+      "body": "{\"value\":\"ok\"}",
+      "expectedOutcome": "success",
+      "expectedValue": "ok"
+    },
+    {
+      "name": "json-empty-204-maps-to-decoding-failed",
+      "mode": "pipeline",
+      "destination": "mavio",
+      "statusCode": 204,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "decoder": "sampleJson",
+      "body": "",
+      "expectedOutcome": "error",
+      "expectedError": {
+        "type": "decodingFailed"
+      }
+    },
+    {
       "name": "backend-envelope-maps-to-backend",
       "mode": "pipeline",
       "destination": "mavio",
@@ -33,6 +61,24 @@
         "statusCode": 400,
         "backendCode": "MissingRequiredSignUpItem",
         "backendMsg": "missing"
+      }
+    },
+    {
+      "name": "oversized-backend-summary-drops-detail",
+      "mode": "pipeline",
+      "destination": "mavio",
+      "statusCode": 400,
+      "decoder": "empty",
+      "bodyGenerator": "oversizedBackendDetail",
+      "expectedOutcome": "error",
+      "expectedError": {
+        "type": "backend",
+        "statusCode": 400,
+        "backendCode": "HugeDetail",
+        "backendMsg": "server controlled message",
+        "backendDetailPresent": false,
+        "retainedBodyBytes": 262144,
+        "bodyTruncated": true
       }
     },
     {
