@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,12 +12,18 @@ Restore the Android network auth refresh discard callback and make `TokenRefresh
 
 ## Acceptance criteria
 
-- [ ] `AuthSessionRefreshLoading`, `AuthSessionRefreshCallbacks`, and `CoordinatedAuthSession` expose and forward `discardLoadedSession`.
-- [ ] Pre-commit cancellation after load calls discard and does not commit.
-- [ ] Cancellation after commit begins does not call discard.
-- [ ] Commit failures after commit begins remain `TokenRefreshFailureStage.Commit`.
-- [ ] Focused `TokenRefreshCoordinatorTest` passes.
+- [x] `AuthSessionRefreshLoading`, `AuthSessionRefreshCallbacks`, and `CoordinatedAuthSession` expose and forward `discardLoadedSession`.
+- [x] Pre-commit cancellation after load calls discard and does not commit.
+- [x] Cancellation after commit begins does not call discard.
+- [x] Commit failures after commit begins remain `TokenRefreshFailureStage.Commit`.
+- [x] Focused `TokenRefreshCoordinatorTest` passes.
 
 ## Blocked by
 
 None - can start immediately.
+
+## Completion
+
+- Implemented in `mavio_android/mavio-network` ending at `735890d3b6dde6c8274166662448881e9c470b1a`.
+- Added regressions for non-cooperative pre-commit discard, ordinary discard failure preservation, close-and-drain discard completion, and fatal discard `Error` surfacing.
+- Verified with `./gradlew :mavio-network:test --tests com.mavio.network.TokenRefreshCoordinatorTest --rerun-tasks`: `BUILD SUCCESSFUL`.

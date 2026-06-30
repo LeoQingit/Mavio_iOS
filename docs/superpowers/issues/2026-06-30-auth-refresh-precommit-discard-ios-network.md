@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -12,12 +12,17 @@ Restore the iOS network auth refresh discard callback and make `TokenRefreshCoor
 
 ## Acceptance criteria
 
-- [ ] `AuthSessionRefreshLoading`, `AuthSessionRefreshCallbacks`, and `CoordinatedAuthSession` expose and forward `discardLoadedSession`.
-- [ ] Pre-commit cancellation after load calls discard and does not commit.
-- [ ] Cancellation after commit begins does not call discard.
-- [ ] Commit failures after commit begins remain `TokenRefreshFlightFailureStage.commit`.
-- [ ] Focused `TokenRefreshCoordinatorTests` pass.
+- [x] `AuthSessionRefreshLoading`, `AuthSessionRefreshCallbacks`, and `CoordinatedAuthSession` expose and forward `discardLoadedSession`.
+- [x] Pre-commit cancellation after load calls discard and does not commit.
+- [x] Cancellation after commit begins does not call discard.
+- [x] Commit failures after commit begins remain `TokenRefreshFlightFailureStage.commit`.
+- [x] Focused `TokenRefreshCoordinatorTests` pass.
 
 ## Blocked by
 
 None - can start immediately.
+
+## Completion
+
+- Implemented in `mavio_ios/Packages/MavioNetwork` ending at `949ee49bff5678444d797ae11f89f8ab1ae05047`.
+- Verified with `swift test --package-path /Users/leoqin/Developer/Mavio/mavio_ios/Packages/MavioNetwork --filter TokenRefreshCoordinatorTests`: 22 tests, 0 failures.
