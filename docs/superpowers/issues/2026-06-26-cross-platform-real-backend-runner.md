@@ -1,6 +1,6 @@
 # Cross-Platform Real Backend: Synchronized Runner
 
-Status: implemented; local verification blocked by missing JDK 17
+Status: complete
 
 ## What to build
 
@@ -22,5 +22,6 @@ Add a single iOS-side runner that executes iOS CLI smoke, Android JVM smoke, iOS
 ## Verification notes
 
 - `bash -n Scripts/run-cross-platform-network-tests.sh` passes.
-- `Scripts/run-cross-platform-network-tests.sh` reaches preflight and fails with `missing JDK 17. Install JDK 17 or export JAVA_HOME before running Android Gradle tests.`
-- `MAVIO_SKIP_DEVICE_TESTS=1 Scripts/run-cross-platform-network-tests.sh` reaches the same JDK 17 preflight failure, confirming the current blocker is JDK 17 rather than Emulator startup.
+- 2026-06-30: JDK 17 is available at `/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home`; use explicit `JAVA_HOME`/`PATH`.
+- `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" MAVIO_SKIP_DEVICE_TESTS=1 Scripts/run-cross-platform-network-tests.sh` passes preflight, iOS CLI smoke, and Android JVM smoke; device phases are skipped by design.
+- `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" MAVIO_ANDROID_AVD_NAME=Mavio_API_35 Scripts/run-cross-platform-network-tests.sh` passes all phases: preflight, iOS CLI smoke, Android JVM smoke, iOS App XCTest, and Android instrumentation. Logs: `.real-backend-test-logs/20260630-081847`.

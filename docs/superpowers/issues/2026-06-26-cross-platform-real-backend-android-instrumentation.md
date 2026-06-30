@@ -1,6 +1,6 @@
 # Cross-Platform Real Backend: Android Instrumentation
 
-Status: implemented in Android source; local instrumentation verification blocked by missing JDK 17
+Status: complete
 
 ## What to build
 
@@ -9,7 +9,7 @@ Add an Android instrumentation test host that runs the same disposable account l
 ## Acceptance criteria
 
 - [x] The Android root includes `:mavio-android-test-host`.
-- [ ] The test host builds debug and debugAndroidTest APKs.
+- [x] The test host builds debug and debugAndroidTest APKs.
 - [x] `RealBackendInstrumentedTest` skips unless real backend execution is enabled.
 - [x] The enabled instrumentation run uses the testing backend and fixed code `037941`.
 - [x] The test uses `MavioAPIClient` app wiring rather than making `:mavio-network` depend on Android APIs.
@@ -21,4 +21,5 @@ Add an Android instrumentation test host that runs the same disposable account l
 ## Verification notes
 
 - Read-only Android repo inspection found `:mavio-android-test-host`, `RealBackendInstrumentedTest`, instrumentation arguments for `http://testing.api.mavio.ai:9000` and `037941`, and app-level `MavioAPIClient.makeTestingClient` wiring.
-- APK build and instrumentation execution are not verified on this machine because JDK 17 is missing and the synchronized runner stops at preflight before Gradle or Emulator phases.
+- `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-android-test-host:assembleDebug :mavio-android-test-host:assembleDebugAndroidTest` passes.
+- `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" MAVIO_ANDROID_AVD_NAME=Mavio_API_35 Scripts/run-cross-platform-network-tests.sh` passes Android instrumentation against `Mavio_API_35`. Logs: `.real-backend-test-logs/20260630-081847/Android_instrumentation.log`.

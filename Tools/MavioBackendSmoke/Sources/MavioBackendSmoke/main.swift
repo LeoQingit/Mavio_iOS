@@ -281,7 +281,7 @@ private struct SmokeConfiguration: Sendable {
     }
 }
 
-private struct DisposableAccount: Sendable {
+struct DisposableAccount: Sendable {
     let email: String
     let passwordHash: String
     let updatedPasswordHash: String
@@ -292,14 +292,13 @@ private struct DisposableAccount: Sendable {
         let timestamp = Int(now.timeIntervalSince1970)
         let compactUUID = uuid.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let uuidPrefix = String(compactUUID.prefix(8))
-        let suffix = "\(String(String(timestamp).suffix(4)))\(uuidPrefix)"
 
         return DisposableAccount(
             email: "mavio-e2e-\(timestamp)\(uuidPrefix)@example.com",
             passwordHash: sha256Hex("mavio-ios-smoke-password-\(timestamp)-\(uuidPrefix)"),
             updatedPasswordHash: sha256Hex("mavio-ios-smoke-updated-password-\(timestamp)-\(uuidPrefix)"),
-            username: "e2e\(suffix)",
-            updatedUsername: "e2e2\(suffix)"
+            username: "mav\(timestamp)",
+            updatedUsername: "mvu\(timestamp)"
         )
     }
 

@@ -16,6 +16,12 @@ let package = Package(
             dependencies: [
                 .product(name: "MavioNetwork", package: "MavioNetwork")
             ]
+        ),
+        .testTarget(
+            name: "MavioBackendSmokeTests",
+            dependencies: [
+                "MavioBackendSmoke"
+            ]
         )
     ]
 )

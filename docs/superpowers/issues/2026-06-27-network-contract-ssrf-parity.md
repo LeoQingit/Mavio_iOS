@@ -1,6 +1,6 @@
 # Network Test System: SSRF Fixture Parity
 
-Status: implemented; Android local verification blocked by missing JDK 17
+Status: complete
 
 ## Parent
 
@@ -35,8 +35,9 @@ cd /Users/leoqin/Developer/Mavio/mavio_android
 - iOS guard now rejects `192.88.99.0/24`.
 - `swift test --package-path Packages/MavioNetwork --filter ExternalDestinationContractFixture` passes.
 - `swift test --package-path Packages/MavioNetwork --filter EndpointPreparationTests/testExternalDestination` passes.
-- Android fixture driver is implemented but local Gradle execution is blocked by missing Java Runtime/JDK 17.
+- Android fixture driver is implemented and verified with explicit JDK 17:
+  - `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-network:test --tests '*ContractFixtureLoader*' --tests '*Header*' --tests '*Redirect*' --tests '*SSRF*'` passes.
 
 ## Blocked by
 
-None - implementation is present; Android local execution needs JDK 17.
+None.

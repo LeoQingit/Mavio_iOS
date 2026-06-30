@@ -1,6 +1,6 @@
 # Network Test System: Header Policy Fixture Parity
 
-Status: implemented; Android local verification blocked by missing JDK 17
+Status: complete
 
 ## Parent
 
@@ -36,8 +36,11 @@ cd /Users/leoqin/Developer/Mavio/mavio_android
 - Fixture asserts new document headers are present and retired headers are absent.
 - `swift test --package-path Packages/MavioNetwork --filter HeaderPolicyContractFixture` passes.
 - `swift test --package-path Packages/MavioNetwork --filter EndpointPreparationTests/testMavio` passes.
-- Android fixture driver is implemented but local Gradle execution is blocked by missing Java Runtime/JDK 17.
+- Android fixture driver is implemented and verified with explicit JDK 17:
+  - `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-network:test --tests '*ContractFixtureLoader*' --tests '*Header*' --tests '*Redirect*' --tests '*SSRF*'` passes.
+  - `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-app-networking:test` passes.
+  - `./gradlew :mavio-app-networking:test --tests '*Header*'` returns "No tests found" because the module has no header-named test; full module tests were used for module-level regression coverage.
 
 ## Blocked by
 
-None - implementation is present; Android local execution needs JDK 17.
+None.
