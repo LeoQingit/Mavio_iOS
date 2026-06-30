@@ -29,8 +29,18 @@ These governance follow-ups were split out of `docs/superpowers/issues/2026-06-2
 - `docs/superpowers/issues/2026-06-29-network-source-shape-tests-behavior-conversion.md` - closed.
 - `docs/superpowers/issues/2026-06-29-network-streaming-stop-determinism.md` - closed.
 - `docs/superpowers/issues/2026-06-29-network-compile-probe-timeout-cleanup.md` - closed.
-- `docs/superpowers/issues/2026-06-29-network-stale-docs-state-reconciliation.md` - active until this reconciliation lands.
-- `docs/superpowers/issues/2026-06-29-network-upload-optimized-background-session-docs.md` - active.
+- `docs/superpowers/issues/2026-06-29-network-stale-docs-state-reconciliation.md` - closed.
+- `docs/superpowers/issues/2026-06-29-network-upload-optimized-background-session-docs.md` - closed.
+- `docs/superpowers/issues/2026-06-30-network-review-docs-drift-dr1-dr4.md` - closed.
+
+## 2026-06-30 Current Review State
+
+The 2026-06-30 strict review corrected several conservative stale conclusions from the older review records:
+
+- DR1: Query raw-byte parity is aligned. The shared query fixture rejects `platformDifferenceReason` and asserts equal iOS/Android expected query bytes.
+- DR2: iOS upload progress no longer emits intermediate exact `1.0`; regular progress is capped below terminal completion.
+- DR3: Upload long-timeout profiles are production-wired for GCS and Gemini upload endpoints on both platforms.
+- DR4: `Mavio/Requests/UploadURLValidator.swift` exists and is referenced by GCS/Gemini upload requests. The remaining missing-port-check concern is SEC-F02 and stays in the URL/host/path/baseURL input-defense deferral backlog.
 
 ## Intentional Deferrals
 
@@ -38,5 +48,5 @@ The following areas are not stale accidentally; they are deferred by explicit de
 
 - URL/host/path/baseURL input-defense hardening, tracked by `docs/superpowers/issues/2026-06-28-network-deferred-url-input-defense-backlog.md`.
 - iOS `NetworkClient` owned-session public API changes, tracked by `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`.
-- Query raw-byte parity, redirect hop-count parity, and `X-App-Time` raw formatting parity remain documented differences until the relevant runtime-contract issue is reopened.
+- Redirect hop-count parity and `X-App-Time` raw formatting parity remain documented differences until the relevant runtime-contract issue is reopened.
 - Upload optimized profiles are finite foreground timeout profiles, not true background transfer APIs. True background upload support would require persisted URLSession task ownership, delegate restoration, app relaunch handling, and explicit lifecycle bookkeeping.

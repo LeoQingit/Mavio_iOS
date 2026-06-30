@@ -88,11 +88,10 @@
 
 ## C. 复刻一致性（跨端断言）
 
-### C1 [P1] query 编码跨端 byte-equality（非分歧项）
+### C1 [P1] query 编码跨端 byte-equality（非分歧项）- complete
 - 文件：`QueryEncodingContractFixtureTest.kt`（Android）/ `QueryEncodingContractFixtureTests.swift`（iOS）
-- 现状：fixture 有 `expectedIOSPercentEncodedQuery` 与 `expectedAndroidRawQuery` 两列，**各测各列**，无跨端比对。
-- 增补：对**没有** `platformDifferenceReason` 的 case 断言 `expectedIOS == expectedAndroid`；并使"两列不同"必须带 `platformDifferenceReason`（让分歧成为被 review 的显式选择，而非意外）。
-- 关联：若决策为"对齐 iOS 到 unreserved-only"，所有 case 都应变为单列相等。
+- 2026-06-30 current state：已按"对齐 iOS 到 unreserved-only"实施。共享 fixture 仍保留 `expectedIOSPercentEncodedQuery` 与 `expectedAndroidRawQuery` 两列，但两端测试断言两列相等，且拒绝 `platformDifferenceReason`。
+- 覆盖目标：防未来新增 query case 时重新引入跨端 raw-byte 分歧。
 
 ### C2 [P2] 重定向多跳上限跨端一致
 - 文件：iOS/Android 各自 transport 测试 + 共享 `redirect-policy.json`
