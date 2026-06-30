@@ -41,3 +41,21 @@ gh workflow run network-real-backend.yml -f run_device_tests=false
 - Configure repository variable `MAVIO_ANDROID_REPOSITORY`.
 - Configure repository variable `MAVIO_ANDROID_REF` to the reviewed Android commit SHA for the release/test train.
 - Configure read-only `MAVIO_ANDROID_REPO_TOKEN` if the Android repository is private or cannot be read by `github.token`.
+
+## Current configuration values
+
+2026-06-30 local verification used these commits:
+
+- iOS repo HEAD: `d203b106b23f0108f2a7d6f6b5553acb9131d15f`
+- Android root HEAD: `c8d5be442b9b7e1bf8a7e8816bb690c59d288302`
+- Android nested `mavio-network` HEAD: `bb9457a59732eae414c46dd5d1ad6708989bcd7b`
+
+Set `MAVIO_ANDROID_REF` to the Android root SHA after that commit is pushed:
+
+```bash
+gh variable set MAVIO_ANDROID_REPOSITORY --repo <ios-owner>/<ios-repo> --body '<android-owner>/<android-repo>'
+gh variable set MAVIO_ANDROID_REF --repo <ios-owner>/<ios-repo> --body 'c8d5be442b9b7e1bf8a7e8816bb690c59d288302'
+gh secret set MAVIO_ANDROID_REPO_TOKEN --repo <ios-owner>/<ios-repo> --body '<read-only-android-repo-token>'
+```
+
+Do not use branch names for `MAVIO_ANDROID_REF`; the workflow intentionally requires a full 40-character SHA.

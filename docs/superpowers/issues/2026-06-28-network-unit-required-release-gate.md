@@ -54,6 +54,21 @@ gh run list --workflow network-unit.yml --limit 5
   - Run `network-unit.yml` and capture successful Android JVM evidence.
   - Temporarily verify the missing-variable path fails loudly, or document why the repository rules make that path impossible.
 
+## Branch Protection Setup
+
+After `network-unit.yml` has run at least once on the protected branch, configure branch protection or a repository ruleset to require:
+
+- `Network Unit Tests / Network CI config gate`
+- `Network Unit Tests / iOS unit gate`
+- `Network Unit Tests / iOS coverage artifacts`
+- `Network Unit Tests / Android JVM unit gate`
+
+Use the exact check names emitted by GitHub if the UI shows a prefix/suffix variation. The release gate is not complete until CI evidence shows the Android JVM job ran from the iOS workflow using:
+
+- `MAVIO_ANDROID_REPOSITORY=<android-owner>/<android-repo>`
+- `MAVIO_ANDROID_REF=c8d5be442b9b7e1bf8a7e8816bb690c59d288302`
+- `MAVIO_NETWORK_CONTRACT_FIXTURES=${{ github.workspace }}/mavio_ios/NetworkContractFixtures`
+
 ## Local verification
 
 - `ruby -e 'require "yaml"; YAML.load_file(".github/workflows/network-unit.yml"); puts "ok"'`

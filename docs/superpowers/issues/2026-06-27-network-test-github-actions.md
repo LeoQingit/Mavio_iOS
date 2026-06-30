@@ -45,3 +45,21 @@ Repository configuration:
 - Set `secrets.MAVIO_ANDROID_REPO_TOKEN` when the Android repository checkout is private.
 
 Implementation is present; CI runtime requires those repository settings.
+
+## Human execution commands
+
+This local checkout has no GitHub remote configured, so an operator must supply the iOS repo slug explicitly:
+
+```bash
+gh variable set MAVIO_ANDROID_REPOSITORY --repo <ios-owner>/<ios-repo> --body '<android-owner>/<android-repo>'
+gh variable set MAVIO_ANDROID_REF --repo <ios-owner>/<ios-repo> --body 'c8d5be442b9b7e1bf8a7e8816bb690c59d288302'
+gh secret set MAVIO_ANDROID_REPO_TOKEN --repo <ios-owner>/<ios-repo> --body '<read-only-android-repo-token>'
+gh secret set MAVIO_TEST_VERIFICATION_CODE --repo <ios-owner>/<ios-repo> --body '037941'
+```
+
+Then run:
+
+```bash
+gh workflow run network-unit.yml --repo <ios-owner>/<ios-repo>
+gh workflow run network-real-backend.yml --repo <ios-owner>/<ios-repo> -f run_device_tests=false
+```
