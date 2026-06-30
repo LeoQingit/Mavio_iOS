@@ -1,6 +1,6 @@
 # Network HTTP Status Retry-After Backoff
 
-Status: implemented
+Status: complete
 
 ## Parent
 
@@ -30,6 +30,14 @@ Make both iOS and Android retry replay-safe HTTP `429` and `503` responses with 
 
 - iOS: `swift test --package-path Packages/MavioNetwork`
 - Android: `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew test`
+
+## Completion notes
+
+- 2026-06-30 final verification:
+  - iOS `swift test --package-path Packages/MavioNetwork` passed: 401 tests, 0 failures.
+  - Android `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-network:test` passed: `BUILD SUCCESSFUL`.
+- Shared `retry-http-status.json` fixtures are consumed by both platforms.
+- URL/host/path/baseURL input-defense work remains out of scope and deferred separately.
 
 ## Blocked by
 
