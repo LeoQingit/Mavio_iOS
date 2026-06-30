@@ -22,6 +22,9 @@ private final class AppAuthSessionCoordinatorCallbackTarget: @unchecked Sendable
                 }
                 return try await coordinator.loadRefreshedSession()
             },
+            discardLoadedSession: { [weak self] result in
+                await self?.coordinator?.discardLoadedSession(result)
+            },
             commitRefreshedSession: { [weak self] result in
                 guard let coordinator = self?.coordinator else {
                     throw CancellationError()
@@ -39,8 +42,6 @@ actor AppAuthSessionCoordinator:
     MavioNetwork.AuthSessionRefreshing,
     MavioNetwork.AuthSessionAccessContextProviding,
     MavioNetwork.AuthSessionCurrentAccessTokenProviding {
-    private static let maxStagedLoadedSessionCount = 8
-
     private let callbackTarget: AppAuthSessionCoordinatorCallbackTarget
     private let userCore: UserCore
     private let refreshTokenLoader: @Sendable () async throws -> JwtDetail
@@ -104,19 +105,7 @@ actor AppAuthSessionCoordinator:
         nextRefreshID &+= 1
         let refreshID = nextRefreshID
         stagedLoadedSessions[refreshID] = token
-        purgeStagedLoadedSessionsIfNeeded()
         return refreshID
-    }
-
-    private func purgeStagedLoadedSessionsIfNeeded() {
-        let overflowCount = stagedLoadedSessions.count - Self.maxStagedLoadedSessionCount
-        guard overflowCount > 0 else {
-            return
-        }
-
-        for refreshID in stagedLoadedSessions.keys.sorted().prefix(overflowCount) {
-            stagedLoadedSessions.removeValue(forKey: refreshID)
-        }
     }
 
     func commitRefreshedSession(_ result: AuthSessionRefreshResult) async throws {
@@ -130,7 +119,15 @@ actor AppAuthSessionCoordinator:
         await userCore.update(token: token)
     }
 
+    func discardLoadedSession(_ result: AuthSessionRefreshResult) async {
+        guard let refreshID = result.refreshID else {
+            return
+        }
+        stagedLoadedSessions.removeValue(forKey: refreshID)
+    }
+
     func handleRefreshFailure() async {
+        stagedLoadedSessions.removeAll()
         await userCore.clearSession()
         await userCore.setLoginVC()
     }

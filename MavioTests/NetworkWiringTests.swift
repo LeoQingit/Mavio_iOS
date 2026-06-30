@@ -1297,6 +1297,29 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAuthSessionCoordinatorDiscardAfterCommitIsNoOp() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let token = jwtDetail(token: "committed-token", expiresAtUnixSeconds: 4_102_444_800)
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            token
+        }
+
+        do {
+            let result = try await coordinator.loadRefreshedSession()
+            try await coordinator.commitRefreshedSession(result)
+
+            await coordinator.discardLoadedSession(result)
+
+            let storedToken = await userCore.currentToken()?.token
+            XCTAssertEqual(storedToken, "committed-token")
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
     func testAppAuthSessionCoordinatorRejectsNilRefreshIDCommit() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -1321,33 +1344,26 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
-    func testAppAuthSessionCoordinatorBoundsAbandonedStagedRefreshes() async throws {
+    func testAppAuthSessionCoordinatorDiscardMakesLoadedRefreshCommitStale() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
-        let tokens = (0..<9).map { index in
-            jwtDetail(token: "token-\(index)", expiresAtUnixSeconds: 4_102_444_800 + Int64(index))
+        let token = jwtDetail(token: "discarded-token", expiresAtUnixSeconds: 4_102_444_800)
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            token
         }
-        let loader = QueuedTokenRefreshLoader(tokens: tokens)
-        let coordinator = AppAuthSessionCoordinator(userCore: userCore, refreshTokenLoader: {
-            try await loader.load()
-        })
 
         do {
-            var results: [AuthSessionRefreshResult] = []
-            for _ in tokens {
-                results.append(try await coordinator.loadRefreshedSession())
-            }
+            let result = try await coordinator.loadRefreshedSession()
+
+            await coordinator.discardLoadedSession(result)
 
             await XCTAssertThrowsErrorAsync({
-                try await coordinator.commitRefreshedSession(results[0])
+                try await coordinator.commitRefreshedSession(result)
             }) { error in
                 XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
             }
-
-            let newestResult = try XCTUnwrap(results.last)
-            try await coordinator.commitRefreshedSession(newestResult)
-            let newestStoredToken = await userCore.currentToken()?.token
-            XCTAssertEqual(newestStoredToken, "token-8")
+            let storedToken = await userCore.currentToken()
+            XCTAssertNil(storedToken)
             await userCore.clearSession()
         } catch {
             await userCore.clearSession()
@@ -1373,6 +1389,31 @@ final class NetworkWiringTests: XCTestCase {
 
             let currentToken = await userCore.currentToken()?.token
             XCTAssertEqual(currentToken, "stale-token")
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorRefreshFailureClearsStagedRefreshSessions() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let token = jwtDetail(token: "staged-token", expiresAtUnixSeconds: 4_102_444_800)
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            token
+        }
+
+        do {
+            let result = try await coordinator.loadRefreshedSession()
+
+            await coordinator.handleRefreshFailure()
+
+            await XCTAssertThrowsErrorAsync({
+                try await coordinator.commitRefreshedSession(result)
+            }) { error in
+                XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+            }
             await userCore.clearSession()
         } catch {
             await userCore.clearSession()
