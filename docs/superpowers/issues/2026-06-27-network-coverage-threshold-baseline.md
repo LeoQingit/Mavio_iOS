@@ -1,6 +1,6 @@
 # Network Coverage Threshold Baseline
 
-Status: completed
+Status: complete
 
 ## Parent
 

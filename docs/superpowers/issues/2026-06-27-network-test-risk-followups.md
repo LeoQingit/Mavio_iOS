@@ -14,13 +14,13 @@ Publish explicit follow-up issues for known risks that are intentionally outside
 
 ## Acceptance criteria
 
-- [ ] Issue exists for iOS upload URL port validation parity.
-- [ ] Issue exists for iOS nil-expiry session/token parity.
-- [ ] Issue exists for retry idempotency shared fixture coverage.
-- [ ] Issue exists for decoder/error mapping shared fixture coverage.
-- [ ] Issue exists for close/stress determinism.
-- [ ] Issue exists for coverage thresholds after baseline artifacts exist.
-- [ ] Issue exists for Android CI cross-repo checkout/secrets if unresolved by the GitHub Actions slice.
+- [x] Issue exists for iOS upload URL port validation parity.
+- [x] Issue exists for iOS nil-expiry session/token parity.
+- [x] Issue exists for retry idempotency shared fixture coverage.
+- [x] Issue exists for decoder/error mapping shared fixture coverage.
+- [x] Issue exists for close/stress determinism.
+- [x] Issue exists for coverage thresholds after baseline artifacts exist.
+- [x] Issue exists for Android CI cross-repo checkout/secrets if unresolved by the GitHub Actions slice.
 
 ## Verification
 

@@ -14,13 +14,13 @@ Create shared JSON fixture files in the iOS repo and add typed fixture loaders o
 
 ## Acceptance criteria
 
-- [ ] `NetworkContractFixtures/ssrf-hosts.json` exists with `version` and `cases`.
-- [ ] `NetworkContractFixtures/header-policy.json` exists with `version` and `cases`.
-- [ ] `NetworkContractFixtures/redirect-policy.json` exists with `version` and `cases`.
-- [ ] iOS fixture loader resolves `MAVIO_NETWORK_CONTRACT_FIXTURES` first, then repo fallback.
-- [ ] Android fixture loader resolves `MAVIO_NETWORK_CONTRACT_FIXTURES` or `mavio.networkContractFixtures` first, then sibling iOS repo fallback.
-- [ ] iOS loader smoke test reads all three files.
-- [ ] Android loader smoke test reads all three files.
+- [x] `NetworkContractFixtures/ssrf-hosts.json` exists with `version` and `cases`.
+- [x] `NetworkContractFixtures/header-policy.json` exists with `version` and `cases`.
+- [x] `NetworkContractFixtures/redirect-policy.json` exists with `version` and `cases`.
+- [x] iOS fixture loader resolves `MAVIO_NETWORK_CONTRACT_FIXTURES` first, then repo fallback.
+- [x] Android fixture loader resolves `MAVIO_NETWORK_CONTRACT_FIXTURES` or `mavio.networkContractFixtures` first, then sibling iOS repo fallback.
+- [x] iOS loader smoke test reads all three files.
+- [x] Android loader smoke test reads all three files.
 
 ## Verification
 

@@ -14,11 +14,11 @@ Drive iOS and Android external-destination/SSRF tests from `NetworkContractFixtu
 
 ## Acceptance criteria
 
-- [ ] Fixture includes loopback, link-local, private IPv4, IPv4-mapped IPv6, and `192.88.99.1`.
-- [ ] iOS test fails if any blocked fixture host is accepted.
-- [ ] Android test fails if any blocked fixture host is accepted.
-- [ ] Any production change is limited to the guard behavior required by fixture cases.
-- [ ] Host lists are not duplicated in platform-specific tests after the fixture driver exists.
+- [x] Fixture includes loopback, link-local, private IPv4, IPv4-mapped IPv6, and `192.88.99.1`.
+- [x] iOS test fails if any blocked fixture host is accepted.
+- [x] Android test fails if any blocked fixture host is accepted.
+- [x] Any production change is limited to the guard behavior required by fixture cases.
+- [x] Host lists are not duplicated in platform-specific tests after the fixture driver exists.
 
 ## Verification
 

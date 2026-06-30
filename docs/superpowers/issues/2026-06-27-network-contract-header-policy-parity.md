@@ -14,12 +14,12 @@ Drive iOS and Android header policy tests from `NetworkContractFixtures/header-p
 
 ## Acceptance criteria
 
-- [ ] Fixture covers protected, public, upload, and external destination endpoints.
-- [ ] Fixture states required new headers.
-- [ ] Fixture states old headers that must be absent.
-- [ ] iOS tests fail if old headers are emitted.
-- [ ] Android tests fail if old headers are emitted.
-- [ ] Implementation changes, if needed, happen in central header policy code.
+- [x] Fixture covers protected, public, upload, and external destination endpoints.
+- [x] Fixture states required new headers.
+- [x] Fixture states old headers that must be absent.
+- [x] iOS tests fail if old headers are emitted.
+- [x] Android tests fail if old headers are emitted.
+- [x] Implementation changes, if needed, happen in central header policy code.
 
 ## Verification
 

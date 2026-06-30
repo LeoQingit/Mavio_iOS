@@ -14,13 +14,13 @@ Drive iOS and Android redirect behavior tests from `NetworkContractFixtures/redi
 
 ## Acceptance criteria
 
-- [ ] Fixture covers same-origin GET follow.
-- [ ] Fixture covers same-origin POST no auto-follow.
-- [ ] Fixture covers body/upload no auto-follow.
-- [ ] Fixture covers cross-origin redirect rejection.
-- [ ] Fixture covers external destination redirect rejection.
-- [ ] Tests use local fakes or MockWebServer, not real backend.
-- [ ] Production changes are limited to redirect decision logic required by fixture cases.
+- [x] Fixture covers same-origin GET follow.
+- [x] Fixture covers same-origin POST no auto-follow.
+- [x] Fixture covers body/upload no auto-follow.
+- [x] Fixture covers cross-origin redirect rejection.
+- [x] Fixture covers external destination redirect rejection.
+- [x] Tests use local fakes or MockWebServer, not real backend.
+- [x] Production changes are limited to redirect decision logic required by fixture cases.
 
 ## Verification
 
