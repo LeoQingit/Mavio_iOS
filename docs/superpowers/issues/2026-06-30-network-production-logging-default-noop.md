@@ -1,6 +1,6 @@
 # Network Production Logging Default Noop
 
-Status: implemented
+Status: complete
 
 ## Parent
 
@@ -27,7 +27,16 @@ Keep production network logging opt-in. Default framework and app wiring must no
 
 - `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-app-networking:test --tests 'com.mavio.app.networking.MavioAPIClientTest.app network logger*' --tests 'com.mavio.app.networking.MavioAPIClientTest.app dependencies default to noop network logger'`
 - `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-app-networking:test`
-- `xcodebuild test -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' -only-testing:MavioTests/NetworkWiringTests/testAPIClientDependenciesUseAppDefaults -only-testing:MavioTests/NetworkWiringTests/testAPIClientDependenciesPreserveExplicitAppNetworkLogger`
+- `xcodebuild test -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' -only-testing:MavioTests/NetworkWiringTests/testDefaultAPIClientDependenciesUseAppWiringAndManagedSessionOwner -only-testing:MavioTests/NetworkWiringTests/testAPIClientDependenciesPreserveExplicitAppNetworkLogger CODE_SIGNING_ALLOWED=NO`
+
+## Completion notes
+
+- 2026-06-30 final verification:
+  - Android focused `:mavio-app-networking:test` logger filters passed: `BUILD SUCCESSFUL`.
+  - Android full `:mavio-app-networking:test` passed: `BUILD SUCCESSFUL`.
+  - iOS focused `NetworkWiringTests` passed: `TEST SUCCEEDED`; both `testDefaultAPIClientDependenciesUseAppWiringAndManagedSessionOwner` and `testAPIClientDependenciesPreserveExplicitAppNetworkLogger` executed.
+- The previously listed iOS default test name was stale; current equivalent is `testDefaultAPIClientDependenciesUseAppWiringAndManagedSessionOwner`.
+- Source audit confirmed app-networking production sources no longer contain a default `System.err.println` logger sink.
 
 ## Blocked by
 
