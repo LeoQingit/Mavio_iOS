@@ -52,6 +52,7 @@ jobs:
           ref: ${{ vars.MAVIO_ANDROID_REF }}
           token: ${{ secrets.MAVIO_ANDROID_REPO_TOKEN || github.token }}
           path: mavio_android
+          submodules: recursive
           persist-credentials: false
 
       - name: Set up JDK 17

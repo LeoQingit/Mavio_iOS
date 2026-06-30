@@ -21,6 +21,7 @@ Configure GitHub repository variables/secrets so iOS CI workflows can checkout a
 - [ ] Manual real-backend workflow can find the Android repo checkout.
 - [x] iOS workflows fail closed when `MAVIO_ANDROID_REPOSITORY` or `MAVIO_ANDROID_REF` is missing.
 - [x] iOS workflows checkout Android through `ref: ${{ vars.MAVIO_ANDROID_REF }}` instead of a floating default branch.
+- [x] iOS workflows checkout Android submodules recursively so `mavio-network` is populated in CI.
 - [x] Android CI phases receive `MAVIO_NETWORK_CONTRACT_FIXTURES` explicitly.
 
 ## Verification
@@ -34,6 +35,7 @@ gh workflow run network-real-backend.yml -f run_device_tests=false
 
 - `network-unit.yml` validates both Android repository variables before checkout and requires `MAVIO_ANDROID_REF` to match `^[0-9a-fA-F]{40}$`.
 - `network-real-backend.yml` now also validates Android repository variables before checkout and no longer skips Android when configuration is missing.
+- Android checkout steps use `submodules: recursive`; `Scripts/validate-network-ci-config.rb` guards this so future workflow changes cannot silently leave the nested `mavio-network` gitlink unpopulated.
 - `Scripts/validate-network-ci-config.rb` is wired into the `Network CI config gate` job so future workflow changes cannot silently remove the pinned Android checkout or fixture path.
 
 ## Human/GitHub-admin follow-up

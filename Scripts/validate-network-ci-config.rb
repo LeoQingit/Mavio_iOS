@@ -57,6 +57,8 @@ assert(unit_validation.fetch("run").include?("^[0-9a-fA-F]{40}$"),
        "network-unit.yml must require MAVIO_ANDROID_REF to be a full 40-character SHA")
 assert(unit_checkout.dig("with", "ref") == "${{ vars.MAVIO_ANDROID_REF }}",
        "network-unit.yml Android checkout must use the pinned MAVIO_ANDROID_REF")
+assert(unit_checkout.dig("with", "submodules") == "recursive",
+       "network-unit.yml Android checkout must fetch submodules recursively")
 assert(!unit_checkout.key?("if"), "network-unit.yml Android checkout must not be conditionally skipped")
 assert(unit_run.dig("env", "MAVIO_NETWORK_CONTRACT_FIXTURES") == "${{ github.workspace }}/mavio_ios/NetworkContractFixtures",
        "network-unit.yml must pass MAVIO_NETWORK_CONTRACT_FIXTURES explicitly")
@@ -85,6 +87,8 @@ assert(real_validation.fetch("run").include?("^[0-9a-fA-F]{40}$"),
 assert(!real_checkout.key?("if"), "network-real-backend.yml Android checkout must not be conditionally skipped")
 assert(real_checkout.dig("with", "ref") == "${{ vars.MAVIO_ANDROID_REF }}",
        "network-real-backend.yml Android checkout must use the pinned MAVIO_ANDROID_REF")
+assert(real_checkout.dig("with", "submodules") == "recursive",
+       "network-real-backend.yml Android checkout must fetch submodules recursively")
 assert(real_run.dig("env", "MAVIO_SKIP_ANDROID") == "0",
        "network-real-backend.yml must not skip Android when required Android CI config is missing")
 assert(real_run.dig("env", "MAVIO_NETWORK_CONTRACT_FIXTURES") == "${{ github.workspace }}/mavio_ios/NetworkContractFixtures",
