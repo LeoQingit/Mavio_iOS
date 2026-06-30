@@ -1,6 +1,6 @@
 # Network Test System: Local Unit Gate
 
-Status: implemented; verified locally
+Status: complete
 
 ## Parent
 

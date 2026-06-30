@@ -1,6 +1,6 @@
 # Network Test System: Realtime Wait Cleanup
 
-Status: implemented; verified locally
+Status: complete
 
 ## Parent
 

@@ -1,6 +1,6 @@
 # Network Test System: GitHub Actions Thin Wrappers
 
-Status: implemented; Android CI execution requires repository variable/secrets
+Status: ready-for-human-ci-configuration
 
 ## Parent
 
@@ -39,4 +39,9 @@ ruby -e 'require "yaml"; Dir[".github/workflows/*.yml"].each { |f| YAML.load_fil
 
 ## Blocked by
 
-None - implementation is present; CI runtime needs repository configuration.
+Repository configuration:
+
+- Set `vars.MAVIO_ANDROID_REPOSITORY` for Android CI execution.
+- Set `secrets.MAVIO_ANDROID_REPO_TOKEN` when the Android repository checkout is private.
+
+Implementation is present; CI runtime requires those repository settings.
