@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "automatic-get-429-retry-after-delta",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "status": 429,
+      "retryAfter": "2",
+      "attempt": 1,
+      "remainingBudgetMillis": 60000,
+      "expectedRetry": true,
+      "expectedDelayMillis": 2000
+    },
+    {
+      "name": "automatic-post-body-429-does-not-retry",
+      "method": "POST",
+      "task": "body",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "status": 429,
+      "retryAfter": "1",
+      "attempt": 1,
+      "remainingBudgetMillis": 60000,
+      "expectedRetry": false
+    },
+    {
+      "name": "explicit-replay-safe-post-503-retries",
+      "method": "POST",
+      "task": "body",
+      "replayPolicy": "replaySafe",
+      "transportRetryPolicy": "retryTransientFailures",
+      "status": 503,
+      "retryAfter": "1",
+      "attempt": 1,
+      "remainingBudgetMillis": 60000,
+      "expectedRetry": true,
+      "expectedDelayMillis": 1000
+    },
+    {
+      "name": "disabled-get-503-does-not-retry",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "disabled",
+      "status": 503,
+      "retryAfter": "1",
+      "attempt": 1,
+      "remainingBudgetMillis": 60000,
+      "expectedRetry": false
+    },
+    {
+      "name": "status-500-does-not-retry",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "status": 500,
+      "retryAfter": "1",
+      "attempt": 1,
+      "remainingBudgetMillis": 60000,
+      "expectedRetry": false
+    },
+    {
+      "name": "retry-after-over-cap-clamps",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "status": 429,
+      "retryAfter": "3600",
+      "attempt": 1,
+      "remainingBudgetMillis": 60000,
+      "expectedRetry": true,
+      "expectedDelayMillis": 5000
+    },
+    {
+      "name": "invalid-retry-after-falls-back",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "status": 503,
+      "retryAfter": "not-a-date",
+      "attempt": 1,
+      "remainingBudgetMillis": 60000,
+      "expectedRetry": true,
+      "expectedDelayRangeMillis": [200, 300]
+    },
+    {
+      "name": "attempt-three-does-not-retry",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "status": 429,
+      "retryAfter": "1",
+      "attempt": 3,
+      "remainingBudgetMillis": 60000,
+      "expectedRetry": false
+    },
+    {
+      "name": "retry-after-exceeding-budget-does-not-retry",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "status": 429,
+      "retryAfter": "5",
+      "attempt": 1,
+      "remainingBudgetMillis": 1000,
+      "expectedRetry": false
+    }
+  ]
+}
