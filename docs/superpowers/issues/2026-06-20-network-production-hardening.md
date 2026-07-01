@@ -92,20 +92,46 @@ Result: 2 tests passed, 0 failures.
 
 ## 4. AFK: Harden Refresh Commit and Proactive Failure Semantics
 
+Status: complete-by-existing-implementation
+
 ## What to build
 
 Refresh flights must not return uncommitted stale tokens, terminal proactive refresh failures must fail before sending stale credentials, and public coordinator refresh must observe cancellation before returning success.
 
 ## Acceptance criteria
 
-- [ ] Stale `AppAuthSessionCoordinator` commit throws and does not update `UserCore`.
-- [ ] Terminal proactive refresh unauthorized calls refresh-failure handling once and sends no protected request.
-- [ ] Transient proactive refresh failures still fall back to the current access token.
-- [ ] Public `TokenRefreshCoordinator.refresh(using:scope:)` throws cancellation if cancelled after commit but before return.
+- [x] Stale `AppAuthSessionCoordinator` commit throws and does not update `UserCore`.
+- [x] Terminal proactive refresh unauthorized calls refresh-failure handling once and sends no protected request.
+- [x] Transient proactive refresh failures still fall back to the current access token.
+- [x] Public `TokenRefreshCoordinator.refresh(using:scope:)` throws cancellation if cancelled after commit but before return.
 
 ## Blocked by
 
 None - can start immediately.
+
+## Completion notes
+
+This slice is covered by later auth refresh hardening and pre-commit discard work.
+
+- `AppAuthSessionCoordinator.commitRefreshedSession(_:)` commits only staged results with a known `refreshID`; discarded, repeated, missing, or nil IDs throw `staleRefreshCommit` and do not update `UserCore`.
+- `AppAuthSessionCoordinator.handleRefreshFailure()` clears staged refresh results and the app session, preventing stale loaded sessions from being committed after a terminal refresh failure.
+- Proactive terminal unauthorized refresh failures notify refresh failure once and do not send a protected request.
+- Proactive transient refresh failures still fall back to the current access token.
+- `TokenRefreshCoordinator.refresh(using:scope:)` checks cancellation after the shared flight returns. Once commit begins, waiter cancellation does not cancel the commit, but a cancelled waiter still observes `CancellationError` after successful commit.
+
+## Verification
+
+```bash
+swift test --package-path Packages/MavioNetwork --filter 'TokenRefreshCoordinatorTests/test(CancellingAllWaitersAfterLoadBeforeCommitDoesNotCallCommit|CancellingAllWaitersAfterLoadBeforeCommitDiscardsLoadedSession|CancellingWaiterAfterCommitPointReceivesCancellationWhenCommitSucceeds)|EndpointAuthPolicyTests/testRefreshableEndpointProactiveCommitFailurePropagatesWithoutSendingStaleRequest|CoordinatedAuthSessionTests/testCoordinatedAuthSessionChecksCancellationAfterFlightReturns'
+```
+
+Result: 5 tests passed, 0 failures.
+
+```bash
+swift test --package-path Packages/MavioNetwork --filter 'EndpointAuthPolicyTests/test(RefreshableEndpointProactiveRefreshFailureUsesCurrentTokenAndDoesNotNotify|RefreshableEndpointTerminalProactiveRefreshFailureNotifiesAndDoesNotSendRequest)'
+```
+
+Result: 2 tests passed, 0 failures.
 
 ## 5. AFK: Reduce Privacy and Progress-Cancellation Risk
 
