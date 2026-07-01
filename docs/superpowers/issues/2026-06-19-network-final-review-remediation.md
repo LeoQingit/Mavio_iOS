@@ -1,5 +1,7 @@
 # MavioNetwork Final Review Remediation Issues
 
+Status: complete
+
 ## 1. AFK: Centralize Path Safety
 
 - [x] Tests cover encoded separators and decoded dot segments for `MavioPath`, `ExternalDestination`, and `NetworkEnvironment`.

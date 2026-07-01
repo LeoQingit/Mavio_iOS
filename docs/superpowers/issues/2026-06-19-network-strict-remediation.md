@@ -2,6 +2,8 @@
 
 # MavioNetwork Strict Remediation Local Issues
 
+Status: superseded-by-later-hardening
+
 Issue tracker status: local markdown fallback.
 
 ## Issue 1: Session Ownership And Cookie-Safe Defaults

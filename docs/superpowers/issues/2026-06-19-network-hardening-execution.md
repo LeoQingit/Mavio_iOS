@@ -2,6 +2,8 @@
 
 # MavioNetwork Hardening Execution Local Issues
 
+Status: superseded-by-later-hardening
+
 Issue tracker status: local markdown fallback. This workspace has no `.git`, remote, `AGENTS.md`, `CLAUDE.md`, or `docs/agents/` issue tracker configuration, so these issues are tracked locally.
 
 ## Issue 1: Fix Refresh Cancellation Side Effects

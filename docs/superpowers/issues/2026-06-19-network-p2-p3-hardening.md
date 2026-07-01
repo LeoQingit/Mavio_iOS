@@ -2,6 +2,8 @@
 
 # MavioNetwork P2/P3 Hardening Issues
 
+Status: superseded-by-later-hardening
+
 ## 1. AFK: Lock External Request Boundaries
 
 ## What to build

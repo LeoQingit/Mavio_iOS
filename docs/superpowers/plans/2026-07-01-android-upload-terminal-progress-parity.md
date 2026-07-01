@@ -1,12 +1,16 @@
 # Android Upload Terminal Progress Parity Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Move Android upload terminal progress `1.0` to endpoint-success semantics so it is emitted only after successful response decoding.
 
 **Architecture:** `OkHttpNetworkTransport` remains responsible for upload byte transfer and cancellation/failure cleanup, but no longer owns exact terminal completion. `EndpointPipeline` owns terminal upload completion and emits `1.0` only after acceptable status, body-limit enforcement, and decoder success.
 
 **Tech Stack:** Kotlin, kotlinx.coroutines test, OkHttp MockWebServer, Android `mavio-network` Gradle tests.
+
+## Execution Status
+
+Complete as of 2026-07-01. See `docs/superpowers/issues/2026-07-01-android-upload-terminal-progress-parity.md` for RED/GREEN evidence and completion notes.
 
 ---
 
@@ -15,7 +19,7 @@
 **Files:**
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/test/kotlin/com/mavio/network/NetworkPipelineTest.kt`
 
-- [ ] **Step 1: Write the failing pipeline tests**
+- [x] **Step 1: Write the failing pipeline tests**
 
 Add these imports if missing:
 
@@ -68,7 +72,7 @@ fun `upload data decoder failure does not emit terminal progress`() = runTest {
 }
 ```
 
-- [ ] **Step 2: Run the focused pipeline tests to verify RED**
+- [x] **Step 2: Run the focused pipeline tests to verify RED**
 
 Run:
 
@@ -84,7 +88,7 @@ Expected: first test fails because pipeline does not emit `1.0`; second may pass
 **Files:**
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/main/kotlin/com/mavio/network/core/EndpointPipeline.kt`
 
-- [ ] **Step 1: Implement minimal pipeline completion helper**
+- [x] **Step 1: Implement minimal pipeline completion helper**
 
 Replace the successful decode return block:
 
@@ -123,7 +127,7 @@ private fun emitUploadCompletionIfNeeded(task: NetworkTask, progress: ((Double) 
 }
 ```
 
-- [ ] **Step 2: Run focused pipeline tests to verify GREEN**
+- [x] **Step 2: Run focused pipeline tests to verify GREEN**
 
 Run:
 
@@ -141,7 +145,7 @@ Expected: both tests pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/main/kotlin/com/mavio/network/session/UploadProgressRequestBody.kt`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/test/kotlin/com/mavio/network/OkHttpTransportTest.kt`
 
-- [ ] **Step 1: Update transport progress tests to express intermediate-only behavior**
+- [x] **Step 1: Update transport progress tests to express intermediate-only behavior**
 
 In `OkHttpTransportTest`, rename:
 
@@ -195,7 +199,7 @@ to:
 assertFalse(1.0 in progress)
 ```
 
-- [ ] **Step 2: Run focused transport tests to verify RED**
+- [x] **Step 2: Run focused transport tests to verify RED**
 
 Run:
 
@@ -206,7 +210,7 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$
 
 Expected: both fail while transport still calls `finish()`.
 
-- [ ] **Step 3: Remove transport-side finish emission**
+- [x] **Step 3: Remove transport-side finish emission**
 
 In `OkHttpNetworkTransport`, simplify `resumeSuccessfulAttempt` from:
 
@@ -236,7 +240,7 @@ resumeSuccessfulAttempt(HttpAttemptResult.Collected(collected))
 
 Remove `fun finish()` from `UploadProgressRequestBody` and from its private `UploadProgressReporter` if no callers remain.
 
-- [ ] **Step 4: Run focused transport tests to verify GREEN**
+- [x] **Step 4: Run focused transport tests to verify GREEN**
 
 Run:
 
@@ -252,7 +256,7 @@ Expected: both pass.
 **Files:**
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/docs/superpowers/issues/2026-07-01-android-upload-terminal-progress-parity.md`
 
-- [ ] **Step 1: Run existing focused upload progress tests**
+- [x] **Step 1: Run existing focused upload progress tests**
 
 Run:
 
@@ -263,7 +267,7 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$
 
 Expected: all matching tests pass.
 
-- [ ] **Step 2: Run full Android network module tests**
+- [x] **Step 2: Run full Android network module tests**
 
 Run:
 
@@ -274,7 +278,7 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$
 
 Expected: `BUILD SUCCESSFUL`.
 
-- [ ] **Step 3: Update issue completion notes**
+- [x] **Step 3: Update issue completion notes**
 
 In `docs/superpowers/issues/2026-07-01-android-upload-terminal-progress-parity.md`, change:
 
@@ -290,7 +294,7 @@ Status: complete
 
 Check every acceptance criterion and add verification evidence.
 
-- [ ] **Step 4: Whitespace and status checks**
+- [x] **Step 4: Whitespace and status checks**
 
 Run:
 
@@ -305,7 +309,7 @@ git status --short
 
 Expected: diff check passes. Status only includes intended Android network files and the iOS issue file, plus pre-existing unrelated dirty files.
 
-- [ ] **Step 5: Commit in the relevant repositories**
+- [x] **Step 5: Commit in the relevant repositories**
 
 Commit Android nested repo changes first:
 
