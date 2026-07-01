@@ -41,6 +41,7 @@ The 2026-06-30 strict review corrected several conservative stale conclusions fr
 - DR2: iOS upload progress no longer emits intermediate exact `1.0`; regular progress is capped below terminal completion.
 - DR3: Upload long-timeout profiles are production-wired for GCS and Gemini upload endpoints on both platforms.
 - DR4: `Mavio/Requests/UploadURLValidator.swift` exists and is referenced by GCS/Gemini upload requests. The remaining missing-port-check concern is SEC-F02 and stays in the URL/host/path/baseURL input-defense deferral backlog.
+- RETRY-CAP: No fourth global-attempt cap has been added. Current boundedness is intentional and comes from the existing transport/HTTP retry attempt budget, the single 401 auth replay guard, and the per-request timeout budget. Composite 503 -> 401 -> transient-failure tests cover this boundary on both platforms.
 
 ## Intentional Deferrals
 
