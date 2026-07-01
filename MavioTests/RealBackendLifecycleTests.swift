@@ -49,6 +49,7 @@ final class RealBackendLifecycleTests: XCTestCase {
 
             step = "listing credits"
             _ = try await context.client.send(MavioUserAPI.listCredits())
+            _ = try await context.client.send(MavioUserAPI.listCreditsToday())
 
             step = "refreshing session"
             let refreshedSession = try await context.client.send(MavioAuthAPI.refreshSession())
@@ -213,6 +214,7 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
     case expiredToken(expiresAtUnixSeconds: Int64)
     case profileEmailMismatch(expected: String, actual: String?)
     case profileUsernameMismatch(expected: String, actual: String)
+    case profileInviteCodeMissing
     case currentSessionMissing
 
     var description: String {
@@ -227,6 +229,8 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
             return "Profile email mismatch. expected=\(expected) actual=\(actual ?? "nil")"
         case .profileUsernameMismatch(let expected, let actual):
             return "Profile username mismatch. expected=\(expected) actual=\(actual)"
+        case .profileInviteCodeMissing:
+            return "Profile invite_code was empty."
         case .currentSessionMissing:
             return "Session list did not include a current session."
         }
@@ -261,6 +265,9 @@ private func verifyDisposableAccountIdentity(
             actual: profile.username
         )
     }
+    guard !profile.inviteCode.isEmpty else {
+        throw RealBackendLifecycleError.profileInviteCodeMissing
+    }
 }
 
 private func assertConcurrentProtectedReadsSucceed(
@@ -270,10 +277,12 @@ private func assertConcurrentProtectedReadsSucceed(
     async let profile = client.send(MavioUserAPI.me())
     async let sessions = client.send(MavioAuthAPI.listSessions())
     async let credits = client.send(MavioUserAPI.listCredits())
+    async let todayCredits = client.send(MavioUserAPI.listCreditsToday())
 
     let loadedProfile = try await profile
     let loadedSessions = try await sessions
     _ = try await credits
+    _ = try await todayCredits
 
     try verifyDisposableAccountIdentity(loadedProfile, matches: account)
     guard loadedSessions.contains(where: \.current) else {
