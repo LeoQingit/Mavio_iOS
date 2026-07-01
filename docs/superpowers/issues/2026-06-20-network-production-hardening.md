@@ -135,20 +135,46 @@ Result: 2 tests passed, 0 failures.
 
 ## 5. AFK: Reduce Privacy and Progress-Cancellation Risk
 
+Status: complete-by-existing-implementation
+
 ## What to build
 
 Public errors should not expose raw response body bytes by default, upload progress must not emit completion after cancellation wins, and app device headers should use immutable captured values.
 
 ## Acceptance criteria
 
-- [ ] Public network errors no longer expose raw retained body data directly.
-- [ ] Diagnostics still expose status/code/body byte counts without raw body values.
-- [ ] Upload progress does not emit final `1.0` after cancellation wins.
-- [ ] `AppDeviceInfoProvider` no longer reads `UIDevice` during request preparation from arbitrary executors.
+- [x] Public network errors no longer expose raw retained body data directly.
+- [x] Diagnostics still expose status/code/body byte counts without raw body values.
+- [x] Upload progress does not emit final `1.0` after cancellation wins.
+- [x] `AppDeviceInfoProvider` no longer reads `UIDevice` during request preparation from arbitrary executors.
 
 ## Blocked by
 
 None - can start immediately.
+
+## Completion notes
+
+This slice is covered by later privacy, progress, and app wiring hardening.
+
+- `RetainedResponseBody.data` is internal; public consumers get safe metadata only: `count`, `isEmpty`, `originalByteCount`, and `isTruncated`.
+- `NetworkError.diagnosticSummary` exposes status, backend code, retained byte count, original byte count, and truncation state without raw response body text.
+- `NetworkProgressRelay` clears the captured progress closure on cancellation and suppresses queued callbacks after cancellation.
+- Upload intermediate progress is capped below exact `1.0`; endpoint-level exact `1.0` is emitted only after successful endpoint response handling/decoding.
+- `AppDeviceInfoProvider` stores immutable app/device fields, uses `ProcessInfo` and `uname`, and contains no `UIDevice.current` or `@MainActor` request-preparation path.
+
+## Verification
+
+```bash
+swift test --package-path Packages/MavioNetwork --filter 'NetworkErrorBackendTests/test(DiagnosticSummaryIncludesSafeMetadataWithoutRawBodyContents|RetainedResponseBodyDoesNotExposeRawDataPublicly|LocalizedDescriptionOmitsHTTPRawBodyContents)|NetworkPipelineTests/test(UploadProgressReporterDoesNotEmitTerminalProgressForExactByteCompletion|UploadProgressReporterDoesNotFinishAfterCancel|PipelineUploadDataHTTPFailureDoesNotReportCompletionProgress|PipelineUploadDataDecodeFailureDoesNotReportCompletionProgress|QueuedUploadProgressDoesNotRunAfterCancellation|URLSessionUploadWithProgressCancellationCancelsTaskWithoutCompletingProgress|URLSessionUploadWithProgressCancellationAfterUploadReturnDoesNotEmitFinalProgress)'
+```
+
+Result: 10 tests passed, 0 failures.
+
+```bash
+xcodebuild test -scheme Mavio -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:MavioTests/NetworkWiringTests/testAppDeviceInfoProviderCapturesDocumentedImmutableDeviceValues -quiet
+```
+
+Result: test passed.
 
 ## 6. AFK: Add Regression Guards for App Wiring and Logger Privacy
 
