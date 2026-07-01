@@ -1,5 +1,7 @@
 > Superseded historical issue breakdown. Do not use as live API guidance; the current network hardening source of truth is `docs/superpowers/issues/2026-06-19-network-p2-p3-hardening.md`, `docs/superpowers/issues/2026-06-19-network-strict-remediation.md`, and `docs/MavioNetworkWiringNotes.md`.
 
+Status: superseded-by-later-hardening
+
 # MavioNetwork Follow-up Hardening Local Issues
 
 Issue tracker status: local markdown fallback. The workspace has no `.git`, remote, `AGENTS.md`, `CLAUDE.md`, or `docs/agents/` issue tracker configuration, so these issues are not published to an external tracker.
