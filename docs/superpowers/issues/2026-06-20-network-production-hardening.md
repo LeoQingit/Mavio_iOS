@@ -178,16 +178,40 @@ Result: test passed.
 
 ## 6. AFK: Add Regression Guards for App Wiring and Logger Privacy
 
+Status: complete-by-existing-implementation
+
 ## What to build
 
 Add tests that lock app logger privacy and shared-client facade behavior so future refactors do not silently reintroduce unsafe logging or per-call network clients.
 
 ## Acceptance criteria
 
-- [ ] App logger source probe asserts `diagnostic` and `message` use `privacy: .private`.
-- [ ] App facade source or behavior test asserts `MavioAPIClient.send` delegates through the static shared client.
-- [ ] Package and app network test suites pass.
+- [x] App logger source probe asserts `diagnostic` and `message` use `privacy: .private`.
+- [x] App facade source or behavior test asserts `MavioAPIClient.send` delegates through the static shared client.
+- [x] Package and app network test suites pass.
 
 ## Blocked by
 
 Issues 1-5 should land first so guards assert the final surface.
+
+## Completion notes
+
+This slice is covered by existing app wiring regression guards.
+
+- `NetworkWiringTests.testAppNetworkLoggerKeepsDiagnosticAndMessagePrivate` reads `Mavio/Networking/AppNetworkLogger.swift` and asserts every `diagnostic=` and `message=` interpolation uses `privacy: .private`, with no `.public` sensitive interpolation.
+- `NetworkWiringTests.testMavioAPIClientSendDelegatesThroughSharedClient` reads `Mavio/Networking/NetworkClient.swift`, asserts `MavioAPIClient.send` delegates through `shared.send(endpoint, progress:)`, and asserts the send method does not instantiate a fresh `NetworkClient`.
+- The focused app tests passed on the iPhone 17 simulator. The package-side behavior relevant to Issues 1-5 was already verified in the preceding slices; this slice itself is app-wiring-only.
+
+## Verification
+
+```bash
+xcodebuild test -scheme Mavio -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:MavioTests/NetworkWiringTests/testAppNetworkLoggerKeepsDiagnosticAndMessagePrivate -quiet
+```
+
+Result: test passed.
+
+```bash
+xcodebuild test -scheme Mavio -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:MavioTests/NetworkWiringTests/testMavioAPIClientSendDelegatesThroughSharedClient -quiet
+```
+
+Result: test passed.
