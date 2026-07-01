@@ -4,20 +4,40 @@ Parent spec: `docs/superpowers/specs/2026-06-20-network-production-hardening-des
 
 ## 1. AFK: Isolate URLSession Credentials and Seal Delegate Trust
 
+Status: complete-by-later-hardening
+
 ## What to build
 
 Package-created sessions must not use shared credential storage, and production app APIs must not expose arbitrary delegate injection. Redirect safety must remain enforced even when test/debug delegates participate.
 
 ## Acceptance criteria
 
-- [ ] Default and preset custom sessions have `urlCredentialStorage == nil`.
-- [ ] A custom `SessionConfiguration` maps every public field into `URLSessionConfiguration`.
-- [ ] Public app session factory no longer exposes `URLSessionDelegate?`.
-- [ ] Explicit delegates cannot bypass same-origin redirect protection in package tests.
+- [x] Default and preset custom sessions have `urlCredentialStorage == nil`.
+- [x] A custom `SessionConfiguration` maps every public field into `URLSessionConfiguration`.
+- [x] Public app session factory no longer exposes `URLSessionDelegate?`.
+- [x] Explicit delegates cannot bypass same-origin redirect protection in package tests.
 
 ## Blocked by
 
 None - can start immediately.
+
+## Completion notes
+
+This slice was completed by later network hardening work, not by a new runtime change in this pass.
+
+- `URLSessionNetworkSession.makeCustomSession(configuration:)` is the only public custom-session entry point.
+- Delegate-aware custom session construction remains internal for package-level redirect and challenge tests.
+- `makeCustomSession` maps `SessionConfiguration` fields into `URLSessionConfiguration` and then forces `urlCredentialStorage = nil`, so credential isolation wins over any test/internal configuration closure.
+- `SafeRedirectCompositeDelegate` lets an explicit delegate further restrict redirects, then routes any returned request back through `DefaultSafeRedirectDelegate`; explicit delegates cannot bypass same-origin/replay-safety redirect policy.
+- The app facade `MavioAPIClient.createCustomSession(configuration:)` also exposes only the configuration parameter.
+
+## Verification
+
+```bash
+swift test --package-path Packages/MavioNetwork --filter 'NetworkPipelineTests/test(CustomSessionPublicAPIDoesNotExposeDelegateInjection|CustomSessionDisablesSharedCredentialStorageForPresets|CustomSessionCredentialIsolationWinsOverConfigurationClosure|DefaultManagedSessionRejectsCrossOriginRedirectEvenWhenExplicitDelegateAllowsIt|DefaultManagedSessionRejectsCrossOriginRedirectWithExplicitAuthOnlyDelegate)'
+```
+
+Result: 5 tests passed, 0 failures.
 
 ## 2. AFK: Enforce External Destination Trust Policies
 
