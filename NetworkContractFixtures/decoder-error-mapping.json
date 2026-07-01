@@ -49,6 +49,21 @@
       }
     },
     {
+      "name": "json-empty-200-maps-to-decoding-failed",
+      "mode": "pipeline",
+      "destination": "mavio",
+      "statusCode": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "decoder": "sampleJson",
+      "body": "",
+      "expectedOutcome": "error",
+      "expectedError": {
+        "type": "decodingFailed"
+      }
+    },
+    {
       "name": "backend-envelope-maps-to-backend",
       "mode": "pipeline",
       "destination": "mavio",
