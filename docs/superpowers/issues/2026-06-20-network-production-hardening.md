@@ -57,19 +57,38 @@ None - can start immediately.
 
 ## 3. AFK: Split Auth Refresh from 401 Replay Safety
 
+Status: complete-by-existing-implementation
+
 ## What to build
 
 Endpoints must opt into replaying mutable requests after 401 refresh. Refreshable auth can still refresh tokens, but POST/PUT/PATCH body and upload requests must not be retried by default.
 
 ## Acceptance criteria
 
-- [ ] Mutable refreshable endpoints surface `.unauthorized` after one 401 by default.
-- [ ] Explicit replay-safe mutable endpoints retry exactly once with the refreshed token.
-- [ ] Existing safe refresh tests are migrated to the explicit replay-safe policy where replay is intended.
+- [x] Mutable refreshable endpoints surface `.unauthorized` after one 401 by default.
+- [x] Explicit replay-safe mutable endpoints retry exactly once with the refreshed token.
+- [x] Existing safe refresh tests are migrated to the explicit replay-safe policy where replay is intended.
 
 ## Blocked by
 
 None - can start immediately.
+
+## Completion notes
+
+This slice is already covered by the current 401 classification path.
+
+- `EndpointFailureClassifier.classifyFailure(...)` only returns `.refreshableUnauthorized` for Mavio refreshable 401 responses when `EndpointReplayRules.allowsReplay(endpoint)` is true.
+- `EndpointReplayRules` keeps `.automatic` replay limited to `GET` plus `.plain`; mutable body/upload requests must opt into `.replaySafe` before reactive 401 refresh/replay can run.
+- `EndpointPipeline` uses the classifier result as the only entry into `retryDecisionAfterUnauthorized(...)`, so non-replay-safe mutable requests surface terminal `.unauthorized` instead of refreshing and replaying.
+- Existing tests cover default POST/body no-replay and explicit replay-safe POST/body replay.
+
+## Verification
+
+```bash
+swift test --package-path Packages/MavioNetwork --filter 'EndpointAuthPolicyTests/test(RefreshablePostBodyDoesNotRetryUnauthorizedByDefault|ReplaySafePostBodyRetryUnauthorizedNotifiesOnceAndSurfacesRetryBody)'
+```
+
+Result: 2 tests passed, 0 failures.
 
 ## 4. AFK: Harden Refresh Commit and Proactive Failure Semantics
 
