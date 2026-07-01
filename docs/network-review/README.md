@@ -1,6 +1,6 @@
 # Network Review Documentation Index
 
-Last reconciled: 2026-06-30
+Last reconciled: 2026-07-01
 
 This directory contains review records and follow-up checklists. Treat older review documents as audit history unless this index points to them as current source of truth.
 
@@ -16,6 +16,7 @@ This directory contains review records and follow-up checklists. Treat older rev
 
 - `2026-06-28-three-round-network-review.md` is a point-in-time synthesis of the first three review rounds. It is useful for audit context, but several entries have since been resolved, deferred, or split into child issues.
 - `2026-06-28-missing-test-checklist.md` is a point-in-time test backlog. Items marked complete or deferred in that file are historical notes, not new work instructions.
+- `2026-06-30-multi-agent-strict-review.md` is the point-in-time six-agent strict review. Start with its 2026-07-01 resolution table before treating any listed finding as active work.
 - `docs/superpowers/specs/2026-06-25-android-network-port-design.md` and `docs/superpowers/plans/2026-06-25-android-network-port.md` describe the initial Android port before the sibling Android repo existed.
 - `docs/superpowers/issues/2026-06-25-android-network-*.md` initial Android port slices are retained as original slice history. They are marked superseded by the implemented Android port and later parity/strict-review verification.
 - `docs/superpowers/specs/2026-06-26-network-runtime-parity-followup-design.md` and `docs/superpowers/plans/2026-06-26-network-runtime-parity-followup.md` are a historical parity batch; timeout policy later changed.
@@ -42,6 +43,15 @@ The 2026-06-30 strict review corrected several conservative stale conclusions fr
 - DR3: Upload long-timeout profiles are production-wired for GCS and Gemini upload endpoints on both platforms.
 - DR4: `Mavio/Requests/UploadURLValidator.swift` exists and is referenced by GCS/Gemini upload requests. The remaining missing-port-check concern is SEC-F02 and stays in the URL/host/path/baseURL input-defense deferral backlog.
 - RETRY-CAP: No fourth global-attempt cap has been added. Current boundedness is intentional and comes from the existing transport/HTTP retry attempt budget, the single 401 auth replay guard, and the per-request timeout budget. Composite 503 -> 401 -> transient-failure tests cover this boundary on both platforms.
+
+## 2026-07-01 Strict Review Closure State
+
+The 2026-06-30 strict review findings were routed as follows:
+
+- F1, SEC-F01, T1, T2, M1, M2, M3, M5, FRM-1, DEC-1/ERR-1, and DR1-DR4 are closed by later implementation, contract hardening, accepted-risk documentation, or review-doc reconciliation issues.
+- F2 remains an accepted caller-owned `.replaySafe` risk rather than a runtime idempotency-key guard.
+- SEC-F02 and adjacent URL/host/path/baseURL hardening remain explicitly deferred for this runtime/parity batch.
+- Remaining Low/Info findings are not release-blocking unless a later review promotes them with fresh code evidence.
 
 ## Intentional Deferrals
 
