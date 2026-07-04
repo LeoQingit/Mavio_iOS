@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "success-emits-terminal-one",
+      "outcome": "decodeSuccess",
+      "transportProgressValues": [0.0, 0.5, 0.9],
+      "expectsFinalOne": true,
+      "expectedFailure": "none"
+    },
+    {
+      "name": "http-failure-no-terminal-one",
+      "outcome": "httpFailure",
+      "transportProgressValues": [0.0, 0.5],
+      "expectsFinalOne": false,
+      "expectedFailure": "httpStatus"
+    },
+    {
+      "name": "decode-failure-no-terminal-one",
+      "outcome": "decodeFailure",
+      "transportProgressValues": [0.0, 0.5],
+      "expectsFinalOne": false,
+      "expectedFailure": "decodingFailed"
+    },
+    {
+      "name": "cancel-no-terminal-one",
+      "outcome": "cancelled",
+      "transportProgressValues": [],
+      "expectsFinalOne": false,
+      "expectedFailure": "cancelled"
+    }
+  ],
+  "invariants": {
+    "nonTerminalValuesAreFinite": true,
+    "nonTerminalValuesAreMonotonic": true,
+    "nonTerminalValuesAreLessThanOne": true,
+    "terminalOneOnlyAfterDecodeSuccess": true
+  }
+}

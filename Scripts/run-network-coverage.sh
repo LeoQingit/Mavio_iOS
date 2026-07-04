@@ -6,6 +6,7 @@ IOS_REPO="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 ANDROID_REPO="${MAVIO_ANDROID_REPO:-/Users/leoqin/Developer/Mavio/mavio_android}"
 TEST_TIMEOUT_SECONDS="${MAVIO_TEST_TIMEOUT_SECONDS:-1800}"
 DISCOVERY_TIMEOUT_SECONDS="${MAVIO_IOS_SIM_DISCOVERY_TIMEOUT_SECONDS:-45}"
+TERMINATION_GRACE_SECONDS="${MAVIO_COVERAGE_TERMINATION_GRACE_SECONDS:-15}"
 LOG_DIR="${MAVIO_TEST_LOG_DIR:-$IOS_REPO/.network-test-logs/coverage/$(date +%Y%m%d-%H%M%S)-$$}"
 ARTIFACT_DIR="$LOG_DIR/artifacts"
 IOS_PACKAGE_ARTIFACT_DIR="$ARTIFACT_DIR/ios-package"
@@ -19,6 +20,20 @@ phase_statuses=()
 phase_logs=()
 
 mkdir -p "$ARTIFACT_DIR"
+
+validate_positive_integer() {
+  local name="$1"
+  local value="$2"
+
+  if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+    printf "error: %s must be a positive integer, got '%s'\n" "$name" "$value" >&2
+    return 1
+  fi
+}
+
+validate_positive_integer "MAVIO_TEST_TIMEOUT_SECONDS" "$TEST_TIMEOUT_SECONDS"
+validate_positive_integer "MAVIO_IOS_SIM_DISCOVERY_TIMEOUT_SECONDS" "$DISCOVERY_TIMEOUT_SECONDS"
+validate_positive_integer "MAVIO_COVERAGE_TERMINATION_GRACE_SECONDS" "$TERMINATION_GRACE_SECONDS"
 
 quote_command() {
   local quoted=()
@@ -37,7 +52,7 @@ terminate_timed_out_process() {
 
   kill -TERM -- "-$pid" 2>/dev/null || true
   kill -TERM "$pid" 2>/dev/null || true
-  sleep 2
+  sleep "$TERMINATION_GRACE_SECONDS"
   kill -KILL -- "-$pid" 2>/dev/null || true
   kill -KILL "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
@@ -193,16 +208,22 @@ ios_destination() {
   printf "id=%s" "$simulator_id"
 }
 
+java_major_version() {
+  local version="$1"
+
+  printf "%s" "$version" | sed -E 's/^1\.([0-9]+).*/\1/; s/^([0-9]+).*/\1/'
+}
+
 require_jdk17() {
   local java_home java_version
 
   if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]]; then
     java_version="$("$JAVA_HOME/bin/java" -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')" || true
-    if [[ "$java_version" == 17.* ]]; then
+    if [[ "$(java_major_version "$java_version")" -ge 17 ]]; then
       return 0
     fi
 
-    printf "error: JAVA_HOME must point to JDK 17 for Android Gradle tests, got version '%s' at %s.\n" "$java_version" "$JAVA_HOME" >&2
+    printf "error: JAVA_HOME must point to JDK 17 or newer for Android Gradle tests, got version '%s' at %s.\n" "$java_version" "$JAVA_HOME" >&2
     return 1
   fi
 
@@ -211,7 +232,7 @@ require_jdk17() {
     return 0
   fi
 
-  printf "error: missing JDK 17. Install JDK 17 or export JAVA_HOME before running Android Gradle tests.\n" >&2
+  printf "error: missing compatible JDK. Install JDK 17 or newer, or export JAVA_HOME before running Android Gradle tests.\n" >&2
   return 1
 }
 
@@ -236,6 +257,14 @@ find_jdk17_home() {
     candidate="$(brew --prefix openjdk@17 2>/dev/null || true)"
     if [[ -n "$candidate" && -x "$candidate/bin/java" ]]; then
       printf "%s" "$candidate"
+      return 0
+    fi
+  fi
+
+  if command -v java >/dev/null 2>&1; then
+    local java_version
+    java_version="$(java -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')" || true
+    if [[ "$(java_major_version "$java_version")" -ge 17 ]]; then
       return 0
     fi
   fi
@@ -327,7 +356,13 @@ phase_android_reports() {
   require_jdk17
 
   cd "$ANDROID_REPO"
-  ./gradlew :mavio-network:check :mavio-network:jacocoTestReport :mavio-app-networking:test
+  MAVIO_NETWORK_CONTRACT_FIXTURES="$IOS_REPO/NetworkContractFixtures" \
+    MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
+    ./gradlew \
+      --no-daemon \
+      -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
+      -Dmavio.requireExternalContractFixtures=true \
+      :mavio-network:check :mavio-network:jacocoTestReport :mavio-app-networking:test
 
   mkdir -p "$ANDROID_ARTIFACT_DIR"
   copy_if_exists "$ANDROID_REPO/mavio-network/build/reports/tests/test" "$ANDROID_ARTIFACT_DIR/mavio-network-test-report"
@@ -346,6 +381,11 @@ run_main() {
   printf "Phase timeout: %ss\n" "$TEST_TIMEOUT_SECONDS"
   printf "Logs: %s\n" "$LOG_DIR"
   printf "Artifacts: %s\n" "$ARTIFACT_DIR"
+
+  if [[ "${MAVIO_SKIP_IOS:-}" == "1" && "${MAVIO_SKIP_ANDROID:-}" == "1" ]]; then
+    printf "error: refusing to pass with both MAVIO_SKIP_IOS=1 and MAVIO_SKIP_ANDROID=1.\n" >&2
+    return 1
+  fi
 
   if [[ "${MAVIO_SKIP_IOS:-}" == "1" ]]; then
     skip_phase "iOS package coverage" "MAVIO_SKIP_IOS=1"

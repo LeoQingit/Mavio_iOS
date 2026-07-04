@@ -7,21 +7,160 @@ SIMULATOR_NAME="${MAVIO_REAL_BACKEND_SIM_NAME:-Mavio Real Backend iPhone}"
 DISCOVERY_TIMEOUT="${MAVIO_REAL_BACKEND_DISCOVERY_TIMEOUT:-45}"
 BOOT_TIMEOUT="${MAVIO_REAL_BACKEND_BOOT_TIMEOUT:-180}"
 TEST_TIMEOUT="${MAVIO_REAL_BACKEND_TEST_TIMEOUT:-1200}"
+TERMINATION_GRACE_SECONDS="${MAVIO_REAL_BACKEND_TERMINATION_GRACE_SECONDS:-15}"
 export SIMULATOR_NAME
 
-if [[ -n "${MAVIO_REAL_BACKEND_BASE_URL:-}" ]]; then
-  BASE_URL="$MAVIO_REAL_BACKEND_BASE_URL"
-elif [[ -n "${MAVIO_TEST_BASE_URL:-}" ]]; then
-  BASE_URL="$MAVIO_TEST_BASE_URL"
-else
-  BASE_URL="$DEFAULT_BASE_URL"
-fi
+validate_positive_integer() {
+  local name="$1"
+  local value="$2"
+
+  if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+    printf "error: %s must be a positive integer, got '%s'\n" "$name" "$value" >&2
+    return 1
+  fi
+}
+
+resolve_base_url() {
+  if [[ -n "${MAVIO_TEST_BASE_URL:-}" ]]; then
+    printf "%s" "$MAVIO_TEST_BASE_URL"
+  elif [[ -n "${MAVIO_REAL_BACKEND_BASE_URL:-}" ]]; then
+    printf "%s" "$MAVIO_REAL_BACKEND_BASE_URL"
+  else
+    printf "%s" "$DEFAULT_BASE_URL"
+  fi
+}
+
+resolve_verification_code() {
+  local code
+  if [[ -n "${MAVIO_TEST_VERIFICATION_CODE_FILE:-}" ]]; then
+    code="$(cat "$MAVIO_TEST_VERIFICATION_CODE_FILE")"
+    if [[ -z "$code" ]]; then
+      printf "verification code file is empty: %s\n" "$MAVIO_TEST_VERIFICATION_CODE_FILE" >&2
+      return 1
+    fi
+    printf "%s" "$code"
+    return 0
+  fi
+
+  if [[ -n "${MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE:-}" ]]; then
+    code="$(cat "$MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE")"
+    if [[ -z "$code" ]]; then
+      printf "verification code file is empty: %s\n" "$MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE" >&2
+      return 1
+    fi
+    printf "%s" "$code"
+    return 0
+  fi
+
+  if [[ -n "${MAVIO_TEST_VERIFICATION_CODE:-}" ]]; then
+    printf "%s" "$MAVIO_TEST_VERIFICATION_CODE"
+  elif [[ -n "${MAVIO_REAL_BACKEND_VERIFICATION_CODE:-}" ]]; then
+    printf "%s" "$MAVIO_REAL_BACKEND_VERIFICATION_CODE"
+  elif [[ "${MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE:-}" == "1" ]]; then
+    printf "037941"
+  else
+    printf "missing verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE; set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 only for local manual fallback.\n" >&2
+    return 1
+  fi
+}
+
+validate_positive_integer "MAVIO_REAL_BACKEND_DISCOVERY_TIMEOUT" "$DISCOVERY_TIMEOUT"
+validate_positive_integer "MAVIO_REAL_BACKEND_BOOT_TIMEOUT" "$BOOT_TIMEOUT"
+validate_positive_integer "MAVIO_REAL_BACKEND_TEST_TIMEOUT" "$TEST_TIMEOUT"
+validate_positive_integer "MAVIO_REAL_BACKEND_TERMINATION_GRACE_SECONDS" "$TERMINATION_GRACE_SECONDS"
+
+BASE_URL="$(resolve_base_url)"
+VERIFICATION_CODE="$(resolve_verification_code)"
+SIMULATOR_ENV_CONFIGURED=0
+SIMULATOR_VERIFICATION_CODE_FILE=""
+SIMULATOR_CREATED_BY_RUNNER=0
+VERIFICATION_CODE_FILE="$(mktemp)"
+timeout_temp_files=()
+
+cleanup_timeout_temp_files() {
+  local file removed keep
+  local remaining=()
+
+  if [[ "$#" -eq 0 ]]; then
+    if ((${#timeout_temp_files[@]})); then
+      rm -f "${timeout_temp_files[@]}" 2>/dev/null || true
+    fi
+    timeout_temp_files=()
+    return
+  fi
+
+  rm -f "$@" 2>/dev/null || true
+  for file in "${timeout_temp_files[@]}"; do
+    keep=1
+    for removed in "$@"; do
+      if [[ "$file" == "$removed" ]]; then
+        keep=0
+        break
+      fi
+    done
+    if [[ "$keep" -eq 1 ]]; then
+      remaining+=("$file")
+    fi
+  done
+  if ((${#remaining[@]})); then
+    timeout_temp_files=("${remaining[@]}")
+  else
+    timeout_temp_files=()
+  fi
+}
+
+chmod 600 "$VERIFICATION_CODE_FILE"
+printf "%s" "$VERIFICATION_CODE" >"$VERIFICATION_CODE_FILE"
+unset MAVIO_TEST_VERIFICATION_CODE MAVIO_REAL_BACKEND_VERIFICATION_CODE
+unset MAVIO_TEST_VERIFICATION_CODE_FILE MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE
+
+cleanup_simulator_environment() {
+  cleanup_timeout_temp_files
+
+  if [[ "$SIMULATOR_ENV_CONFIGURED" -eq 1 && -n "${simulator_id:-}" ]]; then
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_RUN_REAL_BACKEND_TESTS >/dev/null 2>&1 || true
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_REAL_BACKEND_BASE_URL >/dev/null 2>&1 || true
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_REAL_BACKEND_VERIFICATION_CODE >/dev/null 2>&1 || true
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE >/dev/null 2>&1 || true
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_TEST_VERIFICATION_CODE >/dev/null 2>&1 || true
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_TEST_VERIFICATION_CODE_FILE >/dev/null 2>&1 || true
+  fi
+
+  if [[ -n "$SIMULATOR_VERIFICATION_CODE_FILE" && -n "${simulator_id:-}" ]]; then
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" rm -f "$SIMULATOR_VERIFICATION_CODE_FILE" >/dev/null 2>&1 || true
+  fi
+
+  if [[ "$SIMULATOR_CREATED_BY_RUNNER" -eq 1 && -n "${simulator_id:-}" ]]; then
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl shutdown "$simulator_id" >/dev/null 2>&1 || true
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl delete "$simulator_id" >/dev/null 2>&1 || true
+  fi
+
+  rm -f "$VERIFICATION_CODE_FILE"
+}
+
+trap cleanup_simulator_environment EXIT
 
 quote_command() {
   local quoted=()
-  local arg
+  local arg previous_was_secret_name=0
 
   for arg in "$@"; do
+    if [[ "$previous_was_secret_name" -eq 1 ]]; then
+      arg="<redacted>"
+      previous_was_secret_name=0
+    else
+      case "$arg" in
+      MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE|MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)
+        previous_was_secret_name=1
+        ;;
+      MAVIO_TEST_VERIFICATION_CODE=*|MAVIO_REAL_BACKEND_VERIFICATION_CODE=*)
+        arg="${arg%%=*}=<redacted>"
+        ;;
+      MAVIO_TEST_BASE_URL=*|MAVIO_REAL_BACKEND_BASE_URL=*|SIMCTL_CHILD_MAVIO_TEST_BASE_URL=*|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL=*)
+        arg="${arg%%=*}=<redacted-url>"
+        ;;
+      esac
+    fi
     printf -v arg "%q" "$arg"
     quoted+=("$arg")
   done
@@ -29,12 +168,26 @@ quote_command() {
   printf "%s" "${quoted[*]}"
 }
 
+redact_stream() {
+  local line
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ -n "${VERIFICATION_CODE:-}" ]]; then
+      line="${line//$VERIFICATION_CODE/<redacted>}"
+    fi
+    if [[ -n "${BASE_URL:-}" ]]; then
+      line="${line//$BASE_URL/<redacted-url>}"
+    fi
+    printf "%s\n" "$line"
+  done | perl -pe 's/(MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE)=\S+/$1=<redacted>/g; s/(MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)=\S+/$1=<redacted-url>/g;'
+}
+
 terminate_timed_out_process() {
   local pid="$1"
 
   kill -TERM -- "-$pid" 2>/dev/null || true
   kill -TERM "$pid" 2>/dev/null || true
-  sleep 2
+  sleep "$TERMINATION_GRACE_SECONDS"
   kill -KILL -- "-$pid" 2>/dev/null || true
   kill -KILL "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
@@ -47,6 +200,7 @@ run_with_timeout() {
   local stdout_file stderr_file pid start now status
   stdout_file="$(mktemp)"
   stderr_file="$(mktemp)"
+  timeout_temp_files+=("$stdout_file" "$stderr_file")
 
   /usr/bin/perl -e 'setpgrp(0, 0) or die "setpgrp: $!\n"; exec @ARGV or die "exec @ARGV: $!\n";' "$@" >"$stdout_file" 2>"$stderr_file" &
   pid="$!"
@@ -61,15 +215,15 @@ run_with_timeout() {
 
       if [[ -s "$stdout_file" ]]; then
         printf "\n--- stdout ---\n" >&2
-        cat "$stdout_file" >&2
+        redact_stream <"$stdout_file" >&2
       fi
 
       if [[ -s "$stderr_file" ]]; then
         printf "\n--- stderr ---\n" >&2
-        cat "$stderr_file" >&2
+        redact_stream <"$stderr_file" >&2
       fi
 
-      rm -f "$stdout_file" "$stderr_file"
+      cleanup_timeout_temp_files "$stdout_file" "$stderr_file"
       return 124
     fi
 
@@ -82,15 +236,39 @@ run_with_timeout() {
   set -e
 
   if [[ -s "$stdout_file" ]]; then
-    cat "$stdout_file"
+    redact_stream <"$stdout_file"
   fi
 
   if [[ -s "$stderr_file" ]]; then
-    cat "$stderr_file" >&2
+    redact_stream <"$stderr_file" >&2
   fi
 
-  rm -f "$stdout_file" "$stderr_file"
+  cleanup_timeout_temp_files "$stdout_file" "$stderr_file"
   return "$status"
+}
+
+assert_real_backend_xctest_executed() {
+  local log_file="$1"
+
+  if grep -Eiq "Executed 0 tests?|0 tests, with 0 failures" "$log_file"; then
+    printf "error: real backend XCTest reported skipped or zero executed tests.\n" >&2
+    return 1
+  fi
+
+  if grep -Eiq "RealBackendLifecycleTests.*(skip|skipped)|testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle.*(skip|skipped)" "$log_file"; then
+    printf "error: real backend lifecycle XCTest reported skipped.\n" >&2
+    return 1
+  fi
+
+  if ! grep -Eq "RealBackendLifecycleTests.*testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle|testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle.*RealBackendLifecycleTests" "$log_file"; then
+    printf "error: real backend XCTest output did not mention RealBackendLifecycleTests.\n" >&2
+    return 1
+  fi
+
+  if ! grep -Eiq "testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle.*pass|pass.*testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle|RealBackendLifecycleTests.*testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle.*pass" "$log_file"; then
+    printf "error: real backend XCTest output did not prove the lifecycle test executed successfully.\n" >&2
+    return 1
+  fi
 }
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -197,6 +375,17 @@ create_simulator() {
     xcrun simctl create "$SIMULATOR_NAME" "$device_type_identifier" "$runtime_identifier"
 }
 
+create_simulator_verification_code_file() {
+  run_with_timeout "$DISCOVERY_TIMEOUT" \
+    xcrun simctl spawn "$simulator_id" sh -c '
+      path="/tmp/mavio-real-backend-verification-code-$$.txt"
+      umask 077
+      cat > "$path"
+      chmod 600 "$path"
+      printf "%s" "$path"
+    ' <"$VERIFICATION_CODE_FILE"
+}
+
 boot_simulator() {
   local boot_output boot_status
 
@@ -259,14 +448,15 @@ else
   if [[ -z "$simulator_id" ]]; then
     printf "No available iPhone simulator found; creating one\n"
     if simulator_id="$(create_simulator)"; then
-      :
+      SIMULATOR_CREATED_BY_RUNNER=1
     else
       exit "$?"
     fi
   fi
 fi
 
-printf "Base URL: %s\n" "$BASE_URL"
+printf "Base URL: present (redacted)\n"
+printf "Verification code: present (redacted)\n"
 printf "Simulator ID: %s\n" "$simulator_id"
 printf "Project: %s\n" "$PROJECT"
 printf "Scheme: %s\n" "$SCHEME"
@@ -278,18 +468,29 @@ printf "Waiting for simulator bootstatus\n"
 run_with_timeout "$BOOT_TIMEOUT" xcrun simctl bootstatus "$simulator_id" -b
 
 printf "Configuring simulator test environment\n"
+SIMULATOR_ENV_CONFIGURED=1
+SIMULATOR_VERIFICATION_CODE_FILE="$(create_simulator_verification_code_file)"
 run_with_timeout "$DISCOVERY_TIMEOUT" \
   xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_RUN_REAL_BACKEND_TESTS 1
 run_with_timeout "$DISCOVERY_TIMEOUT" \
   xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_REAL_BACKEND_BASE_URL "$BASE_URL"
+run_with_timeout "$DISCOVERY_TIMEOUT" \
+  xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_TEST_VERIFICATION_CODE_FILE "$SIMULATOR_VERIFICATION_CODE_FILE"
 
 printf "Running real backend XCTest\n"
 cd "$repo_root"
 export MAVIO_RUN_REAL_BACKEND_TESTS=1
+export MAVIO_TEST_BASE_URL="$BASE_URL"
+export MAVIO_TEST_VERIFICATION_CODE_FILE="$VERIFICATION_CODE_FILE"
 export MAVIO_REAL_BACKEND_BASE_URL="$BASE_URL"
 export SIMCTL_CHILD_MAVIO_RUN_REAL_BACKEND_TESTS=1
+export SIMCTL_CHILD_MAVIO_TEST_BASE_URL="$BASE_URL"
+export SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE="$SIMULATOR_VERIFICATION_CODE_FILE"
 export SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL="$BASE_URL"
 
+xcodebuild_log="$(mktemp)"
+timeout_temp_files+=("$xcodebuild_log")
+set +e
 run_with_timeout "$TEST_TIMEOUT" \
   xcodebuild test \
     -project "$PROJECT" \
@@ -297,4 +498,15 @@ run_with_timeout "$TEST_TIMEOUT" \
     -destination "id=$simulator_id" \
     -only-testing:"MavioTests/RealBackendLifecycleTests" \
     -parallel-testing-enabled NO \
-    CODE_SIGNING_ALLOWED=NO
+    CODE_SIGNING_ALLOWED=NO >"$xcodebuild_log" 2>&1
+xcodebuild_status="$?"
+set -e
+
+cat "$xcodebuild_log"
+if [[ "$xcodebuild_status" -ne 0 ]]; then
+  cleanup_timeout_temp_files "$xcodebuild_log"
+  exit "$xcodebuild_status"
+fi
+
+assert_real_backend_xctest_executed "$xcodebuild_log"
+cleanup_timeout_temp_files "$xcodebuild_log"

@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "standard",
+      "iOSRequestTimeoutSeconds": 30,
+      "iOSResourceTimeoutSeconds": 60,
+      "androidCallTimeoutSeconds": 60,
+      "androidWriteTimeoutSeconds": 60,
+      "iosUsesDedicatedUploadSession": false,
+      "androidUsesPerCallTimeoutOverride": false
+    },
+    {
+      "name": "uploadOptimized",
+      "iOSRequestTimeoutSeconds": 120,
+      "iOSResourceTimeoutSeconds": 600,
+      "androidCallTimeoutSeconds": 600,
+      "androidWriteTimeoutSeconds": 120,
+      "iosUsesDedicatedUploadSession": true,
+      "androidUsesPerCallTimeoutOverride": true
+    },
+    {
+      "name": "largeFileUploadOptimized",
+      "iOSRequestTimeoutSeconds": 300,
+      "iOSResourceTimeoutSeconds": 3600,
+      "androidCallTimeoutSeconds": 3600,
+      "androidWriteTimeoutSeconds": 300,
+      "iosUsesDedicatedUploadSession": true,
+      "androidUsesPerCallTimeoutOverride": true
+    }
+  ],
+  "connectivitySemantics": {
+    "ios": {
+      "transport": "URLSession",
+      "waitsForConnectivityInheritedFromParent": true,
+      "defaultWaitsForConnectivity": true,
+      "resourceTimeoutIncludesConnectivityWait": true
+    },
+    "android": {
+      "transport": "OkHttp",
+      "usesPerCallCallTimeout": true,
+      "retryOnConnectionFailure": false,
+      "connectivityFailuresFailFast": true
+    }
+  },
+  "coverageNotes": {
+    "sharedFixture": "Guards cross-platform timeout budgets, Android upload write timeout budgets, dedicated/per-call mechanism selection, and documented connectivity semantics.",
+    "platformLocalTests": "iOS NetworkPipelineTests guard the dedicated URLSession upload branch; Android OkHttpTransportTest guards per-call callTimeout and writeTimeout override behavior."
+  }
+}

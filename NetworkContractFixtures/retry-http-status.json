@@ -1,5 +1,7 @@
 {
   "version": 1,
+  "contractLayer": "retry-policy",
+  "policyCoverage": "This fixture verifies HTTP 429/503 retry decisions, Retry-After parsing, shared attempt budget, replay-safety gating, and transportRetryPolicy disabled behavior. Transport failure retries, response body collection, and endpoint execution are covered by platform-local pipeline tests.",
   "cases": [
     {
       "name": "automatic-get-429-retry-after-delta",

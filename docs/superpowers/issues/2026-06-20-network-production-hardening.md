@@ -157,7 +157,7 @@ None - can start immediately.
 This slice is covered by later privacy, progress, and app wiring hardening.
 
 - `RetainedResponseBody.data` is internal; public consumers get safe metadata only: `count`, `isEmpty`, `originalByteCount`, and `isTruncated`.
-- `NetworkError.diagnosticSummary` exposes status, backend code, retained byte count, original byte count, and truncation state without raw response body text.
+- `NetworkError.diagnosticSummary` exposes status, backend-code presence, retained byte count, original byte count, and truncation state without raw response body text or response-controlled backend code values.
 - `NetworkProgressRelay` clears the captured progress closure on cancellation and suppresses queued callbacks after cancellation.
 - Upload intermediate progress is capped below exact `1.0`; endpoint-level exact `1.0` is emitted only after successful endpoint response handling/decoding.
 - `AppDeviceInfoProvider` stores immutable app/device fields, uses `ProcessInfo` and `uname`, and contains no `UIDevice.current` or `@MainActor` request-preparation path.

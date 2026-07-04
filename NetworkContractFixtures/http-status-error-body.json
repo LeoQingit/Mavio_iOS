@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "contractLayer": "failure-classification",
+  "collectorCoverage": "Platform-local collector tests verify observed byte counting; this shared fixture verifies retained-body propagation and HTTP failure classification.",
+  "cases": [
+    {
+      "name": "external-error-retains-original-byte-count",
+      "destination": "external",
+      "statusCode": 403,
+      "body": "forbidden",
+      "observedByteCount": 12,
+      "expectedError": {
+        "type": "httpStatus",
+        "statusCode": 403,
+        "retainedBodyBytes": 9,
+        "originalByteCount": 12,
+        "bodyTruncated": true
+      }
+    },
+    {
+      "name": "mavio-backend-envelope-decodes-backend-error",
+      "destination": "mavio",
+      "statusCode": 400,
+      "body": "{\"code\":\"MissingRequiredSignUpItem\",\"detail\":null,\"msg\":\"missing\"}",
+      "observedByteCount": 66,
+      "expectedError": {
+        "type": "backend",
+        "statusCode": 400,
+        "backendCode": "MissingRequiredSignUpItem",
+        "backendMsg": "missing",
+        "retainedBodyBytes": 66,
+        "originalByteCount": 66,
+        "bodyTruncated": false
+      }
+    },
+    {
+      "name": "external-backend-shaped-body-stays-http-status",
+      "destination": "external",
+      "statusCode": 401,
+      "body": "{\"code\":\"Unauthorized\",\"detail\":null,\"msg\":\"expired\"}",
+      "observedByteCount": 53,
+      "expectedError": {
+        "type": "httpStatus",
+        "statusCode": 401,
+        "retainedBodyBytes": 53,
+        "originalByteCount": 53,
+        "bodyTruncated": false
+      }
+    },
+    {
+      "name": "mavio-unauthorized-backend-shaped-body",
+      "destination": "mavio",
+      "statusCode": 401,
+      "body": "{\"code\":\"Unauthorized\",\"detail\":null,\"msg\":\"expired\"}",
+      "observedByteCount": 53,
+      "expectedError": {
+        "type": "unauthorized",
+        "statusCode": 401,
+        "backendCode": "Unauthorized",
+        "backendMsg": "expired",
+        "retainedBodyBytes": 53,
+        "originalByteCount": 53,
+        "bodyTruncated": false
+      }
+    },
+    {
+      "name": "mavio-unauthorized-plain-body",
+      "destination": "mavio",
+      "statusCode": 401,
+      "body": "unauthorized",
+      "observedByteCount": 12,
+      "expectedError": {
+        "type": "unauthorized",
+        "statusCode": 401,
+        "retainedBodyBytes": 12,
+        "originalByteCount": 12,
+        "bodyTruncated": false
+      }
+    },
+    {
+      "name": "oversized-mavio-backend-retains-summary-and-truncates-body",
+      "destination": "mavio",
+      "statusCode": 400,
+      "bodyGenerator": "oversizedBackendDetail",
+      "expectedError": {
+        "type": "backend",
+        "statusCode": 400,
+        "backendCode": "HugeDetail",
+        "backendMsg": "server controlled message",
+        "retainedBodyBytes": 262144,
+        "bodyTruncated": true
+      }
+    }
+  ]
+}

@@ -2,6 +2,8 @@
 # frozen_string_literal: true
 
 require "yaml"
+require "open3"
+require "tempfile"
 
 ROOT = File.expand_path("..", __dir__)
 
@@ -22,6 +24,395 @@ def assert(condition, message)
   exit 1
 end
 
+def script(path)
+  File.read(File.join(ROOT, path))
+end
+
+def extract_shell_function(body, name)
+  match = body.match(/^#{Regexp.escape(name)}\(\) \{\n.*?^\}/m)
+  assert(match, "missing shell function #{name}")
+  match[0]
+end
+
+def assert_redaction_behavior(path)
+  sentinel = "codex-redaction-sentinel-#{Process.pid}"
+  base_url_sentinel = "https://codex-redaction-url-sentinel-#{Process.pid}.example.test/private?token=secret"
+  function = extract_shell_function(script(path), "redact_stream")
+
+  Tempfile.create(["redaction-validation", ".sh"]) do |file|
+    file.write(<<~BASH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      VERIFICATION_CODE="#{sentinel}"
+      BASE_URL="#{base_url_sentinel}"
+      #{function}
+      printf '%s\\n' 'token=#{sentinel} MAVIO_TEST_VERIFICATION_CODE=#{sentinel} MAVIO_REAL_BACKEND_VERIFICATION_CODE=#{sentinel} mavioVerificationCode=#{sentinel} MAVIO_TEST_BASE_URL=#{base_url_sentinel} MAVIO_REAL_BACKEND_BASE_URL=#{base_url_sentinel}' | redact_stream
+    BASH
+    file.close
+
+    stdout, stderr, status = Open3.capture3("bash", file.path)
+    assert(status.success?, "#{path} redact_stream behavioral probe failed: #{stderr}")
+    assert(!stdout.include?(sentinel), "#{path} redact_stream leaked the verification-code sentinel")
+    assert(!stdout.include?(base_url_sentinel), "#{path} redact_stream leaked the base-url sentinel")
+    assert(stdout.include?("<redacted>"), "#{path} redact_stream did not emit redacted markers")
+    assert(stdout.include?("<redacted-url>"), "#{path} redact_stream did not emit redacted-url markers")
+    assert(!stdout.include?("MAVIO_TEST_VERIFICATION_CODE=#{sentinel}"),
+           "#{path} redact_stream leaked MAVIO_TEST_VERIFICATION_CODE assignment")
+  end
+end
+
+def assert_timeout_command_redaction_behavior(path)
+  sentinel = "codex-timeout-redaction-sentinel-#{Process.pid}"
+  base_url_sentinel = "https://codex-timeout-url-sentinel-#{Process.pid}.example.test/private?token=secret"
+  body = script(path)
+  functions = [
+    "redact_command_argument",
+    "quote_command",
+    "redact_stream",
+    "cleanup_timeout_temp_files",
+    "terminate_timed_out_process",
+    "run_with_timeout"
+  ].each_with_object([]) do |name, selected|
+    selected << extract_shell_function(body, name) if body.include?("#{name}()")
+  end
+
+  Tempfile.create(["timeout-redaction-validation", ".sh"]) do |file|
+    file.write(<<~BASH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      VERIFICATION_CODE="#{sentinel}"
+      BASE_URL="#{base_url_sentinel}"
+      TERMINATION_GRACE_SECONDS=1
+      PHASE_CLEANUP_GRACE_SECONDS=1
+      #{functions.join("\n\n")}
+      set +e
+      run_with_timeout 1 env MAVIO_TEST_VERIFICATION_CODE="#{sentinel}" MAVIO_REAL_BACKEND_VERIFICATION_CODE="#{sentinel}" MAVIO_REAL_BACKEND_BASE_URL="#{base_url_sentinel}" bash -c 'sleep 3'
+      status="$?"
+      set -e
+      if [[ "$status" -ne 124 ]]; then
+        printf 'expected timeout status 124, got %s\\n' "$status" >&2
+        exit 1
+      fi
+    BASH
+    file.close
+
+    stdout, stderr, status = Open3.capture3("bash", file.path)
+    assert(status.success?, "#{path} timeout redaction probe failed: #{stderr}")
+    combined = "#{stdout}\n#{stderr}"
+    assert(!combined.include?(sentinel), "#{path} timeout command rendering leaked the verification-code sentinel")
+    assert(!combined.include?(base_url_sentinel), "#{path} timeout command rendering leaked the base-url sentinel")
+    assert(combined.include?("MAVIO_TEST_VERIFICATION_CODE=") && combined.include?("redacted"),
+           "#{path} timeout command rendering did not redact MAVIO_TEST_VERIFICATION_CODE")
+    assert(combined.include?("MAVIO_REAL_BACKEND_BASE_URL=") && combined.include?("redacted-url"),
+           "#{path} timeout command rendering did not redact MAVIO_REAL_BACKEND_BASE_URL")
+  end
+end
+
+def assert_real_backend_xctest_guard_behavior
+  body = script("Scripts/run-real-backend-tests.sh")
+  function = extract_shell_function(body, "assert_real_backend_xctest_executed")
+
+  Tempfile.create(["xctest-guard-skipped", ".log"]) do |skipped_log|
+    skipped_log.write("RealBackendLifecycleTests testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle skipped\nExecuted 1 test, with 0 failures\n")
+    skipped_log.close
+
+    Tempfile.create(["xctest-guard-passed", ".log"]) do |passed_log|
+      passed_log.write("RealBackendLifecycleTests testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle passed\n")
+      passed_log.close
+
+      Tempfile.create(["xctest-guard-validation", ".sh"]) do |file|
+        file.write(<<~BASH)
+          #!/usr/bin/env bash
+          set -euo pipefail
+          #{function}
+          if assert_real_backend_xctest_executed "#{skipped_log.path}" >/dev/null 2>&1; then
+            printf 'skipped real-backend XCTest log was accepted\\n' >&2
+            exit 1
+          fi
+          assert_real_backend_xctest_executed "#{passed_log.path}"
+        BASH
+        file.close
+
+        stdout, stderr, status = Open3.capture3("bash", file.path)
+        assert(status.success?, "run-real-backend-tests.sh XCTest execution guard probe failed: #{stdout}\n#{stderr}")
+      end
+    end
+  end
+end
+
+def assert_junit_execution_guard_behavior
+  body = script("Scripts/run-cross-platform-network-tests.sh")
+  function = extract_shell_function(body, "assert_junit_test_executed")
+  now = Time.now.to_i
+
+  Tempfile.create(["junit-wrong-method", ".xml"]) do |wrong_method|
+    wrong_method.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="notTheLifecycleMethod"/></testsuite>')
+    wrong_method.close
+
+    Tempfile.create(["junit-skipped", ".xml"]) do |skipped|
+      skipped.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="real backend disposable account lifecycle"><skipped/></testcase></testsuite>')
+      skipped.close
+
+      Tempfile.create(["junit-passed", ".xml"]) do |passed|
+        passed.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="real backend disposable account lifecycle"/></testsuite>')
+        passed.close
+
+        Tempfile.create(["junit-guard-validation", ".sh"]) do |file|
+          file.write(<<~BASH)
+            #!/usr/bin/env bash
+            set -euo pipefail
+            #{function}
+            if assert_junit_test_executed "#{wrong_method.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe" >/dev/null 2>&1; then
+              printf 'wrong JUnit method was accepted\\n' >&2
+              exit 1
+            fi
+            if assert_junit_test_executed "#{skipped.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe" >/dev/null 2>&1; then
+              printf 'skipped JUnit testcase was accepted\\n' >&2
+              exit 1
+            fi
+            assert_junit_test_executed "#{passed.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe"
+          BASH
+          file.close
+
+          stdout, stderr, status = Open3.capture3("bash", file.path)
+          assert(status.success?, "run-cross-platform-network-tests.sh JUnit execution guard probe failed: #{stdout}\n#{stderr}")
+        end
+      end
+    end
+  end
+end
+
+def assert_cross_platform_runner_timeout_shape
+  body = script("Scripts/run-cross-platform-network-tests.sh")
+  assert(body.include?("PHASE_CLEANUP_GRACE_SECONDS"),
+         "run-cross-platform-network-tests.sh must keep a bounded outer phase timeout with cleanup grace")
+  assert(body.include?("PHASE_TIMEOUT_MULTIPLIER"),
+         "run-cross-platform-network-tests.sh must use an emergency outer timeout multiplier, not only child timeout plus cleanup grace")
+  assert(body.include?("timeout_seconds * PHASE_TIMEOUT_MULTIPLIER"),
+         "run-cross-platform-network-tests.sh run_phase must calculate emergency timeout from a multiplied child budget")
+  assert(body.include?("require_positive_integer \"MAVIO_PHASE_TIMEOUT_MULTIPLIER\""),
+         "run-cross-platform-network-tests.sh must reject non-numeric phase timeout overrides")
+  assert(body.include?("phase_outer_timeout_seconds \"$phase_function\" \"$timeout_seconds\""),
+         "run-cross-platform-network-tests.sh run_phase must delegate outer timeout calculation to phase-specific budgets")
+  assert(body.include?("android_instrumentation)") &&
+         body.include?("ANDROID_BOOT_TIMEOUT_SECONDS * 2") &&
+         body.include?("timeout_seconds * 2") &&
+         body.include?("ANDROID_ADB_OPERATION_TIMEOUT_SECONDS * 6") &&
+         body.include?("PHASE_CLEANUP_GRACE_SECONDS * 3"),
+         "run-cross-platform-network-tests.sh must budget Android instrumentation for boot, install, test, adb cleanup, diagnostics, and cleanup grace")
+  assert(body.match?(/collect_android_diagnostics\(\).*?run_with_timeout "\$ANDROID_ADB_OPERATION_TIMEOUT_SECONDS".*?\$ADB" devices -l.*?run_with_timeout "\$ANDROID_ADB_OPERATION_TIMEOUT_SECONDS".*?\$ADB" logcat/m),
+         "run-cross-platform-network-tests.sh must bound Android diagnostic adb/logcat collection")
+  run_phase = extract_shell_function(body, "run_phase")
+  assert(run_phase.include?('run_with_timeout "$outer_timeout_seconds"') &&
+         run_phase.include?("env \\") &&
+         run_phase.include?('MAVIO_TEST_LOG_DIR="$LOG_DIR"') &&
+         run_phase.include?('MAVIO_TEST_VERIFICATION_CODE_FILE="$VERIFICATION_CODE_FILE"') &&
+         run_phase.include?('"$BASH" "$SCRIPT_PATH" __run_phase_function'),
+         "run-cross-platform-network-tests.sh run_phase must wrap child phases in run_with_timeout")
+  assert(body.include?("ANDROID_ADB_OPERATION_TIMEOUT_SECONDS"),
+         "run-cross-platform-network-tests.sh must bound Android app-private secret adb operations")
+  assert(body.scan('"$ADB" shell run-as com.mavio.androidtest').length == 1,
+         "run-cross-platform-network-tests.sh must route app-private run-as operations through the timeout helper")
+  assert(body.include?("adb_run_as_with_timeout sh -c 'cat > files/mavio-real-backend-verification-code.txt'"),
+         "run-cross-platform-network-tests.sh must write the Android verification code through the timeout helper")
+end
+
+def assert_timeout_temp_files_cleaned_on_interrupt(path)
+  body = script(path)
+  run_with_timeout = extract_shell_function(body, "run_with_timeout")
+  assert(body.include?("timeout_temp_files=()"),
+         "#{path} must track timeout temp files for process-level cleanup")
+  assert(body.include?("cleanup_timeout_temp_files"),
+         "#{path} must define timeout temp-file cleanup")
+  assert(run_with_timeout.include?('timeout_temp_files+=("$stdout_file" "$stderr_file")'),
+         "#{path} run_with_timeout must register stdout/stderr temp files before running child commands")
+  assert(run_with_timeout.scan('cleanup_timeout_temp_files "$stdout_file" "$stderr_file"').length >= 2,
+         "#{path} run_with_timeout must clean stdout/stderr temp files on every return path")
+end
+
+def assert_cross_platform_emulator_cleanup_is_bounded
+  body = script("Scripts/run-cross-platform-network-tests.sh")
+  cleanup = extract_shell_function(body, "cleanup_emulator")
+  assert(body.include?("wait_for_emulator_exit()"),
+         "run-cross-platform-network-tests.sh must bound waiting for emulator process exit")
+  assert(cleanup.include?('"$ADB" emu kill'),
+         "run-cross-platform-network-tests.sh cleanup must ask adb to kill the emulator first")
+  assert(cleanup.include?('wait_for_emulator_exit "$ANDROID_ADB_OPERATION_TIMEOUT_SECONDS"'),
+         "run-cross-platform-network-tests.sh cleanup must wait a bounded time after adb emu kill")
+  assert(cleanup.include?('kill -TERM "$EMULATOR_PID"') && cleanup.include?('kill -KILL "$EMULATOR_PID"'),
+         "run-cross-platform-network-tests.sh cleanup must fall back to process TERM/KILL")
+end
+
+def assert_no_fixed_timeout_kill_sleep(path)
+  body = script(path)
+  function = extract_shell_function(body, "terminate_timed_out_process")
+  assert(!function.match?(/^\s*sleep 2\s*$/),
+         "#{path} must not use a fixed 2s TERM-to-KILL delay; use a configurable cleanup grace")
+end
+
+def assert_termination_grace_validated(path, variable_name)
+  body = script(path)
+  assert(body.include?("validate_positive_integer"),
+         "#{path} must define positive integer validation for timeout knobs")
+  assert(body.include?("validate_positive_integer \"#{variable_name}\""),
+         "#{path} must validate #{variable_name} before timeout cleanup can use it")
+end
+
+def assert_real_backend_cleanup_is_bounded
+  body = script("Scripts/run-real-backend-tests.sh")
+  cleanup = extract_shell_function(body, "cleanup_simulator_environment")
+  assert(cleanup.scan("run_with_timeout \"$DISCOVERY_TIMEOUT\" xcrun simctl spawn").length >= 4,
+         "run-real-backend-tests.sh cleanup must bound simulator launchctl cleanup commands with run_with_timeout")
+  assert(!body.include?("SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE=\"$VERIFICATION_CODE\""),
+         "run-real-backend-tests.sh must not expose the verification code through SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE")
+  assert(body.include?("SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE"),
+         "run-real-backend-tests.sh must pass only a verification-code file path to the simulator child")
+  assert(body.include?("create_simulator_verification_code_file") &&
+         body.include?('SIMULATOR_VERIFICATION_CODE_FILE="$(create_simulator_verification_code_file)"') &&
+         body.include?('SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE="$SIMULATOR_VERIFICATION_CODE_FILE"'),
+         "run-real-backend-tests.sh must create a simulator-side verification-code file for app-hosted XCTest")
+  assert(body.include?("SIMULATOR_CREATED_BY_RUNNER=0"),
+         "run-real-backend-tests.sh must track whether it created the simulator")
+  assert(cleanup.include?('if [[ "$SIMULATOR_CREATED_BY_RUNNER" -eq 1') &&
+         cleanup.include?("xcrun simctl shutdown") &&
+         cleanup.include?("xcrun simctl delete"),
+         "run-real-backend-tests.sh cleanup must shutdown and delete runner-created simulators")
+end
+
+def assert_real_backend_secret_file_handoff
+  runner = script("Scripts/run-cross-platform-network-tests.sh")
+  ios_smoke = extract_shell_function(runner, "ios_cli_smoke")
+  android_smoke = extract_shell_function(runner, "android_jvm_smoke")
+  ios_xctest = extract_shell_function(runner, "ios_app_xctest")
+  android_instrumentation = extract_shell_function(runner, "android_instrumentation")
+  run_phase = extract_shell_function(runner, "run_phase")
+  ios_runner = script("Scripts/run-real-backend-tests.sh")
+  ios_tool = script("Tools/MavioBackendSmoke/Sources/MavioBackendSmoke/main.swift")
+  android_support = File.read(
+    File.join(ROOT, "../mavio_android/mavio-real-backend-test-support/src/main/kotlin/com/mavio/testsupport/RealBackendLifecycle.kt")
+  )
+
+  assert(runner.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
+         runner.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
+         "run-cross-platform-network-tests.sh must accept verification-code file aliases")
+  assert(runner.include?("chmod 600 \"$VERIFICATION_CODE_FILE\""),
+         "run-cross-platform-network-tests.sh must create a 0600 local verification-code file")
+  assert(runner.include?("unset MAVIO_TEST_VERIFICATION_CODE MAVIO_REAL_BACKEND_VERIFICATION_CODE"),
+         "run-cross-platform-network-tests.sh must unset raw verification-code env vars after writing the local secret file")
+  assert(runner.include?("unset MAVIO_TEST_VERIFICATION_CODE_FILE MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
+         "run-cross-platform-network-tests.sh must unset inherited verification-code file aliases after writing the local secret file")
+  assert(ios_runner.include?("unset MAVIO_TEST_VERIFICATION_CODE MAVIO_REAL_BACKEND_VERIFICATION_CODE") &&
+         ios_runner.include?("unset MAVIO_TEST_VERIFICATION_CODE_FILE MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
+         "run-real-backend-tests.sh must scrub inherited verification-code env vars after writing its local secret file")
+  assert(run_phase.include?("-u MAVIO_TEST_VERIFICATION_CODE") &&
+         run_phase.include?("-u MAVIO_REAL_BACKEND_VERIFICATION_CODE") &&
+         run_phase.include?("-u MAVIO_TEST_VERIFICATION_CODE_FILE") &&
+         run_phase.include?("-u MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
+         "run-cross-platform-network-tests.sh run_phase must scrub inherited verification-code env vars from child phases")
+  [ios_smoke, android_smoke].each do |function|
+    assert(function.include?("MAVIO_TEST_VERIFICATION_CODE_FILE=\"$VERIFICATION_CODE_FILE\""),
+           "CLI/JVM smoke phases must receive only MAVIO_TEST_VERIFICATION_CODE_FILE")
+  end
+  [ios_smoke, android_smoke, ios_xctest, android_instrumentation].each do |function|
+    assert(!function.match?(/MAVIO_(?:TEST|REAL_BACKEND)_VERIFICATION_CODE="\$VERIFICATION_CODE"/),
+           "cross-platform child phases must not pass raw verification-code env vars")
+    assert(!function.match?(/MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE="\$(?:VERIFICATION_CODE_FILE|local_secret_file|device_secret_file)"/),
+           "cross-platform child phases must not pass the real-backend file alias; use MAVIO_TEST_VERIFICATION_CODE_FILE only")
+  end
+  assert(!ios_runner.match?(/SIMCTL_CHILD_MAVIO_(?:TEST|REAL_BACKEND)_VERIFICATION_CODE=/),
+         "run-real-backend-tests.sh must not expose raw verification code through SIMCTL_CHILD env")
+  assert(!ios_runner.match?(/launchctl setenv MAVIO_(?:TEST|REAL_BACKEND)_VERIFICATION_CODE\b/),
+         "run-real-backend-tests.sh must not expose raw verification code through simulator launchctl")
+  assert(!ios_runner.match?(/export MAVIO_(?:TEST|REAL_BACKEND)_VERIFICATION_CODE=/),
+         "run-real-backend-tests.sh must not export raw verification-code env vars to xcodebuild")
+  assert(ios_tool.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
+         ios_tool.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
+         "MavioBackendSmoke must support verification-code file env aliases")
+  assert(android_support.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
+         android_support.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
+         "Android real-backend support must support verification-code file env aliases")
+end
+
+def assert_android_real_backend_infra
+  support = File.read(
+    File.join(ROOT, "../mavio_android/mavio-real-backend-test-support/src/main/kotlin/com/mavio/testsupport/RealBackendLifecycle.kt")
+  )
+  smoke_test = File.read(
+    File.join(ROOT, "../mavio_android/mavio-network/src/test/kotlin/com/mavio/network/RealBackendLifecycleSmokeTest.kt")
+  )
+  host_gradle = File.read(
+    File.join(ROOT, "../mavio_android/mavio-android-test-host/build.gradle.kts")
+  )
+  instrumented_test = File.read(
+    File.join(ROOT, "../mavio_android/mavio-android-test-host/src/androidTest/kotlin/com/mavio/androidtest/RealBackendInstrumentedTest.kt")
+  )
+
+  assert(support.include?("NonCancellable") && support.include?("withContext(NonCancellable)"),
+         "Android real-backend lifecycle cleanup must run under NonCancellable")
+  assert(smoke_test.include?("runTest(timeout =") && smoke_test.include?("minutes"),
+         "Android JVM real-backend smoke test must use an explicit long runTest timeout")
+  assert(instrumented_test.include?("runTest(timeout =") && instrumented_test.include?("minutes"),
+         "Android instrumentation real-backend test must use an explicit long runTest timeout")
+  assert(host_gradle.include?('environmentValue("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE")') &&
+         host_gradle.include?('testInstrumentationRunnerArguments["mavioRealBackendVerificationCodeFile"]'),
+         "Android test host must forward MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE to instrumentation")
+  assert(instrumented_test.include?('arguments.getString("mavioRealBackendVerificationCodeFile")'),
+         "Android instrumentation test must read the real-backend verification-code file alias")
+end
+
+def assert_real_backend_runner_has_execution_guards
+  ios_runner = script("Scripts/run-real-backend-tests.sh")
+  cross_platform_runner = script("Scripts/run-cross-platform-network-tests.sh")
+  ios_xctest = extract_shell_function(cross_platform_runner, "ios_app_xctest")
+  android_jvm = extract_shell_function(cross_platform_runner, "android_jvm_smoke")
+  android_instrumentation = extract_shell_function(cross_platform_runner, "android_instrumentation")
+
+  assert(ios_runner.include?("assert_real_backend_xctest_executed"),
+         "run-real-backend-tests.sh must fail if the real-backend XCTest target is skipped or not executed")
+  assert(ios_runner.include?("testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle"),
+         "run-real-backend-tests.sh must assert the concrete real-backend XCTest method executed")
+  assert(ios_xctest.include?("Scripts/run-real-backend-tests.sh"),
+         "run-cross-platform-network-tests.sh iOS app phase must delegate to the guarded iOS runner")
+  assert(cross_platform_runner.include?("assert_junit_test_executed"),
+         "run-cross-platform-network-tests.sh must validate Android JUnit XML instead of trusting Gradle success alone")
+  assert(android_jvm.include?("--rerun-tasks") &&
+         android_jvm.include?('rm -rf "$ANDROID_REPO/mavio-network/build/test-results/test"'),
+         "Android JVM real-backend smoke phase must avoid stale JUnit XML")
+  assert(android_instrumentation.include?("--rerun-tasks") &&
+         android_instrumentation.include?('rm -rf "$ANDROID_REPO/mavio-android-test-host/build/outputs/androidTest-results/connected"'),
+         "Android instrumentation phase must avoid stale JUnit XML")
+  assert(android_jvm.include?('assert_junit_test_executed "$ANDROID_REPO/mavio-network/build/test-results/test/TEST-*.xml"') &&
+         android_jvm.include?('"real backend disposable account lifecycle"') &&
+         android_jvm.include?("com.mavio.network.RealBackendLifecycleSmokeTest"),
+         "Android JVM real-backend smoke phase must fail if its target test is skipped or missing")
+  assert(android_instrumentation.include?('assert_junit_test_executed "$ANDROID_REPO/mavio-android-test-host/build/outputs/androidTest-results/connected/**/*.xml"') &&
+         android_instrumentation.include?('"realBackendDisposableAccountLifecycle"') &&
+         android_instrumentation.include?("com.mavio.androidtest.RealBackendInstrumentedTest"),
+         "Android instrumentation phase must fail if its target test is skipped or missing")
+  assert_real_backend_xctest_guard_behavior
+  assert_junit_execution_guard_behavior
+end
+
+def assert_all_gradle_invocations_use_no_daemon(path)
+  lines = script(path).lines
+  lines.each_with_index do |line, index|
+    next unless line.include?("./gradlew")
+    next if line.include?("printf")
+
+    window = lines[index, 8].join
+    assert(window.include?("--no-daemon"),
+           "#{path} Gradle invocation on line #{index + 1} must include --no-daemon")
+  end
+end
+
+def assert_real_backend_docs_do_not_inline_verification_code
+  body = script("docs/network-real-backend-testing.md")
+  assert(!body.match?(/MAVIO_TEST_VERIFICATION_CODE=037941\s+(?:\\\s*)?Scripts\/run-cross-platform-network-tests\.sh/),
+         "network-real-backend-testing.md must not show inline verification-code command examples")
+  assert(body.include?("read -rsp"),
+         "network-real-backend-testing.md must prefer prompt/export examples for verification codes")
+end
+
 def checkout_step(steps, name)
   steps.find { |step| step["name"] == name }
 end
@@ -30,18 +421,58 @@ def step_index(steps, name)
   steps.index { |step| step["name"] == name }
 end
 
+def assert_recursive_checkout(step, message)
+  assert(step, message)
+  assert(step.dig("with", "submodules") == "recursive",
+         "#{message} must fetch submodules recursively")
+end
+
 unit = workflow(".github/workflows/network-unit.yml")
 unit_triggers = unit["on"] || unit[true]
 unit_pull_request = unit_triggers.fetch("pull_request")
 assert(!unit_pull_request.is_a?(Hash) || !unit_pull_request.key?("paths"),
        "network-unit.yml pull_request trigger must not use paths when its jobs are required checks")
+ci_config_steps = fetch_path(unit, "jobs", "ci-config", "steps")
+ci_config_ios_checkout = checkout_step(ci_config_steps, "Checkout iOS repo")
+ci_config_android_validation = checkout_step(ci_config_steps, "Validate Android CI repository configuration")
+ci_config_android_checkout = checkout_step(ci_config_steps, "Checkout Android repo")
+ci_config_network_validation = checkout_step(ci_config_steps, "Validate network CI configuration")
+ci_config_android_validation_index = step_index(ci_config_steps, "Validate Android CI repository configuration")
+ci_config_android_checkout_index = step_index(ci_config_steps, "Checkout Android repo")
+ci_config_network_validation_index = step_index(ci_config_steps, "Validate network CI configuration")
+unit_ios_checkout = fetch_path(unit, "jobs", "ios-unit", "steps").find { |step| step["uses"]&.start_with?("actions/checkout@") }
+unit_coverage_checkout = fetch_path(unit, "jobs", "ios-coverage", "steps").find { |step| step["uses"]&.start_with?("actions/checkout@") }
 android_steps = fetch_path(unit, "jobs", "android-unit", "steps")
 unit_validation = checkout_step(android_steps, "Validate Android CI repository configuration")
 unit_checkout = checkout_step(android_steps, "Checkout Android repo")
 unit_run = checkout_step(android_steps, "Run Android JVM network tests")
+unit_wrapper_validation = checkout_step(android_steps, "Validate Android Gradle wrapper")
 unit_validation_index = step_index(android_steps, "Validate Android CI repository configuration")
 unit_checkout_index = step_index(android_steps, "Checkout Android repo")
+unit_wrapper_validation_index = step_index(android_steps, "Validate Android Gradle wrapper")
+unit_run_index = step_index(android_steps, "Run Android JVM network tests")
 
+assert_recursive_checkout(ci_config_ios_checkout, "network-unit.yml ci-config iOS checkout")
+assert(ci_config_ios_checkout.dig("with", "path") == "mavio_ios",
+       "network-unit.yml ci-config iOS checkout must use path mavio_ios so Android can be checked out as a sibling")
+assert(ci_config_android_validation, "network-unit.yml ci-config must validate Android CI configuration")
+assert(ci_config_android_checkout, "network-unit.yml ci-config must checkout the Android repo before running the validator")
+assert(ci_config_android_validation_index && ci_config_android_checkout_index &&
+       ci_config_android_validation_index < ci_config_android_checkout_index,
+       "network-unit.yml ci-config must validate Android CI configuration before checkout")
+assert(ci_config_android_checkout_index && ci_config_network_validation_index &&
+       ci_config_android_checkout_index < ci_config_network_validation_index,
+       "network-unit.yml ci-config must checkout Android before validate-network-ci-config.rb")
+assert(ci_config_android_checkout.dig("with", "path") == "mavio_android",
+       "network-unit.yml ci-config Android checkout must use path mavio_android")
+assert(ci_config_android_checkout.dig("with", "ref") == "${{ vars.MAVIO_ANDROID_REF }}",
+       "network-unit.yml ci-config Android checkout must use the pinned MAVIO_ANDROID_REF")
+assert(ci_config_android_checkout.dig("with", "submodules") == "recursive",
+       "network-unit.yml ci-config Android checkout must fetch submodules recursively")
+assert(ci_config_network_validation.dig("working-directory") == "mavio_ios",
+       "network-unit.yml ci-config validator must run from mavio_ios")
+assert_recursive_checkout(unit_ios_checkout, "network-unit.yml iOS unit checkout")
+assert_recursive_checkout(unit_coverage_checkout, "network-unit.yml iOS coverage checkout")
 assert(unit_validation, "network-unit.yml must validate Android CI configuration")
 assert(android_steps.count { |step| step["name"] == "Checkout Android repo" } == 1,
        "network-unit.yml must checkout the Android repo exactly once")
@@ -62,15 +493,27 @@ assert(unit_checkout.dig("with", "submodules") == "recursive",
 assert(!unit_checkout.key?("if"), "network-unit.yml Android checkout must not be conditionally skipped")
 assert(unit_run.dig("env", "MAVIO_NETWORK_CONTRACT_FIXTURES") == "${{ github.workspace }}/mavio_ios/NetworkContractFixtures",
        "network-unit.yml must pass MAVIO_NETWORK_CONTRACT_FIXTURES explicitly")
+assert(unit_wrapper_validation, "network-unit.yml must validate Android Gradle wrapper before running Gradle")
+assert(unit_wrapper_validation_index && unit_run_index && unit_wrapper_validation_index < unit_run_index,
+       "network-unit.yml must validate Android Gradle wrapper before Android Gradle tests")
+assert(unit_wrapper_validation.fetch("run").include?("Scripts/validate-gradle-wrapper.sh"),
+       "network-unit.yml Android wrapper validation must run Scripts/validate-gradle-wrapper.sh")
 
 real_backend = workflow(".github/workflows/network-real-backend.yml")
 real_steps = fetch_path(real_backend, "jobs", "real-backend", "steps")
+real_ios_checkout = checkout_step(real_steps, "Checkout iOS repo")
 real_validation = checkout_step(real_steps, "Validate Android CI repository configuration")
 real_checkout = checkout_step(real_steps, "Checkout Android repo")
 real_run = checkout_step(real_steps, "Run synchronized real backend tests")
+real_wrapper_validation = checkout_step(real_steps, "Validate Android Gradle wrapper")
+real_network_ci_validation = checkout_step(real_steps, "Validate network CI configuration")
 real_validation_index = step_index(real_steps, "Validate Android CI repository configuration")
 real_checkout_index = step_index(real_steps, "Checkout Android repo")
+real_wrapper_validation_index = step_index(real_steps, "Validate Android Gradle wrapper")
+real_network_ci_validation_index = step_index(real_steps, "Validate network CI configuration")
+real_run_index = step_index(real_steps, "Run synchronized real backend tests")
 
+assert_recursive_checkout(real_ios_checkout, "network-real-backend.yml iOS checkout")
 assert(real_validation, "network-real-backend.yml must validate Android CI configuration")
 assert(real_steps.count { |step| step["name"] == "Checkout Android repo" } == 1,
        "network-real-backend.yml must checkout the Android repo exactly once")
@@ -93,5 +536,80 @@ assert(real_run.dig("env", "MAVIO_SKIP_ANDROID") == "0",
        "network-real-backend.yml must not skip Android when required Android CI config is missing")
 assert(real_run.dig("env", "MAVIO_NETWORK_CONTRACT_FIXTURES") == "${{ github.workspace }}/mavio_ios/NetworkContractFixtures",
        "network-real-backend.yml must pass MAVIO_NETWORK_CONTRACT_FIXTURES explicitly")
+assert(real_wrapper_validation, "network-real-backend.yml must validate Android Gradle wrapper before running Gradle")
+assert(real_wrapper_validation_index && real_run_index && real_wrapper_validation_index < real_run_index,
+       "network-real-backend.yml must validate Android Gradle wrapper before real backend tests")
+assert(real_wrapper_validation.fetch("run").include?("Scripts/validate-gradle-wrapper.sh"),
+       "network-real-backend.yml Android wrapper validation must run Scripts/validate-gradle-wrapper.sh")
+assert(real_network_ci_validation, "network-real-backend.yml must run the network CI configuration validator")
+assert(real_network_ci_validation.dig("working-directory") == "mavio_ios",
+       "network-real-backend.yml network CI validator must run from mavio_ios")
+assert(real_network_ci_validation.fetch("run").include?("ruby Scripts/validate-network-ci-config.rb"),
+       "network-real-backend.yml network CI validator must run Scripts/validate-network-ci-config.rb")
+assert(real_network_ci_validation_index && real_run_index && real_network_ci_validation_index < real_run_index,
+       "network-real-backend.yml network CI validator must run before synchronized tests")
+
+["Scripts/run-real-backend-tests.sh", "Scripts/run-cross-platform-network-tests.sh"].each do |path|
+  body = script(path)
+  assert(body.include?("redact_stream"),
+         "#{path} must define a stream redaction helper for secret-bearing command output")
+  assert(body.scan("redact_stream <").length >= 2,
+         "#{path} must pipe captured timeout/stdout/stderr output through redact_stream")
+  assert(!body.include?('VERIFICATION_CODE="$VERIFICATION_CODE" perl'),
+         "#{path} must not pass the raw verification code to a child perl process through env")
+  assert(!body.include?('printf "Verification code: %s\\n" "$VERIFICATION_CODE"'),
+         "#{path} must not print the raw real-backend verification code")
+  assert(!body.include?('printf "Base URL: %s\\n" "$BASE_URL"'),
+         "#{path} must not print the raw real-backend base URL")
+  assert(!body.include?('failed against %s\\n" "$BASE_URL"'),
+         "#{path} must not print the raw real-backend base URL in failure attribution")
+  assert(body.include?("MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE"),
+         "#{path} must require explicit opt-in for the local default verification code")
+  assert_redaction_behavior(path)
+  assert_timeout_command_redaction_behavior(path)
+  assert_timeout_temp_files_cleaned_on_interrupt(path)
+end
+
+["Scripts/run-cross-platform-network-tests.sh", "Scripts/run-network-unit-tests.sh", "Scripts/run-network-coverage.sh"].each do |path|
+  assert_all_gradle_invocations_use_no_daemon(path)
+end
+
+unit_runner = script("Scripts/run-network-unit-tests.sh")
+assert(unit_runner.include?("phase_ios_backend_smoke_tool_tests"),
+       "run-network-unit-tests.sh must define an iOS backend smoke tool test phase")
+assert(unit_runner.include?('run_phase "iOS backend smoke tool tests" phase_ios_backend_smoke_tool_tests'),
+       "run-network-unit-tests.sh must run iOS backend smoke tool tests in the iOS unit gate")
+assert(unit_runner.include?('skip_phase "iOS backend smoke tool tests" "MAVIO_SKIP_IOS=1"'),
+       "run-network-unit-tests.sh must explicitly skip backend smoke tool tests only when iOS is skipped")
+
+assert_cross_platform_runner_timeout_shape
+[
+  "Scripts/run-cross-platform-network-tests.sh",
+  "Scripts/run-real-backend-tests.sh",
+  "Scripts/run-network-unit-tests.sh",
+  "Scripts/run-network-coverage.sh"
+].each do |path|
+  assert_no_fixed_timeout_kill_sleep(path)
+end
+assert_termination_grace_validated("Scripts/run-real-backend-tests.sh", "MAVIO_REAL_BACKEND_TERMINATION_GRACE_SECONDS")
+assert_termination_grace_validated("Scripts/run-network-unit-tests.sh", "MAVIO_TEST_TERMINATION_GRACE_SECONDS")
+assert_termination_grace_validated("Scripts/run-network-coverage.sh", "MAVIO_COVERAGE_TERMINATION_GRACE_SECONDS")
+
+[
+  "Scripts/run-cross-platform-network-tests.sh",
+  "Scripts/run-network-unit-tests.sh",
+  "Scripts/run-network-coverage.sh"
+].each do |path|
+  body = script(path)
+  assert(body.include?('MAVIO_SKIP_IOS:-}" == "1" && "${MAVIO_SKIP_ANDROID:-}" == "1"') &&
+         body.include?("refusing to pass with both MAVIO_SKIP_IOS=1 and MAVIO_SKIP_ANDROID=1"),
+         "#{path} must fail instead of passing when every platform phase is skipped")
+end
+assert_real_backend_cleanup_is_bounded
+assert_real_backend_secret_file_handoff
+assert_cross_platform_emulator_cleanup_is_bounded
+assert_android_real_backend_infra
+assert_real_backend_runner_has_execution_guards
+assert_real_backend_docs_do_not_inline_verification_code
 
 puts "network CI configuration ok"

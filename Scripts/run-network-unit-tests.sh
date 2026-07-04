@@ -6,6 +6,7 @@ IOS_REPO="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 ANDROID_REPO="${MAVIO_ANDROID_REPO:-/Users/leoqin/Developer/Mavio/mavio_android}"
 TEST_TIMEOUT_SECONDS="${MAVIO_TEST_TIMEOUT_SECONDS:-1800}"
 DISCOVERY_TIMEOUT_SECONDS="${MAVIO_IOS_SIM_DISCOVERY_TIMEOUT_SECONDS:-45}"
+TERMINATION_GRACE_SECONDS="${MAVIO_TEST_TERMINATION_GRACE_SECONDS:-15}"
 LOG_DIR="${MAVIO_TEST_LOG_DIR:-$IOS_REPO/.network-test-logs/unit/$(date +%Y%m%d-%H%M%S)-$$}"
 
 phase_names=()
@@ -13,6 +14,20 @@ phase_statuses=()
 phase_logs=()
 
 mkdir -p "$LOG_DIR"
+
+validate_positive_integer() {
+  local name="$1"
+  local value="$2"
+
+  if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+    printf "error: %s must be a positive integer, got '%s'\n" "$name" "$value" >&2
+    return 1
+  fi
+}
+
+validate_positive_integer "MAVIO_TEST_TIMEOUT_SECONDS" "$TEST_TIMEOUT_SECONDS"
+validate_positive_integer "MAVIO_IOS_SIM_DISCOVERY_TIMEOUT_SECONDS" "$DISCOVERY_TIMEOUT_SECONDS"
+validate_positive_integer "MAVIO_TEST_TERMINATION_GRACE_SECONDS" "$TERMINATION_GRACE_SECONDS"
 
 quote_command() {
   local quoted=()
@@ -31,7 +46,7 @@ terminate_timed_out_process() {
 
   kill -TERM -- "-$pid" 2>/dev/null || true
   kill -TERM "$pid" 2>/dev/null || true
-  sleep 2
+  sleep "$TERMINATION_GRACE_SECONDS"
   kill -KILL -- "-$pid" 2>/dev/null || true
   kill -KILL "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
@@ -211,12 +226,31 @@ find_jdk17_home() {
     fi
   fi
 
+  if command -v java >/dev/null 2>&1; then
+    local java_version
+    java_version="$(java -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')" || true
+    if [[ "$(java_major_version "$java_version")" -ge 17 ]]; then
+      return 0
+    fi
+  fi
+
   return 1
+}
+
+java_major_version() {
+  local version="$1"
+
+  printf "%s" "$version" | sed -E 's/^1\.([0-9]+).*/\1/; s/^([0-9]+).*/\1/'
 }
 
 phase_ios_package_tests() {
   cd "$IOS_REPO"
   swift test --package-path Packages/MavioNetwork
+}
+
+phase_ios_backend_smoke_tool_tests() {
+  cd "$IOS_REPO/Tools/MavioBackendSmoke"
+  swift test
 }
 
 phase_ios_app_network_wiring_tests() {
@@ -244,19 +278,25 @@ phase_android_jvm_network_tests() {
 
   if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]]; then
     java_version="$("$JAVA_HOME/bin/java" -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')" || true
-    if [[ "$java_version" != 17.* ]]; then
-      printf "error: JAVA_HOME must point to JDK 17 for Android Gradle tests, got version '%s' at %s.\n" "$java_version" "$JAVA_HOME" >&2
+    if [[ "$(java_major_version "$java_version")" -lt 17 ]]; then
+      printf "error: JAVA_HOME must point to JDK 17 or newer for Android Gradle tests, got version '%s' at %s.\n" "$java_version" "$JAVA_HOME" >&2
       return 1
     fi
   elif java_home="$(find_jdk17_home)"; then
     export JAVA_HOME="$java_home"
   else
-    printf "error: missing JDK 17. Install JDK 17 or export JAVA_HOME before running Android Gradle tests.\n" >&2
+    printf "error: missing compatible JDK. Install JDK 17 or newer, or export JAVA_HOME before running Android Gradle tests.\n" >&2
     return 1
   fi
 
   cd "$ANDROID_REPO"
-  ./gradlew :mavio-network:check :mavio-app-networking:test
+  MAVIO_NETWORK_CONTRACT_FIXTURES="$IOS_REPO/NetworkContractFixtures" \
+    MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
+    ./gradlew \
+      --no-daemon \
+      -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
+      -Dmavio.requireExternalContractFixtures=true \
+      :mavio-network:check :mavio-app-networking:test
 }
 
 run_main() {
@@ -268,11 +308,18 @@ run_main() {
   printf "Phase timeout: %ss\n" "$TEST_TIMEOUT_SECONDS"
   printf "Logs: %s\n" "$LOG_DIR"
 
+  if [[ "${MAVIO_SKIP_IOS:-}" == "1" && "${MAVIO_SKIP_ANDROID:-}" == "1" ]]; then
+    printf "error: refusing to pass with both MAVIO_SKIP_IOS=1 and MAVIO_SKIP_ANDROID=1.\n" >&2
+    return 1
+  fi
+
   if [[ "${MAVIO_SKIP_IOS:-}" == "1" ]]; then
     skip_phase "iOS package tests" "MAVIO_SKIP_IOS=1"
+    skip_phase "iOS backend smoke tool tests" "MAVIO_SKIP_IOS=1"
     skip_phase "iOS app network wiring tests" "MAVIO_SKIP_IOS=1"
   else
     run_phase "iOS package tests" phase_ios_package_tests || status=1
+    run_phase "iOS backend smoke tool tests" phase_ios_backend_smoke_tool_tests || status=1
     run_phase "iOS app network wiring tests" phase_ios_app_network_wiring_tests || status=1
   fi
 

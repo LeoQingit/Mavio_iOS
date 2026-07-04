@@ -27,6 +27,7 @@ private final class SmokeRunner: @unchecked Sendable {
     private var cleanupToken: String?
     private var verifiedDisposableAccount = false
     private var lastStep = "initializing"
+    private var cleanupDiagnostics: [String] = []
 
     init(configuration: SmokeConfiguration, account: DisposableAccount) throws {
         self.configuration = configuration
@@ -61,7 +62,12 @@ private final class SmokeRunner: @unchecked Sendable {
             try await runLifecycle()
         } catch {
             await cleanupAfterFailure()
-            throw SmokeFailure(lastStep: lastStep, account: account, underlying: error)
+            throw SmokeFailure(
+                lastStep: lastStep,
+                account: account,
+                underlying: error,
+                cleanupDiagnostics: cleanupDiagnostics
+            )
         }
     }
 
@@ -196,35 +202,40 @@ private final class SmokeRunner: @unchecked Sendable {
             do {
                 await authSession.update(token: cleanupToken)
                 try await deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
-                fputs("[smoke] cleanup deleted verified disposable account email=\(account.email)\n", stderr)
+                fputs("[smoke] cleanup deleted verified disposable account account=\(account.logIdentifier)\n", stderr)
                 return
             } catch {
+                cleanupDiagnostics.append("current token: \(diagnosticDescription(for: error))")
                 fputs(
-                    "[smoke] cleanup current token failed email=\(account.email) diagnostic=\(diagnosticDescription(for: error))\n",
+                    "[smoke] cleanup current token failed account=\(account.logIdentifier) diagnostic=\(diagnosticDescription(for: error))\n",
                     stderr
                 )
             }
         }
 
-        do {
-            let fallbackSignIn = try await client.send(
-                MavioAuthAPI.signIn(.emailPassword(
-                    email: account.email,
-                    passwordHash: account.updatedPasswordHash
-                ))
-            )
-            try validateBearerToken(fallbackSignIn)
-            await authSession.update(token: fallbackSignIn.token)
-            try await deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
-            fputs(
-                "[smoke] cleanup fallback deleted verified disposable account email=\(account.email)\n",
-                stderr
-            )
-        } catch {
-            fputs(
-                "[smoke] cleanup fallback failed email=\(account.email) diagnostic=\(diagnosticDescription(for: error))\n",
-                stderr
-            )
+        for passwordHash in [account.updatedPasswordHash, account.passwordHash] {
+            do {
+                let fallbackSignIn = try await client.send(
+                    MavioAuthAPI.signIn(.emailPassword(
+                        email: account.email,
+                        passwordHash: passwordHash
+                    ))
+                )
+                try validateBearerToken(fallbackSignIn)
+                await authSession.update(token: fallbackSignIn.token)
+                try await deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
+                fputs(
+                    "[smoke] cleanup fallback deleted verified disposable account account=\(account.logIdentifier)\n",
+                    stderr
+                )
+                return
+            } catch {
+                cleanupDiagnostics.append("fallback password: \(diagnosticDescription(for: error))")
+                fputs(
+                    "[smoke] cleanup fallback attempt failed account=\(account.logIdentifier) diagnostic=\(diagnosticDescription(for: error))\n",
+                    stderr
+                )
+            }
         }
     }
 
@@ -264,20 +275,54 @@ private final class SmokeRunner: @unchecked Sendable {
     }
 }
 
-private struct SmokeConfiguration: Sendable {
+struct SmokeConfiguration: Sendable {
     let baseURL: URL
     let verificationCode: String
 
     static func load(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
-        let baseURLString = environment["MAVIO_TEST_BASE_URL"] ?? "http://testing.api.mavio.ai:9000"
+        let baseURLString = environment["MAVIO_TEST_BASE_URL"]
+            ?? environment["MAVIO_REAL_BACKEND_BASE_URL"]
+            ?? "http://testing.api.mavio.ai:9000"
         guard let baseURL = URL(string: baseURLString) else {
             throw SmokeError.invalidBaseURL(baseURLString)
         }
 
         return SmokeConfiguration(
             baseURL: baseURL,
-            verificationCode: environment["MAVIO_TEST_VERIFICATION_CODE"] ?? "037941"
+            verificationCode: try verificationCode(environment: environment)
         )
+    }
+
+    private static func verificationCode(environment: [String: String]) throws -> String {
+        if let code = try verificationCodeFile(environment["MAVIO_TEST_VERIFICATION_CODE_FILE"]) {
+            return code
+        }
+        if let code = try verificationCodeFile(environment["MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"]) {
+            return code
+        }
+        if let code = environment["MAVIO_TEST_VERIFICATION_CODE"], !code.isEmpty {
+            return code
+        }
+        if let code = environment["MAVIO_REAL_BACKEND_VERIFICATION_CODE"], !code.isEmpty {
+            return code
+        }
+        if environment["MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE"] == "1" {
+            return "037941"
+        }
+        throw SmokeError.missingVerificationCode
+    }
+
+    private static func verificationCodeFile(_ path: String?) throws -> String? {
+        guard let path, !path.isEmpty else {
+            return nil
+        }
+
+        let code = try String(contentsOfFile: path, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else {
+            throw SmokeError.missingVerificationCode
+        }
+        return code
     }
 }
 
@@ -288,6 +333,10 @@ struct DisposableAccount: Sendable {
     let username: String
     let updatedUsername: String
 
+    var logIdentifier: String {
+        username
+    }
+
     static func make(now: Date = Date(), uuid: UUID = UUID()) -> Self {
         let timestamp = Int(now.timeIntervalSince1970)
         let compactUUID = uuid.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -297,8 +346,8 @@ struct DisposableAccount: Sendable {
             email: "mavio-e2e-\(timestamp)\(uuidPrefix)@example.com",
             passwordHash: sha256Hex("mavio-ios-smoke-password-\(timestamp)-\(uuidPrefix)"),
             updatedPasswordHash: sha256Hex("mavio-ios-smoke-updated-password-\(timestamp)-\(uuidPrefix)"),
-            username: "mav\(timestamp)",
-            updatedUsername: "mvu\(timestamp)"
+            username: "mav\(timestamp)\(String(uuidPrefix.prefix(3)))",
+            updatedUsername: "mvu\(timestamp)\(String(uuidPrefix.prefix(3)))"
         )
     }
 
@@ -331,23 +380,28 @@ private actor MutableBearerAuthSession: AuthSessionRefreshing, AuthSessionCurren
     func handleRefreshFailure() async {}
 }
 
-private struct SmokeFailure: Error, CustomStringConvertible {
+struct SmokeFailure: Error, CustomStringConvertible {
     let lastStep: String
     let account: DisposableAccount
     let underlying: Error
+    let cleanupDiagnostics: [String]
 
     var description: String {
-        [
+        var fields = [
             "lastStep=\"\(lastStep)\"",
-            "email=\(account.email)",
-            "username=\(account.username)",
+            "account=\(account.logIdentifier)",
             "error=\(diagnosticDescription(for: underlying))"
-        ].joined(separator: " ")
+        ]
+        if !cleanupDiagnostics.isEmpty {
+            fields.append("cleanupDiagnostics=\"\(cleanupDiagnostics.joined(separator: " | "))\"")
+        }
+        return fields.joined(separator: " ")
     }
 }
 
-private enum SmokeError: Error, CustomStringConvertible {
+enum SmokeError: Error, CustomStringConvertible {
     case invalidBaseURL(String)
+    case missingVerificationCode
     case emptyToken
     case unexpectedTokenType(String)
     case expiredToken(expiresAtUnixSeconds: Int64)
@@ -362,16 +416,18 @@ private enum SmokeError: Error, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .invalidBaseURL(let value):
-            return "Invalid MAVIO_TEST_BASE_URL: \(value)"
+        case .invalidBaseURL:
+            return "Invalid MAVIO_TEST_BASE_URL. baseURLPresent=true"
+        case .missingVerificationCode:
+            return "Missing real backend verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE, or set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 for local manual fallback."
         case .emptyToken:
             return "JWT token was empty."
         case .unexpectedTokenType(let tokenType):
             return "JWT token_type was '\(tokenType)', expected bearer."
         case .expiredToken(let expiresAtUnixSeconds):
             return "JWT expires_at \(expiresAtUnixSeconds) is not in the future."
-        case .profileEmailMismatch(let expected, let actual):
-            return "Profile email mismatch. expected=\(expected) actual=\(actual ?? "nil")"
+        case .profileEmailMismatch(_, let actual):
+            return "Profile email mismatch. expectedPresent=true actualPresent=\(actual != nil)"
         case .profileUsernameMismatch(let expected, let actual):
             return "Profile username mismatch. expected=\(expected) actual=\(actual)"
         case .profileHasNoPassword:
@@ -449,19 +505,17 @@ private func diagnosticDescription(for error: Error) -> String {
     if let networkError = error as? NetworkError {
         switch networkError {
         case .unauthorized(let backend, _):
-            if let backend {
+            if backend != nil {
                 return [
                     networkError.diagnosticSummary,
-                    "backendCode=\(backend.code)",
-                    "backendMsg=\"\(backend.msg)\"",
+                    "backendCodePresent=\(backend?.code.isEmpty == false)",
                     "backendStatus=401"
                 ].joined(separator: " ")
             }
-        case .backend(let backend, let statusCode, _):
+        case .backend(_, let statusCode, _):
             return [
                 networkError.diagnosticSummary,
-                "backendCode=\(backend.code)",
-                "backendMsg=\"\(backend.msg)\"",
+                "backendCodePresent=\(backendCodePresent(networkError))",
                 "backendStatus=\(statusCode)"
             ].joined(separator: " ")
         case .httpStatus(let statusCode, _):
@@ -476,4 +530,11 @@ private func diagnosticDescription(for error: Error) -> String {
     }
 
     return String(describing: error)
+}
+
+private func backendCodePresent(_ error: NetworkError) -> Bool {
+    if case .backend(let backend, _, _) = error {
+        return !backend.code.isEmpty
+    }
+    return false
 }

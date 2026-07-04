@@ -41,6 +41,19 @@
       "expectedRequestBodies": ["body-fixture", "body-fixture"]
     },
     {
+      "name": "automatic-replay-safe-post-body-retries-transient-failure",
+      "method": "POST",
+      "task": "body",
+      "body": "body-fixture",
+      "replayPolicy": "replaySafe",
+      "transportRetryPolicy": "automatic",
+      "transientFailuresBeforeSuccess": 1,
+      "expectedAttempts": 2,
+      "expectedSleeps": 1,
+      "expectedOutcome": "success",
+      "expectedRequestBodies": ["body-fixture", "body-fixture"]
+    },
+    {
       "name": "replay-safe-upload-data-retries-with-same-bytes",
       "method": "POST",
       "task": "uploadData",

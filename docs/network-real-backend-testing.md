@@ -1,10 +1,10 @@
 # Cross-Platform Real Backend Testing
 
-The cross-platform runner exercises the iOS and Android network stacks against the testing backend. It targets `http://testing.api.mavio.ai:9000` by default and uses the fixed verification code `037941`. Override those only when you are deliberately testing another disposable backend:
+The cross-platform runner exercises the iOS and Android network stacks against the testing backend. It targets `http://testing.api.mavio.ai:9000` by default and now fails closed unless a verification code is provided. Use `MAVIO_TEST_VERIFICATION_CODE` or `MAVIO_REAL_BACKEND_VERIFICATION_CODE`; set `MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1` only for local manual fallback to `037941`.
 
 ```bash
-MAVIO_TEST_BASE_URL=http://testing.api.mavio.ai:9000 \
-MAVIO_TEST_VERIFICATION_CODE=037941 \
+read -rsp "Mavio test verification code: " MAVIO_TEST_VERIFICATION_CODE
+export MAVIO_TEST_VERIFICATION_CODE
 Scripts/run-cross-platform-network-tests.sh
 ```
 
@@ -13,6 +13,8 @@ Scripts/run-cross-platform-network-tests.sh
 Use the fast control-group mode when you want backend and SDK-contract signal without booting Simulator or Emulator device phases:
 
 ```bash
+read -rsp "Mavio test verification code: " MAVIO_TEST_VERIFICATION_CODE
+export MAVIO_TEST_VERIFICATION_CODE
 MAVIO_SKIP_DEVICE_TESTS=1 Scripts/run-cross-platform-network-tests.sh
 ```
 
@@ -23,6 +25,8 @@ This still runs preflight, iOS CLI smoke, and Android JVM smoke. It still requir
 Use the full synchronized run when the local machine has both iOS and Android device toolchains ready:
 
 ```bash
+read -rsp "Mavio test verification code: " MAVIO_TEST_VERIFICATION_CODE
+export MAVIO_TEST_VERIFICATION_CODE
 Scripts/run-cross-platform-network-tests.sh
 ```
 
@@ -40,7 +44,7 @@ Each phase writes a log under `.real-backend-test-logs/` and the final summary r
 
 - Xcode command line tools with `xcrun` and `simctl`.
 - Android SDK with `adb` and Android Emulator available through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or `MAVIO_ANDROID_HOME`.
-- JDK 17, either exported through `JAVA_HOME` or discoverable by `/usr/libexec/java_home -v 17`.
+- JDK 17 or newer, either exported through `JAVA_HOME` or discoverable by `/usr/libexec/java_home -v 17`.
 - Android Gradle wrapper at the Android repo path, defaulting to `/Users/leoqin/Developer/Mavio/mavio_android/gradlew`.
 
 ## Failure Interpretation
@@ -53,8 +57,8 @@ Each phase writes a log under `.real-backend-test-logs/` and the final summary r
 
 ## Current Known Blocker
 
-This machine currently lacks JDK 17. Android Gradle tests, Android instrumentation, and the full cross-platform runner stop at preflight until JDK 17 is installed and exported or discoverable. Because the iOS-side synchronized runner checks the Android toolchain unless `MAVIO_SKIP_ANDROID=1` is set, even iOS phases are not reached by the default or `MAVIO_SKIP_DEVICE_TESTS=1` runs on this machine.
+No current machine-specific blocker is recorded here. If preflight fails, fix the reported local Xcode, Android SDK, adb, or JDK issue before interpreting backend behavior.
 
 ## Safety
 
-These tests create disposable accounts only. Cleanup verifies the generated account identity before deleting. Production is not targeted by the default configuration. Raw JWTs are not logged by the real-backend smoke tests or runner output.
+These tests create disposable accounts only. Cleanup verifies the generated account identity before deleting. Production is not targeted by the default configuration. Raw JWTs are not logged by the real-backend smoke tests or runner output. Avoid putting verification codes directly in shell commands because interactive shell history can retain them.

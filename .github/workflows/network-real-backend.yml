@@ -25,6 +25,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           path: mavio_ios
+          submodules: recursive
           persist-credentials: false
 
       - name: Validate Android CI repository configuration
@@ -60,6 +61,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Validate Android Gradle wrapper
+        working-directory: mavio_android
+        run: Scripts/validate-gradle-wrapper.sh
+
+      - name: Validate network CI configuration
+        working-directory: mavio_ios
+        run: ruby Scripts/validate-network-ci-config.rb
 
       - name: Run synchronized real backend tests
         working-directory: mavio_ios

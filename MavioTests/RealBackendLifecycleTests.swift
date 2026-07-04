@@ -72,7 +72,7 @@ final class RealBackendLifecycleTests: XCTestCase {
             cleanupToken = nil
         } catch {
             XCTFail(diagnosticMessage(
-                "Real backend lifecycle failed at step '\(step)': \(error)",
+                "Real backend lifecycle failed at step '\(step)': \(safeDiagnosticDescription(for: error))",
                 configuration: configuration,
                 account: account
             ))
@@ -83,7 +83,7 @@ final class RealBackendLifecycleTests: XCTestCase {
                     try await deleteVerifiedDisposableAccount(with: context.client, account: account)
                 } catch {
                     XCTFail(diagnosticMessage(
-                        "Failed to clean up verified disposable account: \(error)",
+                        "Failed to clean up verified disposable account: \(safeDiagnosticDescription(for: error))",
                         configuration: configuration,
                         account: account
                     ))
@@ -100,20 +100,124 @@ final class RealBackendLifecycleTests: XCTestCase {
     }
 }
 
+final class RealBackendConfigurationTests: XCTestCase {
+    func testLoadAcceptsRealBackendBaseURLAlias() throws {
+        let configuration = try RealBackendConfiguration.load(environment: [
+            "MAVIO_REAL_BACKEND_BASE_URL": "https://real.example.test",
+            "MAVIO_TEST_VERIFICATION_CODE": "123456"
+        ])
+
+        XCTAssertEqual(configuration.baseURL.absoluteString, "https://real.example.test")
+    }
+
+    func testLoadPrefersTestBaseURLOverRealBackendAlias() throws {
+        let configuration = try RealBackendConfiguration.load(environment: [
+            "MAVIO_TEST_BASE_URL": "https://test.example.test",
+            "MAVIO_REAL_BACKEND_BASE_URL": "https://real.example.test",
+            "MAVIO_TEST_VERIFICATION_CODE": "123456"
+        ])
+
+        XCTAssertEqual(configuration.baseURL.absoluteString, "https://test.example.test")
+    }
+
+    func testLoadRequiresExplicitVerificationCodeByDefault() {
+        XCTAssertThrowsError(try RealBackendConfiguration.load(environment: [:])) { error in
+            guard case RealBackendLifecycleError.missingVerificationCode = error else {
+                return XCTFail("Expected missingVerificationCode, got \(error)")
+            }
+        }
+    }
+
+    func testLoadAcceptsVerificationCodeFromTestEnvironmentFirst() throws {
+        let configuration = try RealBackendConfiguration.load(environment: [
+            "MAVIO_TEST_VERIFICATION_CODE": "123456",
+            "MAVIO_REAL_BACKEND_VERIFICATION_CODE": "654321"
+        ])
+
+        XCTAssertEqual(configuration.verificationCode, "123456")
+    }
+
+    func testLoadAcceptsVerificationCodeFromFileBeforeEnvironmentSecret() throws {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mavio-real-backend-code-\(UUID().uuidString)")
+        try "246810\n".write(to: fileURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+
+        let configuration = try RealBackendConfiguration.load(environment: [
+            "MAVIO_TEST_VERIFICATION_CODE_FILE": fileURL.path,
+            "MAVIO_TEST_VERIFICATION_CODE": "123456"
+        ])
+
+        XCTAssertEqual(configuration.verificationCode, "246810")
+    }
+
+    func testLoadAcceptsRealBackendVerificationCode() throws {
+        let configuration = try RealBackendConfiguration.load(environment: [
+            "MAVIO_REAL_BACKEND_VERIFICATION_CODE": "654321"
+        ])
+
+        XCTAssertEqual(configuration.verificationCode, "654321")
+    }
+
+    func testLoadOnlyUsesDefaultVerificationCodeWhenOptedIn() throws {
+        let configuration = try RealBackendConfiguration.load(environment: [
+            "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE": "1"
+        ])
+
+        XCTAssertEqual(configuration.verificationCode, "037941")
+    }
+}
+
 private struct RealBackendConfiguration: Sendable {
     let baseURL: URL
     let verificationCode: String
 
     static func load(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
-        let baseURLString = environment["MAVIO_REAL_BACKEND_BASE_URL"]
-            ?? environment["MAVIO_TEST_BASE_URL"]
+        let baseURLString = environment["MAVIO_TEST_BASE_URL"]
+            ?? environment["MAVIO_REAL_BACKEND_BASE_URL"]
             ?? "http://testing.api.mavio.ai:9000"
         guard let baseURL = URL(string: baseURLString) else {
-            XCTFail("Invalid real backend base URL: \(baseURLString)")
+            XCTFail("Invalid real backend base URL. baseURLPresent=true")
             throw NetworkError.invalidURL
         }
 
-        return RealBackendConfiguration(baseURL: baseURL, verificationCode: "037941")
+        return RealBackendConfiguration(
+            baseURL: baseURL,
+            verificationCode: try verificationCode(environment: environment)
+        )
+    }
+
+    private static func verificationCode(environment: [String: String]) throws -> String {
+        if let path = environment["MAVIO_TEST_VERIFICATION_CODE_FILE"], !path.isEmpty {
+            return try readVerificationCodeFile(path)
+        }
+
+        if let path = environment["MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"], !path.isEmpty {
+            return try readVerificationCodeFile(path)
+        }
+
+        if let code = environment["MAVIO_TEST_VERIFICATION_CODE"], !code.isEmpty {
+            return code
+        }
+
+        if let code = environment["MAVIO_REAL_BACKEND_VERIFICATION_CODE"], !code.isEmpty {
+            return code
+        }
+
+        if environment["MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE"] == "1" {
+            return "037941"
+        }
+
+        throw RealBackendLifecycleError.missingVerificationCode
+    }
+
+    private static func readVerificationCodeFile(_ path: String) throws -> String {
+        let value = try String(contentsOfFile: path, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else {
+            throw RealBackendLifecycleError.missingVerificationCode
+        }
+        return value
     }
 }
 
@@ -209,6 +313,7 @@ private actor RealBackendAuthSession: AuthSessionRefreshing, AuthSessionCurrentA
 }
 
 private enum RealBackendLifecycleError: Error, CustomStringConvertible {
+    case missingVerificationCode
     case emptyToken
     case unexpectedTokenType(String)
     case expiredToken(expiresAtUnixSeconds: Int64)
@@ -219,14 +324,16 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
 
     var description: String {
         switch self {
+        case .missingVerificationCode:
+            return "Missing real backend verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE, or set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 for local manual fallback."
         case .emptyToken:
             return "JWT token was empty."
         case .unexpectedTokenType(let tokenType):
             return "JWT token_type was '\(tokenType)', expected bearer."
         case .expiredToken(let expiresAtUnixSeconds):
             return "JWT expires_at \(expiresAtUnixSeconds) is not in the future."
-        case .profileEmailMismatch(let expected, let actual):
-            return "Profile email mismatch. expected=\(expected) actual=\(actual ?? "nil")"
+        case .profileEmailMismatch(_, let actual):
+            return "Profile email mismatch. expectedPresent=true actualPresent=\(actual != nil)"
         case .profileUsernameMismatch(let expected, let actual):
             return "Profile username mismatch. expected=\(expected) actual=\(actual)"
         case .profileInviteCodeMissing:
@@ -306,8 +413,15 @@ private func diagnosticMessage(
 ) -> String {
     [
         message,
-        "baseURL=\(configuration.baseURL.absoluteString)",
-        "email=\(account.email)",
-        "username=\(account.username)"
+        "baseURLPresent=true",
+        "account=\(account.username)"
     ].joined(separator: " ")
+}
+
+private func safeDiagnosticDescription(for error: Error) -> String {
+    if let networkError = error as? NetworkError {
+        return networkError.diagnosticSummary
+    }
+
+    return String(describing: type(of: error))
 }
