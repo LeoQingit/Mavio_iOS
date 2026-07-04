@@ -28,6 +28,12 @@ def script(path)
   File.read(File.join(ROOT, path))
 end
 
+def assert_pinned_ref_file(path, label)
+  ref = script(path)
+  assert(ref.match?(/\A[0-9a-fA-F]{40}\n?\z/),
+         "#{label} must contain a full 40-character commit SHA and at most one trailing newline")
+end
+
 def extract_shell_function(body, name)
   match = body.match(/^#{Regexp.escape(name)}\(\) \{\n.*?^\}/m)
   assert(match, "missing shell function #{name}")
@@ -536,6 +542,23 @@ def assert_recursive_checkout(step, message)
          "#{message} must fetch submodules recursively")
 end
 
+assert_pinned_ref_file(".github/network-ci/android-ref.txt", ".github/network-ci/android-ref.txt")
+
+unit_workflow_body = script(".github/workflows/network-unit.yml")
+real_backend_workflow_body = script(".github/workflows/network-real-backend.yml")
+assert(!unit_workflow_body.include?("vars.MAVIO_ANDROID_REF"),
+       "network-unit.yml must use .github/network-ci/android-ref.txt instead of mutable vars.MAVIO_ANDROID_REF")
+assert(!real_backend_workflow_body.include?("vars.MAVIO_ANDROID_REF"),
+       "network-real-backend.yml must use .github/network-ci/android-ref.txt instead of mutable vars.MAVIO_ANDROID_REF")
+assert(!unit_workflow_body.include?("tr -d '[:space:]'"),
+       "network-unit.yml must not normalize whitespace in the Android ref pin")
+assert(!real_backend_workflow_body.include?("tr -d '[:space:]'"),
+       "network-real-backend.yml must not normalize whitespace in the Android ref pin")
+assert(unit_workflow_body.include?('\A[0-9a-fA-F]{40}\n?\z'),
+       "network-unit.yml must validate the Android ref pin as a whole file")
+assert(real_backend_workflow_body.include?('\A[0-9a-fA-F]{40}\n?\z'),
+       "network-real-backend.yml must validate the Android ref pin as a whole file")
+
 unit = workflow(".github/workflows/network-unit.yml")
 unit_triggers = unit["on"] || unit[true]
 unit_pull_request = unit_triggers.fetch("pull_request")
@@ -543,20 +566,20 @@ assert(!unit_pull_request.is_a?(Hash) || !unit_pull_request.key?("paths"),
        "network-unit.yml pull_request trigger must not use paths when its jobs are required checks")
 ci_config_steps = fetch_path(unit, "jobs", "ci-config", "steps")
 ci_config_ios_checkout = checkout_step(ci_config_steps, "Checkout iOS repo")
-ci_config_android_validation = checkout_step(ci_config_steps, "Validate Android CI repository configuration")
+ci_config_android_validation = checkout_step(ci_config_steps, "Read Android ref pin")
 ci_config_android_checkout = checkout_step(ci_config_steps, "Checkout Android repo")
 ci_config_network_validation = checkout_step(ci_config_steps, "Validate network CI configuration")
-ci_config_android_validation_index = step_index(ci_config_steps, "Validate Android CI repository configuration")
+ci_config_android_validation_index = step_index(ci_config_steps, "Read Android ref pin")
 ci_config_android_checkout_index = step_index(ci_config_steps, "Checkout Android repo")
 ci_config_network_validation_index = step_index(ci_config_steps, "Validate network CI configuration")
 unit_ios_checkout = fetch_path(unit, "jobs", "ios-unit", "steps").find { |step| step["uses"]&.start_with?("actions/checkout@") }
 unit_coverage_checkout = fetch_path(unit, "jobs", "ios-coverage", "steps").find { |step| step["uses"]&.start_with?("actions/checkout@") }
 android_steps = fetch_path(unit, "jobs", "android-unit", "steps")
-unit_validation = checkout_step(android_steps, "Validate Android CI repository configuration")
+unit_validation = checkout_step(android_steps, "Read Android ref pin")
 unit_checkout = checkout_step(android_steps, "Checkout Android repo")
 unit_run = checkout_step(android_steps, "Run Android JVM network tests")
 unit_wrapper_validation = checkout_step(android_steps, "Validate Android Gradle wrapper")
-unit_validation_index = step_index(android_steps, "Validate Android CI repository configuration")
+unit_validation_index = step_index(android_steps, "Read Android ref pin")
 unit_checkout_index = step_index(android_steps, "Checkout Android repo")
 unit_wrapper_validation_index = step_index(android_steps, "Validate Android Gradle wrapper")
 unit_run_index = step_index(android_steps, "Run Android JVM network tests")
@@ -564,39 +587,51 @@ unit_run_index = step_index(android_steps, "Run Android JVM network tests")
 assert_recursive_checkout(ci_config_ios_checkout, "network-unit.yml ci-config iOS checkout")
 assert(ci_config_ios_checkout.dig("with", "path") == "mavio_ios",
        "network-unit.yml ci-config iOS checkout must use path mavio_ios so Android can be checked out as a sibling")
-assert(ci_config_android_validation, "network-unit.yml ci-config must validate Android CI configuration")
+assert(ci_config_android_validation, "network-unit.yml ci-config must read the source-controlled Android ref pin")
 assert(ci_config_android_checkout, "network-unit.yml ci-config must checkout the Android repo before running the validator")
 assert(ci_config_android_validation_index && ci_config_android_checkout_index &&
        ci_config_android_validation_index < ci_config_android_checkout_index,
-       "network-unit.yml ci-config must validate Android CI configuration before checkout")
+       "network-unit.yml ci-config must read the Android ref pin before checkout")
 assert(ci_config_android_checkout_index && ci_config_network_validation_index &&
        ci_config_android_checkout_index < ci_config_network_validation_index,
        "network-unit.yml ci-config must checkout Android before validate-network-ci-config.rb")
 assert(ci_config_android_checkout.dig("with", "path") == "mavio_android",
        "network-unit.yml ci-config Android checkout must use path mavio_android")
-assert(ci_config_android_checkout.dig("with", "ref") == "${{ vars.MAVIO_ANDROID_REF }}",
-       "network-unit.yml ci-config Android checkout must use the pinned MAVIO_ANDROID_REF")
+assert(ci_config_android_validation["id"] == "android_pin",
+       "network-unit.yml ci-config Android ref pin step must expose android_pin outputs")
+assert(ci_config_android_validation.dig("env", "MAVIO_ANDROID_REPOSITORY") == "${{ vars.MAVIO_ANDROID_REPOSITORY }}",
+       "network-unit.yml ci-config must validate MAVIO_ANDROID_REPOSITORY")
+assert(ci_config_android_validation.fetch("run").include?(".github/network-ci/android-ref.txt"),
+       "network-unit.yml ci-config must read .github/network-ci/android-ref.txt")
+assert(ci_config_android_validation.fetch("run").include?("android_ref="),
+       "network-unit.yml ci-config must expose android_ref as a step output")
+assert(ci_config_android_checkout.dig("with", "ref") == "${{ steps.android_pin.outputs.android_ref }}",
+       "network-unit.yml ci-config Android checkout must use the source-controlled Android ref pin")
 assert(ci_config_android_checkout.dig("with", "submodules") == "recursive",
        "network-unit.yml ci-config Android checkout must fetch submodules recursively")
 assert(ci_config_network_validation.dig("working-directory") == "mavio_ios",
        "network-unit.yml ci-config validator must run from mavio_ios")
 assert_recursive_checkout(unit_ios_checkout, "network-unit.yml iOS unit checkout")
 assert_recursive_checkout(unit_coverage_checkout, "network-unit.yml iOS coverage checkout")
-assert(unit_validation, "network-unit.yml must validate Android CI configuration")
+assert(unit_validation, "network-unit.yml must read the source-controlled Android ref pin")
 assert(android_steps.count { |step| step["name"] == "Checkout Android repo" } == 1,
        "network-unit.yml must checkout the Android repo exactly once")
 assert(unit_validation_index && unit_checkout_index && unit_validation_index < unit_checkout_index,
-       "network-unit.yml must validate Android CI configuration before checkout")
+       "network-unit.yml must read the Android ref pin before checkout")
+assert(unit_validation["id"] == "android_pin",
+       "network-unit.yml Android ref pin step must expose android_pin outputs")
 assert(unit_validation.dig("env", "MAVIO_ANDROID_REPOSITORY") == "${{ vars.MAVIO_ANDROID_REPOSITORY }}",
        "network-unit.yml must validate MAVIO_ANDROID_REPOSITORY")
-assert(unit_validation.dig("env", "MAVIO_ANDROID_REF") == "${{ vars.MAVIO_ANDROID_REF }}",
-       "network-unit.yml must validate MAVIO_ANDROID_REF")
-assert(unit_validation.fetch("run").include?("MAVIO_ANDROID_REF"),
-       "network-unit.yml validation must fail closed when MAVIO_ANDROID_REF is missing")
-assert(unit_validation.fetch("run").include?("^[0-9a-fA-F]{40}$"),
-       "network-unit.yml must require MAVIO_ANDROID_REF to be a full 40-character SHA")
-assert(unit_checkout.dig("with", "ref") == "${{ vars.MAVIO_ANDROID_REF }}",
-       "network-unit.yml Android checkout must use the pinned MAVIO_ANDROID_REF")
+assert(!unit_validation.fetch("env", {}).key?("MAVIO_ANDROID_REF"),
+       "network-unit.yml must not read MAVIO_ANDROID_REF from mutable repository variables")
+assert(unit_validation.fetch("run").include?(".github/network-ci/android-ref.txt"),
+       "network-unit.yml must read .github/network-ci/android-ref.txt")
+assert(unit_validation.fetch("run").include?("android_ref="),
+       "network-unit.yml must expose android_ref as a step output")
+assert(unit_validation.fetch("run").include?('\A[0-9a-fA-F]{40}\n?\z'),
+       "network-unit.yml must validate the Android ref pin as a whole file")
+assert(unit_checkout.dig("with", "ref") == "${{ steps.android_pin.outputs.android_ref }}",
+       "network-unit.yml Android checkout must use the source-controlled Android ref pin")
 assert(unit_checkout.dig("with", "submodules") == "recursive",
        "network-unit.yml Android checkout must fetch submodules recursively")
 assert(!unit_checkout.key?("if"), "network-unit.yml Android checkout must not be conditionally skipped")
@@ -611,34 +646,38 @@ assert(unit_wrapper_validation.fetch("run").include?("Scripts/validate-gradle-wr
 real_backend = workflow(".github/workflows/network-real-backend.yml")
 real_steps = fetch_path(real_backend, "jobs", "real-backend", "steps")
 real_ios_checkout = checkout_step(real_steps, "Checkout iOS repo")
-real_validation = checkout_step(real_steps, "Validate Android CI repository configuration")
+real_validation = checkout_step(real_steps, "Read Android ref pin")
 real_checkout = checkout_step(real_steps, "Checkout Android repo")
 real_run = checkout_step(real_steps, "Run synchronized real backend tests")
 real_wrapper_validation = checkout_step(real_steps, "Validate Android Gradle wrapper")
 real_network_ci_validation = checkout_step(real_steps, "Validate network CI configuration")
-real_validation_index = step_index(real_steps, "Validate Android CI repository configuration")
+real_validation_index = step_index(real_steps, "Read Android ref pin")
 real_checkout_index = step_index(real_steps, "Checkout Android repo")
 real_wrapper_validation_index = step_index(real_steps, "Validate Android Gradle wrapper")
 real_network_ci_validation_index = step_index(real_steps, "Validate network CI configuration")
 real_run_index = step_index(real_steps, "Run synchronized real backend tests")
 
 assert_recursive_checkout(real_ios_checkout, "network-real-backend.yml iOS checkout")
-assert(real_validation, "network-real-backend.yml must validate Android CI configuration")
+assert(real_validation, "network-real-backend.yml must read the source-controlled Android ref pin")
 assert(real_steps.count { |step| step["name"] == "Checkout Android repo" } == 1,
        "network-real-backend.yml must checkout the Android repo exactly once")
 assert(real_validation_index && real_checkout_index && real_validation_index < real_checkout_index,
-       "network-real-backend.yml must validate Android CI configuration before checkout")
+       "network-real-backend.yml must read the Android ref pin before checkout")
+assert(real_validation["id"] == "android_pin",
+       "network-real-backend.yml Android ref pin step must expose android_pin outputs")
 assert(real_validation.dig("env", "MAVIO_ANDROID_REPOSITORY") == "${{ vars.MAVIO_ANDROID_REPOSITORY }}",
        "network-real-backend.yml must validate MAVIO_ANDROID_REPOSITORY")
-assert(real_validation.dig("env", "MAVIO_ANDROID_REF") == "${{ vars.MAVIO_ANDROID_REF }}",
-       "network-real-backend.yml must validate MAVIO_ANDROID_REF")
-assert(real_validation.fetch("run").include?("MAVIO_ANDROID_REF"),
-       "network-real-backend.yml validation must fail closed when MAVIO_ANDROID_REF is missing")
-assert(real_validation.fetch("run").include?("^[0-9a-fA-F]{40}$"),
-       "network-real-backend.yml must require MAVIO_ANDROID_REF to be a full 40-character SHA")
+assert(!real_validation.fetch("env", {}).key?("MAVIO_ANDROID_REF"),
+       "network-real-backend.yml must not read MAVIO_ANDROID_REF from mutable repository variables")
+assert(real_validation.fetch("run").include?(".github/network-ci/android-ref.txt"),
+       "network-real-backend.yml must read .github/network-ci/android-ref.txt")
+assert(real_validation.fetch("run").include?("android_ref="),
+       "network-real-backend.yml must expose android_ref as a step output")
+assert(real_validation.fetch("run").include?('\A[0-9a-fA-F]{40}\n?\z'),
+       "network-real-backend.yml must validate the Android ref pin as a whole file")
 assert(!real_checkout.key?("if"), "network-real-backend.yml Android checkout must not be conditionally skipped")
-assert(real_checkout.dig("with", "ref") == "${{ vars.MAVIO_ANDROID_REF }}",
-       "network-real-backend.yml Android checkout must use the pinned MAVIO_ANDROID_REF")
+assert(real_checkout.dig("with", "ref") == "${{ steps.android_pin.outputs.android_ref }}",
+       "network-real-backend.yml Android checkout must use the source-controlled Android ref pin")
 assert(real_checkout.dig("with", "submodules") == "recursive",
        "network-real-backend.yml Android checkout must fetch submodules recursively")
 assert(real_run.dig("env", "MAVIO_SKIP_ANDROID") == "0",
