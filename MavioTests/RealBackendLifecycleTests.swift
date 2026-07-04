@@ -138,10 +138,7 @@ final class RealBackendConfigurationTests: XCTestCase {
     }
 
     func testLoadAcceptsVerificationCodeFromFileBeforeEnvironmentSecret() throws {
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mavio-real-backend-code-\(UUID().uuidString)")
-        try "246810\n".write(to: fileURL, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let fileURL = try makeVerificationCodeFile(contents: "246810\n")
 
         let configuration = try RealBackendConfiguration.load(environment: [
             "MAVIO_TEST_VERIFICATION_CODE_FILE": fileURL.path,
@@ -149,6 +146,114 @@ final class RealBackendConfigurationTests: XCTestCase {
         ])
 
         XCTAssertEqual(configuration.verificationCode, "246810")
+    }
+
+    func testLoadRejectsMultilineVerificationCodeFileWithoutLeakingPathOrSecret() throws {
+        let fileURL = try makeVerificationCodeFile(contents: "246810\n135790\n")
+
+        XCTAssertThrowsError(
+            try RealBackendConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": fileURL.path
+            ])
+        ) { error in
+            XCTAssertEqual(
+                String(describing: error),
+                "Invalid verification code file. reason=multiLine pathPresent=true"
+            )
+            XCTAssertFalse(String(describing: error).contains(fileURL.path))
+            XCTAssertFalse(String(describing: error).contains("246810"))
+        }
+    }
+
+    func testLoadRejectsEmbeddedNewlineVerificationCodeFileWithoutLeakingPathOrSecret() throws {
+        let fileURL = try makeVerificationCodeFile(contents: "246810\n135790")
+
+        XCTAssertThrowsError(
+            try RealBackendConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": fileURL.path
+            ])
+        ) { error in
+            XCTAssertEqual(
+                String(describing: error),
+                "Invalid verification code file. reason=multiLine pathPresent=true"
+            )
+            XCTAssertFalse(String(describing: error).contains(fileURL.path))
+            XCTAssertFalse(String(describing: error).contains("246810"))
+            XCTAssertFalse(String(describing: error).contains("135790"))
+        }
+    }
+
+    func testLoadRejectsLeadingNewlineVerificationCodeFileWithoutLeakingPathOrSecret() throws {
+        let fileURL = try makeVerificationCodeFile(contents: "\n246810")
+
+        XCTAssertThrowsError(
+            try RealBackendConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": fileURL.path
+            ])
+        ) { error in
+            XCTAssertEqual(
+                String(describing: error),
+                "Invalid verification code file. reason=multiLine pathPresent=true"
+            )
+            XCTAssertFalse(String(describing: error).contains(fileURL.path))
+            XCTAssertFalse(String(describing: error).contains("246810"))
+        }
+    }
+
+    func testLoadRejectsCarriageReturnVerificationCodeFile() throws {
+        let fileURL = try makeVerificationCodeFile(contents: "246810\r\n")
+
+        XCTAssertThrowsError(
+            try RealBackendConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": fileURL.path
+            ])
+        ) { error in
+            XCTAssertEqual(
+                String(describing: error),
+                "Invalid verification code file. reason=multiLine pathPresent=true"
+            )
+            XCTAssertFalse(String(describing: error).contains(fileURL.path))
+            XCTAssertFalse(String(describing: error).contains("246810"))
+        }
+    }
+
+    func testLoadRejectsOversizedVerificationCodeFileWithoutLeakingPathOrSecret() throws {
+        let secret = String(repeating: "1", count: 65)
+        let fileURL = try makeVerificationCodeFile(contents: secret)
+
+        XCTAssertThrowsError(
+            try RealBackendConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": fileURL.path
+            ])
+        ) { error in
+            XCTAssertEqual(
+                String(describing: error),
+                "Invalid verification code file. reason=tooLarge pathPresent=true"
+            )
+            XCTAssertFalse(String(describing: error).contains(fileURL.path))
+            XCTAssertFalse(String(describing: error).contains(secret))
+        }
+    }
+
+    func testLoadRejectsDirectoryVerificationCodeFileWithoutLeakingPath() throws {
+        let directoryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mavio-real-backend-code-dir-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directoryURL)
+        }
+
+        XCTAssertThrowsError(
+            try RealBackendConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": directoryURL.path
+            ])
+        ) { error in
+            XCTAssertEqual(
+                String(describing: error),
+                "Invalid verification code file. reason=notRegular pathPresent=true"
+            )
+            XCTAssertFalse(String(describing: error).contains(directoryURL.path))
+        }
     }
 
     func testLoadAcceptsRealBackendVerificationCode() throws {
@@ -166,9 +271,21 @@ final class RealBackendConfigurationTests: XCTestCase {
 
         XCTAssertEqual(configuration.verificationCode, "037941")
     }
+
+    private func makeVerificationCodeFile(contents: String) throws -> URL {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mavio-real-backend-code-\(UUID().uuidString)")
+        try contents.write(to: fileURL, atomically: true, encoding: .utf8)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        return fileURL
+    }
 }
 
 private struct RealBackendConfiguration: Sendable {
+    private static let maxVerificationCodeFileBytes: UInt64 = 64
+
     let baseURL: URL
     let verificationCode: String
 
@@ -212,8 +329,30 @@ private struct RealBackendConfiguration: Sendable {
     }
 
     private static func readVerificationCodeFile(_ path: String) throws -> String {
-        let value = try String(contentsOfFile: path, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = URL(fileURLWithPath: path)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw RealBackendLifecycleError.invalidVerificationCodeFile(reason: "notRegular")
+        }
+        let fileHandle = try FileHandle(forReadingFrom: url)
+        defer {
+            try? fileHandle.close()
+        }
+        let data = try fileHandle.read(upToCount: Int(maxVerificationCodeFileBytes) + 1) ?? Data()
+        guard data.count <= Int(maxVerificationCodeFileBytes) else {
+            throw RealBackendLifecycleError.invalidVerificationCodeFile(reason: "tooLarge")
+        }
+        guard let contents = String(data: data, encoding: .utf8) else {
+            throw RealBackendLifecycleError.invalidVerificationCodeFile(reason: "invalidEncoding")
+        }
+        guard !contents.contains("\r") else {
+            throw RealBackendLifecycleError.invalidVerificationCodeFile(reason: "multiLine")
+        }
+        let normalized = contents.hasSuffix("\n") ? String(contents.dropLast()) : contents
+        guard normalized.rangeOfCharacter(from: .newlines) == nil else {
+            throw RealBackendLifecycleError.invalidVerificationCodeFile(reason: "multiLine")
+        }
+        let value = normalized.trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty else {
             throw RealBackendLifecycleError.missingVerificationCode
         }
@@ -314,6 +453,7 @@ private actor RealBackendAuthSession: AuthSessionRefreshing, AuthSessionCurrentA
 
 private enum RealBackendLifecycleError: Error, CustomStringConvertible {
     case missingVerificationCode
+    case invalidVerificationCodeFile(reason: String)
     case emptyToken
     case unexpectedTokenType(String)
     case expiredToken(expiresAtUnixSeconds: Int64)
@@ -326,6 +466,8 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
         switch self {
         case .missingVerificationCode:
             return "Missing real backend verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE, or set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 for local manual fallback."
+        case .invalidVerificationCodeFile(let reason):
+            return "Invalid verification code file. reason=\(reason) pathPresent=true"
         case .emptyToken:
             return "JWT token was empty."
         case .unexpectedTokenType(let tokenType):

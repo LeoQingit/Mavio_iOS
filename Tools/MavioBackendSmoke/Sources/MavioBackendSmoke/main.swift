@@ -276,6 +276,8 @@ private final class SmokeRunner: @unchecked Sendable {
 }
 
 struct SmokeConfiguration: Sendable {
+    private static let maxVerificationCodeFileBytes: UInt64 = 64
+
     let baseURL: URL
     let verificationCode: String
 
@@ -317,8 +319,30 @@ struct SmokeConfiguration: Sendable {
             return nil
         }
 
-        let code = try String(contentsOfFile: path, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = URL(fileURLWithPath: path)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "notRegular")
+        }
+        let fileHandle = try FileHandle(forReadingFrom: url)
+        defer {
+            try? fileHandle.close()
+        }
+        let data = try fileHandle.read(upToCount: Int(maxVerificationCodeFileBytes) + 1) ?? Data()
+        guard data.count <= Int(maxVerificationCodeFileBytes) else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "tooLarge")
+        }
+        guard let contents = String(data: data, encoding: .utf8) else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "invalidEncoding")
+        }
+        guard !contents.contains("\r") else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "multiLine")
+        }
+        let normalized = contents.hasSuffix("\n") ? String(contents.dropLast()) : contents
+        guard normalized.rangeOfCharacter(from: .newlines) == nil else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "multiLine")
+        }
+        let code = normalized.trimmingCharacters(in: .whitespaces)
         guard !code.isEmpty else {
             throw SmokeError.missingVerificationCode
         }
@@ -401,6 +425,7 @@ struct SmokeFailure: Error, CustomStringConvertible {
 
 enum SmokeError: Error, CustomStringConvertible {
     case invalidBaseURL(String)
+    case invalidVerificationCodeFile(reason: String)
     case missingVerificationCode
     case emptyToken
     case unexpectedTokenType(String)
@@ -418,6 +443,8 @@ enum SmokeError: Error, CustomStringConvertible {
         switch self {
         case .invalidBaseURL:
             return "Invalid MAVIO_TEST_BASE_URL. baseURLPresent=true"
+        case .invalidVerificationCodeFile(let reason):
+            return "Invalid verification code file. reason=\(reason) pathPresent=true"
         case .missingVerificationCode:
             return "Missing real backend verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE, or set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 for local manual fallback."
         case .emptyToken:

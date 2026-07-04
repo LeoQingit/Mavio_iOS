@@ -61,6 +61,73 @@ def assert_redaction_behavior(path)
   end
 end
 
+def assert_verification_code_file_reader_behavior(path)
+  function = extract_shell_function(script(path), "read_verification_code_file")
+
+  Tempfile.create(["verification-code-good", ".txt"]) do |good|
+    Tempfile.create(["verification-code-embedded-newline", ".txt"]) do |embedded_newline|
+      Tempfile.create(["verification-code-leading-newline", ".txt"]) do |leading_newline|
+        Tempfile.create(["verification-code-crlf", ".txt"]) do |crlf|
+          good.write("123456\n")
+          good.close
+          embedded_newline.write("123456\n789")
+          embedded_newline.close
+          leading_newline.write("\n123456")
+          leading_newline.close
+          crlf.write("123456\r\n")
+          crlf.close
+
+          Tempfile.create(["verification-code-reader-validation", ".sh"]) do |file|
+            file.write(<<~BASH)
+              #!/usr/bin/env bash
+              set -euo pipefail
+              MAX_VERIFICATION_CODE_FILE_BYTES=64
+              #{function}
+
+              good="$(read_verification_code_file "$1")"
+              [[ "$good" == "123456" ]]
+
+              if read_verification_code_file "$2" >"$5.out" 2>"$5.err"; then
+                exit 11
+              fi
+              if grep -Fq "$2" "$5.err" || grep -Fq "123456" "$5.err" || grep -Fq "789" "$5.err"; then
+                exit 12
+              fi
+
+              if read_verification_code_file "$3" >"$5.out" 2>"$5.err"; then
+                exit 13
+              fi
+              if grep -Fq "$3" "$5.err" || grep -Fq "123456" "$5.err"; then
+                exit 14
+              fi
+
+              if read_verification_code_file "$4" >"$5.out" 2>"$5.err"; then
+                exit 15
+              fi
+              if grep -Fq "$4" "$5.err" || grep -Fq "123456" "$5.err"; then
+                exit 16
+              fi
+            BASH
+            file.close
+
+            marker = "#{file.path}.marker"
+            _stdout, stderr, status = Open3.capture3(
+              "bash",
+              file.path,
+              good.path,
+              embedded_newline.path,
+              leading_newline.path,
+              crlf.path,
+              marker
+            )
+            assert(status.success?, "#{path} verification-code file reader behavioral probe failed: #{stderr}")
+          end
+        end
+      end
+    end
+  end
+end
+
 def assert_timeout_command_redaction_behavior(path)
   sentinel = "codex-timeout-redaction-sentinel-#{Process.pid}"
   base_url_sentinel = "https://codex-timeout-url-sentinel-#{Process.pid}.example.test/private?token=secret"
@@ -288,6 +355,7 @@ def assert_real_backend_secret_file_handoff
   run_phase = extract_shell_function(runner, "run_phase")
   ios_runner = script("Scripts/run-real-backend-tests.sh")
   ios_tool = script("Tools/MavioBackendSmoke/Sources/MavioBackendSmoke/main.swift")
+  ios_app_tests = script("MavioTests/RealBackendLifecycleTests.swift")
   android_support = File.read(
     File.join(ROOT, "../mavio_android/mavio-real-backend-test-support/src/main/kotlin/com/mavio/testsupport/RealBackendLifecycle.kt")
   )
@@ -295,6 +363,24 @@ def assert_real_backend_secret_file_handoff
   assert(runner.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
          runner.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
          "run-cross-platform-network-tests.sh must accept verification-code file aliases")
+  assert(runner.include?("MAX_VERIFICATION_CODE_FILE_BYTES=64") &&
+         runner.include?("read_verification_code_file") &&
+         runner.include?("carriage_return_count") &&
+         runner.include?("last_byte") &&
+         runner.include?("tail -c 1") &&
+         !runner.include?('cat "$MAVIO_TEST_VERIFICATION_CODE_FILE"') &&
+         !runner.include?('cat "$MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"'),
+         "run-cross-platform-network-tests.sh must bound verification-code file reads without raw cat and reject CR or embedded LF")
+  assert(ios_runner.include?("MAX_VERIFICATION_CODE_FILE_BYTES=64") &&
+         ios_runner.include?("read_verification_code_file") &&
+         ios_runner.include?("carriage_return_count") &&
+         ios_runner.include?("last_byte") &&
+         ios_runner.include?("tail -c 1") &&
+         !ios_runner.include?('cat "$MAVIO_TEST_VERIFICATION_CODE_FILE"') &&
+         !ios_runner.include?('cat "$MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"'),
+         "run-real-backend-tests.sh must bound verification-code file reads without raw cat and reject CR or embedded LF")
+  assert_verification_code_file_reader_behavior("Scripts/run-cross-platform-network-tests.sh")
+  assert_verification_code_file_reader_behavior("Scripts/run-real-backend-tests.sh")
   assert(runner.include?("chmod 600 \"$VERIFICATION_CODE_FILE\""),
          "run-cross-platform-network-tests.sh must create a 0600 local verification-code file")
   assert(runner.include?("unset MAVIO_TEST_VERIFICATION_CODE MAVIO_REAL_BACKEND_VERIFICATION_CODE"),
@@ -328,9 +414,29 @@ def assert_real_backend_secret_file_handoff
   assert(ios_tool.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
          ios_tool.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
          "MavioBackendSmoke must support verification-code file env aliases")
+  assert(ios_tool.include?("maxVerificationCodeFileBytes") &&
+         ios_tool.include?("invalidVerificationCodeFile") &&
+         ios_tool.include?("FileHandle(forReadingFrom:") &&
+         ios_tool.include?("read(upToCount: Int(maxVerificationCodeFileBytes) + 1)") &&
+         !ios_tool.include?("String(contentsOfFile: path") &&
+         !ios_tool.include?("String(contentsOf: url"),
+         "MavioBackendSmoke must bound verification-code file reads")
+  assert(ios_app_tests.include?("maxVerificationCodeFileBytes") &&
+         ios_app_tests.include?("invalidVerificationCodeFile") &&
+         ios_app_tests.include?("FileHandle(forReadingFrom:") &&
+         ios_app_tests.include?("read(upToCount: Int(maxVerificationCodeFileBytes) + 1)") &&
+         !ios_app_tests.include?("String(contentsOfFile: path") &&
+         !ios_app_tests.include?("String(contentsOf: url"),
+         "iOS real-backend XCTest must bound verification-code file reads")
   assert(android_support.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
          android_support.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
          "Android real-backend support must support verification-code file env aliases")
+  assert(android_support.include?("MaxVerificationCodeFileBytes") &&
+         android_support.include?("readVerificationCodeFile") &&
+         android_support.include?("readNBytes(MaxVerificationCodeFileBytes + 1)") &&
+         !android_support.include?("Files.readString(Path.of(path)).trim()") &&
+         !android_support.include?("Files.readString(codePath)"),
+         "Android real-backend support must bound verification-code file reads")
 end
 
 def assert_android_real_backend_infra
@@ -358,6 +464,9 @@ def assert_android_real_backend_infra
          "Android test host must forward MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE to instrumentation")
   assert(instrumented_test.include?('arguments.getString("mavioRealBackendVerificationCodeFile")'),
          "Android instrumentation test must read the real-backend verification-code file alias")
+  assert(instrumented_test.include?("RealBackendConfiguration.readVerificationCodeFile") &&
+         !instrumented_test.include?("readText()"),
+         "Android instrumentation test must use bounded verification-code file reads")
 end
 
 def assert_real_backend_runner_has_execution_guards

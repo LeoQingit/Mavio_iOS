@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCHEME="Mavio"
 DEFAULT_BASE_URL="http://testing.api.mavio.ai:9000"
+MAX_VERIFICATION_CODE_FILE_BYTES=64
 SIMULATOR_NAME="${MAVIO_REAL_BACKEND_SIM_NAME:-Mavio Real Backend iPhone}"
 DISCOVERY_TIMEOUT="${MAVIO_REAL_BACKEND_DISCOVERY_TIMEOUT:-45}"
 BOOT_TIMEOUT="${MAVIO_REAL_BACKEND_BOOT_TIMEOUT:-180}"
@@ -33,21 +34,13 @@ resolve_base_url() {
 resolve_verification_code() {
   local code
   if [[ -n "${MAVIO_TEST_VERIFICATION_CODE_FILE:-}" ]]; then
-    code="$(cat "$MAVIO_TEST_VERIFICATION_CODE_FILE")"
-    if [[ -z "$code" ]]; then
-      printf "verification code file is empty: %s\n" "$MAVIO_TEST_VERIFICATION_CODE_FILE" >&2
-      return 1
-    fi
+    code="$(read_verification_code_file "$MAVIO_TEST_VERIFICATION_CODE_FILE")"
     printf "%s" "$code"
     return 0
   fi
 
   if [[ -n "${MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE:-}" ]]; then
-    code="$(cat "$MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE")"
-    if [[ -z "$code" ]]; then
-      printf "verification code file is empty: %s\n" "$MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE" >&2
-      return 1
-    fi
+    code="$(read_verification_code_file "$MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE")"
     printf "%s" "$code"
     return 0
   fi
@@ -62,6 +55,49 @@ resolve_verification_code() {
     printf "missing verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE; set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 only for local manual fallback.\n" >&2
     return 1
   fi
+}
+
+read_verification_code_file() {
+  local path="$1"
+  local byte_count carriage_return_count newline_count last_byte code
+
+  if [[ ! -f "$path" ]]; then
+    printf "verification code file must be a regular file. pathPresent=true\n" >&2
+    return 1
+  fi
+
+  byte_count="$(wc -c <"$path" | tr -d '[:space:]')"
+  if [[ ! "$byte_count" =~ ^[0-9]+$ || "$byte_count" -gt "$MAX_VERIFICATION_CODE_FILE_BYTES" ]]; then
+    printf "verification code file must be at most %s bytes. pathPresent=true\n" "$MAX_VERIFICATION_CODE_FILE_BYTES" >&2
+    return 1
+  fi
+
+  carriage_return_count="$(tr -cd '\r' <"$path" | wc -c | tr -d '[:space:]')"
+  if [[ "$carriage_return_count" -gt 0 ]]; then
+    printf "verification code file must contain a single LF-terminated line without carriage returns. pathPresent=true\n" >&2
+    return 1
+  fi
+
+  newline_count="$(tr -cd '\n' <"$path" | wc -c | tr -d '[:space:]')"
+  if [[ "$newline_count" -gt 1 ]]; then
+    printf "verification code file must contain a single LF-terminated line without carriage returns. pathPresent=true\n" >&2
+    return 1
+  fi
+  if [[ "$newline_count" -eq 1 ]]; then
+    last_byte="$(tail -c 1 "$path" | od -An -t x1 | tr -d '[:space:]')"
+    if [[ "$last_byte" != "0a" ]]; then
+      printf "verification code file must contain a single LF-terminated line without carriage returns. pathPresent=true\n" >&2
+      return 1
+    fi
+  fi
+
+  IFS= read -r code <"$path" || true
+  if [[ -z "$code" ]]; then
+    printf "verification code file is empty. pathPresent=true\n" >&2
+    return 1
+  fi
+
+  printf "%s" "$code"
 }
 
 validate_positive_integer "MAVIO_REAL_BACKEND_DISCOVERY_TIMEOUT" "$DISCOVERY_TIMEOUT"

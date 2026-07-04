@@ -158,6 +158,117 @@ final class DisposableAccountTests: XCTestCase {
         }
     }
 
+    func testSmokeConfigurationRejectsMultilineVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: "111111\n222222\n")
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Invalid verification code file"))
+            XCTAssertTrue(description.contains("reason=multiLine"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+            XCTAssertFalse(description.contains("111111"))
+            XCTAssertFalse(description.contains("222222"))
+        }
+    }
+
+    func testSmokeConfigurationRejectsEmbeddedNewlineVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: "111111\n222222")
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Invalid verification code file"))
+            XCTAssertTrue(description.contains("reason=multiLine"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+            XCTAssertFalse(description.contains("111111"))
+            XCTAssertFalse(description.contains("222222"))
+        }
+    }
+
+    func testSmokeConfigurationRejectsLeadingNewlineVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: "\n111111")
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Invalid verification code file"))
+            XCTAssertTrue(description.contains("reason=multiLine"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+            XCTAssertFalse(description.contains("111111"))
+        }
+    }
+
+    func testSmokeConfigurationRejectsCarriageReturnVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: "111111\r\n")
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Invalid verification code file"))
+            XCTAssertTrue(description.contains("reason=multiLine"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+            XCTAssertFalse(description.contains("111111"))
+        }
+    }
+
+    func testSmokeConfigurationRejectsOversizedVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: String(repeating: "1", count: 65))
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("reason=tooLarge"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+        }
+    }
+
+    func testSmokeConfigurationRejectsDirectoryVerificationCodeFile() throws {
+        let directoryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mavio-backend-smoke-dir-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directoryURL)
+        }
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": directoryURL.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("reason=notRegular"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(directoryURL.path))
+        }
+    }
+
     func testSmokeConfigurationFallsBackToRealBackendVerificationCode() throws {
         let configuration = try SmokeConfiguration.load(environment: [
             "MAVIO_REAL_BACKEND_BASE_URL": "https://real.example.test",
