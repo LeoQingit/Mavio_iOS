@@ -11,6 +11,7 @@ LOG_DIR="${MAVIO_TEST_LOG_DIR:-$IOS_REPO/.network-test-logs/coverage/$(date +%Y%
 ARTIFACT_DIR="$LOG_DIR/artifacts"
 IOS_PACKAGE_ARTIFACT_DIR="$ARTIFACT_DIR/ios-package"
 IOS_APP_RESULT_BUNDLE="$ARTIFACT_DIR/Mavio-Network.xcresult"
+IOS_PACKAGE_COVERAGE_MIN_PERCENT="${MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT:-80.0}"
 IOS_APP_COVERAGE_TARGET_NAME="${MAVIO_IOS_APP_COVERAGE_TARGET_NAME:-Mavio.app}"
 IOS_APP_COVERAGE_MIN_PERCENT="${MAVIO_IOS_APP_COVERAGE_MIN_PERCENT:-80.0}"
 ANDROID_ARTIFACT_DIR="$ARTIFACT_DIR/android"
@@ -316,10 +317,53 @@ enforce_ios_app_coverage_threshold() {
   ' "$report_json" "$target_name" "$minimum_percent"
 }
 
+enforce_ios_package_coverage_threshold() {
+  local report_json="$1"
+  local minimum_percent="$2"
+
+  ruby -rjson -e '
+    report_path, minimum_text = ARGV
+
+    minimum = Float(minimum_text)
+    if minimum < 0.0 || minimum > 100.0
+      warn "error: coverage minimum must be between 0 and 100, got #{minimum_text}"
+      exit 2
+    end
+
+    report = JSON.parse(File.read(report_path))
+    totals = report.fetch("data").fetch(0).fetch("totals").fetch("lines")
+    percent = totals.fetch("percent").to_f
+    covered = totals.fetch("covered", "?")
+    count = totals.fetch("count", "?")
+    puts format("iOS package coverage: %.2f%% (%s/%s), minimum %.2f%%", percent, covered, count, minimum)
+
+    if percent + 0.000001 < minimum
+      warn format("error: iOS package coverage %.2f%% is below minimum %.2f%%", percent, minimum)
+      exit 1
+    end
+  ' "$report_json" "$minimum_percent"
+}
+
 phase_ios_package_coverage() {
+  local coverage_binary coverage_summary_json profdata
+
   cd "$IOS_REPO"
   mkdir -p "$IOS_PACKAGE_ARTIFACT_DIR"
   swift test --package-path Packages/MavioNetwork --enable-code-coverage
+  coverage_binary="$(swift test --package-path Packages/MavioNetwork --show-codecov-path)"
+  profdata="Packages/MavioNetwork/.build/debug/codecov/default.profdata"
+  if [[ ! -s "$coverage_binary" ]]; then
+    printf "error: missing SwiftPM coverage binary at %s\n" "$coverage_binary" >&2
+    return 1
+  fi
+  if [[ ! -s "$profdata" ]]; then
+    printf "error: missing SwiftPM coverage profile at %s\n" "$profdata" >&2
+    return 1
+  fi
+
+  coverage_summary_json="$IOS_PACKAGE_ARTIFACT_DIR/package-coverage-summary.json"
+  xcrun llvm-cov export --summary-only "$coverage_binary" -instr-profile "$profdata" >"$coverage_summary_json"
+  enforce_ios_package_coverage_threshold "$coverage_summary_json" "$IOS_PACKAGE_COVERAGE_MIN_PERCENT"
   find Packages/MavioNetwork/.build -type f \( -name '*.profdata' -o -name '*.json' -o -name '*.txt' \) > "$IOS_PACKAGE_ARTIFACT_DIR/package-coverage-files.txt" || true
 }
 
@@ -409,6 +453,9 @@ run_main() {
 if [[ "${1:-}" == "__run_phase" ]]; then
   shift
   "$@"
+elif [[ "${1:-}" == "__enforce_ios_package_coverage_threshold" ]]; then
+  shift
+  enforce_ios_package_coverage_threshold "$@"
 elif [[ "${1:-}" == "__enforce_ios_app_coverage_threshold" ]]; then
   shift
   enforce_ios_app_coverage_threshold "$@"

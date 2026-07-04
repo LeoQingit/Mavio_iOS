@@ -522,6 +522,19 @@ def assert_all_gradle_invocations_are_hardened(path)
   end
 end
 
+def assert_ios_package_coverage_fails_closed
+  body = script("Scripts/run-network-coverage.sh")
+  package_phase = extract_shell_function(body, "phase_ios_package_coverage")
+  assert(body.include?("MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT"),
+         "run-network-coverage.sh must define a SwiftPM package coverage minimum")
+  assert(body.include?("enforce_ios_package_coverage_threshold"),
+         "run-network-coverage.sh must fail closed on SwiftPM package coverage")
+  assert(body.include?("llvm-cov export") && body.include?("summary-only"),
+         "run-network-coverage.sh must export SwiftPM package line coverage from llvm-cov")
+  assert(package_phase.include?("enforce_ios_package_coverage_threshold"),
+         "run-network-coverage.sh iOS package coverage phase must enforce its minimum")
+end
+
 def assert_real_backend_docs_do_not_inline_verification_code
   body = script("docs/network-real-backend-testing.md")
   assert(!body.match?(/MAVIO_TEST_VERIFICATION_CODE=037941\s+(?:\\\s*)?Scripts\/run-cross-platform-network-tests\.sh/),
@@ -658,8 +671,13 @@ real_checkout_index = step_index(real_steps, "Checkout Android repo")
 real_wrapper_validation_index = step_index(real_steps, "Validate Android Gradle wrapper")
 real_network_ci_validation_index = step_index(real_steps, "Validate network CI configuration")
 real_run_index = step_index(real_steps, "Run synchronized real backend tests")
+real_triggers = real_backend["on"] || real_backend[true]
+real_run_device_tests = real_triggers.fetch("workflow_dispatch").fetch("inputs").fetch("run_device_tests")
+real_skip_device_tests = real_run.dig("env", "MAVIO_SKIP_DEVICE_TESTS")
 
 assert_recursive_checkout(real_ios_checkout, "network-real-backend.yml iOS checkout")
+assert(real_run_device_tests.fetch("default", nil) == true || real_skip_device_tests == "0",
+       "network-real-backend.yml must default to running device phases for the release gate")
 assert(real_validation, "network-real-backend.yml must read the source-controlled Android ref pin")
 assert(real_steps.count { |step| step["name"] == "Checkout Android repo" } == 1,
        "network-real-backend.yml must checkout the Android repo exactly once")
@@ -755,6 +773,7 @@ assert_termination_grace_validated("Scripts/run-network-coverage.sh", "MAVIO_COV
          body.include?("refusing to pass with both MAVIO_SKIP_IOS=1 and MAVIO_SKIP_ANDROID=1"),
          "#{path} must fail instead of passing when every platform phase is skipped")
 end
+assert_ios_package_coverage_fails_closed
 assert_real_backend_cleanup_is_bounded
 assert_real_backend_secret_file_handoff
 assert_cross_platform_emulator_cleanup_is_bounded

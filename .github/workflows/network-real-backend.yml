@@ -11,7 +11,7 @@ on:
         description: Run iOS XCTest and Android instrumentation phases
         required: false
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
