@@ -345,24 +345,19 @@ enforce_ios_package_coverage_threshold() {
 }
 
 phase_ios_package_coverage() {
-  local coverage_binary coverage_summary_json profdata
+  local coverage_report_json coverage_summary_json
 
   cd "$IOS_REPO"
   mkdir -p "$IOS_PACKAGE_ARTIFACT_DIR"
   swift test --package-path Packages/MavioNetwork --enable-code-coverage
-  coverage_binary="$(swift test --package-path Packages/MavioNetwork --show-codecov-path)"
-  profdata="Packages/MavioNetwork/.build/debug/codecov/default.profdata"
-  if [[ ! -s "$coverage_binary" ]]; then
-    printf "error: missing SwiftPM coverage binary at %s\n" "$coverage_binary" >&2
-    return 1
-  fi
-  if [[ ! -s "$profdata" ]]; then
-    printf "error: missing SwiftPM coverage profile at %s\n" "$profdata" >&2
+  coverage_report_json="$(swift test --package-path Packages/MavioNetwork --show-codecov-path)"
+  if [[ ! -s "$coverage_report_json" ]]; then
+    printf "error: missing SwiftPM coverage report at %s\n" "$coverage_report_json" >&2
     return 1
   fi
 
   coverage_summary_json="$IOS_PACKAGE_ARTIFACT_DIR/package-coverage-summary.json"
-  xcrun llvm-cov export --summary-only "$coverage_binary" -instr-profile "$profdata" >"$coverage_summary_json"
+  cp "$coverage_report_json" "$coverage_summary_json"
   enforce_ios_package_coverage_threshold "$coverage_summary_json" "$IOS_PACKAGE_COVERAGE_MIN_PERCENT"
   find Packages/MavioNetwork/.build -type f \( -name '*.profdata' -o -name '*.json' -o -name '*.txt' \) > "$IOS_PACKAGE_ARTIFACT_DIR/package-coverage-files.txt" || true
 }

@@ -529,8 +529,8 @@ def assert_ios_package_coverage_fails_closed
          "run-network-coverage.sh must define a SwiftPM package coverage minimum")
   assert(body.include?("enforce_ios_package_coverage_threshold"),
          "run-network-coverage.sh must fail closed on SwiftPM package coverage")
-  assert(body.include?("llvm-cov export") && body.include?("summary-only"),
-         "run-network-coverage.sh must export SwiftPM package line coverage from llvm-cov")
+  assert(package_phase.include?("--show-codecov-path") && package_phase.include?("cp \"$coverage_report_json\""),
+         "run-network-coverage.sh must use SwiftPM's generated codecov report for package line coverage")
   assert(package_phase.include?("enforce_ios_package_coverage_threshold"),
          "run-network-coverage.sh iOS package coverage phase must enforce its minimum")
 end
