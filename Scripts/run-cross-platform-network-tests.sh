@@ -793,6 +793,7 @@ android_jvm_smoke() {
       MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
       ./gradlew \
         --no-daemon \
+        --dependency-verification strict \
         --rerun-tasks \
         -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
         -Dmavio.requireExternalContractFixtures=true \
@@ -856,6 +857,7 @@ android_instrumentation() {
       MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
       ./gradlew \
         --no-daemon \
+        --dependency-verification strict \
         --rerun-tasks \
         -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
         -Dmavio.requireExternalContractFixtures=true \
@@ -884,6 +886,7 @@ android_instrumentation() {
       MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
       ./gradlew \
         --no-daemon \
+        --dependency-verification strict \
         --rerun-tasks \
         -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
         -Dmavio.requireExternalContractFixtures=true \

@@ -360,6 +360,7 @@ phase_android_reports() {
     MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
     ./gradlew \
       --no-daemon \
+      --dependency-verification strict \
       -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
       -Dmavio.requireExternalContractFixtures=true \
       :mavio-network:check :mavio-network:jacocoTestReport :mavio-app-networking:test

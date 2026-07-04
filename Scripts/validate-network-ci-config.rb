@@ -508,15 +508,17 @@ def assert_real_backend_runner_has_execution_guards
   assert_junit_execution_guard_behavior
 end
 
-def assert_all_gradle_invocations_use_no_daemon(path)
+def assert_all_gradle_invocations_are_hardened(path)
   lines = script(path).lines
   lines.each_with_index do |line, index|
     next unless line.include?("./gradlew")
     next if line.include?("printf")
 
-    window = lines[index, 8].join
+    window = lines[index, 10].join
     assert(window.include?("--no-daemon"),
            "#{path} Gradle invocation on line #{index + 1} must include --no-daemon")
+    assert(window.include?("--dependency-verification strict"),
+           "#{path} Gradle invocation on line #{index + 1} must use strict dependency verification")
   end
 end
 
@@ -719,7 +721,7 @@ assert(real_network_ci_validation_index && real_run_index && real_network_ci_val
 end
 
 ["Scripts/run-cross-platform-network-tests.sh", "Scripts/run-network-unit-tests.sh", "Scripts/run-network-coverage.sh"].each do |path|
-  assert_all_gradle_invocations_use_no_daemon(path)
+  assert_all_gradle_invocations_are_hardened(path)
 end
 
 unit_runner = script("Scripts/run-network-unit-tests.sh")
