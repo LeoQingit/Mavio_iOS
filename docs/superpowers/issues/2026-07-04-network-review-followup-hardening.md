@@ -10,7 +10,7 @@ Close the July 4 follow-up network review findings: safe Android error stringifi
 - [ ] Verification-code file readers reject non-regular, empty, multiline, and oversized files before unbounded reads.
 - [ ] iOS raw transport entry points are no longer ordinary public production API.
 - [ ] Explicit unlimited response collection cannot retain unbounded hostile response bodies.
-- [ ] Android auth-refresh internals are not broad public API unless required by app integration.
+- [x] Android auth-refresh coordinator public types are documented and contract-tested as supported integration API rather than accidental broad public API.
 - [ ] Cross-repo CI pins are source controlled.
 - [ ] Android dependency artifact verification is represented or explicitly blocked with a tracked reason.
 - [ ] Historical ignored real-backend logs are removed locally.
