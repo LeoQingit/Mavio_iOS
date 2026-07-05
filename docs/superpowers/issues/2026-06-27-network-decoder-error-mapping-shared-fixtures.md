@@ -27,6 +27,8 @@ Implemented a shared decoder/error mapping fixture at `NetworkContractFixtures/d
 
 Added fixture-driven tests on both platforms:
 
+Historical commit references below are evidence for this completed issue only. The current Android checkout ref for CI is `.github/network-ci/android-ref.txt`.
+
 - iOS package commit `3c977d9`: registers `decoder-error-mapping.json` and drives `NetworkClient` response decode/error mapping from the shared fixture.
 - Android package commit `93b8b63`: drives `NetworkClient` response decode/error mapping from the same shared fixture.
 

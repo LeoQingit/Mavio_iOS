@@ -25,6 +25,8 @@ Keep OkHttp behind the core `mavio-network` transport boundary and make app glue
 
 ## Completion notes
 
+Historical commit references below are evidence for this completed issue only. The current Android checkout ref for CI is `.github/network-ci/android-ref.txt`.
+
 - Android root commit: `d0809ba`.
 - Verified locally:
   `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-app-networking:test --tests com.mavio.app.networking.AppNetworkingSourceAuditTest --rerun-tasks`
