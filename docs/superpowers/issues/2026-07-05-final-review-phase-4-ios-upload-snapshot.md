@@ -1,7 +1,7 @@
 # Final Review Phase 4: iOS Replay-Safe Upload File Snapshot
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

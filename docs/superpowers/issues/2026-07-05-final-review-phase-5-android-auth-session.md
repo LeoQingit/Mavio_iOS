@@ -1,7 +1,7 @@
 # Final Review Phase 5: Android App Auth Session Semantics
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

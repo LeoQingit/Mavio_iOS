@@ -1,7 +1,7 @@
 # Final Review Phase 7: Contract Docs and TLS Pinning HITL
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

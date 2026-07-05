@@ -1,7 +1,7 @@
 # Round 2 Phase 5: Docs, Fixtures, and Metadata Cleanup
 
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
+Label: complete
 
 ## Parent
 
@@ -14,12 +14,19 @@ Reconcile low-priority documentation, fixture, and issue metadata drift so later
 
 ## Acceptance criteria
 
-- [ ] Resolved auth ownership and retained response body issues are marked complete or superseded.
-- [ ] Completed phase issues do not keep stale `Label: ready-for-agent`.
-- [ ] Android-only `TransientTransportException` is documented as Android-only, not parity.
-- [ ] Upload-file replay fixture coverage is either added or explicitly documented as platform-local coverage.
-- [ ] `git diff --check` passes.
+- [x] Resolved auth ownership and retained response body issues are marked complete or superseded.
+- [x] Completed phase issues do not keep stale `Label: ready-for-agent`.
+- [x] Android-only `TransientTransportException` is documented as Android-only, not parity.
+- [x] Upload-file replay fixture coverage is either added or explicitly documented as platform-local coverage.
+- [x] `git diff --check` passes.
+
+## Completion notes
+
+- Resolved stale blocked API-decision issues for Android auth ownership and retained response body public API.
+- Replaced stale `Label: ready-for-agent` on completed final-review phase issues.
+- Android contract now places `TransientTransportException` under intentional platform differences and documents upload-file snapshot mutation/cleanup coverage as platform-local.
+- iOS `Retry-After` overflow delta values now clamp to the same 5 second maximum instead of falling back to random exponential delay.
 
 ## Blocked by
 
-Phases 2 and 3 should complete first so docs match final behavior.
+None.

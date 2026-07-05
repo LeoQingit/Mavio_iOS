@@ -1,6 +1,6 @@
 # Android Auth Ownership API Decision
 
-Status: blocked-needs-api-decision
+Status: complete
 
 ## What to decide
 
@@ -14,9 +14,14 @@ Status: blocked-needs-api-decision
 
 ## Acceptance criteria
 
-- [ ] Public API ownership semantics are explicit.
-- [ ] Shared auth cannot be accidentally closed by a borrowed network-session client unless ownership is explicit.
+- [x] Public API ownership semantics are explicit.
+- [x] Shared auth cannot be accidentally closed by a borrowed network-session client unless ownership is explicit.
+
+## Completion notes
+
+- Resolved by the Android app-auth lifecycle work: injected custom auth sessions are borrowed by default, app-owned wrappers own only their session-owner lease, and `closeAndDrain()` handles deterministic owned teardown.
+- Tracked by final review phase 5 and round 2 phase 4.
 
 ## Blocked by
 
-Human API/lifecycle decision.
+None.
