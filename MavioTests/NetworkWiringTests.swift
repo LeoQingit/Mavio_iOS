@@ -1380,6 +1380,48 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAuthSessionCoordinatorRejectsCommitThatRacesAfterRefreshFailureCleanup() async throws {
+        let userCore = UserCore.shared
+        await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let commitReachedWrite = AsyncGate()
+        let releaseCommit = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeUserCoreUpdateForTesting: {
+                await commitReachedWrite.open()
+                await releaseCommit.wait()
+            }
+        ) {
+            jwtDetail(token: "fresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let result = try await coordinator.loadRefreshedSession()
+        let commit = Task {
+            try await coordinator.commitRefreshedSession(result)
+        }
+
+        do {
+            await commitReachedWrite.wait()
+
+            await coordinator.handleRefreshFailure()
+            await releaseCommit.open()
+
+            await XCTAssertThrowsErrorAsync({
+                try await commit.value
+            }) { error in
+                XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+            }
+            let storedToken = await userCore.currentToken()
+            XCTAssertNil(storedToken)
+            await userCore.clearSession()
+        } catch {
+            await releaseCommit.open()
+            commit.cancel()
+            _ = try? await commit.value
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
     func testAppAuthSessionCoordinatorReuseRefreshFailureKeepsCurrentToken() async throws {
         let userCore = UserCore.shared
         await userCore.update(token: Token(

@@ -5,6 +5,11 @@ enum AppAuthSessionCoordinatorError: Error, Equatable {
     case staleRefreshCommit
 }
 
+private struct StagedLoadedSession {
+    let token: Token
+    let generation: UInt64
+}
+
 private final class AppAuthSessionCoordinatorCallbackTarget: @unchecked Sendable {
     weak var coordinator: AppAuthSessionCoordinator?
 
@@ -44,18 +49,22 @@ actor AppAuthSessionCoordinator:
     MavioNetwork.AuthSessionCurrentAccessTokenProviding {
     private let callbackTarget: AppAuthSessionCoordinatorCallbackTarget
     private let userCore: UserCore
+    private let beforeUserCoreUpdateForTesting: @Sendable () async -> Void
     private let refreshTokenLoader: @Sendable () async throws -> JwtDetail
     private var coordinatedSession: MavioNetwork.CoordinatedAuthSession?
-    private var stagedLoadedSessions: [UInt64: Token] = [:]
+    private var stagedLoadedSessions: [UInt64: StagedLoadedSession] = [:]
+    private var refreshGeneration: UInt64 = 0
     private var nextRefreshID: UInt64 = 0
 
     init(
         userCore: UserCore = .shared,
+        beforeUserCoreUpdateForTesting: @escaping @Sendable () async -> Void = {},
         refreshTokenLoader: @escaping @Sendable () async throws -> JwtDetail
     ) {
         let callbackTarget = AppAuthSessionCoordinatorCallbackTarget()
         self.callbackTarget = callbackTarget
         self.userCore = userCore
+        self.beforeUserCoreUpdateForTesting = beforeUserCoreUpdateForTesting
         self.refreshTokenLoader = refreshTokenLoader
         self.coordinatedSession = MavioNetwork.CoordinatedAuthSession(
             callbacks: callbackTarget.makeRefreshCallbacks()
@@ -104,7 +113,10 @@ actor AppAuthSessionCoordinator:
     private func stageLoadedSession(_ token: Token) -> UInt64 {
         nextRefreshID &+= 1
         let refreshID = nextRefreshID
-        stagedLoadedSessions[refreshID] = token
+        stagedLoadedSessions[refreshID] = StagedLoadedSession(
+            token: token,
+            generation: refreshGeneration
+        )
         return refreshID
     }
 
@@ -112,11 +124,16 @@ actor AppAuthSessionCoordinator:
         try Task.checkCancellation()
 
         guard let refreshID = result.refreshID,
-              let token = stagedLoadedSessions.removeValue(forKey: refreshID) else {
+              let staged = stagedLoadedSessions.removeValue(forKey: refreshID) else {
             throw AppAuthSessionCoordinatorError.staleRefreshCommit
         }
 
-        await userCore.update(token: token)
+        await beforeUserCoreUpdateForTesting()
+        guard staged.generation == refreshGeneration else {
+            throw AppAuthSessionCoordinatorError.staleRefreshCommit
+        }
+
+        await userCore.update(token: staged.token)
     }
 
     func discardLoadedSession(_ result: AuthSessionRefreshResult) async {
@@ -127,6 +144,7 @@ actor AppAuthSessionCoordinator:
     }
 
     func handleRefreshFailure() async {
+        refreshGeneration &+= 1
         stagedLoadedSessions.removeAll()
         await userCore.clearSession()
         await userCore.setLoginVC()
