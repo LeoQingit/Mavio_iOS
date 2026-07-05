@@ -98,6 +98,7 @@ actor AppAuthSessionCoordinator:
     private var refreshGeneration: UInt64 = 0
     private var nextRefreshID: UInt64 = 0
     private var pendingRefreshFailureClear: PendingRefreshFailureClear?
+    private var activeRefreshFailureClearCount = 0
 
     init(
         userCore: UserCore = .shared,
@@ -226,16 +227,23 @@ actor AppAuthSessionCoordinator:
     }
 
     func handleRefreshFailure() async {
-        let pendingClear = PendingRefreshFailureClear(invalidatedRefreshGeneration: refreshGeneration)
+        let pendingClear: PendingRefreshFailureClear
+        if let currentPendingClear = pendingRefreshFailureClear {
+            pendingClear = currentPendingClear
+        } else {
+            pendingClear = PendingRefreshFailureClear(invalidatedRefreshGeneration: refreshGeneration)
+            pendingRefreshFailureClear = pendingClear
+        }
+        activeRefreshFailureClearCount += 1
         refreshGeneration &+= 1
         stagedLoadedSessions.removeAll()
-        pendingRefreshFailureClear = pendingClear
         await userCore.clearSession()
         await beforeSetLoginVCForTesting()
         await userCore.setLoginVC()
-        if pendingRefreshFailureClear === pendingClear {
+        activeRefreshFailureClearCount = max(0, activeRefreshFailureClearCount - 1)
+        if activeRefreshFailureClearCount == 0, pendingRefreshFailureClear === pendingClear {
             pendingRefreshFailureClear = nil
+            pendingClear.complete()
         }
-        pendingClear.complete()
     }
 }

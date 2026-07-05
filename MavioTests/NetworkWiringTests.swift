@@ -1596,6 +1596,66 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAuthSessionCoordinatorKeepsRefreshLoadBlockedUntilAllRefreshFailureCleanupsFinish() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let firstCleanupStarted = AsyncGate()
+        let releaseFirstCleanup = AsyncGate()
+        let cleanupCalls = ProtectedCounter()
+        let loaderCalls = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeSetLoginVCForTesting: {
+                await cleanupCalls.increment()
+                if await cleanupCalls.value == 1 {
+                    await firstCleanupStarted.open()
+                    await releaseFirstCleanup.wait()
+                }
+            }
+        ) {
+            await loaderCalls.increment()
+            return jwtDetail(token: "loaded-between-cleanups", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let firstFailure = Task {
+            await coordinator.handleRefreshFailure()
+        }
+
+        do {
+            await firstCleanupStarted.wait()
+            await coordinator.handleRefreshFailure()
+            let cleanupCallCount = await cleanupCalls.value
+            XCTAssertEqual(cleanupCallCount, 2)
+
+            let loaded = Task {
+                try await coordinator.loadRefreshedSession()
+            }
+            await Task.yield()
+
+            let loaderCallCountWhileFirstCleanupPending = await loaderCalls.value
+            XCTAssertEqual(loaderCallCountWhileFirstCleanupPending, 0)
+
+            await releaseFirstCleanup.open()
+            await firstFailure.value
+
+            let result = try await loaded.value
+            await XCTAssertThrowsErrorAsync({
+                try await coordinator.commitRefreshedSession(result)
+            }) { error in
+                XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+            }
+            let storedToken = await userCore.currentToken()
+            XCTAssertNil(storedToken)
+            await userCore.clearSession()
+        } catch {
+            await releaseFirstCleanup.open()
+            firstFailure.cancel()
+            _ = await firstFailure.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
     func testAppAuthSessionCoordinatorReuseRefreshFailureKeepsCurrentToken() async throws {
         let userCore = UserCore.shared
         await userCore.update(token: Token(
