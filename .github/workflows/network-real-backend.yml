@@ -1,12 +1,7 @@
 name: Network Real Backend Tests
 
 on:
-  workflow_dispatch:
-    inputs:
-      base_url:
-        description: Backend base URL
-        required: false
-        default: "http://testing.api.mavio.ai:9000"
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -71,7 +66,7 @@ jobs:
       - name: Run synchronized real backend tests
         working-directory: mavio_ios
         env:
-          MAVIO_TEST_BASE_URL: ${{ inputs.base_url }}
+          MAVIO_TEST_BASE_URL: ${{ secrets.MAVIO_TEST_BASE_URL || vars.MAVIO_TEST_BASE_URL }}
           MAVIO_TEST_VERIFICATION_CODE: ${{ secrets.MAVIO_TEST_VERIFICATION_CODE }}
           MAVIO_ANDROID_REPO: ${{ github.workspace }}/mavio_android
           MAVIO_SKIP_ANDROID: "0"

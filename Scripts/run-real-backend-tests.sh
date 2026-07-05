@@ -111,7 +111,7 @@ SIMULATOR_ENV_CONFIGURED=0
 SIMULATOR_VERIFICATION_CODE_FILE=""
 SIMULATOR_CREATED_BY_RUNNER=0
 VERIFICATION_CODE_FILE="$(mktemp)"
-timeout_temp_files=()
+timeout_temp_files=("$VERIFICATION_CODE_FILE")
 
 cleanup_timeout_temp_files() {
   local file removed keep
@@ -145,11 +145,6 @@ cleanup_timeout_temp_files() {
   fi
 }
 
-chmod 600 "$VERIFICATION_CODE_FILE"
-printf "%s" "$VERIFICATION_CODE" >"$VERIFICATION_CODE_FILE"
-unset MAVIO_TEST_VERIFICATION_CODE MAVIO_REAL_BACKEND_VERIFICATION_CODE
-unset MAVIO_TEST_VERIFICATION_CODE_FILE MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE
-
 cleanup_simulator_environment() {
   cleanup_timeout_temp_files
 
@@ -175,6 +170,10 @@ cleanup_simulator_environment() {
 }
 
 trap cleanup_simulator_environment EXIT
+chmod 600 "$VERIFICATION_CODE_FILE"
+printf "%s" "$VERIFICATION_CODE" >"$VERIFICATION_CODE_FILE"
+unset MAVIO_TEST_VERIFICATION_CODE MAVIO_REAL_BACKEND_VERIFICATION_CODE
+unset MAVIO_TEST_VERIFICATION_CODE_FILE MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE
 
 quote_command() {
   local quoted=()

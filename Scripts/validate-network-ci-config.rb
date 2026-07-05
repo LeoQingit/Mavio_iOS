@@ -286,8 +286,8 @@ def assert_cross_platform_runner_timeout_shape
          "run-cross-platform-network-tests.sh must bound Android app-private secret adb operations")
   assert(body.scan('"$ADB" shell run-as com.mavio.androidtest').length == 1,
          "run-cross-platform-network-tests.sh must route app-private run-as operations through the timeout helper")
-  assert(body.include?("adb_run_as_with_timeout sh -c 'cat > files/mavio-real-backend-verification-code.txt'"),
-         "run-cross-platform-network-tests.sh must write the Android verification code through the timeout helper")
+  assert(body.include?("adb_run_as_with_timeout sh -c 'umask 077; cat > files/mavio-real-backend-verification-code.txt; chmod 600 files/mavio-real-backend-verification-code.txt'"),
+         "run-cross-platform-network-tests.sh must write the Android verification code through the timeout helper with restrictive permissions")
 end
 
 def assert_timeout_temp_files_cleaned_on_interrupt(path)
@@ -496,6 +496,10 @@ def assert_real_backend_secret_file_handoff
   assert_verification_code_file_reader_behavior("Scripts/run-real-backend-tests.sh")
   assert(runner.include?("chmod 600 \"$VERIFICATION_CODE_FILE\""),
          "run-cross-platform-network-tests.sh must create a 0600 local verification-code file")
+  assert(android_instrumentation.include?("chmod 600 \"$local_secret_file\""),
+         "run-cross-platform-network-tests.sh Android instrumentation must chmod its local verification-code file")
+  assert(android_instrumentation.include?("umask 077; cat > files/mavio-real-backend-verification-code.txt; chmod 600 files/mavio-real-backend-verification-code.txt"),
+         "run-cross-platform-network-tests.sh Android instrumentation must write the device verification-code file with umask 077 and chmod 600")
   assert(runner.include?("unset MAVIO_TEST_VERIFICATION_CODE MAVIO_REAL_BACKEND_VERIFICATION_CODE"),
          "run-cross-platform-network-tests.sh must unset raw verification-code env vars after writing the local secret file")
   assert(runner.include?("unset MAVIO_TEST_VERIFICATION_CODE_FILE MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
@@ -503,6 +507,10 @@ def assert_real_backend_secret_file_handoff
   assert(ios_runner.include?("unset MAVIO_TEST_VERIFICATION_CODE MAVIO_REAL_BACKEND_VERIFICATION_CODE") &&
          ios_runner.include?("unset MAVIO_TEST_VERIFICATION_CODE_FILE MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
          "run-real-backend-tests.sh must scrub inherited verification-code env vars after writing its local secret file")
+  assert(ios_runner.include?('timeout_temp_files=("$VERIFICATION_CODE_FILE")') &&
+         ios_runner.index('timeout_temp_files=("$VERIFICATION_CODE_FILE")') <
+           ios_runner.index('printf "%s" "$VERIFICATION_CODE" >"$VERIFICATION_CODE_FILE"'),
+         "run-real-backend-tests.sh must register its local verification-code file for cleanup before writing the secret")
   assert(run_phase.include?("-u MAVIO_TEST_VERIFICATION_CODE") &&
          run_phase.include?("-u MAVIO_REAL_BACKEND_VERIFICATION_CODE") &&
          run_phase.include?("-u MAVIO_TEST_VERIFICATION_CODE_FILE") &&
@@ -841,8 +849,12 @@ real_inputs = real_triggers.fetch("workflow_dispatch").fetch("inputs", {})
 assert_recursive_checkout(real_ios_checkout, "network-real-backend.yml iOS checkout")
 assert(!real_inputs.key?("run_device_tests"),
        "network-real-backend.yml release gate must not expose a run_device_tests input")
+assert(!real_inputs.key?("base_url"),
+       "network-real-backend.yml must not expose base_url as workflow_dispatch input")
 assert(real_skip_device_tests.nil?,
        "network-real-backend.yml release gate must not set MAVIO_SKIP_DEVICE_TESTS")
+assert(real_run.dig("env", "MAVIO_TEST_BASE_URL") == "${{ secrets.MAVIO_TEST_BASE_URL || vars.MAVIO_TEST_BASE_URL }}",
+       "network-real-backend.yml must read the real-backend base URL from secret/variable instead of workflow input")
 assert(real_validation, "network-real-backend.yml must read the source-controlled Android ref pin")
 assert(real_steps.count { |step| step["name"] == "Checkout Android repo" } == 1,
        "network-real-backend.yml must checkout the Android repo exactly once")

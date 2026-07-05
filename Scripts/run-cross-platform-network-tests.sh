@@ -976,6 +976,7 @@ android_instrumentation() {
     adb_run_as_with_timeout rm -f files/mavio-real-backend-verification-code.txt >/dev/null 2>&1 || true
   }
   trap cleanup_android_secret_file RETURN INT TERM
+  chmod 600 "$local_secret_file"
   printf "%s" "$VERIFICATION_CODE" >"$local_secret_file"
 
   cd "$ANDROID_REPO"
@@ -998,7 +999,7 @@ android_instrumentation() {
     cleanup_android_secret_file
     return 1
   }
-  adb_run_as_with_timeout sh -c 'cat > files/mavio-real-backend-verification-code.txt' <"$local_secret_file" >>"$LOG_DIR/android_verification_code_push.log" 2>&1 || {
+  adb_run_as_with_timeout sh -c 'umask 077; cat > files/mavio-real-backend-verification-code.txt; chmod 600 files/mavio-real-backend-verification-code.txt' <"$local_secret_file" >>"$LOG_DIR/android_verification_code_push.log" 2>&1 || {
     cleanup_android_secret_file
     return 1
   }
