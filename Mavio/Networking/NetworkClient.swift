@@ -123,6 +123,10 @@ public enum MavioAPIClient {
         try await shared.send(endpoint, progress: progressHandler)
     }
 
+    public static func commitAuthSession(_ jwt: JwtDetail) async {
+        await UserCore.shared.update(token: Token(token: jwt.token, expiresAt: jwt.expiresAtDate))
+    }
+
     @discardableResult
     public static func refreshTokenIfNeeded() async throws -> String {
         try await shared.refreshTokenIfNeeded()

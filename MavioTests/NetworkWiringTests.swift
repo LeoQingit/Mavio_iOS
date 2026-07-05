@@ -1131,6 +1131,18 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAPIClientCommitAuthSessionSeedsSharedUserCoreToken() async throws {
+        await UserCore.shared.clearSession()
+        let jwt = jwtDetail(token: "seeded-token", expiresAtUnixSeconds: 4_102_444_800)
+        let expectedToken = Token(token: "seeded-token", expiresAt: jwt.expiresAtDate)
+
+        await MavioAPIClient.commitAuthSession(jwt)
+
+        let storedToken = await UserCore.shared.currentToken()
+        XCTAssertEqual(storedToken, expectedToken)
+        await UserCore.shared.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorRefreshesTokenWithUnknownExpiry() async throws {
         let userCore = UserCore.shared
         await userCore.update(token: Token(

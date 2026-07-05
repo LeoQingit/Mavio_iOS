@@ -1,7 +1,7 @@
 # Round 2 Phase 2: Auth Seed Facade Parity
 
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
+Label: done
 
 ## Parent
 
@@ -14,10 +14,10 @@ Align iOS app-facing auth session seeding with Android's existing `MavioAPIClien
 
 ## Acceptance criteria
 
-- [ ] iOS app facade exposes a token/session seed hook equivalent to Android's app-facing hook.
-- [ ] The new iOS hook is covered by a focused app wiring test.
-- [ ] Core `Packages/MavioNetwork` does not depend on app auth state.
-- [ ] Cross-platform contract docs note the matching app-facing seed semantics.
+- [x] iOS app facade exposes a token/session seed hook equivalent to Android's app-facing hook.
+- [x] The new iOS hook is covered by a focused app wiring test.
+- [x] Core `Packages/MavioNetwork` does not depend on app auth state.
+- [x] Cross-platform contract docs note the matching app-facing seed semantics.
 
 ## Blocked by
 
