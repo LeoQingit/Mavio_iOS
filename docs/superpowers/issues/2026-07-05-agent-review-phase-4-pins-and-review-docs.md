@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -11,13 +11,13 @@ Reconcile cross-repo CI pin files and review-state documentation so they describ
 
 ## Acceptance criteria
 
-- [ ] iOS `android-ref.txt` points at the intended current Android root commit.
-- [ ] Android `ios-ref.txt` points at the intended current iOS root commit.
-- [ ] Review README and phase8 no longer present stale pins as current.
-- [ ] Human-owned GitHub setup blockers are documented as still open.
-- [ ] TLS wording does not overclaim Android explicit TLS version enforcement.
-- [ ] iOS and Android CI config validators pass.
-- [ ] CI/docs reviewers approve.
+- [x] iOS `android-ref.txt` points at the intended current Android root commit.
+- [x] Android `ios-ref.txt` points at the intended current iOS root commit.
+- [x] Review README and phase8 no longer present stale pins as current.
+- [x] Human-owned GitHub setup blockers are documented as still open.
+- [x] TLS wording does not overclaim Android explicit TLS version enforcement.
+- [x] iOS and Android CI config validators pass.
+- [x] CI/docs reviewers approve.
 
 ## Blocked by
 

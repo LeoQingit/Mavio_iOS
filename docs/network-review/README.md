@@ -57,7 +57,14 @@ The 2026-06-30 strict review findings were routed as follows:
 
 Latest cross-repo pins and final verification status are recorded in `docs/superpowers/issues/2026-07-05-final-review-phase-8-final-verification.md`.
 
-Production certificate/SPKI pinning is not enabled. TLS 1.2/1.3 version constraints and DEBUG-only proxy trust are active runtime controls, but they are not production pinning. Production pinning remains blocked by `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md`.
+Current cross-repo CI pins intentionally target the latest substantive counterpart commits rather than pin-only commits:
+
+- iOS `.github/network-ci/android-ref.txt` pins Android `adb910d7f9d65deb3e8f26eadb654e94d30eccc0`.
+- Android `.github/network-ci/ios-ref.txt` pins iOS `7abc9db102372dbab1087a50f1ace4fbc0b7fd2a`.
+
+Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/branch rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub.
+
+Production certificate/SPKI pinning is not enabled. iOS configures explicit TLS version bounds and DEBUG-only proxy trust controls. Android relies on platform/OkHttp TLS defaults unless a future HITL decision adds explicit connection specs or pinning. Production pinning remains blocked by `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md`.
 
 ## Intentional Deferrals
 

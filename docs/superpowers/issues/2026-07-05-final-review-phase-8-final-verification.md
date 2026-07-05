@@ -22,14 +22,20 @@ Refresh final cross-repo pins after code/doc commits and run the end-to-end veri
 
 ## Completion notes
 
-- Current iOS -> Android pin is Android `251e08e04bfd933cb732f89d2d2143eeb4d7ab46`.
-- Current Android -> iOS pin is iOS `7c7750350c2d72a09894b4ba03daaa3623bb925f`.
-- Earlier final-review pins `3d739670e70b7e622392561380db0cdd81a0c7a1` and `8b429015041795141ba074151cb8f89827c25b5f` are historical phase-8 values, not the current cross-repo pins after the July 5 rereview cleanup.
+- Current iOS -> Android pin is Android `adb910d7f9d65deb3e8f26eadb654e94d30eccc0`.
+- Current Android -> iOS pin is iOS `7abc9db102372dbab1087a50f1ace4fbc0b7fd2a`.
+- Earlier final-review pins `251e08e04bfd933cb732f89d2d2143eeb4d7ab46`, `7c7750350c2d72a09894b4ba03daaa3623bb925f`, `3d739670e70b7e622392561380db0cdd81a0c7a1`, and `8b429015041795141ba074151cb8f89827c25b5f` are historical phase-8 values, not the current cross-repo pins after the July 5 rereview cleanup.
 - Cross-repo pins intentionally target the latest substantive counterpart commit, not the final pin-only commit. Two repositories cannot both pin the other's final pin-only commit without creating an endless hash chase.
 - Verified iOS with `ruby Scripts/validate-network-ci-config.rb` and `swift test --package-path Packages/MavioNetwork`.
 - Verified Android with `bash Scripts/validate-network-ci-config.sh`, `bash Scripts/validate-gradle-dependency-verification.sh`, `bash Scripts/validate-gradle-dependency-verification-tests.sh`, and `./gradlew --no-daemon --dependency-verification strict :mavio-network:check :mavio-app-networking:check`.
-- Subagent dispatch was requested after verification, but tool discovery returned no callable subagent tools in this conversation context.
+
+## Human-Owned Release Gate Blockers
+
+- Configure `MAVIO_ANDROID_REPO_TOKEN` if the Android repository is private.
+- Configure real-backend verification secrets/variables before relying on manual real-backend release validation.
+- Add the network unit jobs to protected branch or release ruleset required checks after the workflows have run at least once.
+- Production certificate/SPKI pinning remains a separate HITL security/API decision in `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md`.
 
 ## Blocked by
 
-None.
+No code-level blocker for this verification record. The human-owned release gates above remain open before claiming GitHub-enforced release protection.
