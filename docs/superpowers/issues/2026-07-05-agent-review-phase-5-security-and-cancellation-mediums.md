@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -11,11 +11,22 @@ Close Medium runtime/security findings: caller-controlled iOS `NSError.domain` d
 
 ## Acceptance criteria
 
-- [ ] iOS diagnostic test proves unknown `NSError.domain` text is not logged verbatim.
-- [ ] Known system NSError domains still produce useful coarse diagnostics.
-- [ ] Android direct refresh callers observe cancellation rather than success when cancelled during or just after commit.
-- [ ] Focused SwiftPM and Android `TokenRefreshCoordinatorTest` tests pass.
-- [ ] Security/parity and code-quality reviewers approve.
+- [x] iOS diagnostic test proves unknown `NSError.domain` text is not logged verbatim.
+- [x] Known system NSError domains still produce useful coarse diagnostics.
+- [x] Android direct refresh callers observe cancellation rather than success when cancelled during or just after commit.
+- [x] Focused SwiftPM and Android `TokenRefreshCoordinatorTest` tests pass.
+- [x] Security/parity and code-quality reviewers approve.
+
+## Completion notes
+
+- iOS package commit `3912694` redacts non-system `NSError.domain` values to `custom` in `NetworkError.diagnosticSummary`.
+- Android network commit `f9fb67d` re-checks caller cancellation after non-cancellable commit drain before returning a direct refresh result.
+- TDD RED was observed for both new tests before implementation.
+- Verified iOS with:
+  `swift test --package-path Packages/MavioNetwork --filter 'NetworkPipelineTests/test(TransportFailureObservationRedactsCustomNSErrorDomain|TransportFailureObservationIncludesURLErrorAndNSErrorCodes|HTTPFailureLogIncludesSafeDiagnosticSummary)'`.
+- Verified Android with:
+  `JAVA_HOME=/opt/homebrew/Cellar/openjdk@17/17.0.19/libexec/openjdk.jdk/Contents/Home ./gradlew --no-daemon --dependency-verification strict :mavio-network:test --tests 'com.mavio.network.TokenRefreshCoordinatorTest' --rerun-tasks`.
+- Security/logging and concurrency/cancellation reviewers reported no findings.
 
 ## Blocked by
 
