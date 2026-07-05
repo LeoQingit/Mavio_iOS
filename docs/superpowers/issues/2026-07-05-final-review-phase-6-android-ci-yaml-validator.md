@@ -1,6 +1,6 @@
 # Final Review Phase 6: Android CI YAML Validator Hardening
 
-Status: ready-for-agent
+Status: complete
 Label: ready-for-agent
 
 ## Parent
@@ -14,10 +14,16 @@ Replace fragile text-window CI validator checks with semantic YAML checks that r
 
 ## Acceptance criteria
 
-- [ ] Required Gradle gates must appear in an enabled workflow step.
-- [ ] Steps with `if: false` or `continue-on-error: true` do not satisfy the validator.
-- [ ] Comment-only or heredoc-only appearances of required commands do not satisfy the validator.
-- [ ] Existing Android validator tests cover the false-green cases.
+- [x] Required Gradle gates must appear in an enabled workflow step.
+- [x] Steps with `if: false` or `continue-on-error: true` do not satisfy the validator.
+- [x] Comment-only or heredoc-only appearances of required commands do not satisfy the validator.
+- [x] Existing Android validator tests cover the false-green cases.
+
+## Completion notes
+
+- Android commit `12187b8` replaces text-window Gradle gate detection with YAML parsing of enabled workflow steps.
+- Added validator self-tests for disabled steps, `continue-on-error`, comment-only commands, and heredoc-only commands.
+- Android `validate-gradle-dependency-verification.sh`, validator tests, `validate-network-ci-config.sh`, and `git diff --check` passed.
 
 ## Blocked by
 
