@@ -25,6 +25,8 @@ Verify the integrated runtime parity follow-up across iOS and Android. Run the f
 
 ## Completion notes
 
+Historical commit references below are evidence for this completed issue only. The current Android checkout ref for CI is `.github/network-ci/android-ref.txt`.
+
 - Verified `swift test` in `Packages/MavioNetwork`: 356 tests, 0 failures.
 - Verified Android JDK 17 tests: `:mavio-network:test` and `:mavio-app-networking:test` completed with `BUILD SUCCESSFUL`.
 - Verified `git show --check --stat --oneline HEAD` in iOS root, iOS network submodule, Android root, and Android network submodule.

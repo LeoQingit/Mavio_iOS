@@ -914,6 +914,10 @@ assert(unit_runner.include?('run_phase "iOS backend smoke tool tests" phase_ios_
        "run-network-unit-tests.sh must run iOS backend smoke tool tests in the iOS unit gate")
 assert(unit_runner.include?('skip_phase "iOS backend smoke tool tests" "MAVIO_SKIP_IOS=1"'),
        "run-network-unit-tests.sh must explicitly skip backend smoke tool tests only when iOS is skipped")
+assert(unit_runner.include?(":mavio-app-networking:check"),
+       "run-network-unit-tests.sh Android phase must run mavio-app-networking check so Jacoco coverage verification is part of the unit gate")
+assert(!unit_runner.include?(":mavio-app-networking:test"),
+       "run-network-unit-tests.sh Android phase must not bypass mavio-app-networking check with test-only execution")
 
 assert_cross_platform_runner_timeout_shape
 [

@@ -1,4 +1,4 @@
-Status: blocked-needs-publication
+Status: complete
 
 ## What to build
 
@@ -10,10 +10,10 @@ Harden iOS CI signal around submodule checkout and pinned Android ref usage whil
 - [x] CI validator fails if the recursive checkout requirement is removed.
 - [x] The plan/docs state that Android changes must be pushed and `.github/network-ci/android-ref.txt` advanced before iOS CI is a valid parity signal.
 
-## Blocked by
+## Resolution
 
-Requires repository publishing for the final pinned-ref update.
+Resolved. The Android checkout pin is `.github/network-ci/android-ref.txt`; update that file to the published Android commit SHA whenever Android parity changes are required by iOS CI.
 
-## Publication note
+## Completion note
 
-The Android wrapper validation script currently exists as an untracked Android repository change, so remote iOS CI will not see it until the Android repo publishes that script and `.github/network-ci/android-ref.txt` advances to the published commit.
+The Android wrapper validation script is now part of the Android repository. Remote iOS CI reads the Android commit from `.github/network-ci/android-ref.txt`.
