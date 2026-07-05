@@ -765,8 +765,12 @@ ci_config_network_validation = checkout_step(ci_config_steps, "Validate network 
 ci_config_android_validation_index = step_index(ci_config_steps, "Read Android ref pin")
 ci_config_android_checkout_index = step_index(ci_config_steps, "Checkout Android repo")
 ci_config_network_validation_index = step_index(ci_config_steps, "Validate network CI configuration")
-unit_ios_checkout = fetch_path(unit, "jobs", "ios-unit", "steps").find { |step| step["uses"]&.start_with?("actions/checkout@") }
-unit_coverage_checkout = fetch_path(unit, "jobs", "ios-coverage", "steps").find { |step| step["uses"]&.start_with?("actions/checkout@") }
+unit_ios_steps = fetch_path(unit, "jobs", "ios-unit", "steps")
+unit_coverage_steps = fetch_path(unit, "jobs", "ios-coverage", "steps")
+unit_ios_checkout = unit_ios_steps.find { |step| step["uses"]&.start_with?("actions/checkout@") }
+unit_ios_run = checkout_step(unit_ios_steps, "Run iOS network unit tests")
+unit_coverage_checkout = unit_coverage_steps.find { |step| step["uses"]&.start_with?("actions/checkout@") }
+unit_coverage_run = checkout_step(unit_coverage_steps, "Collect iOS network coverage")
 android_steps = fetch_path(unit, "jobs", "android-unit", "steps")
 unit_validation = checkout_step(android_steps, "Read Android ref pin")
 unit_checkout = checkout_step(android_steps, "Checkout Android repo")
@@ -805,7 +809,9 @@ assert(ci_config_android_checkout.dig("with", "submodules") == "recursive",
 assert(ci_config_network_validation.dig("working-directory") == "mavio_ios",
        "network-unit.yml ci-config validator must run from mavio_ios")
 assert_recursive_checkout(unit_ios_checkout, "network-unit.yml iOS unit checkout")
+assert_required_run_gate(unit_ios_run, "network-unit.yml", "Run iOS network unit tests")
 assert_recursive_checkout(unit_coverage_checkout, "network-unit.yml iOS coverage checkout")
+assert_required_run_gate(unit_coverage_run, "network-unit.yml", "Collect iOS network coverage")
 assert(unit_validation, "network-unit.yml must read the source-controlled Android ref pin")
 assert(android_steps.count { |step| step["name"] == "Checkout Android repo" } == 1,
        "network-unit.yml must checkout the Android repo exactly once")
