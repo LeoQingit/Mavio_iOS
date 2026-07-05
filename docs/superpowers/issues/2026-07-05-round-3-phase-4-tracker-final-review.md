@@ -1,7 +1,6 @@
 # Round 3 Phase 4: Tracker Cleanup and Final Review
 
 Status: complete
-Label: complete
 
 ## Parent
 

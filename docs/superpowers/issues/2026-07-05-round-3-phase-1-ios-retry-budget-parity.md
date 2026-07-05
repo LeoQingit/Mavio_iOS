@@ -1,7 +1,6 @@
 # Round 3 Phase 1: iOS Retry Budget Parity
 
 Status: complete
-Label: done
 
 ## Parent
 
@@ -28,6 +27,7 @@ None - can start immediately.
 - Updated the existing composite retry test first to expect Android parity: three requests, one retry sleep, unchanged auth policy sequence, and only old/old/new authorization headers.
 - RED confirmed the previous iOS behavior still sent five requests and slept three times.
 - Changed the 401 replay recursion to carry `transportAttempt + 1`, sharing the retry budget across HTTP status retry, auth replay, and transport retry.
+- Added coverage proving 401 replay does not start after the shared retry count budget is already exhausted.
 - No URL, host, path, baseURL, or public API behavior was changed.
 
 ## Verification

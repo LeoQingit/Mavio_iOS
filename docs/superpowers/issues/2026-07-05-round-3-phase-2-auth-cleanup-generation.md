@@ -1,7 +1,6 @@
 # Round 3 Phase 2: Auth Cleanup Generation Guard
 
 Status: complete
-Label: complete
 
 ## Parent
 

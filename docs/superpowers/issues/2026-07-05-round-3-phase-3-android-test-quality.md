@@ -1,7 +1,6 @@
 # Round 3 Phase 3: Android Test Quality Hardening
 
 Status: complete
-Label: complete
 
 ## Parent
 
