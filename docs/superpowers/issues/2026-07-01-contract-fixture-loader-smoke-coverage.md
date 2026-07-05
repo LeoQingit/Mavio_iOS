@@ -1,7 +1,7 @@
 # Contract Fixture Loader Smoke Coverage
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

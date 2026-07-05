@@ -1,6 +1,6 @@
 # Android Retry Replay Budget And Fatal Semantics
 
-Status: ready-for-review
+Status: complete
 
 ## What to build
 

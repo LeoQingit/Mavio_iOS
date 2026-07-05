@@ -32,14 +32,14 @@ gh run list --workflow network-unit.yml --limit 5
 ## Partial completion notes
 
 - `network-unit.yml` no longer skips the `Android JVM unit gate` job when Android CI configuration is missing.
-- The Android job now runs a fail-closed configuration check and exits with a GitHub error annotation when `MAVIO_ANDROID_REPOSITORY` is unset, `MAVIO_ANDROID_REF` is unset, or `MAVIO_ANDROID_REF` is not a full 40-character SHA.
+- The Android job now runs a fail-closed configuration check and exits with a GitHub error annotation when `MAVIO_ANDROID_REPOSITORY` is unset, `.github/network-ci/android-ref.txt` is missing, or the Android ref file does not contain one full 40-character SHA.
 - `network-real-backend.yml` uses the same fail-closed Android repository validation and no longer sets `MAVIO_SKIP_ANDROID` based on missing repository configuration.
 - `Scripts/validate-network-ci-config.rb` is wired as `Network CI config gate` and guards the workflow contract locally and in CI.
 - Both Android workflow paths pass `MAVIO_NETWORK_CONTRACT_FIXTURES=${{ github.workspace }}/mavio_ios/NetworkContractFixtures` explicitly.
 - `network-unit.yml` now runs on every pull request instead of using `pull_request.paths`, so required checks are created consistently.
 - Required repository configuration:
   - Variable: `MAVIO_ANDROID_REPOSITORY`, set to the Android repository slug used by `actions/checkout`.
-  - Variable: `MAVIO_ANDROID_REF`, set to the exact Android commit SHA used by `actions/checkout`.
+  - File: `.github/network-ci/android-ref.txt`, set to the exact Android commit SHA used by `actions/checkout`.
   - Secret: `MAVIO_ANDROID_REPO_TOKEN`, required when the Android repository is private or cannot be read by `github.token`; the token should be read-only for repository contents.
 - Required branch protection/status checks:
   - `Network Unit Tests / Network CI config gate`
@@ -66,11 +66,11 @@ After `network-unit.yml` has run at least once on the protected branch, configur
 Use the exact check names emitted by GitHub if the UI shows a prefix/suffix variation. The release gate is not complete until CI evidence shows the Android JVM job ran from the iOS workflow using:
 
 - `MAVIO_ANDROID_REPOSITORY=<android-owner>/<android-repo>`
-- `MAVIO_ANDROID_REF=c8d5be442b9b7e1bf8a7e8816bb690c59d288302`
+- `.github/network-ci/android-ref.txt` contains the reviewed Android commit SHA.
 - `MAVIO_NETWORK_CONTRACT_FIXTURES=${{ github.workspace }}/mavio_ios/NetworkContractFixtures`
 
 ## Local verification
 
 - `ruby -e 'require "yaml"; YAML.load_file(".github/workflows/network-unit.yml"); puts "ok"'`
 - `ruby Scripts/validate-network-ci-config.rb`
-- `rg -n "MAVIO_ANDROID_REPOSITORY|MAVIO_ANDROID_REF|MAVIO_NETWORK_CONTRACT_FIXTURES|if:" .github/workflows/network-unit.yml .github/workflows/network-real-backend.yml`
+- `rg -n "MAVIO_ANDROID_REPOSITORY|android-ref.txt|MAVIO_NETWORK_CONTRACT_FIXTURES|if:" .github/workflows/network-unit.yml .github/workflows/network-real-backend.yml`

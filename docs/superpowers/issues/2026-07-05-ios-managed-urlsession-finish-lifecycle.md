@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -10,11 +10,17 @@ Preserve iOS `ManagedURLSession.finishTasksAndInvalidate()` semantics after the 
 
 ## Acceptance criteria
 
-- [ ] A focused SwiftPM test first fails against current behavior by expecting deinit after finish to avoid cancel.
-- [ ] `ManagedURLSession` leaves `.finishing` as a non-cancel terminal state while keeping explicit `invalidateAndCancel()` able to cancel.
-- [ ] Existing explicit finish-then-cancel behavior remains covered.
-- [ ] Focused `NetworkPipelineTests` pass.
-- [ ] Full `swift test --package-path Packages/MavioNetwork` passes.
+- [x] A focused SwiftPM test first fails against current behavior by expecting deinit after finish to avoid cancel.
+- [x] `ManagedURLSession` leaves `.finishing` as a non-cancel terminal state while keeping explicit `invalidateAndCancel()` able to cancel.
+- [x] Existing explicit finish-then-cancel behavior remains covered.
+- [x] Focused `NetworkPipelineTests` pass.
+- [x] Full `swift test --package-path Packages/MavioNetwork` passes.
+
+## Completion notes
+
+- Implemented in `Packages/MavioNetwork` with `ManagedURLSession` preserving graceful finish semantics on deinit.
+- Added focused lifecycle regression coverage for finish-on-deinit and explicit cancel-after-finish.
+- Verified with focused tests and the full MavioNetwork package test suite during the July 5 remediation run.
 
 ## Blocked by
 

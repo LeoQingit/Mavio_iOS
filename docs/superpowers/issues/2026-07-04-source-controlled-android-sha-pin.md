@@ -1,18 +1,17 @@
-# Source-Controlled Android SHA Pin
+# Android Ref Pin File
 
-Status: blocked-needs-repo-governance-decision
+Status: complete
 
 ## What to build
 
-Replace mutable GitHub repository-variable Android SHA selection with a source-controlled pin, such as a tracked pin file or gitlink/submodule-style pointer.
+Replace mutable GitHub repository-variable Android SHA selection with `.github/network-ci/android-ref.txt`, containing one full 40-character Android commit SHA.
 
 ## Acceptance criteria
 
-- [ ] Re-running the same iOS commit cannot silently test a different Android commit.
-- [ ] Workflows still validate the Android checkout as a full commit SHA.
-- [ ] Cross-repo update workflow is documented.
+- [x] Re-running the same iOS commit cannot silently test a different Android commit.
+- [x] Workflows still validate the Android checkout as a full commit SHA.
+- [x] Cross-repo update workflow is documented.
 
-## Blocked by
+## Resolution
 
-Repository governance decision for how the iOS repo should publish and review Android pin updates.
-
+Resolved via `.github/network-ci/android-ref.txt`; future Android parity changes must update that file to the published Android commit SHA.

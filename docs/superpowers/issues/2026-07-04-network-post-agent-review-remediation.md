@@ -32,5 +32,5 @@ None - can start immediately.
 - Android auth ownership remains tracked in `2026-07-04-android-auth-ownership-api-decision.md`.
 - Android retained response body/public raw byte exposure remains tracked in `2026-07-04-android-retained-response-body-public-api.md`.
 - Android response body copy ownership remains tracked in `2026-07-04-android-response-body-copy-ownership.md`.
-- Cross-repo Android SHA pin governance remains tracked in `2026-07-04-source-controlled-android-sha-pin.md`.
+- Cross-repo Android SHA pin governance is resolved by `.github/network-ci/android-ref.txt`.
 - URL/host/path/baseURL defense items remain deferred by standing user decision and are not part of this issue.

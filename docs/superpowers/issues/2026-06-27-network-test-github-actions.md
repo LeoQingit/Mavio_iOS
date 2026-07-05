@@ -52,10 +52,11 @@ This local checkout has no GitHub remote configured, so an operator must supply 
 
 ```bash
 gh variable set MAVIO_ANDROID_REPOSITORY --repo <ios-owner>/<ios-repo> --body '<android-owner>/<android-repo>'
-gh variable set MAVIO_ANDROID_REF --repo <ios-owner>/<ios-repo> --body 'c8d5be442b9b7e1bf8a7e8816bb690c59d288302'
 gh secret set MAVIO_ANDROID_REPO_TOKEN --repo <ios-owner>/<ios-repo> --body '<read-only-android-repo-token>'
 gh secret set MAVIO_TEST_VERIFICATION_CODE --repo <ios-owner>/<ios-repo> --body '037941'
 ```
+
+Android checkout refs are read from `.github/network-ci/android-ref.txt`, not from a mutable repository variable.
 
 Then run:
 

@@ -1,7 +1,7 @@
 # Mavio Backend 0.4.2 Contract Sync
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

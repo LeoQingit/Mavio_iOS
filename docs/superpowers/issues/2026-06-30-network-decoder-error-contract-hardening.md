@@ -1,7 +1,7 @@
 # Network Decoder Error Contract Hardening
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

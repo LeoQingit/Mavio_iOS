@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -10,13 +10,20 @@ Reconcile API documentation and issue tracker drift so future agents do not act 
 
 ## Acceptance criteria
 
-- [ ] Android `AuthSessionRefreshLoading` and `CoordinatedAuthSession` refresh-loading methods are documented and source-audited as supported advanced integration API.
-- [ ] `makeTestingClient(...)` is documented/source-audited as supported test/debug API.
-- [ ] `TransientTransportException` is documented/source-audited as supported integration/test hook.
-- [ ] Stale SHA references and mutable repo-variable pin instructions in active iOS issues are corrected or marked superseded.
-- [ ] Complete iOS issues no longer carry `Label: ready-for-agent`.
-- [ ] Android issue files missing `Status:` receive explicit status lines.
-- [ ] URL/baseURL/host parity remains documented as deferred without runtime validation changes.
+- [x] Android `AuthSessionRefreshLoading` and `CoordinatedAuthSession` refresh-loading methods are documented and source-audited as supported advanced integration API.
+- [x] `makeTestingClient(...)` is documented/source-audited as supported test/debug API.
+- [x] `TransientTransportException` is documented/source-audited as supported integration/test hook.
+- [x] Stale SHA references and mutable repo-variable pin instructions in active iOS issues are corrected or marked superseded.
+- [x] Complete iOS issues no longer carry stale ready-for-agent labels.
+- [x] Android issue files missing `Status:` receive explicit status lines.
+- [x] URL/baseURL/host parity remains documented as deferred without runtime validation changes.
+
+## Completion notes
+
+- Android contract docs and source audits now lock the supported API classifications for auth refresh loading, `makeTestingClient(...)`, and `TransientTransportException`.
+- iOS issue drift cleanup removed stale Android SHA guidance, stale mutable Android-ref variable instructions, and completed issue labels/statuses.
+- Android issue files now have explicit standard `Status:` metadata.
+- No URL/baseURL/host runtime validation behavior was changed.
 
 ## Blocked by
 

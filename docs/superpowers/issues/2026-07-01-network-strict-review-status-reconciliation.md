@@ -1,7 +1,7 @@
 # Network Strict Review Status Reconciliation
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 
