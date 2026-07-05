@@ -664,6 +664,54 @@ def assert_recursive_checkout(step, message)
          "#{message} must fetch submodules recursively")
 end
 
+def job_needs?(job, dependency)
+  needs = job.fetch("needs", [])
+  needs == dependency || Array(needs).include?(dependency)
+end
+
+def shell_continuation_block(body, start_token)
+  lines = body.lines
+  start_index = lines.index { |line| line.include?(start_token) }
+  assert(start_index, "missing shell command #{start_token}")
+
+  block = []
+  lines[start_index..].each do |line|
+    block << line
+    break unless line.rstrip.end_with?("\\")
+  end
+  block.join
+end
+
+def line_index(body, token)
+  body.lines.index { |line| line.include?(token) }
+end
+
+def assert_android_coverage_runner_invokes_app_gate
+  android_phase = extract_shell_function(script("Scripts/run-network-coverage.sh"), "phase_android_reports")
+  gradle_invocation = shell_continuation_block(android_phase, "./gradlew")
+  set_plus_e_index = line_index(android_phase, "set +e")
+  gradle_invocation_index = line_index(android_phase, "./gradlew")
+  gradle_status_index = line_index(android_phase, 'gradle_status="$?"')
+  set_minus_e_index = line_index(android_phase, "set -e")
+  first_artifact_copy_index = line_index(android_phase, "copy_if_exists")
+  return_status_index = line_index(android_phase, 'return "$gradle_status"')
+
+  assert(gradle_invocation.include?(":mavio-app-networking:jacocoTestCoverageVerification"),
+         "run-network-coverage.sh Android coverage phase must run mavio-app-networking Jacoco coverage verification in its Gradle invocation")
+  assert(gradle_invocation.include?("--no-daemon") &&
+         gradle_invocation.include?("--dependency-verification strict"),
+         "run-network-coverage.sh Android coverage phase Gradle invocation must stay hardened")
+  assert(set_plus_e_index && gradle_invocation_index && gradle_status_index &&
+         set_minus_e_index && first_artifact_copy_index && return_status_index &&
+         set_plus_e_index < gradle_invocation_index &&
+         gradle_invocation_index < gradle_status_index &&
+         gradle_status_index < first_artifact_copy_index &&
+         gradle_status_index < set_minus_e_index &&
+         set_minus_e_index < first_artifact_copy_index &&
+         first_artifact_copy_index < return_status_index,
+         "run-network-coverage.sh Android coverage phase must preserve Gradle failure status after copying artifacts")
+end
+
 assert_pinned_ref_file(".github/network-ci/android-ref.txt", ".github/network-ci/android-ref.txt")
 
 unit_workflow_body = script(".github/workflows/network-unit.yml")
@@ -686,6 +734,14 @@ unit_triggers = unit["on"] || unit[true]
 unit_pull_request = unit_triggers.fetch("pull_request")
 assert(!unit_pull_request.is_a?(Hash) || !unit_pull_request.key?("paths"),
        "network-unit.yml pull_request trigger must not use paths when its jobs are required checks")
+ci_config_job = fetch_path(unit, "jobs", "ci-config")
+assert(!ci_config_job.key?("needs"),
+       "network-unit.yml ci-config job must not depend on platform jobs")
+%w[ios-unit ios-coverage android-unit].each do |job_name|
+  job = fetch_path(unit, "jobs", job_name)
+  assert(job_needs?(job, "ci-config"),
+         "network-unit.yml #{job_name} job must depend on ci-config")
+end
 ci_config_steps = fetch_path(unit, "jobs", "ci-config", "steps")
 ci_config_ios_checkout = checkout_step(ci_config_steps, "Checkout iOS repo")
 ci_config_android_validation = checkout_step(ci_config_steps, "Read Android ref pin")
@@ -883,6 +939,7 @@ assert_termination_grace_validated("Scripts/run-network-coverage.sh", "MAVIO_COV
          "#{path} must fail instead of passing when every platform phase is skipped")
 end
 assert_ios_package_coverage_fails_closed
+assert_android_coverage_runner_invokes_app_gate
 assert_real_backend_cleanup_is_bounded
 assert_real_backend_parent_secret_cleanup
 assert_real_backend_secret_file_handoff

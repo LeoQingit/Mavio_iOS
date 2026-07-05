@@ -387,6 +387,8 @@ phase_ios_app_coverage() {
 }
 
 phase_android_reports() {
+  local gradle_status
+
   if [[ ! -x "$ANDROID_REPO/gradlew" ]]; then
     printf "error: missing Android Gradle wrapper at %s/gradlew. Set MAVIO_ANDROID_REPO.\n" "$ANDROID_REPO" >&2
     return 1
@@ -395,6 +397,7 @@ phase_android_reports() {
   require_jdk17
 
   cd "$ANDROID_REPO"
+  set +e
   MAVIO_NETWORK_CONTRACT_FIXTURES="$IOS_REPO/NetworkContractFixtures" \
     MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
     ./gradlew \
@@ -402,7 +405,11 @@ phase_android_reports() {
       --dependency-verification strict \
       -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
       -Dmavio.requireExternalContractFixtures=true \
-      :mavio-network:check :mavio-network:jacocoTestReport :mavio-app-networking:test
+      :mavio-network:check :mavio-network:jacocoTestReport \
+      :mavio-app-networking:test :mavio-app-networking:jacocoTestReport \
+      :mavio-app-networking:jacocoTestCoverageVerification
+  gradle_status="$?"
+  set -e
 
   mkdir -p "$ANDROID_ARTIFACT_DIR"
   copy_if_exists "$ANDROID_REPO/mavio-network/build/reports/tests/test" "$ANDROID_ARTIFACT_DIR/mavio-network-test-report"
@@ -410,6 +417,9 @@ phase_android_reports() {
   copy_if_exists "$ANDROID_REPO/mavio-network/build/reports/jacoco/test" "$ANDROID_ARTIFACT_DIR/mavio-network-jacoco-report"
   copy_if_exists "$ANDROID_REPO/mavio-app-networking/build/reports/tests/test" "$ANDROID_ARTIFACT_DIR/mavio-app-networking-test-report"
   copy_if_exists "$ANDROID_REPO/mavio-app-networking/build/test-results/test" "$ANDROID_ARTIFACT_DIR/mavio-app-networking-test-results"
+  copy_if_exists "$ANDROID_REPO/mavio-app-networking/build/reports/jacoco/test" "$ANDROID_ARTIFACT_DIR/mavio-app-networking-jacoco-report"
+
+  return "$gradle_status"
 }
 
 run_main() {
