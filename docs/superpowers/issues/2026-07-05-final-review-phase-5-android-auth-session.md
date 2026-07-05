@@ -1,6 +1,6 @@
 # Final Review Phase 5: Android App Auth Session Semantics
 
-Status: ready-for-agent
+Status: complete
 Label: ready-for-agent
 
 ## Parent
@@ -14,10 +14,16 @@ Give the Android app layer a narrow way to commit the initial login/register tok
 
 ## Acceptance criteria
 
-- [ ] App auth session can explicitly commit an initial `JwtDetail` so the next protected request uses it.
-- [ ] Injected custom auth sessions are borrowed by default and are not closed when one client closes.
-- [ ] Owned production session lifecycle still closes the resources created by the client factory.
-- [ ] Tests cover token seed and borrowed-auth close behavior.
+- [x] App auth session can explicitly commit an initial `JwtDetail` so the next protected request uses it.
+- [x] Injected custom auth sessions are borrowed by default and are not closed when one client closes.
+- [x] Owned production session lifecycle still closes the resources created by the client factory.
+- [x] Tests cover token seed and borrowed-auth close behavior.
+
+## Completion notes
+
+- Android commit `524ed9b` adds `AppAuthSessionCoordinator.commitAuthSession(...)` and `MavioAPIClient.commitAuthSession(...)`.
+- Custom injected auth sessions now remain borrowed; the app-owned adapter releases only the session-owner lease.
+- `:mavio-app-networking:test` focused tests and `:mavio-app-networking:check` passed.
 
 ## Blocked by
 
