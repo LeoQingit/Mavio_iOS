@@ -40,6 +40,12 @@ The runner executes these phases in order:
 
 Each phase writes a log under `.real-backend-test-logs/` and the final summary reports `PASS`, `FAIL`, or `SKIP` with log paths.
 
+## Release Gate Policy
+
+`.github/workflows/network-real-backend.yml` is intentionally `workflow_dispatch` only. It is a manual release gate, not a push or pull-request trigger, because it depends on real backend state, device/simulator availability, and short-lived verification secrets.
+
+Run the workflow before promoting a release candidate that changes network runtime behavior, auth/session handling, upload behavior, request preparation, retry policy, or cross-platform contract fixtures. Do not add automatic triggers unless a separate HITL decision approves the backend cost, secret handling, and device capacity tradeoffs.
+
 ## Toolchain Requirements
 
 - Xcode command line tools with `xcrun` and `simctl`.

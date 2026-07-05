@@ -13,7 +13,7 @@ struct AppNetworkLogger: MavioNetwork.NetworkLogging {
     }
 
     func log(_ event: NetworkObservationEvent) {
-        let sanitized = String(describing: event)
+        let sanitized = Self.formattedText(for: event)
 
         switch event.kind {
         case .failure:
@@ -25,5 +25,9 @@ struct AppNetworkLogger: MavioNetwork.NetworkLogging {
         case .request, .response:
             logger.info("network_event=\(sanitized, privacy: .private)")
         }
+    }
+
+    static func formattedText(for event: NetworkObservationEvent) -> String {
+        String(describing: event)
     }
 }

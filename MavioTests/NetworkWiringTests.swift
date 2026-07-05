@@ -980,8 +980,12 @@ final class NetworkWiringTests: XCTestCase {
         let source = try appNetworkLoggerSource()
 
         XCTAssertTrue(
-            source.contains("let sanitized = String(describing: event)"),
-            "AppNetworkLogger must route diagnostic/message details through NetworkObservationEvent.description sanitizer"
+            source.contains("let sanitized = Self.formattedText(for: event)"),
+            "AppNetworkLogger must route all OSLog text through its centralized sanitized formatter"
+        )
+        XCTAssertTrue(
+            source.contains("String(describing: event)"),
+            "AppNetworkLogger formatter must use NetworkObservationEvent.description sanitizer"
         )
         XCTAssertTrue(
             source.matches(#"network_event=\\\(sanitized,\s*privacy:\s*\.private\)"#),
@@ -995,6 +999,41 @@ final class NetworkWiringTests: XCTestCase {
             source.contains("event.message ?? \"\""),
             "AppNetworkLogger must not read raw event.message into OSLog interpolation"
         )
+    }
+
+    func testAppNetworkLoggerFormatsSanitizedObservationTextWithoutRawSensitiveFields() {
+        let event = NetworkObservationEvent(
+            kind: .failure,
+            requestID: "request\nsecret",
+            attempt: 1,
+            request: NetworkRequestObservation(
+                method: "GET",
+                url: URLObservation(
+                    scheme: "https",
+                    host: "api.mavio.test",
+                    port: nil,
+                    pathSegmentCount: 2,
+                    queryItemCount: 1,
+                    hasFragment: false
+                )
+            ),
+            response: NetworkResponseObservation(statusCode: HTTPStatusCode.internalServerError.rawValue),
+            failure: NetworkFailureObservation(
+                category: "request_failed",
+                diagnosticSummary: "failed_url=https://api.mavio.test/users/private?token=secret-token&safe=value"
+            ),
+            durationMilliseconds: 12.5,
+            message: "refresh url https://api.mavio.test/path?session=secret"
+        )
+
+        let text = AppNetworkLogger.formattedText(for: event)
+
+        XCTAssertTrue(text.contains("diagnostic=failed_url=https://api.mavio.test"))
+        XCTAssertTrue(text.contains("message=refresh_url_https://api.mavio.test"))
+        XCTAssertFalse(text.contains("/users/private"))
+        XCTAssertFalse(text.contains("token=secret-token"))
+        XCTAssertFalse(text.contains("session=secret"))
+        XCTAssertFalse(text.contains("\n"))
     }
 
     func testAPIClientWiringDoesNotAutoEnableDebugProxyTrust() throws {
