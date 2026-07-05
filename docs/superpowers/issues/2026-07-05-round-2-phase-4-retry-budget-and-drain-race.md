@@ -1,7 +1,7 @@
 # Round 2 Phase 4: Retry Budget and Drain Race
 
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
+Label: done
 
 ## Parent
 
@@ -14,10 +14,10 @@ Close Android runtime edge cases found in review: 401 replay must not reset the 
 
 ## Acceptance criteria
 
-- [ ] Android retry tests prove 401 replay shares the logical retry budget with HTTP-status and transport retry.
-- [ ] Android implementation carries that budget across recursive pipeline calls.
-- [ ] Android app auth tests cover close/drain racing with an already-started refresh commit.
-- [ ] Focused Android network and app-networking tests pass.
+- [x] Android retry tests prove 401 replay shares the logical retry budget with HTTP-status and transport retry.
+- [x] Android implementation carries that budget across recursive pipeline calls.
+- [x] Android app auth tests cover close/drain racing with an already-started refresh commit.
+- [x] Focused Android network and app-networking tests pass.
 
 ## Blocked by
 
