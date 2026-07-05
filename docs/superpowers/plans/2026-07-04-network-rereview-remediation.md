@@ -192,13 +192,13 @@ Run:
 ```bash
 cd /Users/leoqin/Developer/Mavio/mavio_ios
 ruby Scripts/validate-network-ci-config.rb
-Scripts/validate-network-contract-fixture-mirror.sh
+bash /Users/leoqin/Developer/Mavio/mavio_android/Scripts/validate-network-contract-fixture-mirror.sh
 git diff --check
 git diff --cached --check
 
 cd /Users/leoqin/Developer/Mavio/mavio_android
 Scripts/validate-gradle-wrapper.sh
-Scripts/validate-network-contract-fixture-mirror.sh
+bash /Users/leoqin/Developer/Mavio/mavio_android/Scripts/validate-network-contract-fixture-mirror.sh
 git diff --check
 git diff --cached --check
 ```

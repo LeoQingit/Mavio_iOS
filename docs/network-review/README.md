@@ -1,6 +1,6 @@
 # Network Review Documentation Index
 
-Last reconciled: 2026-07-01
+Last reconciled: 2026-07-05
 
 This directory contains review records and follow-up checklists. Treat older review documents as audit history unless this index points to them as current source of truth.
 
@@ -52,6 +52,12 @@ The 2026-06-30 strict review findings were routed as follows:
 - F2 remains an accepted caller-owned `.replaySafe` risk rather than a runtime idempotency-key guard.
 - SEC-F02 and adjacent URL/host/path/baseURL hardening remain explicitly deferred for this runtime/parity batch.
 - Remaining Low/Info findings are not release-blocking unless a later review promotes them with fresh code evidence.
+
+## 2026-07-05 Current Review State
+
+Latest cross-repo pins and final verification status are recorded in `docs/superpowers/issues/2026-07-05-final-review-phase-8-final-verification.md`.
+
+Production certificate/SPKI pinning is not enabled. TLS 1.2/1.3 version constraints and DEBUG-only proxy trust are active runtime controls, but they are not production pinning. Production pinning remains blocked by `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md`.
 
 ## Intentional Deferrals
 

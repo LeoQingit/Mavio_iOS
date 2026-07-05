@@ -556,6 +556,8 @@ Commit iOS docs and Android contract docs separately if both repos are touched.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/.github/network-ci/android-ref.txt` if Android code commits changed.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/.github/network-ci/ios-ref.txt` if iOS code commits changed.
 
+Historical note, reconciled 2026-07-05: this final verification checklist is superseded by `docs/superpowers/issues/2026-07-05-final-review-phase-8-final-verification.md`. Leave the unchecked boxes below as plan history, not ready-for-agent work.
+
 - [ ] **Step 1: Update cross-repo pins**
 
 Run:

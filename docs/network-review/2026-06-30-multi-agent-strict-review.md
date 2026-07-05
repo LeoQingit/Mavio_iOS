@@ -55,7 +55,8 @@ found to be **handled correctly and test-covered**:
 - **Single-flight token refresh** with no thundering-herd and no stale-token-after-refresh window (iOS actor; Android Mutex).
 - OkHttp `Response`/`ResponseBody` **closed on every path**; coroutine cancellation cancels the in-flight `Call`.
 - **Credential redaction** is structural (log event model never carries header values/bodies/tokens).
-- **SSRF allowlist, path-traversal defense, redirect auth-stripping, header-injection blocking, TLS pinning** are all real runtime controls enforced symmetrically with shared contract fixtures.
+- **SSRF allowlist, path-traversal defense, redirect auth-stripping, and header-injection blocking** are all real runtime controls enforced symmetrically with shared contract fixtures.
+- TLS note, reconciled 2026-07-05: this review used "TLS pinning" too broadly. Current production code enforces TLS 1.2/1.3 constraints and keeps DEBUG proxy trust out of release builds, but production certificate/SPKI pinning is not enabled and remains a HITL security decision.
 
 ---
 
@@ -94,7 +95,7 @@ Severity: there are no Critical/High items. ID prefixes map to the owning dimens
 ### Info / verified positives
 
 - **Parity ~96%.** Every iOS component has a behavioral Android counterpart; **no missing components**; all six shared contract fixtures consumed by both test trees against the same physical files. Only two divergences remain, both **documented-intentional**: **D1** `X-App-Time` precision (iOS whole-second `.iso8601` vs Android `Instant.toString()` with millis) and **D2** redirect hop cap (iOS uncapped/~16 platform vs Android `MaxRedirectCount=5`).
-- Security posture LOW: structural token redaction, redirect auth-stripping (same-origin + replay-safe gate on both sides), runtime SSRF allowlist with full private/loopback/link-local/CGNAT/NAT64 blocklist, 3-layer path-traversal defense, RFC header name/value validation, Proxyman MITM `#if DEBUG`-only, TLS pinned 1.2–1.3, memory-only caches, cookies disabled, `urlCredentialStorage=nil`, cleartext gated to a debug test host.
+- Security posture LOW: structural token redaction, redirect auth-stripping (same-origin + replay-safe gate on both sides), runtime SSRF allowlist with full private/loopback/link-local/CGNAT/NAT64 blocklist, 3-layer path-traversal defense, RFC header name/value validation, Proxyman MITM `#if DEBUG`-only, TLS 1.2/1.3 constraints, memory-only caches, cookies disabled, `urlCredentialStorage=nil`, cleartext gated to a debug test host. Reconciled 2026-07-05: this is not production certificate/SPKI pinning.
 - iOS positives: header sink strips `Authorization`/`Host`/`X-Forwarded-*`; `JSONValue` decodes Bool-before-Int avoiding the NSNumber boolean trap (uses Codable, not JSONSerialization); status categorization by range so unknown 2xx still succeeds; GET/DELETE-with-body rejected up front.
 
 ---
