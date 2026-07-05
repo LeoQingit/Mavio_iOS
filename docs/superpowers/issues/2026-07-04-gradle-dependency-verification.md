@@ -1,6 +1,6 @@
 # Gradle Dependency Verification Metadata
 
-Status: blocked-needs-build-governance-decision
+Status: complete
 
 ## What to build
 
@@ -8,10 +8,19 @@ Add Gradle dependency verification metadata for Android parent and network modul
 
 ## Acceptance criteria
 
-- [ ] `gradle/verification-metadata.xml` exists for the relevant Android builds.
-- [ ] CI runs Gradle in strict verification mode or equivalent.
-- [ ] Plugin and dependency artifacts from public repositories are checksum verified.
+- [x] `gradle/verification-metadata.xml` exists for the relevant Android builds.
+- [x] CI runs Gradle in strict verification mode or equivalent.
+- [x] Plugin and dependency artifacts from public repositories are checksum verified.
+
+## Completion notes
+
+- Android parent and nested `mavio-network` builds both carry `gradle/verification-metadata.xml`.
+- Android network CI runs Gradle with `--dependency-verification strict`.
+- `Scripts/validate-gradle-dependency-verification.sh` and its self-tests fail closed when metadata or strict workflow invocation is missing or masked.
+- Verification commands:
+  - `bash Scripts/validate-gradle-dependency-verification.sh`
+  - `bash Scripts/validate-gradle-dependency-verification-tests.sh`
 
 ## Blocked by
 
-Build governance decision for metadata ownership, update workflow, and allowed key/checksum policy.
+None.
