@@ -974,27 +974,24 @@ final class NetworkWiringTests: XCTestCase {
         logger.log(event)
     }
 
-    func testAppNetworkLoggerKeepsDiagnosticAndMessagePrivate() throws {
+    func testAppNetworkLoggerUsesSanitizedObservationText() throws {
         let source = try appNetworkLoggerSource()
 
-        let sensitiveInterpolationCount = source.matchCount(for: #"\b(?:diagnostic|message)=\\\("#)
-        let privateSensitiveInterpolationCount = source.matchCount(
-            for: #"\b(?:diagnostic|message)=\\\((?:(?!\)).)*privacy\s*:\s*\.private(?:(?!\)).)*\)"#
+        XCTAssertTrue(
+            source.contains("let sanitized = String(describing: event)"),
+            "AppNetworkLogger must route diagnostic/message details through NetworkObservationEvent.description sanitizer"
         )
-
-        XCTAssertGreaterThan(
-            sensitiveInterpolationCount,
-            0,
-            "Expected AppNetworkLogger to log diagnostic/message interpolations"
-        )
-        XCTAssertEqual(
-            privateSensitiveInterpolationCount,
-            sensitiveInterpolationCount,
-            "All diagnostic= and message= interpolations must use privacy: .private"
+        XCTAssertTrue(
+            source.matches(#"network_event=\\\(sanitized,\s*privacy:\s*\.private\)"#),
+            "AppNetworkLogger must log sanitized observation text as a private OSLog payload"
         )
         XCTAssertFalse(
-            source.matches(#"\b(?:diagnostic|message)=\\\((?:(?!\)).)*privacy\s*:\s*\.public"#),
-            "diagnostic= and message= interpolations must never use privacy: .public"
+            source.contains("event.failure?.diagnosticSummary ?? \"\""),
+            "AppNetworkLogger must not read raw diagnosticSummary into OSLog interpolation"
+        )
+        XCTAssertFalse(
+            source.contains("event.message ?? \"\""),
+            "AppNetworkLogger must not read raw event.message into OSLog interpolation"
         )
     }
 
