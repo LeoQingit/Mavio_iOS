@@ -1,7 +1,7 @@
 # Round 2 Phase 3: Upload Snapshot Parity and Cleanup
 
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
+Label: done
 
 ## Parent
 
@@ -14,10 +14,10 @@ Make replay-safe upload-file snapshot behavior deterministic and aligned. Both p
 
 ## Acceptance criteria
 
-- [ ] iOS rejects upload-file sources that change while snapshotting.
-- [ ] Android behavior remains equivalent and tested.
-- [ ] Snapshot temp files use a predictable cleanup path.
-- [ ] Focused iOS and Android upload replay tests pass.
+- [x] iOS rejects upload-file sources that change while snapshotting.
+- [x] Android behavior remains equivalent and tested.
+- [x] Snapshot temp files use a predictable cleanup path.
+- [x] Focused iOS and Android upload replay tests pass.
 
 ## Blocked by
 
