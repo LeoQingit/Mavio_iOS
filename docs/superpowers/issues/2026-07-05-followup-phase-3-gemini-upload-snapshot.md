@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -11,10 +11,16 @@ Make Gemini direct file uploads on iOS and Android opt into the existing replay-
 
 ## Acceptance criteria
 
-- [ ] iOS file-path Gemini direct upload endpoint has `.replaySafe`.
-- [ ] Android file-path Gemini direct upload endpoint has `EndpointReplayPolicy.ReplaySafe`.
-- [ ] iOS and Android byte-array/data Gemini upload overloads remain automatic.
-- [ ] Focused iOS `NetworkWiringTests` and Android `GeminiUploadRequestsTest` pass.
+- [x] iOS file-path Gemini direct upload endpoint has `.replaySafe`.
+- [x] Android file-path Gemini direct upload endpoint has `EndpointReplayPolicy.ReplaySafe`.
+- [x] iOS and Android byte-array/data Gemini upload overloads remain automatic.
+- [x] Focused iOS `NetworkWiringTests` and Android `GeminiUploadRequestsTest` pass.
+
+## Completion notes
+
+- iOS commit: `7ee2456` `fix: make ios gemini file upload replay safe`.
+- Android commit: `a57c6da` `fix: make android gemini file upload replay safe`.
+- Verified with focused xcodebuild and Gradle test invocations, plus two read-only subagent reviews for spec compliance and code quality.
 
 ## Blocked by
 
