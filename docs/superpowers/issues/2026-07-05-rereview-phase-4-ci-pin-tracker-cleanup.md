@@ -13,7 +13,7 @@ Refresh the iOS-side Android CI pin to the current reviewed Android root and mar
 
 ## Acceptance criteria
 
-- [x] iOS `.github/network-ci/android-ref.txt` points at Android root `a0648c038c22d3b270d3973eb4f4680e78e0aac5`.
+- [x] iOS `.github/network-ci/android-ref.txt` points at Android root `251e08e04bfd933cb732f89d2d2143eeb4d7ab46`.
 - [x] Stale final-review pin notes are corrected.
 - [x] Obsolete open issue files are marked complete or superseded with clear notes.
 - [x] Available network CI config validators pass; requested iOS Bash validator path absence is documented.
@@ -25,7 +25,7 @@ None.
 
 ## Completion notes
 
-- Updated the iOS-side Android CI pin to Android root `a0648c038c22d3b270d3973eb4f4680e78e0aac5`.
+- Updated the iOS-side Android CI pin to Android root `251e08e04bfd933cb732f89d2d2143eeb4d7ab46`.
 - Corrected final-review phase 8 notes so historical pin hashes are not recorded as current.
 - Marked stale round-2/follow-up July 4 issues as superseded or done so AFK agents do not pick obsolete work.
 - Verified with iOS `ruby Scripts/validate-network-ci-config.rb` and Android `bash Scripts/validate-network-ci-config.sh`; the requested iOS `Scripts/validate-network-ci-config.sh` path is not present in this checkout.

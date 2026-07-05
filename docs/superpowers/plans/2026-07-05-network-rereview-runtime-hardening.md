@@ -106,7 +106,7 @@ Run both fixture tests and `/Users/leoqin/Developer/Mavio/mavio_android/Scripts/
 
 - [x] **Step 1: Update pin**
 
-Set iOS `android-ref.txt` to current Android root `a0648c038c22d3b270d3973eb4f4680e78e0aac5`.
+Set iOS `android-ref.txt` to current Android root `251e08e04bfd933cb732f89d2d2143eeb4d7ab46`.
 
 - [x] **Step 2: Clean tracker metadata**
 

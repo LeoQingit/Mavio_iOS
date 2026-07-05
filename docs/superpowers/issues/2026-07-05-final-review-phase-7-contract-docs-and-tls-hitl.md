@@ -22,7 +22,7 @@ Update contract documentation for the runtime semantics changed in this remediat
 
 ## Completion notes
 
-- Android documentation updates from that phase are superseded by the current reviewed Android root pin `a0648c038c22d3b270d3973eb4f4680e78e0aac5`.
+- Android documentation updates from that phase are superseded by the current reviewed Android root pin `251e08e04bfd933cb732f89d2d2143eeb4d7ab46`.
 - Created `2026-07-05-network-tls-pinning-hitl-decision.md` as the explicit blocked human/security decision item for production TLS pinning.
 
 ## Blocked by
