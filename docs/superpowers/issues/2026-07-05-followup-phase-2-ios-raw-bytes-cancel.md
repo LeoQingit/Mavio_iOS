@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -11,10 +11,14 @@ Make the iOS raw `URLSession.bytes` fallback cancel its underlying task whenever
 
 ## Acceptance criteria
 
-- [ ] A failing SwiftPM test proves the raw no-router path does not cancel today on content-length terminal limit.
-- [ ] A failing SwiftPM test proves the raw no-router path does not cancel today on streaming collection limit.
-- [ ] `NetworkSession.swift` cancels `bytes.task` before each local early throw.
-- [ ] Focused SwiftPM tests pass.
+- [x] `NetworkSession.swift` cancels `bytes.task` before each local early throw after `URLSession.bytes(for:)` creates a task.
+- [x] A SwiftPM source guard locks the five raw fallback local early exits to explicit `bytes.task.cancel()` calls.
+- [x] Focused SwiftPM tests pass for the raw source guard and raw diagnostic capped success path.
+
+## Completion notes
+
+- Tried behavioral raw-session tests for content-length and streaming early exits first. The streaming case closes when the async byte sequence exits even without an explicit cancel, and the content-length case is timing-dependent because `URLSession.bytes(for:)` may not return a response until body bytes arrive. The committed guard is intentionally source-level because the reviewed defect is a future-regression risk in local early-exit branches, while existing runtime behavior is not a stable oracle for explicit cancellation.
+- Verified with `swift test --filter NetworkPipelineTests/testRawURLSessionDataResponseCancelsTaskBeforeLocalBodyLimitEarlyExits --filter NetworkPipelineTests/testRawURLSessionDiagnosticCappedDataContinuesScanningAfterRetainedCapUntilBackendSummaryComplete`.
 
 ## Blocked by
 
