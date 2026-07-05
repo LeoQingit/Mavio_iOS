@@ -106,6 +106,19 @@
       "expectedDelayMillis": 5000
     },
     {
+      "name": "retry-after-overflow-delta-clamps",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "transportRetryPolicy": "automatic",
+      "status": 429,
+      "retryAfter": "999999999999999999999999999999999999999",
+      "attempt": 1,
+      "remainingBudgetMillis": 60000,
+      "expectedRetry": true,
+      "expectedDelayMillis": 5000
+    },
+    {
       "name": "invalid-retry-after-falls-back",
       "method": "GET",
       "task": "plain",

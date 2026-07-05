@@ -31,6 +31,7 @@ public actor UserCore {
 
     private var token: Token?
     private var user: User?
+    private var sessionGenerationValue: UInt64 = 0
 
     private init() {}
 
@@ -43,6 +44,7 @@ public actor UserCore {
     }
 
     public func update(token: Token) {
+        sessionGenerationValue &+= 1
         self.token = token
     }
 
@@ -51,8 +53,23 @@ public actor UserCore {
     }
 
     public func clearSession() {
+        sessionGenerationValue &+= 1
         token = nil
         user = nil
+    }
+
+    func sessionGeneration() -> UInt64 {
+        sessionGenerationValue
+    }
+
+    func updateTokenIfSessionGeneration(token: Token, expectedGeneration: UInt64) -> Bool {
+        guard sessionGenerationValue == expectedGeneration else {
+            return false
+        }
+
+        sessionGenerationValue &+= 1
+        self.token = token
+        return true
     }
 
     @MainActor

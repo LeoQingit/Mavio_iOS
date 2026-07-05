@@ -1253,7 +1253,7 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
-    func testAppAuthSessionCoordinatorCommitsMatchingStagedRefreshIDsIndependently() async throws {
+    func testAppAuthSessionCoordinatorRejectsSecondPreStagedCommitAfterFirstCommitChangesSession() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
         let first = jwtDetail(token: "first-token", expiresAtUnixSeconds: 4_102_444_800)
@@ -1270,9 +1270,14 @@ final class NetworkWiringTests: XCTestCase {
             try await coordinator.commitRefreshedSession(firstResult)
             let firstStoredToken = await userCore.currentToken()?.token
             XCTAssertEqual(firstStoredToken, "first-token")
-            try await coordinator.commitRefreshedSession(secondResult)
+
+            await XCTAssertThrowsErrorAsync({
+                try await coordinator.commitRefreshedSession(secondResult)
+            }) { error in
+                XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+            }
             let secondStoredToken = await userCore.currentToken()?.token
-            XCTAssertEqual(secondStoredToken, "second-token")
+            XCTAssertEqual(secondStoredToken, "first-token")
             await userCore.clearSession()
         } catch {
             await userCore.clearSession()
@@ -1301,6 +1306,82 @@ final class NetworkWiringTests: XCTestCase {
             }
             await userCore.clearSession()
         } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorRejectsStaleRefreshCommitAfterExternalSessionChange() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "original-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "refreshed-token", expiresAtUnixSeconds: 4_102_448_400)
+        }
+
+        do {
+            let result = try await coordinator.loadRefreshedSession()
+            await userCore.update(token: Token(
+                token: "external-token",
+                expiresAt: Date(timeIntervalSince1970: 4_102_452_000)
+            ))
+
+            await XCTAssertThrowsErrorAsync({
+                try await coordinator.commitRefreshedSession(result)
+            }) { error in
+                XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+            }
+            let storedToken = await userCore.currentToken()?.token
+            XCTAssertEqual(storedToken, "external-token")
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorRejectsStaleRefreshCommitWhenSessionChangesWhileLoaderIsInFlight() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "original-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        let loaderStarted = AsyncGate()
+        let releaseLoader = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            await loaderStarted.open()
+            await releaseLoader.wait()
+            return jwtDetail(token: "refreshed-token", expiresAtUnixSeconds: 4_102_448_400)
+        }
+        let loadTask = Task {
+            try await coordinator.loadRefreshedSession()
+        }
+
+        do {
+            await loaderStarted.wait()
+            await userCore.update(token: Token(
+                token: "external-token",
+                expiresAt: Date(timeIntervalSince1970: 4_102_452_000)
+            ))
+            await releaseLoader.open()
+            let result = try await loadTask.value
+
+            await XCTAssertThrowsErrorAsync({
+                try await coordinator.commitRefreshedSession(result)
+            }) { error in
+                XCTAssertEqual(error as? AppAuthSessionCoordinatorError, .staleRefreshCommit)
+            }
+            let storedToken = await userCore.currentToken()?.token
+            XCTAssertEqual(storedToken, "external-token")
+            await userCore.clearSession()
+        } catch {
+            await releaseLoader.open()
+            loadTask.cancel()
+            _ = try? await loadTask.value
             await userCore.clearSession()
             throw error
         }

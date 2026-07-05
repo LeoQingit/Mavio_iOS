@@ -1,7 +1,6 @@
 # Round 2 Phase 6: Final Verification and Multi-Agent Review
 
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -23,4 +22,10 @@ Run final local verification across both projects and dispatch a read-only multi
 
 ## Blocked by
 
-Phases 1 through 5.
+Superseded by later July 5 round/final review issues.
+
+## Completion notes
+
+- This issue is not fresh ready-for-agent work.
+- Later July 5 review rounds and `docs/superpowers/issues/2026-07-05-final-review-phase-8-final-verification.md` covered final verification, CI validation, and review follow-up tracking.
+- Retained for audit history only so AFK agents do not pick stale round-2 verification work.

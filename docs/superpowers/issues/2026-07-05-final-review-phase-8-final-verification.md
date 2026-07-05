@@ -1,7 +1,6 @@
 # Final Review Phase 8: Final Cross-Repo Verification
 
 Status: complete
-Label: done
 
 ## Parent
 
@@ -23,8 +22,9 @@ Refresh final cross-repo pins after code/doc commits and run the end-to-end veri
 
 ## Completion notes
 
-- iOS pin refreshed to Android `3d739670e70b7e622392561380db0cdd81a0c7a1`.
-- Android pin refreshed to iOS `8b429015041795141ba074151cb8f89827c25b5f`.
+- Current iOS -> Android pin is Android `a0648c038c22d3b270d3973eb4f4680e78e0aac5`.
+- Current Android -> iOS pin is iOS `f95ba5ce2e31...`.
+- Earlier final-review pins `3d739670e70b7e622392561380db0cdd81a0c7a1` and `8b429015041795141ba074151cb8f89827c25b5f` are historical phase-8 values, not the current cross-repo pins after the July 5 rereview cleanup.
 - Cross-repo pins intentionally target the latest substantive counterpart commit, not the final pin-only commit. Two repositories cannot both pin the other's final pin-only commit without creating an endless hash chase.
 - Verified iOS with `ruby Scripts/validate-network-ci-config.rb` and `swift test --package-path Packages/MavioNetwork`.
 - Verified Android with `bash Scripts/validate-network-ci-config.sh`, `bash Scripts/validate-gradle-dependency-verification.sh`, `bash Scripts/validate-gradle-dependency-verification-tests.sh`, and `./gradlew --no-daemon --dependency-verification strict :mavio-network:check :mavio-app-networking:check`.

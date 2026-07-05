@@ -7,7 +7,8 @@ enum AppAuthSessionCoordinatorError: Error, Equatable {
 
 private struct StagedLoadedSession {
     let token: Token
-    let generation: UInt64
+    let refreshGeneration: UInt64
+    let storeSessionGeneration: UInt64
 }
 
 private final class AppAuthSessionCoordinatorCallbackTarget: @unchecked Sendable {
@@ -103,19 +104,21 @@ actor AppAuthSessionCoordinator:
 
     func loadRefreshedSession() async throws -> AuthSessionRefreshResult {
         try Task.checkCancellation()
+        let storeSessionGeneration = await userCore.sessionGeneration()
         let jwt = try await refreshTokenLoader()
         let token = Token(token: jwt.token, expiresAt: jwt.expiresAtDate)
         try Task.checkCancellation()
-        let refreshID = stageLoadedSession(token)
+        let refreshID = stageLoadedSession(token, storeSessionGeneration: storeSessionGeneration)
         return AuthSessionRefreshResult(accessToken: token.token, refreshID: refreshID)
     }
 
-    private func stageLoadedSession(_ token: Token) -> UInt64 {
+    private func stageLoadedSession(_ token: Token, storeSessionGeneration: UInt64) -> UInt64 {
         nextRefreshID &+= 1
         let refreshID = nextRefreshID
         stagedLoadedSessions[refreshID] = StagedLoadedSession(
             token: token,
-            generation: refreshGeneration
+            refreshGeneration: refreshGeneration,
+            storeSessionGeneration: storeSessionGeneration
         )
         return refreshID
     }
@@ -129,11 +132,16 @@ actor AppAuthSessionCoordinator:
         }
 
         await beforeUserCoreUpdateForTesting()
-        guard staged.generation == refreshGeneration else {
+        guard staged.refreshGeneration == refreshGeneration else {
             throw AppAuthSessionCoordinatorError.staleRefreshCommit
         }
-
-        await userCore.update(token: staged.token)
+        let didCommit = await userCore.updateTokenIfSessionGeneration(
+            token: staged.token,
+            expectedGeneration: staged.storeSessionGeneration
+        )
+        guard didCommit else {
+            throw AppAuthSessionCoordinatorError.staleRefreshCommit
+        }
     }
 
     func discardLoadedSession(_ result: AuthSessionRefreshResult) async {
