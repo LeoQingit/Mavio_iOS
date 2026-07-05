@@ -121,6 +121,10 @@ VERIFICATION_CODE="$(resolve_verification_code)"
 VERIFICATION_CODE_SOURCE="$(verification_code_source)"
 VERIFICATION_CODE_FILE="$(mktemp)"
 timeout_temp_files=()
+registered_ios_simulator_ids=()
+registered_ios_simulator_secret_files=()
+registered_android_device_serials=()
+registered_android_device_secret_files=()
 
 cleanup_timeout_temp_files() {
   local file removed keep
@@ -154,8 +158,108 @@ cleanup_timeout_temp_files() {
   fi
 }
 
+register_ios_simulator_secret_cleanup() {
+  local simulator_id="$1"
+  local secret_file="$2"
+  local index
+
+  if [[ -z "$simulator_id" || -z "$secret_file" ]]; then
+    return
+  fi
+
+  for index in "${!registered_ios_simulator_ids[@]}"; do
+    if [[ "${registered_ios_simulator_ids[$index]}" == "$simulator_id" &&
+          "${registered_ios_simulator_secret_files[$index]}" == "$secret_file" ]]; then
+      return
+    fi
+  done
+
+  registered_ios_simulator_ids+=("$simulator_id")
+  registered_ios_simulator_secret_files+=("$secret_file")
+}
+
+register_android_device_secret_cleanup() {
+  local device_serial="$1"
+  local secret_file="$2"
+  local index
+
+  if [[ -z "$device_serial" || -z "$secret_file" ]]; then
+    return
+  fi
+
+  for index in "${!registered_android_device_serials[@]}"; do
+    if [[ "${registered_android_device_serials[$index]}" == "$device_serial" &&
+          "${registered_android_device_secret_files[$index]}" == "$secret_file" ]]; then
+      return
+    fi
+  done
+
+  registered_android_device_serials+=("$device_serial")
+  registered_android_device_secret_files+=("$secret_file")
+}
+
+cleanup_registered_ios_simulator_secrets() {
+  local env_name index simulator_id secret_file
+
+  for index in "${!registered_ios_simulator_ids[@]}"; do
+    simulator_id="${registered_ios_simulator_ids[$index]}"
+    secret_file="${registered_ios_simulator_secret_files[$index]}"
+    for env_name in \
+      MAVIO_RUN_REAL_BACKEND_TESTS \
+      MAVIO_REAL_BACKEND_BASE_URL \
+      MAVIO_REAL_BACKEND_VERIFICATION_CODE \
+      MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE \
+      MAVIO_TEST_VERIFICATION_CODE \
+      MAVIO_TEST_VERIFICATION_CODE_FILE; do
+      if declare -F run_with_timeout >/dev/null; then
+        run_with_timeout "$PHASE_CLEANUP_GRACE_SECONDS" \
+          xcrun simctl spawn "$simulator_id" launchctl unsetenv "$env_name" >/dev/null 2>&1 || true
+      else
+        xcrun simctl spawn "$simulator_id" launchctl unsetenv "$env_name" >/dev/null 2>&1 || true
+      fi
+    done
+
+    if declare -F run_with_timeout >/dev/null; then
+      run_with_timeout "$PHASE_CLEANUP_GRACE_SECONDS" \
+        xcrun simctl spawn "$simulator_id" rm -f "$secret_file" >/dev/null 2>&1 || true
+    else
+      xcrun simctl spawn "$simulator_id" rm -f "$secret_file" >/dev/null 2>&1 || true
+    fi
+  done
+
+  registered_ios_simulator_ids=()
+  registered_ios_simulator_secret_files=()
+}
+
+cleanup_registered_android_device_secrets() {
+  local index device_serial secret_file run_as_file
+
+  if [[ -z "${ADB:-}" || ! -x "$ADB" ]]; then
+    registered_android_device_serials=()
+    registered_android_device_secret_files=()
+    return
+  fi
+
+  for index in "${!registered_android_device_serials[@]}"; do
+    device_serial="${registered_android_device_serials[$index]}"
+    secret_file="${registered_android_device_secret_files[$index]}"
+    run_as_file="${secret_file#/data/data/com.mavio.androidtest/}"
+    if declare -F run_with_timeout >/dev/null; then
+      run_with_timeout "$ANDROID_ADB_OPERATION_TIMEOUT_SECONDS" \
+        "$ADB" -s "$device_serial" shell run-as com.mavio.androidtest rm -f "$run_as_file" >/dev/null 2>&1 || true
+    else
+      "$ADB" -s "$device_serial" shell run-as com.mavio.androidtest rm -f "$run_as_file" >/dev/null 2>&1 || true
+    fi
+  done
+
+  registered_android_device_serials=()
+  registered_android_device_secret_files=()
+}
+
 cleanup_cross_platform_environment() {
   cleanup_timeout_temp_files
+  cleanup_registered_ios_simulator_secrets
+  cleanup_registered_android_device_secrets
   if declare -F cleanup_emulator >/dev/null; then
     cleanup_emulator
   elif [[ -n "${EMULATOR_PID:-}" ]]; then
@@ -237,6 +341,23 @@ redact_stream() {
     fi
     printf "%s\n" "$line"
   done | perl -pe 's/(MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE|mavioVerificationCode)=\S+/$1=<redacted>/g; s/(MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)=\S+/$1=<redacted-url>/g;'
+}
+
+collect_phase_secret_cleanup_markers() {
+  local log_file="$1"
+  local line
+
+  if [[ ! -f "$log_file" ]]; then
+    return
+  fi
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^MAVIO_SIMULATOR_SECRET_CLEANUP[[:space:]]+simulator=([^[:space:]]+)[[:space:]]+file=([^[:space:]]+)$ ]]; then
+      register_ios_simulator_secret_cleanup "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    elif [[ "$line" =~ ^MAVIO_ANDROID_SECRET_CLEANUP[[:space:]]+serial=([^[:space:]]+)[[:space:]]+file=([^[:space:]]+)$ ]]; then
+      register_android_device_secret_cleanup "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    fi
+  done <"$log_file"
 }
 
 terminate_timed_out_process() {
@@ -370,6 +491,7 @@ run_phase() {
       "$BASH" "$SCRIPT_PATH" __run_phase_function "$@" >"$log_file" 2>&1
   status="$?"
   set -e
+  collect_phase_secret_cleanup_markers "$log_file"
 
   if [[ "$status" -eq 0 ]]; then
     printf "PASS %s\n" "$name"
@@ -839,6 +961,11 @@ android_instrumentation() {
   phase_started_at="$(date +%s)"
   local_secret_file="$(mktemp)"
   device_secret_file="/data/data/com.mavio.androidtest/files/mavio-real-backend-verification-code.txt"
+  if [[ -z "${ANDROID_SERIAL:-}" ]]; then
+    ANDROID_SERIAL="$("$ADB" get-serialno 2>/dev/null | tr -d '\r' || true)"
+    export ANDROID_SERIAL
+  fi
+  printf "MAVIO_ANDROID_SECRET_CLEANUP serial=%s file=%s\n" "${ANDROID_SERIAL:-}" "$device_secret_file"
   rm -rf "$ANDROID_REPO/mavio-android-test-host/build/outputs/androidTest-results/connected"
   adb_run_as_with_timeout() {
     run_with_timeout "$ANDROID_ADB_OPERATION_TIMEOUT_SECONDS" \

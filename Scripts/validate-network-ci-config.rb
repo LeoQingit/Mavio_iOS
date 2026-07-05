@@ -352,6 +352,113 @@ def assert_real_backend_cleanup_is_bounded
          "run-real-backend-tests.sh cleanup must shutdown and delete runner-created simulators")
 end
 
+def assert_real_backend_parent_secret_cleanup
+  runner = script("Scripts/run-cross-platform-network-tests.sh")
+  ios_runner = script("Scripts/run-real-backend-tests.sh")
+  real_workflow = script(".github/workflows/network-real-backend.yml")
+
+  [
+    "register_ios_simulator_secret_cleanup",
+    "register_android_device_secret_cleanup",
+    "cleanup_registered_ios_simulator_secrets",
+    "cleanup_registered_android_device_secrets",
+    "collect_phase_secret_cleanup_markers"
+  ].each do |function_name|
+    assert(runner.include?("#{function_name}()"),
+           "run-cross-platform-network-tests.sh must define #{function_name} for parent-owned secret cleanup")
+  end
+
+  parent_cleanup = extract_shell_function(runner, "cleanup_cross_platform_environment")
+  ios_cleanup = extract_shell_function(runner, "cleanup_registered_ios_simulator_secrets")
+  assert(parent_cleanup.include?("cleanup_registered_ios_simulator_secrets") &&
+         parent_cleanup.include?("cleanup_registered_android_device_secrets"),
+         "run-cross-platform-network-tests.sh parent EXIT cleanup must remove registered simulator/device secret files")
+  [
+    "MAVIO_RUN_REAL_BACKEND_TESTS",
+    "MAVIO_REAL_BACKEND_BASE_URL",
+    "MAVIO_REAL_BACKEND_VERIFICATION_CODE",
+    "MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE",
+    "MAVIO_TEST_VERIFICATION_CODE",
+    "MAVIO_TEST_VERIFICATION_CODE_FILE"
+  ].each do |env_name|
+    assert(ios_cleanup.include?(env_name),
+           "run-cross-platform-network-tests.sh parent iOS cleanup must unset #{env_name}")
+  end
+  assert(ios_cleanup.include?("launchctl unsetenv") && ios_cleanup.include?('rm -f "$secret_file"'),
+         "run-cross-platform-network-tests.sh parent iOS cleanup must unset simulator env and remove the simulator-side secret file")
+
+  run_phase = extract_shell_function(runner, "run_phase")
+  assert(run_phase.include?('collect_phase_secret_cleanup_markers "$log_file"'),
+         "run-cross-platform-network-tests.sh run_phase must parse child cleanup markers after each phase")
+
+  android_instrumentation = extract_shell_function(runner, "android_instrumentation")
+  assert(android_instrumentation.include?("MAVIO_ANDROID_SECRET_CLEANUP"),
+         "run-cross-platform-network-tests.sh Android instrumentation phase must emit device cleanup markers for parent cleanup")
+  assert(ios_runner.include?("MAVIO_SIMULATOR_SECRET_CLEANUP"),
+         "run-real-backend-tests.sh must emit a simulator secret cleanup marker after creating the simulator-side secret file")
+
+  assert(!real_workflow.include?("run_device_tests"),
+         "network-real-backend.yml release gate must not expose a run_device_tests input")
+  assert(!real_workflow.include?("MAVIO_SKIP_DEVICE_TESTS"),
+         "network-real-backend.yml release gate must not set MAVIO_SKIP_DEVICE_TESTS")
+
+  assert_parent_secret_cleanup_marker_behavior(runner)
+end
+
+def assert_parent_secret_cleanup_marker_behavior(runner)
+  functions = [
+    "register_ios_simulator_secret_cleanup",
+    "register_android_device_secret_cleanup",
+    "collect_phase_secret_cleanup_markers",
+    "cleanup_registered_ios_simulator_secrets"
+  ].map { |function_name| extract_shell_function(runner, function_name) }
+
+  Tempfile.create(["secret-cleanup-markers", ".log"]) do |log|
+    log.write(<<~LOG)
+      MAVIO_SIMULATOR_SECRET_CLEANUP simulator=SIM-123 file=/tmp/mavio-real-backend-verification-code-1.txt
+      MAVIO_SIMULATOR_SECRET_CLEANUP simulator=SIM-123 file=/tmp/mavio-real-backend-verification-code-1.txt
+      MAVIO_ANDROID_SECRET_CLEANUP serial=emulator-5554 file=/data/data/com.mavio.androidtest/files/mavio-real-backend-verification-code.txt
+    LOG
+    log.close
+
+    Tempfile.create(["secret-cleanup-marker-validation", ".sh"]) do |file|
+      body = <<~'BASH'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        registered_ios_simulator_ids=()
+        registered_ios_simulator_secret_files=()
+        registered_android_device_serials=()
+        registered_android_device_secret_files=()
+        __FUNCTIONS__
+        collect_phase_secret_cleanup_markers "$1"
+        [[ "${#registered_ios_simulator_ids[@]}" -eq 1 ]]
+        [[ "${registered_ios_simulator_ids[0]}" == "SIM-123" ]]
+        [[ "${registered_ios_simulator_secret_files[0]}" == "/tmp/mavio-real-backend-verification-code-1.txt" ]]
+        [[ "${#registered_android_device_serials[@]}" -eq 1 ]]
+        [[ "${registered_android_device_serials[0]}" == "emulator-5554" ]]
+        [[ "${registered_android_device_secret_files[0]}" == "/data/data/com.mavio.androidtest/files/mavio-real-backend-verification-code.txt" ]]
+        PHASE_CLEANUP_GRACE_SECONDS=9
+        command_log="$(mktemp)"
+        run_with_timeout() {
+          shift
+          printf '%s\n' "$*" >> "$command_log"
+        }
+        cleanup_registered_ios_simulator_secrets
+        grep -Fq 'xcrun simctl spawn SIM-123 launchctl unsetenv MAVIO_RUN_REAL_BACKEND_TESTS' "$command_log"
+        grep -Fq 'xcrun simctl spawn SIM-123 launchctl unsetenv MAVIO_REAL_BACKEND_BASE_URL' "$command_log"
+        grep -Fq 'xcrun simctl spawn SIM-123 launchctl unsetenv MAVIO_TEST_VERIFICATION_CODE_FILE' "$command_log"
+        grep -Fq 'xcrun simctl spawn SIM-123 rm -f /tmp/mavio-real-backend-verification-code-1.txt' "$command_log"
+        [[ "${#registered_ios_simulator_ids[@]}" -eq 0 ]]
+      BASH
+      file.write(body.sub("__FUNCTIONS__", functions.join("\n\n")))
+      file.close
+
+      stdout, stderr, status = Open3.capture3("bash", file.path, log.path)
+      assert(status.success?, "parent secret cleanup marker behavioral probe failed: #{stdout}\n#{stderr}")
+    end
+  end
+end
+
 def assert_real_backend_secret_file_handoff
   runner = script("Scripts/run-cross-platform-network-tests.sh")
   ios_smoke = extract_shell_function(runner, "ios_cli_smoke")
@@ -672,12 +779,14 @@ real_wrapper_validation_index = step_index(real_steps, "Validate Android Gradle 
 real_network_ci_validation_index = step_index(real_steps, "Validate network CI configuration")
 real_run_index = step_index(real_steps, "Run synchronized real backend tests")
 real_triggers = real_backend["on"] || real_backend[true]
-real_run_device_tests = real_triggers.fetch("workflow_dispatch").fetch("inputs").fetch("run_device_tests")
 real_skip_device_tests = real_run.dig("env", "MAVIO_SKIP_DEVICE_TESTS")
+real_inputs = real_triggers.fetch("workflow_dispatch").fetch("inputs", {})
 
 assert_recursive_checkout(real_ios_checkout, "network-real-backend.yml iOS checkout")
-assert(real_run_device_tests.fetch("default", nil) == true || real_skip_device_tests == "0",
-       "network-real-backend.yml must default to running device phases for the release gate")
+assert(!real_inputs.key?("run_device_tests"),
+       "network-real-backend.yml release gate must not expose a run_device_tests input")
+assert(real_skip_device_tests.nil?,
+       "network-real-backend.yml release gate must not set MAVIO_SKIP_DEVICE_TESTS")
 assert(real_validation, "network-real-backend.yml must read the source-controlled Android ref pin")
 assert(real_steps.count { |step| step["name"] == "Checkout Android repo" } == 1,
        "network-real-backend.yml must checkout the Android repo exactly once")
@@ -775,6 +884,7 @@ assert_termination_grace_validated("Scripts/run-network-coverage.sh", "MAVIO_COV
 end
 assert_ios_package_coverage_fails_closed
 assert_real_backend_cleanup_is_bounded
+assert_real_backend_parent_secret_cleanup
 assert_real_backend_secret_file_handoff
 assert_cross_platform_emulator_cleanup_is_bounded
 assert_android_real_backend_infra

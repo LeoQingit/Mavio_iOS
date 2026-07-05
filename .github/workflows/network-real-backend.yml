@@ -7,11 +7,6 @@ on:
         description: Backend base URL
         required: false
         default: "http://testing.api.mavio.ai:9000"
-      run_device_tests:
-        description: Run iOS XCTest and Android instrumentation phases
-        required: false
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -80,7 +75,6 @@ jobs:
           MAVIO_TEST_VERIFICATION_CODE: ${{ secrets.MAVIO_TEST_VERIFICATION_CODE }}
           MAVIO_ANDROID_REPO: ${{ github.workspace }}/mavio_android
           MAVIO_SKIP_ANDROID: "0"
-          MAVIO_SKIP_DEVICE_TESTS: ${{ inputs.run_device_tests && '0' || '1' }}
           MAVIO_NETWORK_CONTRACT_FIXTURES: ${{ github.workspace }}/mavio_ios/NetworkContractFixtures
         run: Scripts/run-cross-platform-network-tests.sh
 

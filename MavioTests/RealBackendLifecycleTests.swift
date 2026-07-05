@@ -19,7 +19,6 @@ final class RealBackendLifecycleTests: XCTestCase {
         defer { context.invalidateAndCancel() }
         let account = DisposableRealBackendAccount.make()
         var cleanupToken: String?
-        var verifiedDisposableAccount = false
         var step = "created test context"
 
         do {
@@ -45,7 +44,6 @@ final class RealBackendLifecycleTests: XCTestCase {
             step = "loading registered profile"
             let profile = try await context.client.send(MavioUserAPI.me())
             try verifyDisposableAccountIdentity(profile, matches: account)
-            verifiedDisposableAccount = true
 
             step = "listing credits"
             _ = try await context.client.send(MavioUserAPI.listCredits())
@@ -77,7 +75,7 @@ final class RealBackendLifecycleTests: XCTestCase {
                 account: account
             ))
 
-            if let cleanupToken, verifiedDisposableAccount {
+            if let cleanupToken {
                 await context.authSession.update(token: cleanupToken)
                 do {
                     try await deleteVerifiedDisposableAccount(with: context.client, account: account)
@@ -88,12 +86,6 @@ final class RealBackendLifecycleTests: XCTestCase {
                         account: account
                     ))
                 }
-            } else if cleanupToken != nil {
-                XCTFail(diagnosticMessage(
-                    "Skipped cleanup because the authenticated account identity was not verified.",
-                    configuration: configuration,
-                    account: account
-                ))
             }
             throw error
         }

@@ -194,7 +194,7 @@ private final class SmokeRunner: @unchecked Sendable {
     }
 
     private func cleanupAfterFailure() async {
-        guard verifiedDisposableAccount else {
+        guard cleanupToken != nil || verifiedDisposableAccount else {
             return
         }
 

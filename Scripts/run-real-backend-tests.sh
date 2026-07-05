@@ -506,6 +506,7 @@ run_with_timeout "$BOOT_TIMEOUT" xcrun simctl bootstatus "$simulator_id" -b
 printf "Configuring simulator test environment\n"
 SIMULATOR_ENV_CONFIGURED=1
 SIMULATOR_VERIFICATION_CODE_FILE="$(create_simulator_verification_code_file)"
+printf "MAVIO_SIMULATOR_SECRET_CLEANUP simulator=%s file=%s\n" "$simulator_id" "$SIMULATOR_VERIFICATION_CODE_FILE"
 run_with_timeout "$DISCOVERY_TIMEOUT" \
   xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_RUN_REAL_BACKEND_TESTS 1
 run_with_timeout "$DISCOVERY_TIMEOUT" \

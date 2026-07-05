@@ -38,6 +38,13 @@ final class DisposableAccountTests: XCTestCase {
         XCTAssertTrue(failure.description.contains("cleanupDiagnostics=\"current token cleanup failed | fallback cleanup failed\""))
     }
 
+    func testFailureCleanupAttemptsCurrentTokenBeforeProfileVerificationFlag() throws {
+        let source = try String(contentsOf: smokeToolSourceURL, encoding: .utf8)
+
+        XCTAssertTrue(source.contains("guard cleanupToken != nil || verifiedDisposableAccount else"))
+        XCTAssertFalse(source.contains("guard verifiedDisposableAccount else"))
+    }
+
     func testSmokeFailureDescriptionDoesNotExposeDisposableEmail() {
         let account = DisposableAccount.make(
             now: Date(timeIntervalSince1970: 1_782_778_573),
@@ -314,5 +321,13 @@ final class DisposableAccountTests: XCTestCase {
             try? FileManager.default.removeItem(at: url)
         }
         return url
+    }
+
+    private var smokeToolSourceURL: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/MavioBackendSmoke/main.swift")
     }
 }
