@@ -78,7 +78,8 @@ public enum GeminiUploadEndpoints {
                     expectedFileSize: Int64(fileSize),
                     timeoutProfile: .largeFileUploadOptimized
                 )
-            )
+            ),
+            replayPolicy: .replaySafe
         )
     }
 
@@ -118,7 +119,8 @@ public enum GeminiUploadEndpoints {
     private static func makeDirectFileUpload(
         uploadURL: URL,
         contentLength: Int,
-        task: NetworkTask
+        task: NetworkTask,
+        replayPolicy: EndpointReplayPolicy = .automatic
     ) throws -> Endpoint<GeminiFileUploadResponse> {
         Endpoint(
             destination: .external(try ExternalDestination.https(
@@ -132,6 +134,7 @@ public enum GeminiUploadEndpoints {
                 "X-Goog-Upload-Command": "upload, finalize"
             ],
             task: task,
+            replayPolicy: replayPolicy,
             responseDecoder: .json()
         )
     }

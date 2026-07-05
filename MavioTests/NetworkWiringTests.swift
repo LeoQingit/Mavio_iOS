@@ -378,6 +378,7 @@ final class NetworkWiringTests: XCTestCase {
         }
         XCTAssertEqual(destination.url, uploadURL)
         XCTAssertEqual(endpoint.method, .post)
+        XCTAssertEqual(endpoint.replayPolicy, .automatic)
         XCTAssertEqual(endpoint.headers["Content-Length"], "3")
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Offset"], "0")
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Command"], "upload, finalize")
@@ -453,6 +454,7 @@ final class NetworkWiringTests: XCTestCase {
         )
 
         XCTAssertEqual(endpoint.headers["Content-Length"], "\(fileData.count)")
+        XCTAssertEqual(endpoint.replayPolicy, .replaySafe)
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Offset"], "0")
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Command"], "upload, finalize")
 
