@@ -15,4 +15,3 @@ Add Gradle dependency verification metadata for Android parent and network modul
 ## Blocked by
 
 Build governance decision for metadata ownership, update workflow, and allowed key/checksum policy.
-
