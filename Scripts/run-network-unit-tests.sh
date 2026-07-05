@@ -264,6 +264,7 @@ phase_ios_app_network_wiring_tests() {
     -scheme Mavio \
     -destination "$destination" \
     -only-testing:MavioTests/NetworkWiringTests \
+    -only-testing:MavioTests/RealBackendConfigurationTests \
     -parallel-testing-enabled NO \
     CODE_SIGNING_ALLOWED=NO
 }

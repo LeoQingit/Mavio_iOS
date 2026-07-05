@@ -672,6 +672,13 @@ def assert_recursive_checkout(step, message)
          "#{message} must fetch submodules recursively")
 end
 
+def assert_required_run_gate(step, workflow_name, step_name)
+  assert(step, "#{workflow_name} must include #{step_name}")
+  assert(step.key?("run"), "#{workflow_name} #{step_name} must be a run step")
+  assert(!step.key?("if"), "#{workflow_name} #{step_name} must not be conditionally skipped")
+  assert(!step.key?("continue-on-error"), "#{workflow_name} #{step_name} must fail the job on errors")
+end
+
 def job_needs?(job, dependency)
   needs = job.fetch("needs", [])
   needs == dependency || Array(needs).include?(dependency)
@@ -821,6 +828,7 @@ assert(unit_checkout.dig("with", "ref") == "${{ steps.android_pin.outputs.androi
 assert(unit_checkout.dig("with", "submodules") == "recursive",
        "network-unit.yml Android checkout must fetch submodules recursively")
 assert(!unit_checkout.key?("if"), "network-unit.yml Android checkout must not be conditionally skipped")
+assert_required_run_gate(unit_run, "network-unit.yml", "Run Android JVM network tests")
 assert(unit_run.dig("env", "MAVIO_NETWORK_CONTRACT_FIXTURES") == "${{ github.workspace }}/mavio_ios/NetworkContractFixtures",
        "network-unit.yml must pass MAVIO_NETWORK_CONTRACT_FIXTURES explicitly")
 assert(unit_wrapper_validation, "network-unit.yml must validate Android Gradle wrapper before running Gradle")
@@ -877,6 +885,7 @@ assert(real_checkout.dig("with", "ref") == "${{ steps.android_pin.outputs.androi
        "network-real-backend.yml Android checkout must use the source-controlled Android ref pin")
 assert(real_checkout.dig("with", "submodules") == "recursive",
        "network-real-backend.yml Android checkout must fetch submodules recursively")
+assert_required_run_gate(real_run, "network-real-backend.yml", "Run synchronized real backend tests")
 assert(real_run.dig("env", "MAVIO_SKIP_ANDROID") == "0",
        "network-real-backend.yml must not skip Android when required Android CI config is missing")
 assert(real_run.dig("env", "MAVIO_NETWORK_CONTRACT_FIXTURES") == "${{ github.workspace }}/mavio_ios/NetworkContractFixtures",
@@ -926,6 +935,8 @@ assert(unit_runner.include?('run_phase "iOS backend smoke tool tests" phase_ios_
        "run-network-unit-tests.sh must run iOS backend smoke tool tests in the iOS unit gate")
 assert(unit_runner.include?('skip_phase "iOS backend smoke tool tests" "MAVIO_SKIP_IOS=1"'),
        "run-network-unit-tests.sh must explicitly skip backend smoke tool tests only when iOS is skipped")
+assert(unit_runner.include?("-only-testing:MavioTests/RealBackendConfigurationTests"),
+       "run-network-unit-tests.sh iOS app network wiring phase must include RealBackendConfigurationTests")
 assert(unit_runner.include?(":mavio-app-networking:check"),
        "run-network-unit-tests.sh Android phase must run mavio-app-networking check so Jacoco coverage verification is part of the unit gate")
 assert(!unit_runner.include?(":mavio-app-networking:test"),

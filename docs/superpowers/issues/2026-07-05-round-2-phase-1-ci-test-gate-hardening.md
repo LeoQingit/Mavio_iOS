@@ -1,7 +1,7 @@
 # Round 2 Phase 1: CI/Test Gate Hardening
 
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
+Label: complete
 
 ## Parent
 
@@ -14,11 +14,11 @@ Make iOS and Android network CI validators fail closed for the review findings: 
 
 ## Acceptance criteria
 
-- [ ] iOS network unit runner includes `MavioTests/RealBackendConfigurationTests`.
-- [ ] iOS CI validator rejects disabled or `continue-on-error` gate-bearing run steps.
-- [ ] Android Gradle validator rejects `|| true`, trailing `; true`, and conditional Gradle gate steps.
-- [ ] Validator self-tests cover the new bypass cases.
-- [ ] Focused validation commands pass.
+- [x] iOS network unit runner includes `MavioTests/RealBackendConfigurationTests`.
+- [x] iOS CI validator rejects disabled or `continue-on-error` gate-bearing run steps.
+- [x] Android Gradle validator rejects `|| true`, trailing `; true`, and conditional Gradle gate steps.
+- [x] Validator self-tests cover the new bypass cases.
+- [x] Focused validation commands pass.
 
 ## Blocked by
 
