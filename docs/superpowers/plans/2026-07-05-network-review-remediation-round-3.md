@@ -1,6 +1,6 @@
 # Network Review Remediation Round 3 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Fix the July 5 round-3 network review findings without changing URL/host/path/baseURL input-defense behavior.
 
@@ -24,7 +24,7 @@
 
 ## Task 1: iOS Shared Retry Budget After 401 Replay
 
-- [ ] **Step 1: Update the existing iOS composite retry test to expect Android parity**
+- [x] **Step 1: Update the existing iOS composite retry test to expect Android parity**
 
 In `NetworkPipelineTests.swift`, change `testHTTPRetryAuthReplayAndTransportRetryRemainBounded` expected values:
 
@@ -38,7 +38,7 @@ XCTAssertEqual(
 )
 ```
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 Run:
 
@@ -48,7 +48,7 @@ swift test --package-path Packages/MavioNetwork --filter testHTTPRetryAuthReplay
 
 Expected: FAIL because current iOS sends 5 requests and sleeps 3 times.
 
-- [ ] **Step 3: Implement shared budget**
+- [x] **Step 3: Implement shared budget**
 
 In `EndpointPipeline.swift`, change the 401 replay recursive call:
 
@@ -56,7 +56,7 @@ In `EndpointPipeline.swift`, change the 401 replay recursive call:
 transportAttempt: transportAttempt + 1,
 ```
 
-- [ ] **Step 4: Run GREEN**
+- [x] **Step 4: Run GREEN**
 
 Run:
 
@@ -66,7 +66,7 @@ swift test --package-path Packages/MavioNetwork --filter testHTTPRetryAuthReplay
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git -C /Users/leoqin/Developer/Mavio/mavio_ios/Packages/MavioNetwork add Sources/MavioNetwork/Core/EndpointPipeline.swift Tests/MavioNetworkTests/NetworkPipelineTests.swift
@@ -77,7 +77,7 @@ git -C /Users/leoqin/Developer/Mavio/mavio_ios commit -m "chore: update ios retr
 
 ## Task 2: Dual-Platform Auth Cleanup Generation Guard
 
-- [ ] **Step 1: Add iOS RED test**
+- [x] **Step 1: Add iOS RED test**
 
 In `NetworkWiringTests.swift`, add a test near the app auth coordinator refresh tests:
 
@@ -102,7 +102,7 @@ func testAppAuthSessionCoordinatorRejectsCommitThatRacesAfterRefreshFailureClean
 }
 ```
 
-- [ ] **Step 2: Add Android RED test**
+- [x] **Step 2: Add Android RED test**
 
 In `AppAuthSessionCoordinatorTest.kt`, add:
 
@@ -125,7 +125,7 @@ fun `refresh failure makes previously loaded commit stale`() = runTest {
 }
 ```
 
-- [ ] **Step 3: Run RED**
+- [x] **Step 3: Run RED**
 
 Run:
 
@@ -136,7 +136,7 @@ JAVA_HOME=/opt/homebrew/Cellar/openjdk@17/17.0.19/libexec/openjdk.jdk/Contents/H
 
 Expected: both fail because cleanup does not invalidate a consumed refresh generation.
 
-- [ ] **Step 4: Implement iOS generation guard**
+- [x] **Step 4: Implement iOS generation guard**
 
 In `AppAuthSessionCoordinator.swift`, replace staged token storage with an entry carrying generation:
 
@@ -152,7 +152,7 @@ private var refreshGeneration: UInt64 = 0
 
 Stage with the current generation, commit only when the entry generation still equals `refreshGeneration`, and increment `refreshGeneration` in `handleRefreshFailure()` before clearing staged sessions.
 
-- [ ] **Step 5: Implement Android generation guard**
+- [x] **Step 5: Implement Android generation guard**
 
 In `AppAuthSessionCoordinator.kt`, add:
 
@@ -167,17 +167,17 @@ private var refreshGeneration = 0L
 
 Stage with the current generation, remove under lock, and re-check generation under lock immediately before `userCore.update(token)`. Increment `refreshGeneration` in `handleRefreshFailure()` before clearing staged sessions.
 
-- [ ] **Step 6: Run GREEN**
+- [x] **Step 6: Run GREEN**
 
 Run the same focused tests from Step 3. Expected: PASS.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 Commit iOS app changes in `/Users/leoqin/Developer/Mavio/mavio_ios`, Android app changes in `/Users/leoqin/Developer/Mavio/mavio_android`.
 
 ## Task 3: Android Test Quality Fixes
 
-- [ ] **Step 1: Replace source-audit upload guard test with behavior test**
+- [x] **Step 1: Replace source-audit upload guard test with behavior test**
 
 In `NetworkPipelineTest.kt`, replace `upload replay guard is only captured for replayable endpoints` with a runtime test:
 
@@ -208,7 +208,7 @@ fun `non replay upload file sends original file path without snapshot`() = runTe
 
 Add `RecordingUploadFilePathTransport` near existing transport fakes if no equivalent exists.
 
-- [ ] **Step 2: Harden close/drain race tests**
+- [x] **Step 2: Harden close/drain race tests**
 
 In `AppAuthSessionCoordinatorTest.kt`, wrap `drain.await()` with `withTimeout(1.seconds)` and replace raw future waits with a small helper that reports timeout clearly:
 
@@ -223,7 +223,7 @@ withTimeout(1.seconds) {
 
 Use existing coroutine time APIs or add local helpers in the test file only.
 
-- [ ] **Step 3: Run focused tests**
+- [x] **Step 3: Run focused tests**
 
 Run:
 
@@ -234,13 +234,13 @@ JAVA_HOME=/opt/homebrew/Cellar/openjdk@17/17.0.19/libexec/openjdk.jdk/Contents/H
 
 Expected: PASS.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 Commit Android nested and Android app test changes separately if they touch different git repositories.
 
 ## Task 4: Tracker Cleanup and Final Review
 
-- [ ] **Step 1: Mark Gradle dependency verification issue complete**
+- [x] **Step 1: Mark Gradle dependency verification issue complete**
 
 Update `2026-07-04-gradle-dependency-verification.md`:
 
@@ -250,11 +250,11 @@ Status: complete
 
 Check all acceptance criteria and add completion notes listing strict verification metadata and validators.
 
-- [ ] **Step 2: Mark round-3 issues complete**
+- [x] **Step 2: Mark round-3 issues complete**
 
 Update round-3 issue files with completion notes and verification commands.
 
-- [ ] **Step 3: Run final verification**
+- [x] **Step 3: Run final verification**
 
 Run:
 
@@ -267,10 +267,10 @@ bash /Users/leoqin/Developer/Mavio/mavio_android/Scripts/validate-network-ci-con
 git diff --check
 ```
 
-- [ ] **Step 4: Dispatch multi-agent final review**
+- [x] **Step 4: Dispatch multi-agent final review**
 
 Use read-only reviewers for iOS runtime, Android runtime/auth, parity, CI/test quality, and security.
 
-- [ ] **Step 5: Commit metadata**
+- [x] **Step 5: Commit metadata**
 
 Commit issue/plan/spec status updates and any submodule pointer updates.
