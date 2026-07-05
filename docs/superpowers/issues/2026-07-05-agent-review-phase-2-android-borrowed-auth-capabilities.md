@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -11,11 +11,16 @@ Preserve optional auth-session capabilities through Android borrowed custom auth
 
 ## Acceptance criteria
 
-- [ ] A custom auth session implementing optional current-token/access-context capabilities keeps those capabilities after dependency wiring.
-- [ ] `.NoRefresh` or equivalent explicit-auth behavior does not trigger refresh just because the session was borrowed.
-- [ ] Existing borrowed ownership close behavior remains unchanged.
-- [ ] Focused `MavioAPIClientTest` passes.
-- [ ] Spec/parity and code-quality reviewers approve.
+- [x] A custom auth session implementing optional current-token/access-context capabilities keeps those capabilities after dependency wiring.
+- [x] `.NoRefresh` or equivalent explicit-auth behavior does not trigger refresh just because the session was borrowed.
+- [x] Existing borrowed ownership close behavior remains unchanged.
+- [x] Focused `MavioAPIClientTest` passes.
+- [x] Spec/parity and code-quality reviewers approve.
+
+## Completion notes
+
+- Implemented in Android root commit `adb910d`.
+- Focused `MavioAPIClientTest` and app-networking changed-area tests passed with dependency verification enabled.
 
 ## Blocked by
 

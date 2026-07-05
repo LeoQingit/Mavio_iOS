@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: complete
 
 ## Parent
 
@@ -11,11 +11,17 @@ Make Android app token writes advance session generation so an older in-flight r
 
 ## Acceptance criteria
 
-- [ ] Android test proves a stale refresh result does not overwrite a newer token write.
-- [ ] `UserCore.updateToken` advances `sessionGeneration`.
-- [ ] Successful `updateTokenIfSessionGeneration` also advances `sessionGeneration`.
-- [ ] Focused `AppAuthSessionCoordinatorTest` passes.
-- [ ] Spec/parity and code-quality reviewers approve.
+- [x] Android test proves a stale refresh result does not overwrite a newer token write.
+- [x] `UserCore.updateToken` advances `sessionGeneration`.
+- [x] Successful `updateTokenIfSessionGeneration` also advances `sessionGeneration`.
+- [x] Focused `AppAuthSessionCoordinatorTest` passes.
+- [x] Spec/parity and code-quality reviewers approve.
+
+## Completion notes
+
+- Implemented in Android root commits `642f560`, `97fd641`, `deda7a0`, `78e56e6`, and follow-up overlap cleanup gate commit `6edf201`.
+- Follow-up overlap cleanup gating was covered by a final verification test after review found the remaining concurrent failure-clear race.
+- Focused Android app-networking tests passed with dependency verification enabled.
 
 ## Blocked by
 

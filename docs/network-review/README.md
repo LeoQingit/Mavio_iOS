@@ -59,8 +59,8 @@ Latest cross-repo pins and final verification status are recorded in `docs/super
 
 Current cross-repo CI pins intentionally target the latest substantive counterpart commits rather than pin-only commits:
 
-- iOS `.github/network-ci/android-ref.txt` pins Android `2f1d48f7172fd96f42c8df96b8ba9fd3d75eef45`.
-- Android `.github/network-ci/ios-ref.txt` pins iOS `4d82183ef11f24ae057211d74be5480183f1502a`.
+- iOS `.github/network-ci/android-ref.txt` pins Android `6edf2012c2e4fe2398e26c37feb9541ffa1168c4`.
+- Android `.github/network-ci/ios-ref.txt` pins iOS `4d8218326b05e00e6b2e7809f419950fbab55931`.
 
 Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/branch rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub.
 
