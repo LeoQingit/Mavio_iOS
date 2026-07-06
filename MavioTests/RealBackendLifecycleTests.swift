@@ -141,6 +141,21 @@ final class RealBackendConfigurationTests: XCTestCase {
         XCTAssertEqual(configuration.baseURL.absoluteString, "http://testing.api.mavio.ai:9000")
     }
 
+    func testLoadReleaseGateRejectsDefaultVerificationCodeFallback() {
+        XCTAssertThrowsError(
+            try RealBackendConfiguration.load(environment: [
+                "MAVIO_RELEASE_GATE": "1",
+                "MAVIO_TEST_BASE_URL": "https://release-gate.example.test",
+                "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE": "1"
+            ])
+        ) { error in
+            guard case RealBackendLifecycleError.missingReleaseGateVerificationCode = error else {
+                return XCTFail("Expected missingReleaseGateVerificationCode, got \(error)")
+            }
+            XCTAssertEqual(String(describing: error), "MAVIO_RELEASE_GATE=1 requires an explicit verification code.")
+        }
+    }
+
     func testLoadAcceptsVerificationCodeFromTestEnvironmentFirst() throws {
         let configuration = try RealBackendConfiguration.load(environment: [
             "MAVIO_TEST_VERIFICATION_CODE": "123456",
@@ -346,6 +361,9 @@ private struct RealBackendConfiguration: Sendable {
         }
 
         if environment["MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE"] == "1" {
+            if environment["MAVIO_RELEASE_GATE"] == "1" {
+                throw RealBackendLifecycleError.missingReleaseGateVerificationCode
+            }
             return "037941"
         }
 
@@ -485,6 +503,7 @@ private actor RealBackendAuthSession: AuthSessionRefreshing, AuthSessionCurrentA
 private enum RealBackendLifecycleError: Error, CustomStringConvertible {
     case missingVerificationCode
     case missingReleaseGateBaseURL
+    case missingReleaseGateVerificationCode
     case invalidVerificationCodeFile(reason: String)
     case emptyToken
     case unexpectedTokenType(String)
@@ -500,6 +519,8 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
             return "Missing real backend verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE, or set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 for local manual fallback."
         case .missingReleaseGateBaseURL:
             return "MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL."
+        case .missingReleaseGateVerificationCode:
+            return "MAVIO_RELEASE_GATE=1 requires an explicit verification code."
         case .invalidVerificationCodeFile(let reason):
             return "Invalid verification code file. reason=\(reason) pathPresent=true"
         case .emptyToken:

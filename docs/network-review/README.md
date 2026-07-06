@@ -58,12 +58,12 @@ The 2026-06-30 strict review findings were routed as follows:
 
 Completed first-round cross-repo pin verification is recorded in `docs/superpowers/issues/2026-07-06-network-review-phase-9-final-verification.md`. The current Round 3 final verification and final pin refresh are tracked separately in `docs/superpowers/issues/2026-07-06-round3-phase-5-final-verification.md`.
 
-Current cross-repo CI pin files contain these exact counterpart refs:
+Current cross-repo CI pin files contain the exact counterpart refs:
 
-- iOS `.github/network-ci/android-ref.txt` pins Android `e51a61dcd3611f047fb55b15b60261b32417a716`.
-- Android `.github/network-ci/ios-ref.txt` pins iOS `fa107db9be3ee31f69350a04c038f3ddc5aa1cd5`.
+- iOS: `.github/network-ci/android-ref.txt`
+- Android: `.github/network-ci/ios-ref.txt`
 
-Each completed final verification phase refreshes its counterpart refs to the latest substantive commits for that phase. Pin-only, ledger-only, or docs-only commits after a refresh do not recursively force another cross-repo pin update unless they change shared fixtures, runtime behavior, or CI enforcement; later remediation rounds perform their own final refresh.
+Each completed final verification phase refreshes its counterpart refs to the latest substantive commits for that phase. Pin-only, ledger-only, or docs-only commits after a refresh do not recursively force another cross-repo pin update unless they change shared fixtures, runtime behavior, or CI enforcement; later remediation rounds perform their own final refresh. Read the pin files for current exact SHAs instead of copying static refs into this index.
 
 Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub. The current HITL backlog is split into:
 

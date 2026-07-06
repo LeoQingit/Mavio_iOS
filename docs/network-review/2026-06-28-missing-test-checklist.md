@@ -51,12 +51,12 @@
 - setup：构造多个独立 app client，注入**同一个** `NetworkSessionOwner`，覆盖默认 coordinator、custom auth、异常和并发 close。
 - 断言：关闭非最后一个 client 不调用底层 closer；最后一个 client close 才调用一次；重复 close 幂等；final close 进入底层 closer 后，同 owner 新 acquire 被拒绝。
 
-### A6 [P2] iOS 便利 init 的 owned session 可确定性失效 / 不泄漏
+### A6 [P2] iOS 便利 init 的 owned session 可确定性失效 / 不泄漏（historical）
 - 文件：`Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
 - 用例：`testConvenienceInitClientInvalidatesOwnedSessionDeterministically`
-- 前提：依赖 C8 修复（给 `NetworkClient` 加 `close()`）。
-- 断言：调用 `close()` 后 `ManagedURLSession` 被 invalidate（弱引用断言对象释放 / invalidation 状态）。
-- 2026-06-29 决策：暂不改 iOS `NetworkClient` 公开 API，A6 保持阻塞；见 `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`。
+- 历史前提：原计划依赖 C8 修复（给 `NetworkClient` 加 `close()`）。
+- 历史断言：调用 `close()` 后 `ManagedURLSession` 被 invalidate（弱引用断言对象释放 / invalidation 状态）。
+- 2026-07-06 更新：app-created `NetworkClient` session ownership 已由 `docs/superpowers/issues/2026-07-06-round4-phase-2-ios-app-owned-session-ownership.md` 关闭；本节保留为历史测试缺口记录，不再代表当前阻塞项。
 
 ### A7 [P2] 重定向多跳 fixture（deferred）
 - 文件：`NetworkContractFixtures/redirect-policy.json` 与两端 fixture driver。

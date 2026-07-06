@@ -694,6 +694,10 @@ def assert_real_backend_secret_file_handoff
          ios_app_tests.include?("testLoadRequiresExplicitBaseURLInReleaseGateMode") &&
          ios_app_tests.include?("MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL"),
          "iOS real-backend XCTest configuration must fail release-gate mode without an explicit base URL")
+  assert(ios_app_tests.include?("missingReleaseGateVerificationCode") &&
+         ios_app_tests.include?("testLoadReleaseGateRejectsDefaultVerificationCodeFallback") &&
+         ios_app_tests.include?("MAVIO_RELEASE_GATE=1 requires an explicit verification code"),
+         "iOS real-backend XCTest configuration must fail release-gate mode with default verification-code fallback")
   if android_support
     assert(android_support.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
            android_support.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),

@@ -32,4 +32,4 @@ swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/te
 
 - Added a source-level lifecycle guard that locks the dedicated upload session block to `makeUploadSession(...)` / `makeCustomSession(...)` plus `defer { sessionOwner.finishTasksAndInvalidate() }`.
 - Added URLProtocol-backed HTTP failure and cancellation tests using non-standard upload timeout profiles.
-- This does not close C8 / A6 (`NetworkClient` owned-session `close()/invalidate()`), which remains an API ownership follow-up.
+- At the time this issue closed, C8 / A6 (`NetworkClient` owned-session `close()/invalidate()`) was tracked separately. Round 4 later closed app-created `NetworkClient` session ownership in `docs/superpowers/issues/2026-07-06-round4-phase-2-ios-app-owned-session-ownership.md`.

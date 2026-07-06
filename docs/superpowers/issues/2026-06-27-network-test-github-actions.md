@@ -53,7 +53,7 @@ This local checkout has no GitHub remote configured, so an operator must supply 
 ```bash
 gh variable set MAVIO_ANDROID_REPOSITORY --repo <ios-owner>/<ios-repo> --body '<android-owner>/<android-repo>'
 gh secret set MAVIO_ANDROID_REPO_TOKEN --repo <ios-owner>/<ios-repo> --body '<read-only-android-repo-token>'
-gh secret set MAVIO_TEST_VERIFICATION_CODE --repo <ios-owner>/<ios-repo> --body '037941'
+gh secret set MAVIO_TEST_VERIFICATION_CODE --repo <ios-owner>/<ios-repo> --body '<non-default-real-backend-verification-code>'
 ```
 
 Android checkout refs are read from `.github/network-ci/android-ref.txt`, not from a mutable repository variable.
@@ -62,5 +62,7 @@ Then run:
 
 ```bash
 gh workflow run network-unit.yml --repo <ios-owner>/<ios-repo>
-gh workflow run network-real-backend.yml --repo <ios-owner>/<ios-repo> -f run_device_tests=false
+gh workflow run network-real-backend.yml --repo <ios-owner>/<ios-repo>
 ```
+
+The local default verification code must not be used for release-gate real-backend workflows.
