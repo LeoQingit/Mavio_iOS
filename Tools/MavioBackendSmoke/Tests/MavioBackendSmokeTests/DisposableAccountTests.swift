@@ -65,6 +65,38 @@ final class DisposableAccountTests: XCTestCase {
         XCTAssertEqual(diagnostics.map(\.0), [])
     }
 
+    func testFailureCleanupFallsBackThroughPasswordHashesWhenCurrentTokenCleanupFails() async {
+        var currentTokenCleanupTokens: [String] = []
+        var fallbackPasswordHashes: [String] = []
+        var diagnostics: [(SmokeCleanupAttempt, String)] = []
+        let cleaner = SmokeFailureCleaner(
+            cleanupToken: "cleanup-token",
+            verifiedDisposableAccount: true,
+            updatedPasswordHash: "updated-password-hash",
+            originalPasswordHash: "original-password-hash",
+            cleanupWithCurrentToken: { token in
+                currentTokenCleanupTokens.append(token)
+                throw SmokeError.currentSessionMissing
+            },
+            cleanupWithPasswordHash: { passwordHash in
+                fallbackPasswordHashes.append(passwordHash)
+                if passwordHash == "updated-password-hash" {
+                    throw SmokeError.currentSessionMissing
+                }
+            },
+            recordDiagnostic: { attempt, diagnostic in
+                diagnostics.append((attempt, diagnostic))
+            }
+        )
+
+        await cleaner.cleanupAfterFailure()
+
+        XCTAssertEqual(currentTokenCleanupTokens, ["cleanup-token"])
+        XCTAssertEqual(fallbackPasswordHashes, ["updated-password-hash", "original-password-hash"])
+        XCTAssertEqual(diagnostics.map(\.0), [.currentToken, .fallbackPassword])
+        XCTAssertTrue(diagnostics.allSatisfy { !$0.1.isEmpty })
+    }
+
     func testSmokeFailureDescriptionDoesNotExposeDisposableEmail() {
         let account = DisposableAccount.make(
             now: Date(timeIntervalSince1970: 1_782_778_573),

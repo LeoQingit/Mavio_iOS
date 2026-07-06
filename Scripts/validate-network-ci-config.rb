@@ -385,6 +385,19 @@ def assert_cross_platform_release_gate_platform_skips_fail_closed
     assert(combined.include?("refusing to pass with MAVIO_RELEASE_GATE=1 and #{skip_env}=1"),
            "#{path} did not report the release-gate #{skip_env} rejection before test phases")
   end
+
+  env = {
+    "MAVIO_RELEASE_GATE" => "1",
+    "MAVIO_SKIP_IOS" => "0",
+    "MAVIO_SKIP_ANDROID" => "0",
+    "MAVIO_SKIP_DEVICE_TESTS" => "1",
+    "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE" => "1"
+  }
+  stdout, stderr, status = Open3.capture3(env, "bash", File.join(ROOT, path))
+  combined = "#{stdout}\n#{stderr}"
+  assert(!status.success?, "#{path} accepted MAVIO_RELEASE_GATE=1 MAVIO_SKIP_DEVICE_TESTS=1")
+  assert(combined.include?("refusing to pass with MAVIO_RELEASE_GATE=1 and MAVIO_SKIP_DEVICE_TESTS=1"),
+         "#{path} did not report the release-gate device skip rejection before test phases")
 end
 
 def assert_no_fixed_timeout_kill_sleep(path)
