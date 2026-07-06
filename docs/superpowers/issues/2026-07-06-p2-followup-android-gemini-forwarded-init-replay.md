@@ -5,16 +5,22 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-p2-followup.md`
 
 ## What to build
 
-Status: ready
-Label: ready-for-afk
+Status: complete
+Label: complete
 
 Make Android Gemini forwarded init opt in to replay-safe refresh retry so a stale-token 401 can force-refresh and replay the deterministic JSON init request.
 
 ## Acceptance criteria
 
-- [ ] `GeminiUploadEndpoints.forwardedInit(...)` returns `EndpointReplayPolicy.ReplaySafe`.
-- [ ] A failing-then-passing Android app-networking test covers the endpoint replay policy.
-- [ ] Android app-networking tests pass.
+- [x] `GeminiUploadEndpoints.forwardedInit(...)` returns `EndpointReplayPolicy.ReplaySafe`.
+- [x] A failing-then-passing Android app-networking test covers the endpoint replay policy.
+- [x] Android app-networking tests pass.
+
+## Completion notes
+
+- Android commits: `f713c2f9173d0e9ef652e8c8813279f905cebcc8`, `e2fac94da2d47c928201f27bc06ec4db3c4c089b`.
+- `GeminiUploadRequestsTest` now locks both forwarded init as `ReplaySafe` and direct init as `Automatic`.
+- Targeted `GeminiUploadRequestsTest` passed.
 
 ## Blocked by
 

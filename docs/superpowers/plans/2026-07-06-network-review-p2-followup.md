@@ -22,7 +22,7 @@
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-app-networking/src/test/kotlin/com/mavio/app/requests/GeminiUploadRequestsTest.kt`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-app-networking/src/main/kotlin/com/mavio/app/requests/GeminiUploadRequests.kt`
 
-- [ ] **Step 1: Write failing endpoint-shape test**
+- [x] **Step 1: Write failing endpoint-shape test**
 
 Add an assertion to the existing forwarded init test or add a focused test:
 
@@ -40,7 +40,7 @@ fun `forwarded init is replay safe for refresh retry`() {
 }
 ```
 
-- [ ] **Step 2: Verify RED**
+- [x] **Step 2: Verify RED**
 
 Run:
 
@@ -51,7 +51,7 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected: fail because `forwardedInit` currently uses default `Automatic`.
 
-- [ ] **Step 3: Implement minimal fix**
+- [x] **Step 3: Implement minimal fix**
 
 In `GeminiUploadRequests.kt`, pass:
 
@@ -61,7 +61,7 @@ replayPolicy = EndpointReplayPolicy.ReplaySafe
 
 to the `Endpoint(...)` returned by `forwardedInit(...)`.
 
-- [ ] **Step 4: Verify GREEN**
+- [x] **Step 4: Verify GREEN**
 
 Run:
 
@@ -72,7 +72,7 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected: `BUILD SUCCESSFUL`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /Users/leoqin/Developer/Mavio/mavio_android
@@ -86,7 +86,7 @@ git commit -m "fix: replay forwarded gemini init after refresh"
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/.github/network-ci/ios-ref.txt`
 - Modify later if Android HEAD changes again: `/Users/leoqin/Developer/Mavio/mavio_ios/.github/network-ci/android-ref.txt`
 
-- [ ] **Step 1: Update Android iOS pin**
+- [x] **Step 1: Update Android iOS pin**
 
 Set Android `.github/network-ci/ios-ref.txt` to:
 
@@ -94,7 +94,7 @@ Set Android `.github/network-ci/ios-ref.txt` to:
 1b53a28132d204b7821491bd7e27ab638cf119a6
 ```
 
-- [ ] **Step 2: Verify Android pin validator**
+- [x] **Step 2: Verify Android pin validator**
 
 Run:
 
@@ -105,7 +105,7 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected: exit 0.
 
-- [ ] **Step 3: Commit Android pin**
+- [x] **Step 3: Commit Android pin**
 
 ```bash
 cd /Users/leoqin/Developer/Mavio/mavio_android
@@ -113,7 +113,7 @@ git add .github/network-ci/ios-ref.txt
 git commit -m "chore: refresh ios network ref"
 ```
 
-- [ ] **Step 4: Refresh iOS Android pin if Android HEAD changed**
+- [x] **Step 4: Refresh iOS Android pin if Android HEAD changed**
 
 If Task 1 or Task 2 created a new Android commit, update iOS `.github/network-ci/android-ref.txt` to that Android HEAD and run:
 
@@ -130,7 +130,7 @@ Expected: `network CI configuration ok`.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Mavio/Domain/UserCore.swift`
 - Modify or add tests in: `/Users/leoqin/Developer/Mavio/mavio_ios/MavioTests/NetworkWiringTests.swift`
 
-- [ ] **Step 1: Add source-shape test**
+- [x] **Step 1: Add source-shape test**
 
 Add a test that reads `Mavio/Domain/UserCore.swift` and asserts `UserCore` is not declared public:
 
@@ -142,7 +142,7 @@ func testUserCoreIsNotPublicMutableAPI() throws {
 }
 ```
 
-- [ ] **Step 2: Verify RED**
+- [x] **Step 2: Verify RED**
 
 Run:
 
@@ -153,7 +153,7 @@ xcodebuild test -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iO
 
 Expected: fail while `UserCore` is public.
 
-- [ ] **Step 3: Narrow visibility**
+- [x] **Step 3: Narrow visibility**
 
 Change:
 
@@ -169,7 +169,7 @@ actor UserCore
 
 Keep `User`, `Token`, and existing internal methods unchanged unless the compiler proves a narrower safe change.
 
-- [ ] **Step 4: Verify GREEN**
+- [x] **Step 4: Verify GREEN**
 
 Run:
 
@@ -180,7 +180,7 @@ xcodebuild test -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iO
 
 Expected: test suite passes.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /Users/leoqin/Developer/Mavio/mavio_ios
@@ -197,11 +197,11 @@ git commit -m "fix: keep user session store internal"
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/docs/superpowers/issues/2026-06-27-network-test-github-actions.md`
 
-- [ ] **Step 1: Supersede stale base-url workflow issue**
+- [x] **Step 1: Supersede stale base-url workflow issue**
 
 Mark `2026-07-04-real-backend-base-url-secret-exfiltration.md` complete or superseded, and state that `network-real-backend.yml` no longer has a `base_url` dispatch input. Link `2026-07-05-final-review-phase-2-real-backend-secrets.md` as the closing implementation record.
 
-- [ ] **Step 2: Normalize HITL backlog index**
+- [x] **Step 2: Normalize HITL backlog index**
 
 Update `docs/network-review/README.md` so the current HITL backlog includes or points to:
 
@@ -215,11 +215,11 @@ docs/superpowers/issues/2026-07-06-hitl-unpinned-external-https-api-policy.md
 docs/superpowers/issues/2026-07-06-hitl-upload-data-payload-limit-policy.md
 ```
 
-- [ ] **Step 3: Pick canonical TLS pinning issue**
+- [x] **Step 3: Pick canonical TLS pinning issue**
 
 Keep `2026-07-06-hitl-production-certificate-pinning-policy.md` as canonical. Mark `2026-07-05-network-tls-pinning-hitl-decision.md` as superseded by the July 6 issue.
 
-- [ ] **Step 4: Fix GitHub remote command note**
+- [x] **Step 4: Fix GitHub remote command note**
 
 In `2026-06-27-network-test-github-actions.md`, replace the stale “no GitHub remote configured” wording with:
 
@@ -227,7 +227,7 @@ In `2026-06-27-network-test-github-actions.md`, replace the stale “no GitHub r
 This checkout has `origin` configured for `https://github.com/LeoQingit/Mavio_iOS.git`. The commands below can use the default remote; pass `--repo <owner>/<repo>` only when running from another checkout.
 ```
 
-- [ ] **Step 5: Verify stale scans**
+- [x] **Step 5: Verify stale scans**
 
 Run:
 
@@ -238,7 +238,7 @@ rg -n "base_url|run_device_tests|no GitHub remote configured|2026-07-05-network-
 
 Expected: no stale operator claims remain; historical explanation may mention removed `base_url` only as already fixed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /Users/leoqin/Developer/Mavio/mavio_ios
