@@ -263,7 +263,7 @@ Expected: all pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Packages/MavioNetwork/Tests/MavioNetworkTests/RuntimeContractFixtureTests.swift` if fixture expectations need comments or helpers.
 
-- [ ] **Step 1: Add failing production-path iOS upload progress test**
+- [x] **Step 1: Add failing production-path iOS upload progress test**
 
 Add a test that exercises the real iOS upload-progress transport path, not the fake contract session, and asserts observed progress starts with `0.0` before intermediate values.
 
@@ -275,11 +275,11 @@ swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/te
 
 Expected before implementation: fail if iOS does not emit initial zero.
 
-- [ ] **Step 2: Implement preferred contract**
+- [x] **Step 2: Implement preferred contract**
 
 If the test fails, emit `0.0` at the start of the iOS upload path before registering/starting the upload task. Preserve cancellation behavior: cancelled or failed uploads must not emit final `1.0` unless the request succeeds.
 
-- [ ] **Step 3: Run upload progress contracts**
+- [x] **Step 3: Run upload progress contracts**
 
 Run:
 
