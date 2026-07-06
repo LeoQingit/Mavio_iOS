@@ -93,6 +93,7 @@ jobs:
           MAVIO_TEST_VERIFICATION_CODE: ${{ secrets.MAVIO_TEST_VERIFICATION_CODE }}
           MAVIO_ANDROID_REPO: ${{ github.workspace }}/mavio_android
           MAVIO_SKIP_ANDROID: "0"
+          MAVIO_RELEASE_GATE: "1"
           MAVIO_NETWORK_CONTRACT_FIXTURES: ${{ github.workspace }}/mavio_ios/NetworkContractFixtures
         run: Scripts/run-cross-platform-network-tests.sh
 

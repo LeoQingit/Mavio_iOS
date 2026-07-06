@@ -896,6 +896,8 @@ assert(real_checkout.dig("with", "submodules") == "recursive",
 assert_required_run_gate(real_run, "network-real-backend.yml", "Run synchronized real backend tests")
 assert(real_run.dig("env", "MAVIO_SKIP_ANDROID") == "0",
        "network-real-backend.yml must not skip Android when required Android CI config is missing")
+assert(real_run.dig("env", "MAVIO_RELEASE_GATE") == "1",
+       "network-real-backend.yml must run synchronized tests in release-gate mode")
 assert(real_run.dig("env", "MAVIO_NETWORK_CONTRACT_FIXTURES") == "${{ github.workspace }}/mavio_ios/NetworkContractFixtures",
        "network-real-backend.yml must pass MAVIO_NETWORK_CONTRACT_FIXTURES explicitly")
 assert(real_wrapper_validation, "network-real-backend.yml must validate Android Gradle wrapper before running Gradle")
@@ -987,6 +989,10 @@ assert_termination_grace_validated("Scripts/run-network-coverage.sh", "MAVIO_COV
          body.include?("refusing to pass with both MAVIO_SKIP_IOS=1 and MAVIO_SKIP_ANDROID=1"),
          "#{path} must fail instead of passing when every platform phase is skipped")
 end
+cross_platform_runner = script("Scripts/run-cross-platform-network-tests.sh")
+assert(cross_platform_runner.include?('MAVIO_RELEASE_GATE:-}" == "1" && "${MAVIO_SKIP_DEVICE_TESTS:-}" == "1"') &&
+       cross_platform_runner.include?("refusing to pass with MAVIO_RELEASE_GATE=1 and MAVIO_SKIP_DEVICE_TESTS=1"),
+       "run-cross-platform-network-tests.sh must fail instead of passing when release-gate device phases are skipped")
 assert_ios_package_coverage_fails_closed
 assert_android_coverage_runner_invokes_app_gate
 assert_real_backend_cleanup_is_bounded

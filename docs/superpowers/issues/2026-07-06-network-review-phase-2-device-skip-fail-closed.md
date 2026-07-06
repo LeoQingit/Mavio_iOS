@@ -1,5 +1,5 @@
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
+Label: complete
 
 ## Parent
 
@@ -12,9 +12,15 @@ Add release-gate mode to the cross-platform real-backend runner so device phases
 
 ## Acceptance criteria
 
-- [ ] `MAVIO_RELEASE_GATE=1 MAVIO_SKIP_DEVICE_TESTS=1 Scripts/run-cross-platform-network-tests.sh` exits non-zero.
-- [ ] The GitHub real-backend workflow sets release-gate mode.
-- [ ] Local non-release control-group runs can still opt into `MAVIO_SKIP_DEVICE_TESTS=1`.
+- [x] `MAVIO_RELEASE_GATE=1 MAVIO_SKIP_DEVICE_TESTS=1 Scripts/run-cross-platform-network-tests.sh` exits non-zero.
+- [x] The GitHub real-backend workflow sets release-gate mode.
+- [x] Local non-release control-group runs can still opt into `MAVIO_SKIP_DEVICE_TESTS=1`.
+
+## Completion notes
+
+- Added `MAVIO_RELEASE_GATE=1` to the real-backend workflow synchronized test step.
+- Added a preflight fail-closed guard for `MAVIO_RELEASE_GATE=1` with `MAVIO_SKIP_DEVICE_TESTS=1`.
+- Verified with `ruby Scripts/validate-network-ci-config.rb` and a direct release-skip invocation.
 
 ## Blocked by
 

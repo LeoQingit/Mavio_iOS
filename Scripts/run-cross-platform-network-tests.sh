@@ -1045,6 +1045,12 @@ fi
 
 final_status=0
 
+if [[ "${MAVIO_RELEASE_GATE:-}" == "1" && "${MAVIO_SKIP_DEVICE_TESTS:-}" == "1" ]]; then
+  printf "error: refusing to pass with MAVIO_RELEASE_GATE=1 and MAVIO_SKIP_DEVICE_TESTS=1.\n" >&2
+  print_summary || true
+  exit 1
+fi
+
 run_phase "preflight" 120 preflight || {
   print_summary || true
   exit 1
