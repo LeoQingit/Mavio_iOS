@@ -143,7 +143,7 @@ Expected: transport tests pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkProgressRelay.swift`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
 
-- [ ] **Step 1: Add monotonic progress regression test**
+- [x] **Step 1: Add monotonic progress regression test**
 
 Use an existing retry/replay upload test harness or a fake `NetworkSession` that emits `0.6`, retries, then emits `0.0` and `0.4`. Assert the user callback sees no decrease and still sees terminal `1.0` only after success.
 
@@ -155,7 +155,7 @@ swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/te
 
 Expected before implementation: fail with decreasing values.
 
-- [ ] **Step 2: Add queued progress coalescing test**
+- [x] **Step 2: Add queued progress coalescing test**
 
 Use a suspended `DispatchQueue` as `progressCallbackQueue`. Emit several non-terminal progress values. Resume the queue and assert the callback receives a bounded sequence, including the latest non-terminal value and terminal `1.0`, not every intermediate queued value.
 
@@ -167,11 +167,11 @@ swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/te
 
 Expected before implementation: fail because every value is queued.
 
-- [ ] **Step 3: Implement monotonic/coalesced relay**
+- [x] **Step 3: Implement monotonic/coalesced relay**
 
 Track last emitted non-terminal progress inside `NetworkProgressRelay`. Drop values less than or equal to the last emitted value. For queued non-terminal progress, maintain at most one pending block per relay and replace the pending value with the latest value while queued.
 
-- [ ] **Step 4: Run progress tests**
+- [x] **Step 4: Run progress tests**
 
 Run:
 
