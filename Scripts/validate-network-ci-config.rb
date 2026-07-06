@@ -374,6 +374,7 @@ def assert_cross_platform_release_gate_platform_skips_fail_closed
   ].each do |skip_env, other_env|
     env = {
       "MAVIO_RELEASE_GATE" => "1",
+      "MAVIO_TEST_BASE_URL" => "https://release-gate.example.test",
       skip_env => "1",
       other_env => "0",
       "MAVIO_SKIP_DEVICE_TESTS" => "0",
@@ -388,6 +389,7 @@ def assert_cross_platform_release_gate_platform_skips_fail_closed
 
   env = {
     "MAVIO_RELEASE_GATE" => "1",
+    "MAVIO_TEST_BASE_URL" => "https://release-gate.example.test",
     "MAVIO_SKIP_IOS" => "0",
     "MAVIO_SKIP_ANDROID" => "0",
     "MAVIO_SKIP_DEVICE_TESTS" => "1",
@@ -398,6 +400,28 @@ def assert_cross_platform_release_gate_platform_skips_fail_closed
   assert(!status.success?, "#{path} accepted MAVIO_RELEASE_GATE=1 MAVIO_SKIP_DEVICE_TESTS=1")
   assert(combined.include?("refusing to pass with MAVIO_RELEASE_GATE=1 and MAVIO_SKIP_DEVICE_TESTS=1"),
          "#{path} did not report the release-gate device skip rejection before test phases")
+end
+
+def assert_release_gate_runner_requires_explicit_base_url(path)
+  env = {
+    "MAVIO_RELEASE_GATE" => "1",
+    "MAVIO_SKIP_IOS" => "1",
+    "MAVIO_SKIP_ANDROID" => "0",
+    "MAVIO_SKIP_DEVICE_TESTS" => "0",
+    "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE" => "1"
+  }
+  stdout, stderr, status = Open3.capture3(
+    env,
+    "env",
+    "-u", "MAVIO_TEST_BASE_URL",
+    "-u", "MAVIO_REAL_BACKEND_BASE_URL",
+    "bash",
+    File.join(ROOT, path)
+  )
+  combined = "#{stdout}\n#{stderr}"
+  assert(!status.success?, "#{path} accepted MAVIO_RELEASE_GATE=1 without an explicit base URL")
+  assert(combined.include?("MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL"),
+         "#{path} did not report the release-gate base-url rejection before test phases")
 end
 
 def assert_no_fixed_timeout_kill_sleep(path)
@@ -635,6 +659,11 @@ def assert_real_backend_secret_file_handoff
          !ios_app_tests.include?("String(contentsOfFile: path") &&
          !ios_app_tests.include?("String(contentsOf: url"),
          "iOS real-backend XCTest must bound verification-code file reads")
+  assert(ios_app_tests.include?("MAVIO_RELEASE_GATE") &&
+         ios_app_tests.include?("missingReleaseGateBaseURL") &&
+         ios_app_tests.include?("testLoadRequiresExplicitBaseURLInReleaseGateMode") &&
+         ios_app_tests.include?("MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL"),
+         "iOS real-backend XCTest configuration must fail release-gate mode without an explicit base URL")
   if android_support
     assert(android_support.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
            android_support.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
@@ -683,6 +712,14 @@ def assert_android_real_backend_infra
   assert(instrumented_test.include?("RealBackendConfiguration.readVerificationCodeFile") &&
          !instrumented_test.include?("readText()"),
          "Android instrumentation test must use bounded verification-code file reads")
+  assert(host_gradle.include?("MAVIO_RELEASE_GATE") &&
+         host_gradle.include?("mavioReleaseGate") &&
+         host_gradle.include?("MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL"),
+         "Android test host must fail release-gate instrumentation config without an explicit base URL")
+  assert(instrumented_test.include?("mavioReleaseGate") &&
+         instrumented_test.include?('arguments.getString("mavioReleaseGate") != "1"') &&
+         instrumented_test.include?("MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL"),
+         "Android instrumentation test must not silently default base URL when mavioReleaseGate=1")
 end
 
 def assert_real_backend_runner_has_execution_guards
@@ -1094,6 +1131,8 @@ cross_platform_runner = script("Scripts/run-cross-platform-network-tests.sh")
 assert(cross_platform_runner.include?('MAVIO_RELEASE_GATE:-}" == "1" && "${MAVIO_SKIP_DEVICE_TESTS:-}" == "1"') &&
        cross_platform_runner.include?("refusing to pass with MAVIO_RELEASE_GATE=1 and MAVIO_SKIP_DEVICE_TESTS=1"),
        "run-cross-platform-network-tests.sh must fail instead of passing when release-gate device phases are skipped")
+assert_release_gate_runner_requires_explicit_base_url("Scripts/run-cross-platform-network-tests.sh")
+assert_release_gate_runner_requires_explicit_base_url("Scripts/run-real-backend-tests.sh")
 assert_ios_package_coverage_fails_closed
 assert_android_coverage_runner_invokes_app_gate
 assert_real_backend_cleanup_is_bounded

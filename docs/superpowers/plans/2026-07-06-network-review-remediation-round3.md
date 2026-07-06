@@ -54,7 +54,7 @@ Expected: all coordinator tests pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-real-backend-test-support/src/main/kotlin/com/mavio/testsupport/RealBackendLifecycle.kt`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/test/kotlin/com/mavio/network/RealBackendLifecycleReporterTest.kt` or adjacent real-backend config tests
 
-- [ ] **Step 1: Add shell validator behavior probe**
+- [x] **Step 1: Add shell validator behavior probe**
 
 Extend the Ruby validator to run `Scripts/run-cross-platform-network-tests.sh` with `MAVIO_RELEASE_GATE=1`, no explicit base URL, and local fallback verification code. Assert non-zero exit and an explicit error.
 
@@ -66,7 +66,7 @@ ruby Scripts/validate-network-ci-config.rb
 
 Expected before implementation: fail.
 
-- [ ] **Step 2: Add Swift smoke configuration test**
+- [x] **Step 2: Add Swift smoke configuration test**
 
 Add a test proving `SmokeConfiguration.load(environment:)` rejects release-gate mode without `MAVIO_TEST_BASE_URL` or `MAVIO_REAL_BACKEND_BASE_URL`, while non-release mode still uses the local fallback default.
 
@@ -78,13 +78,13 @@ swift test --package-path Tools/MavioBackendSmoke --filter DisposableAccountTest
 
 Expected before implementation: fail.
 
-- [ ] **Step 3: Add Android real-backend config test**
+- [x] **Step 3: Add Android real-backend config test**
 
 Add a test proving `RealBackendConfiguration.fromEnvironment` rejects release-gate mode without explicit base URL and preserves local fallback outside release-gate mode.
 
 Run the focused test in the module that owns the real-backend support tests.
 
-- [ ] **Step 4: Implement base URL release-gate checks**
+- [x] **Step 4: Implement base URL release-gate checks**
 
 Add a shared rule in each entry point:
 
@@ -94,7 +94,7 @@ if MAVIO_RELEASE_GATE=1 and both MAVIO_TEST_BASE_URL/MAVIO_REAL_BACKEND_BASE_URL
 
 Keep the existing default backend only for local non-release runs.
 
-- [ ] **Step 5: Run validators and focused tests**
+- [x] **Step 5: Run validators and focused tests**
 
 Run:
 

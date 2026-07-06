@@ -321,9 +321,7 @@ struct SmokeConfiguration: Sendable {
     let verificationCode: String
 
     static func load(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
-        let baseURLString = environment["MAVIO_TEST_BASE_URL"]
-            ?? environment["MAVIO_REAL_BACKEND_BASE_URL"]
-            ?? "http://testing.api.mavio.ai:9000"
+        let baseURLString = try baseURLString(environment: environment)
         guard let baseURL = URL(string: baseURLString) else {
             throw SmokeError.invalidBaseURL(baseURLString)
         }
@@ -332,6 +330,19 @@ struct SmokeConfiguration: Sendable {
             baseURL: baseURL,
             verificationCode: try verificationCode(environment: environment)
         )
+    }
+
+    private static func baseURLString(environment: [String: String]) throws -> String {
+        if let baseURL = nonEmpty(environment["MAVIO_TEST_BASE_URL"]) {
+            return baseURL
+        }
+        if let baseURL = nonEmpty(environment["MAVIO_REAL_BACKEND_BASE_URL"]) {
+            return baseURL
+        }
+        if environment["MAVIO_RELEASE_GATE"] == "1" {
+            throw SmokeError.missingReleaseGateBaseURL
+        }
+        return "http://testing.api.mavio.ai:9000"
     }
 
     private static func verificationCode(environment: [String: String]) throws -> String {
@@ -386,6 +397,13 @@ struct SmokeConfiguration: Sendable {
             throw SmokeError.missingVerificationCode
         }
         return code
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else {
+            return nil
+        }
+        return value
     }
 }
 
@@ -464,6 +482,7 @@ struct SmokeFailure: Error, CustomStringConvertible {
 
 enum SmokeError: Error, CustomStringConvertible {
     case invalidBaseURL(String)
+    case missingReleaseGateBaseURL
     case invalidVerificationCodeFile(reason: String)
     case missingVerificationCode
     case emptyToken
@@ -482,6 +501,8 @@ enum SmokeError: Error, CustomStringConvertible {
         switch self {
         case .invalidBaseURL:
             return "Invalid MAVIO_TEST_BASE_URL. baseURLPresent=true"
+        case .missingReleaseGateBaseURL:
+            return "MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL."
         case .invalidVerificationCodeFile(let reason):
             return "Invalid verification code file. reason=\(reason) pathPresent=true"
         case .missingVerificationCode:

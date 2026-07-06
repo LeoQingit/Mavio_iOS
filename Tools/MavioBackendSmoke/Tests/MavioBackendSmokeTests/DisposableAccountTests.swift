@@ -338,6 +338,25 @@ final class DisposableAccountTests: XCTestCase {
         XCTAssertEqual(configuration.verificationCode, "222222")
     }
 
+    func testSmokeConfigurationReleaseGateRequiresExplicitBaseURL() throws {
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_RELEASE_GATE": "1",
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            XCTAssertEqual(String(describing: error), SmokeError.missingReleaseGateBaseURL.description)
+        }
+    }
+
+    func testSmokeConfigurationNonReleaseGateAllowsLocalDefaultBaseURL() throws {
+        let configuration = try SmokeConfiguration.load(environment: [
+            "MAVIO_TEST_VERIFICATION_CODE": "111111"
+        ])
+
+        XCTAssertEqual(configuration.baseURL.absoluteString, "http://testing.api.mavio.ai:9000")
+    }
+
     func testSmokeConfigurationRequiresExplicitDefaultVerificationCodeOptIn() throws {
         XCTAssertThrowsError(try SmokeConfiguration.load(environment: [:])) { error in
             XCTAssertEqual(String(describing: error), SmokeError.missingVerificationCode.description)

@@ -26,6 +26,9 @@ resolve_base_url() {
     printf "%s" "$MAVIO_TEST_BASE_URL"
   elif [[ -n "${MAVIO_REAL_BACKEND_BASE_URL:-}" ]]; then
     printf "%s" "$MAVIO_REAL_BACKEND_BASE_URL"
+  elif [[ "${MAVIO_RELEASE_GATE:-}" == "1" ]]; then
+    printf "MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL.\n" >&2
+    return 1
   else
     printf "%s" "$DEFAULT_BASE_URL"
   fi

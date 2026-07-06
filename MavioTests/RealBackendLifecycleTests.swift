@@ -120,6 +120,27 @@ final class RealBackendConfigurationTests: XCTestCase {
         }
     }
 
+    func testLoadRequiresExplicitBaseURLInReleaseGateMode() {
+        XCTAssertThrowsError(
+            try RealBackendConfiguration.load(environment: [
+                "MAVIO_RELEASE_GATE": "1",
+                "MAVIO_TEST_VERIFICATION_CODE": "123456"
+            ])
+        ) { error in
+            guard case RealBackendLifecycleError.missingReleaseGateBaseURL = error else {
+                return XCTFail("Expected missingReleaseGateBaseURL, got \(error)")
+            }
+        }
+    }
+
+    func testLoadAllowsDefaultBaseURLOutsideReleaseGateMode() throws {
+        let configuration = try RealBackendConfiguration.load(environment: [
+            "MAVIO_TEST_VERIFICATION_CODE": "123456"
+        ])
+
+        XCTAssertEqual(configuration.baseURL.absoluteString, "http://testing.api.mavio.ai:9000")
+    }
+
     func testLoadAcceptsVerificationCodeFromTestEnvironmentFirst() throws {
         let configuration = try RealBackendConfiguration.load(environment: [
             "MAVIO_TEST_VERIFICATION_CODE": "123456",
@@ -282,9 +303,7 @@ private struct RealBackendConfiguration: Sendable {
     let verificationCode: String
 
     static func load(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
-        let baseURLString = environment["MAVIO_TEST_BASE_URL"]
-            ?? environment["MAVIO_REAL_BACKEND_BASE_URL"]
-            ?? "http://testing.api.mavio.ai:9000"
+        let baseURLString = try baseURLString(environment: environment)
         guard let baseURL = URL(string: baseURLString) else {
             XCTFail("Invalid real backend base URL. baseURLPresent=true")
             throw NetworkError.invalidURL
@@ -294,6 +313,19 @@ private struct RealBackendConfiguration: Sendable {
             baseURL: baseURL,
             verificationCode: try verificationCode(environment: environment)
         )
+    }
+
+    private static func baseURLString(environment: [String: String]) throws -> String {
+        if let baseURL = nonEmpty(environment["MAVIO_TEST_BASE_URL"]) {
+            return baseURL
+        }
+        if let baseURL = nonEmpty(environment["MAVIO_REAL_BACKEND_BASE_URL"]) {
+            return baseURL
+        }
+        if environment["MAVIO_RELEASE_GATE"] == "1" {
+            throw RealBackendLifecycleError.missingReleaseGateBaseURL
+        }
+        return "http://testing.api.mavio.ai:9000"
     }
 
     private static func verificationCode(environment: [String: String]) throws -> String {
@@ -347,6 +379,13 @@ private struct RealBackendConfiguration: Sendable {
         let value = normalized.trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty else {
             throw RealBackendLifecycleError.missingVerificationCode
+        }
+        return value
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else {
+            return nil
         }
         return value
     }
@@ -445,6 +484,7 @@ private actor RealBackendAuthSession: AuthSessionRefreshing, AuthSessionCurrentA
 
 private enum RealBackendLifecycleError: Error, CustomStringConvertible {
     case missingVerificationCode
+    case missingReleaseGateBaseURL
     case invalidVerificationCodeFile(reason: String)
     case emptyToken
     case unexpectedTokenType(String)
@@ -458,6 +498,8 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
         switch self {
         case .missingVerificationCode:
             return "Missing real backend verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE, or set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 for local manual fallback."
+        case .missingReleaseGateBaseURL:
+            return "MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL."
         case .invalidVerificationCodeFile(let reason):
             return "Invalid verification code file. reason=\(reason) pathPresent=true"
         case .emptyToken:
