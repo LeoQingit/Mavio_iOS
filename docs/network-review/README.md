@@ -22,6 +22,7 @@ This directory contains review records and follow-up checklists. Treat older rev
 - `docs/superpowers/specs/2026-06-26-network-runtime-parity-followup-design.md` and `docs/superpowers/plans/2026-06-26-network-runtime-parity-followup.md` are a historical parity batch; timeout policy later changed.
 - `docs/superpowers/specs/2026-06-27-network-test-system-hardening-design.md` and `docs/superpowers/plans/2026-06-27-network-test-system-hardening.md` predate later CI and coverage-gate hardening.
 - `docs/superpowers/specs/2026-06-28-network-upload-timeout-profiles-design.md`, `docs/superpowers/plans/2026-06-28-network-upload-timeout-profiles.md`, `docs/superpowers/specs/2026-06-29-ios-networkclient-owned-session-lifecycle-design.md`, and `docs/superpowers/plans/2026-06-29-ios-networkclient-owned-session-lifecycle.md` are retained as design/execution history after implementation.
+- iOS app-created `NetworkClient` session ownership is closed by `docs/superpowers/issues/2026-07-06-round4-phase-2-ios-app-owned-session-ownership.md`; the older owned-session lifecycle files are historical records.
 
 ## Reconciled Follow-Ups
 
@@ -62,7 +63,7 @@ Current cross-repo CI pin files contain these exact counterpart refs:
 - iOS `.github/network-ci/android-ref.txt` pins Android `e51a61dcd3611f047fb55b15b60261b32417a716`.
 - Android `.github/network-ci/ios-ref.txt` pins iOS `fa107db9be3ee31f69350a04c038f3ddc5aa1cd5`.
 
-Each completed final verification phase refreshes its counterpart refs to the latest substantive commits for that phase. Pin-only, ledger-only, or docs-only commits after a refresh do not recursively force another cross-repo pin update; later remediation rounds perform their own final refresh.
+Each completed final verification phase refreshes its counterpart refs to the latest substantive commits for that phase. Pin-only, ledger-only, or docs-only commits after a refresh do not recursively force another cross-repo pin update unless they change shared fixtures, runtime behavior, or CI enforcement; later remediation rounds perform their own final refresh.
 
 Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub. The current HITL backlog is split into:
 
@@ -79,6 +80,5 @@ Production certificate/SPKI pinning is not enabled. iOS configures explicit TLS 
 The following areas are not stale accidentally; they are deferred by explicit decision and should not be treated as missed fixes:
 
 - URL/host/path/baseURL input-defense hardening, tracked by `docs/superpowers/issues/2026-06-28-network-deferred-url-input-defense-backlog.md`.
-- iOS `NetworkClient` owned-session public API changes, tracked by `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`.
 - Redirect hop-count parity and `X-App-Time` raw formatting parity remain documented differences until the relevant runtime-contract issue is reopened.
 - Upload optimized profiles are finite foreground timeout profiles, not true background transfer APIs. True background upload support would require persisted URLSession task ownership, delegate restoration, app relaunch handling, and explicit lifecycle bookkeeping.

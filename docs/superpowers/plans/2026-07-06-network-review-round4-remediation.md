@@ -296,23 +296,23 @@ Expected: all pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/docs/network-review/README.md`
 - Modify: completed issue files under `/Users/leoqin/Developer/Mavio/mavio_ios/docs/superpowers/issues/`
 
-- [ ] **Step 1: Fix owned-session README drift**
+- [x] **Step 1: Fix owned-session README drift**
 
 Move iOS `NetworkClient` owned-session API from Intentional Deferrals to completed/resolved state. Keep app-level shared teardown caveat if still applicable.
 
-- [ ] **Step 2: Normalize completed issue status**
+- [x] **Step 2: Normalize completed issue status**
 
 Add `Status: complete` to completed post-review and round2 phase files that lack it. Normalize `Status: completed` to `Status: complete`.
 
-- [ ] **Step 3: Normalize labels**
+- [x] **Step 3: Normalize labels**
 
 Replace `Label: done` with `Label: complete`. Replace `Label: backlog-hitl` with a documented active label such as `Label: ready-for-human`, preserving blocked/HITL text in the issue body.
 
-- [ ] **Step 4: Document pin policy**
+- [x] **Step 4: Document pin policy**
 
 Add a short note to `docs/network-review/README.md` that docs-only and pin-only commits are not recursively chased unless they affect fixtures, runtime behavior, or CI enforcement.
 
-- [ ] **Step 5: Run metadata scans**
+- [x] **Step 5: Run metadata scans**
 
 Run:
 

@@ -1,7 +1,7 @@
 # Round 2 Phase 3: Upload Snapshot Parity and Cleanup
 
 Status: complete
-Label: done
+Label: complete
 
 ## Parent
 

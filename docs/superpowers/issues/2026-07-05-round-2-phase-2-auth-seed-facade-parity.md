@@ -1,7 +1,7 @@
 # Round 2 Phase 2: Auth Seed Facade Parity
 
 Status: complete
-Label: done
+Label: complete
 
 ## Parent
 

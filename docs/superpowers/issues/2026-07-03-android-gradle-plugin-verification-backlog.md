@@ -1,5 +1,5 @@
 Status: blocked-needs-human-version-governance-decision
-Label: backlog-hitl
+Label: ready-for-human
 
 ## What to build
 
