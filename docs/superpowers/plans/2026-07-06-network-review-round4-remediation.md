@@ -213,13 +213,13 @@ Expected: all pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/build.gradle.kts`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/Scripts/validate-network-ci-config.sh`
 
-- [ ] **Step 1: Add failing strict-mode probe**
+- [x] **Step 1: Add failing strict-mode probe**
 
 Extend Android `Scripts/validate-network-ci-config.sh` to run standalone `mavio-network` with a strict env and a temporarily missing sibling path probe, or add a direct source assertion that `build.gradle.kts` fails when `MAVIO_REQUIRE_REAL_BACKEND_TEST_SUPPORT=1` and `hasRealBackendTestSupport` is false.
 
 Expected before implementation: validator fails because no fail-closed rule exists.
 
-- [ ] **Step 2: Implement strict-mode fail closed**
+- [x] **Step 2: Implement strict-mode fail closed**
 
 In standalone `mavio-network/build.gradle.kts`, add:
 
@@ -235,7 +235,7 @@ if (!hasRealBackendTestSupport && requireRealBackendTestSupport.get()) {
 
 Keep local non-strict warn/exclude behavior.
 
-- [ ] **Step 3: Wire validator probe**
+- [x] **Step 3: Wire validator probe**
 
 Ensure the parent Android validator proves the standalone strict-mode expression exists and, when practical, executes:
 
@@ -245,7 +245,7 @@ MAVIO_REQUIRE_REAL_BACKEND_TEST_SUPPORT=1 ./gradlew --no-daemon -p mavio-network
 
 from a context where the sibling is not included or by using a copied temp checkout.
 
-- [ ] **Step 4: Run focused validation**
+- [x] **Step 4: Run focused validation**
 
 Run:
 
