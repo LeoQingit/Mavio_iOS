@@ -1,22 +1,22 @@
 # Manual Real-Backend Base URL Secret Routing
 
-Status: blocked-url-input-defense-deferral
+Status: complete
+Label: complete
 Owner: Codex
 Created: 2026-07-04
 
 ## Context
 
-The manual real-backend workflow accepts a free-form `base_url` input while also injecting the real backend verification secret. A malicious or mistaken non-testing URL could receive that verification code during a manual run.
+This issue originally tracked a now-removed manual real-backend workflow input that could combine a caller-selected backend URL with the real backend verification secret.
 
-This is a URL/host/baseURL input-defense class issue. The current runtime-remediation scope explicitly defers those defenses, so this issue is tracked but not fixed in this batch.
+The closing implementation is recorded in `docs/superpowers/issues/2026-07-05-final-review-phase-2-real-backend-secrets.md`. Current `network-real-backend.yml` reads the backend URL from repository-controlled environment only, and `Scripts/validate-network-ci-config.rb` rejects any reintroduced `base_url` workflow dispatch input.
 
-## Candidate Fixes
+## Completion notes
 
-- Allowlist known testing backend origins in `.github/workflows/network-real-backend.yml`.
-- Require a separate explicit confirmation secret for non-default hosts.
-- Split the workflow into safe default testing runs and an intentionally privileged custom-host run.
+- Superseded by the real-backend secret routing hardening completed on 2026-07-05.
+- Remaining URL/host/baseURL input-defense work stays tracked by `docs/superpowers/issues/2026-06-28-network-deferred-url-input-defense-backlog.md`, not by this workflow-input issue.
 
 ## Acceptance Criteria
 
-- Manual CI cannot send `MAVIO_TEST_VERIFICATION_CODE` or `MAVIO_REAL_BACKEND_VERIFICATION_CODE` to an arbitrary backend by default.
-- Any custom backend path is opt-in, visible in logs without leaking the code, and covered by `Scripts/validate-network-ci-config.rb`.
+- [x] Manual CI cannot send `MAVIO_TEST_VERIFICATION_CODE` or `MAVIO_REAL_BACKEND_VERIFICATION_CODE` to an arbitrary workflow-dispatch `base_url` by default.
+- [x] `Scripts/validate-network-ci-config.rb` guards against reintroducing the removed workflow input.

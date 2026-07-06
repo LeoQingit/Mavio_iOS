@@ -67,13 +67,15 @@ Each completed final verification phase refreshes its counterpart refs to the la
 
 Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub. The current HITL backlog is split into:
 
+- `docs/superpowers/issues/2026-06-27-android-ci-cross-repo-checkout-secrets.md`
+- `docs/superpowers/issues/2026-06-28-network-unit-required-release-gate.md`
 - `docs/superpowers/issues/2026-07-06-hitl-github-required-checks.md`
 - `docs/superpowers/issues/2026-07-06-hitl-standalone-android-network-ci.md`
 - `docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`
 - `docs/superpowers/issues/2026-07-06-hitl-unpinned-external-https-api-policy.md`
 - `docs/superpowers/issues/2026-07-06-hitl-upload-data-payload-limit-policy.md`
 
-Production certificate/SPKI pinning is not enabled. iOS configures explicit TLS version bounds and DEBUG-only proxy trust controls. Android relies on platform/OkHttp TLS defaults unless a future HITL decision adds explicit connection specs or pinning. Production pinning remains blocked by `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md`.
+Production certificate/SPKI pinning is not enabled. iOS configures explicit TLS version bounds and DEBUG-only proxy trust controls. Android relies on platform/OkHttp TLS defaults unless a future HITL decision adds explicit connection specs or pinning. Production pinning remains blocked by the canonical HITL issue `docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`; the older `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md` issue is superseded by it.
 
 ## Intentional Deferrals
 
