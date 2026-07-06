@@ -441,6 +441,18 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(options.timeoutProfile, .largeFileUploadOptimized)
     }
 
+    func testGeminiDirectDataUploadOverloadDocumentsMemoryBackedSmallPayloadPolicy() throws {
+        let source = try appRequestSource(named: "GeminiUploadRequests.swift")
+        let overloadDocumentation = try XCTUnwrap(
+            source.prefix(
+                before: "public static func directFileUpload(\n        uploadURL: URL,\n        fileData: Data"
+            )?.suffix(400)
+        )
+
+        XCTAssertTrue(overloadDocumentation.contains("memory-backed small-payload API"))
+        XCTAssertTrue(overloadDocumentation.contains("large uploads should prefer the file-backed overload"))
+    }
+
     func testGeminiDirectFileUploadThrowingFactoryUsesUploadFileTask() throws {
         let uploadURL = URL(string: "https://generativelanguage.googleapis.com/upload/session")!
         let fileURL = FileManager.default.temporaryDirectory
@@ -2299,6 +2311,21 @@ private extension String {
         let regex = try! NSRegularExpression(pattern: pattern)
         let range = NSRange(startIndex..<endIndex, in: self)
         return regex.numberOfMatches(in: self, range: range)
+    }
+
+    func slice(from start: String, to end: String) -> String? {
+        guard let startRange = range(of: start),
+              let endRange = range(of: end, range: startRange.upperBound..<endIndex) else {
+            return nil
+        }
+        return String(self[startRange.lowerBound..<endRange.lowerBound])
+    }
+
+    func prefix(before marker: String) -> String? {
+        guard let markerRange = range(of: marker) else {
+            return nil
+        }
+        return String(self[startIndex..<markerRange.lowerBound])
     }
 
     func staticFunctionBody(named functionName: String) -> String? {
