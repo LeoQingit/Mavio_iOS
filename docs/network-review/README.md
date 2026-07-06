@@ -55,14 +55,14 @@ The 2026-06-30 strict review findings were routed as follows:
 
 ## 2026-07-06 Current Review State
 
-Completed first-round cross-repo pin verification is recorded in `docs/superpowers/issues/2026-07-06-network-review-phase-9-final-verification.md`. The current Round 2 final verification and any final pin refresh are tracked separately in `docs/superpowers/issues/2026-07-06-round2-phase-9-final-verification.md`.
+Completed first-round cross-repo pin verification is recorded in `docs/superpowers/issues/2026-07-06-network-review-phase-9-final-verification.md`. The current Round 3 final verification and final pin refresh are tracked separately in `docs/superpowers/issues/2026-07-06-round3-phase-5-final-verification.md`.
 
 Current cross-repo CI pin files contain these exact counterpart refs:
 
-- iOS `.github/network-ci/android-ref.txt` pins Android `fe3edab7a0e8584321542fd9866e230b2d4146e2`.
-- Android `.github/network-ci/ios-ref.txt` pins iOS `3c43902855ec9d0c840ccdd218a72290d0de5c27`.
+- iOS `.github/network-ci/android-ref.txt` pins Android `e51a61dcd3611f047fb55b15b60261b32417a716`.
+- Android `.github/network-ci/ios-ref.txt` pins iOS `fa107db9be3ee31f69350a04c038f3ddc5aa1cd5`.
 
-Each completed final verification phase refreshes its counterpart refs to the latest substantive commits for that phase. Pin-only, ledger-only, or docs-only commits after a refresh do not recursively force another cross-repo pin update; Round 2 will perform its own final refresh in `docs/superpowers/issues/2026-07-06-round2-phase-9-final-verification.md`.
+Each completed final verification phase refreshes its counterpart refs to the latest substantive commits for that phase. Pin-only, ledger-only, or docs-only commits after a refresh do not recursively force another cross-repo pin update; later remediation rounds perform their own final refresh.
 
 Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub. The current HITL backlog is split into:
 

@@ -1,5 +1,7 @@
 ## What to build
 
+Status: complete
+
 Reconcile stale P3 docs/test-quality findings without changing deferred URL/host/path/baseURL behavior.
 
 ## Acceptance criteria
@@ -20,4 +22,4 @@ Reconcile stale P3 docs/test-quality findings without changing deferred URL/host
 
 ## Blocked by
 
-None - can start immediately.
+None.

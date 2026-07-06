@@ -187,7 +187,7 @@ Expected: no misleading current-pin wording remains; diagrams mention `timeoutPr
 - Update issue checkboxes and this plan.
 - Update cross-repo pins once after substantive commits.
 
-- [ ] **Step 1: Run final local gates**
+- [x] **Step 1: Run final local gates**
 
 Run:
 
@@ -201,10 +201,10 @@ bash /Users/leoqin/Developer/Mavio/mavio_android/Scripts/validate-network-ci-con
 
 Expected: all pass.
 
-- [ ] **Step 2: Dispatch read-only multi-agent review**
+- [x] **Step 2: Dispatch read-only multi-agent review**
 
 Review runtime, CI, parity, docs, and security/privacy. Expected: no unresolved P0/P1/P2 in implemented scope.
 
-- [ ] **Step 3: Commit and refresh pins**
+- [x] **Step 3: Commit and refresh pins**
 
 Commit submodule changes first, then parent repos. Refresh iOS `android-ref.txt` to the latest substantive Android parent commit and Android `ios-ref.txt` to the latest substantive iOS parent commit. Do not recursively chase pin-only commits.
