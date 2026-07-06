@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-round4-remediation.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Align iOS app factory session ownership with the existing core `NetworkClientSessionOwnership` contract so app-created sessions are invalidated on client close and injected sessions remain borrowed.
 

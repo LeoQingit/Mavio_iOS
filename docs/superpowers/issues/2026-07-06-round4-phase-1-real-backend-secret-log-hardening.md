@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-round4-remediation.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Make real-backend release gates fail closed when verification secrets are missing, and ensure Android diagnostic logcat artifacts are redacted before upload.
 

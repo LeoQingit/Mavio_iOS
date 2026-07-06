@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-p2-followup.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Make Android Gemini forwarded init opt in to replay-safe refresh retry so a stale-token 401 can force-refresh and replay the deterministic JSON init request.
 

@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-p2-followup.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Run final verification and read-only review for the P2 follow-up batch.
 

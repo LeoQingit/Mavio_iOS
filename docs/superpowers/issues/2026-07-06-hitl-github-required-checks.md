@@ -18,4 +18,3 @@ Repository owners must configure GitHub rulesets or equivalent protection for th
 ## Blocked by
 
 Human repository-admin access.
-

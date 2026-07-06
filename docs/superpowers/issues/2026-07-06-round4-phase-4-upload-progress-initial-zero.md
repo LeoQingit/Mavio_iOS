@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-round4-remediation.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Close the upload-progress contract gap by proving or implementing iOS production-path initial `0.0` progress behavior so the shared fixture is not only protected by a fake session path.
 

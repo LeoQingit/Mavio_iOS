@@ -79,7 +79,6 @@ Human-owned release gate setup is still open outside the codebase: Android priva
 - `docs/superpowers/issues/2026-07-06-hitl-standalone-android-network-ci.md`
 - `docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`
 - `docs/superpowers/issues/2026-07-06-hitl-unpinned-external-https-api-policy.md`
-- `docs/superpowers/issues/2026-07-06-hitl-upload-data-payload-limit-policy.md`
 
 Production certificate/SPKI pinning is not enabled. iOS configures explicit TLS version bounds and DEBUG-only proxy trust controls. Android relies on platform/OkHttp TLS defaults unless a future HITL decision adds explicit connection specs or pinning. Production pinning remains blocked by the canonical HITL issue `docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`; the older `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md` issue is superseded by it.
 

@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-p2-followup.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Reconcile stale review docs and issue tracker entries so current operator guidance matches code reality.
 

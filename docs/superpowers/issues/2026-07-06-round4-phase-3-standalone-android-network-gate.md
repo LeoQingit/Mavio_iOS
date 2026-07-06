@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-round4-remediation.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Make standalone `mavio-network` fail closed in strict CI/release mode when `mavio-real-backend-test-support` is missing, while preserving local non-strict developer convenience.
 

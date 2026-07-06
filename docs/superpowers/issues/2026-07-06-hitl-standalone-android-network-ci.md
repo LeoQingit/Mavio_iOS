@@ -17,4 +17,3 @@ Decide whether the standalone `MavioNetworkAndroid` repository accepts direct pu
 ## Blocked by
 
 Human repository governance decision.
-

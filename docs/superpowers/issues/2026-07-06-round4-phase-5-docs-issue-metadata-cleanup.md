@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-round4-remediation.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Reconcile review documentation and local issue metadata so completed work is not presented as deferred or active, and pin policy is explicit.
 

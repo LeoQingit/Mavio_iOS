@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-p2-followup.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Keep the iOS placeholder session store internal so callers use `MavioAPIClient.commitAuthSession(...)` instead of coupling directly to mutable `UserCore`.
 

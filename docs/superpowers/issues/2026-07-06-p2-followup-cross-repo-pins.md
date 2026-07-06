@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-p2-followup.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Align cross-repo pin files to the reviewed iOS/Android release pair after runtime fixes land.
 

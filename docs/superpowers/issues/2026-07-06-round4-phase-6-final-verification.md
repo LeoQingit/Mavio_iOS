@@ -6,7 +6,6 @@ Plan: `docs/superpowers/plans/2026-07-06-network-review-round4-remediation.md`
 ## What to build
 
 Status: complete
-Label: complete
 
 Run final verification, refresh cross-repo pins once after substantive commits, and dispatch read-only multi-agent review for the implemented scope.
 
