@@ -112,7 +112,7 @@ Expected: all pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/main/kotlin/com/mavio/network/core/ResponseDecoder.kt`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/test/kotlin/com/mavio/network/ResponseDecoderTest.kt`
 
-- [ ] **Step 1: Add failing direct decoder tests**
+- [x] **Step 1: Add failing direct decoder tests**
 
 Add tests where `ResponseDecoder.custom` throws `NetworkError.RequestFailed(CancellationException("cancelled"))` and `NetworkError.DecodingFailed(CancellationException("cancelled"))`. Assert `decode` throws `CancellationException`.
 
@@ -124,11 +124,11 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected before implementation: fail with wrapped `NetworkError`.
 
-- [ ] **Step 2: Implement cancellation unwrapping**
+- [x] **Step 2: Implement cancellation unwrapping**
 
 In `ResponseDecoder.decode`, when catching `NetworkError`, call the existing network-cancellation classifier and throw a `CancellationException` for cancellation cases. Preserve all non-cancellation `NetworkError` behavior.
 
-- [ ] **Step 3: Run decoder and pipeline tests**
+- [x] **Step 3: Run decoder and pipeline tests**
 
 Run:
 
