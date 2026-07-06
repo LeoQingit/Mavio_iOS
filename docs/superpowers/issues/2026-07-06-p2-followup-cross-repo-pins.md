@@ -18,9 +18,9 @@ Align cross-repo pin files to the reviewed iOS/Android release pair after runtim
 
 ## Completion notes
 
-- iOS `.github/network-ci/android-ref.txt` points at Android `e2fac94da2d47c928201f27bc06ec4db3c4c089b`.
-- Android `.github/network-ci/ios-ref.txt` points at iOS `c1db05a86a64943200363f1ede41704337e438b3`.
-- Android commit `7109e6fde4b9467f3989026c6d7be517ca4c3d11` is pin-only and intentionally does not force another iOS pin chase.
+- iOS `.github/network-ci/android-ref.txt` points at Android `67dccb6b36f6a9608219579712b3f049a2f14fa9`.
+- Android `.github/network-ci/ios-ref.txt` points at iOS `4c9c516f7cf029ccd125d7a7e957a19a7dcd126e`.
+- Android commit `9d12208b2e41f1632359a9c0eb58a83c037c472a` and iOS commit `c5dae75a46ee8ea0ea1131479a0ac9f55657ab7e` are pin-only and intentionally do not force recursive pin chasing.
 
 ## Blocked by
 

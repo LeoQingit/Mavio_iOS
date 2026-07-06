@@ -251,7 +251,7 @@ git commit -m "docs: reconcile network review HITL issues"
 **Files:**
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/docs/superpowers/issues/2026-07-06-network-review-p2-followup-final-verification.md`
 
-- [ ] **Step 1: Run final gates**
+- [x] **Step 1: Run final gates**
 
 Run:
 
@@ -268,10 +268,10 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected: all pass.
 
-- [ ] **Step 2: Dispatch read-only review agents**
+- [x] **Step 2: Dispatch read-only review agents**
 
 Review runtime, parity/pins, API boundary, and docs governance. Expected: no unresolved P0/P1/P2 in implemented scope.
 
-- [ ] **Step 3: Record final verification issue**
+- [x] **Step 3: Record final verification issue**
 
 Create/update `docs/superpowers/issues/2026-07-06-network-review-p2-followup-final-verification.md` with completed status, commit SHAs, commands run, and review result.

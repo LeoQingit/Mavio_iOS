@@ -21,6 +21,7 @@ Keep the iOS placeholder session store internal so callers use `MavioAPIClient.c
 - iOS commit: `da8c4b275e0dd93e0c3f04206acc2ec0dad55678`.
 - `NetworkWiringTests.testAppNetworkingImplementationTypesAreNotPublic` now includes `UserCore`.
 - `NetworkWiringTests` passed after the visibility change.
+- The same test suite also locks Gemini forwarded init as `ReplaySafe` with disabled transport retry in `4c9c516f7cf029ccd125d7a7e957a19a7dcd126e`.
 
 ## Blocked by
 

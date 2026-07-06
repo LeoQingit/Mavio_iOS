@@ -18,8 +18,8 @@ Make Android Gemini forwarded init opt in to replay-safe refresh retry so a stal
 
 ## Completion notes
 
-- Android commits: `f713c2f9173d0e9ef652e8c8813279f905cebcc8`, `e2fac94da2d47c928201f27bc06ec4db3c4c089b`.
-- `GeminiUploadRequestsTest` now locks both forwarded init as `ReplaySafe` and direct init as `Automatic`.
+- Android commits: `f713c2f9173d0e9ef652e8c8813279f905cebcc8`, `e2fac94da2d47c928201f27bc06ec4db3c4c089b`, `67dccb6b36f6a9608219579712b3f049a2f14fa9`.
+- `GeminiUploadRequestsTest` now locks forwarded init as `ReplaySafe` with disabled transport retry, and direct init as `Automatic`.
 - Targeted `GeminiUploadRequestsTest` passed.
 
 ## Blocked by
