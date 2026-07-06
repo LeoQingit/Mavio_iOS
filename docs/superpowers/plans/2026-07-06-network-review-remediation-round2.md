@@ -280,23 +280,23 @@ Expected: validator passes.
 - Modify if needed: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-app-networking/src/test/kotlin/com/mavio/app/networking/AppAuthSessionCoordinatorTest.kt`
 - Modify if needed: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/test/kotlin/com/mavio/network/SourceContractAuditTest.kt`
 
-- [ ] **Step 1: Dedicated upload session invalidation behavior**
+- [x] **Step 1: Dedicated upload session invalidation behavior**
 
 Add or strengthen an iOS behavior test that exercises the non-standard upload timeout path and observes dedicated session unregister/invalidation on success, failure, and cancellation. Remove or downgrade the regex-only defer assertion if behavior coverage fully replaces it.
 
-- [ ] **Step 2: Android decoder streaming guard**
+- [x] **Step 2: Android decoder streaming guard**
 
 Replace the exact string test with a stronger guard. Prefer behavior/measurement through a controlled decoder path. If full measurement is not practical, broaden the source audit to reject `decodeToString`, `String(data`, and helper-based full-string decoding in `ResponseDecoder.kt`.
 
-- [ ] **Step 3: Backend smoke cleanup behavior**
+- [x] **Step 3: Backend smoke cleanup behavior**
 
 Add a fake backend/client behavior test proving `cleanupAfterFailure()` deletes a disposable account when a cleanup token exists even if verification did not complete. Keep source audit only if the tool architecture prevents invoking cleanup behavior directly.
 
-- [ ] **Step 4: Remove self-audits that only check test names**
+- [x] **Step 4: Remove self-audits that only check test names**
 
 Delete or replace tests that only assert regression test names exist, unless they can be converted to behavior checks.
 
-- [ ] **Step 5: Run affected tests**
+- [x] **Step 5: Run affected tests**
 
 Run:
 

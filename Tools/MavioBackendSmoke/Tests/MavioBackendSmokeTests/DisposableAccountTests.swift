@@ -38,11 +38,31 @@ final class DisposableAccountTests: XCTestCase {
         XCTAssertTrue(failure.description.contains("cleanupDiagnostics=\"current token cleanup failed | fallback cleanup failed\""))
     }
 
-    func testFailureCleanupAttemptsCurrentTokenBeforeProfileVerificationFlag() throws {
-        let source = try String(contentsOf: smokeToolSourceURL, encoding: .utf8)
+    func testFailureCleanupAttemptsCurrentTokenBeforeProfileVerificationFlag() async {
+        var currentTokenCleanupTokens: [String] = []
+        var fallbackPasswordHashes: [String] = []
+        var diagnostics: [(SmokeCleanupAttempt, String)] = []
+        let cleaner = SmokeFailureCleaner(
+            cleanupToken: "cleanup-token",
+            verifiedDisposableAccount: false,
+            updatedPasswordHash: "updated-password-hash",
+            originalPasswordHash: "original-password-hash",
+            cleanupWithCurrentToken: { token in
+                currentTokenCleanupTokens.append(token)
+            },
+            cleanupWithPasswordHash: { passwordHash in
+                fallbackPasswordHashes.append(passwordHash)
+            },
+            recordDiagnostic: { attempt, diagnostic in
+                diagnostics.append((attempt, diagnostic))
+            }
+        )
 
-        XCTAssertTrue(source.contains("guard cleanupToken != nil || verifiedDisposableAccount else"))
-        XCTAssertFalse(source.contains("guard verifiedDisposableAccount else"))
+        await cleaner.cleanupAfterFailure()
+
+        XCTAssertEqual(currentTokenCleanupTokens, ["cleanup-token"])
+        XCTAssertEqual(fallbackPasswordHashes, [])
+        XCTAssertEqual(diagnostics.map(\.0), [])
     }
 
     func testSmokeFailureDescriptionDoesNotExposeDisposableEmail() {
@@ -323,11 +343,4 @@ final class DisposableAccountTests: XCTestCase {
         return url
     }
 
-    private var smokeToolSourceURL: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/MavioBackendSmoke/main.swift")
-    }
 }

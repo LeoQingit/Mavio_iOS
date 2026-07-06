@@ -194,27 +194,17 @@ private final class SmokeRunner: @unchecked Sendable {
     }
 
     private func cleanupAfterFailure() async {
-        guard cleanupToken != nil || verifiedDisposableAccount else {
-            return
-        }
-
-        if let cleanupToken {
-            do {
-                await authSession.update(token: cleanupToken)
-                try await deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
+        let cleaner = SmokeFailureCleaner(
+            cleanupToken: cleanupToken,
+            verifiedDisposableAccount: verifiedDisposableAccount,
+            updatedPasswordHash: account.updatedPasswordHash,
+            originalPasswordHash: account.passwordHash,
+            cleanupWithCurrentToken: { [self, authSession, cleanupUsernames, account] token in
+                await authSession.update(token: token)
+                try await self.deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
                 fputs("[smoke] cleanup deleted verified disposable account account=\(account.logIdentifier)\n", stderr)
-                return
-            } catch {
-                cleanupDiagnostics.append("current token: \(diagnosticDescription(for: error))")
-                fputs(
-                    "[smoke] cleanup current token failed account=\(account.logIdentifier) diagnostic=\(diagnosticDescription(for: error))\n",
-                    stderr
-                )
-            }
-        }
-
-        for passwordHash in [account.updatedPasswordHash, account.passwordHash] {
-            do {
+            },
+            cleanupWithPasswordHash: { [self, authSession, account, cleanupUsernames, client] passwordHash in
                 let fallbackSignIn = try await client.send(
                     MavioAuthAPI.signIn(.emailPassword(
                         email: account.email,
@@ -223,20 +213,30 @@ private final class SmokeRunner: @unchecked Sendable {
                 )
                 try validateBearerToken(fallbackSignIn)
                 await authSession.update(token: fallbackSignIn.token)
-                try await deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
+                try await self.deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
                 fputs(
                     "[smoke] cleanup fallback deleted verified disposable account account=\(account.logIdentifier)\n",
                     stderr
                 )
-                return
-            } catch {
-                cleanupDiagnostics.append("fallback password: \(diagnosticDescription(for: error))")
-                fputs(
-                    "[smoke] cleanup fallback attempt failed account=\(account.logIdentifier) diagnostic=\(diagnosticDescription(for: error))\n",
-                    stderr
-                )
+            },
+            recordDiagnostic: { [weak self, account] attempt, diagnostic in
+                switch attempt {
+                case .currentToken:
+                    self?.cleanupDiagnostics.append("current token: \(diagnostic)")
+                    fputs(
+                        "[smoke] cleanup current token failed account=\(account.logIdentifier) diagnostic=\(diagnostic)\n",
+                        stderr
+                    )
+                case .fallbackPassword:
+                    self?.cleanupDiagnostics.append("fallback password: \(diagnostic)")
+                    fputs(
+                        "[smoke] cleanup fallback attempt failed account=\(account.logIdentifier) diagnostic=\(diagnostic)\n",
+                        stderr
+                    )
+                }
             }
-        }
+        )
+        await cleaner.cleanupAfterFailure()
     }
 
     private var cleanupUsernames: [String] {
@@ -271,6 +271,45 @@ private final class SmokeRunner: @unchecked Sendable {
         } catch {
             print(" failed")
             throw error
+        }
+    }
+}
+
+enum SmokeCleanupAttempt: Sendable {
+    case currentToken
+    case fallbackPassword
+}
+
+struct SmokeFailureCleaner {
+    let cleanupToken: String?
+    let verifiedDisposableAccount: Bool
+    let updatedPasswordHash: String
+    let originalPasswordHash: String
+    let cleanupWithCurrentToken: (String) async throws -> Void
+    let cleanupWithPasswordHash: (String) async throws -> Void
+    let recordDiagnostic: (SmokeCleanupAttempt, String) -> Void
+
+    func cleanupAfterFailure() async {
+        guard cleanupToken != nil || verifiedDisposableAccount else {
+            return
+        }
+
+        if let cleanupToken {
+            do {
+                try await cleanupWithCurrentToken(cleanupToken)
+                return
+            } catch {
+                recordDiagnostic(.currentToken, diagnosticDescription(for: error))
+            }
+        }
+
+        for passwordHash in [updatedPasswordHash, originalPasswordHash] {
+            do {
+                try await cleanupWithPasswordHash(passwordHash)
+                return
+            } catch {
+                recordDiagnostic(.fallbackPassword, diagnosticDescription(for: error))
+            }
         }
     }
 }

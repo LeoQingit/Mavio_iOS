@@ -4,10 +4,10 @@ Replace or supplement brittle source-string tests with behavior coverage where t
 
 ## Acceptance criteria
 
-- [ ] iOS dedicated upload timeout session invalidation has behavior coverage.
-- [ ] Android response decoder streaming guard is stronger than an exact source-string check.
-- [ ] Backend smoke cleanup-after-failure behavior is tested with fake dependencies or clearly documented as a deliberate source audit.
-- [ ] Self-audits that only check test names are removed or converted to behavior checks.
+- [x] iOS dedicated upload timeout session invalidation has behavior coverage.
+- [x] Android response decoder streaming guard is stronger than an exact source-string check.
+- [x] Backend smoke cleanup-after-failure behavior is tested with fake dependencies or clearly documented as a deliberate source audit.
+- [x] Self-audits that only check test names are removed or converted to behavior checks.
 
 ## Blocked by
 
