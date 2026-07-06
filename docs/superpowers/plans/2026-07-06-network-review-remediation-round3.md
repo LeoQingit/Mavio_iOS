@@ -16,7 +16,7 @@
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/main/kotlin/com/mavio/network/auth/TokenRefreshCoordinator.kt`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/test/kotlin/com/mavio/network/TokenRefreshCoordinatorTest.kt`
 
-- [ ] **Step 1: Add failing regression test**
+- [x] **Step 1: Add failing regression test**
 
 Add a test that starts a coordinated refresh, cancels the only waiter, then makes the refresh operation throw `FatalTestError("fatal after waiter cancel")`. Assert the waiter still observes cancellation, and `coordinator.closeAndDrain()` rethrows the same fatal error.
 
@@ -28,11 +28,13 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected before implementation: fail because drain completes without rethrowing the fatal error.
 
-- [ ] **Step 2: Implement fatal preservation**
+- [x] **Step 2: Implement fatal preservation**
 
 Make `TokenRefreshFlight.cancelAndDrain()` cancel the task and then observe task/result completion. If the flight task completed with a fatal `Error`, rethrow it. Keep ordinary waiter cancellation behavior unchanged.
 
-- [ ] **Step 3: Run focused coordinator tests**
+Implemented with coordinator-level unobserved fatal storage, `NonCancellable` recording from waiter-cancellation cleanup, and coroutine-context based current-flight detection for reentrant `closeAndDrain()` during commit/discard cleanup.
+
+- [x] **Step 3: Run focused coordinator tests**
 
 Run:
 
