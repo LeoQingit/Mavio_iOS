@@ -4,11 +4,11 @@ Bound replay-safe upload-file snapshots on iOS and Android so oversized files fa
 
 ## Acceptance criteria
 
-- [ ] iOS replay-safe `uploadFile` larger than the internal snapshot limit throws an invalid-request error before transport upload starts.
-- [ ] Android replay-safe `uploadFile` larger than the same internal snapshot limit throws an invalid-request error before transport upload starts.
-- [ ] iOS verifies snapshot marker creation before copying the upload body.
-- [ ] Partial snapshot directories are cleaned on snapshot failure.
-- [ ] Existing upload replay mutation tests still pass.
+- [x] iOS replay-safe `uploadFile` larger than the internal snapshot limit throws an invalid-request error before transport upload starts.
+- [x] Android replay-safe `uploadFile` larger than the same internal snapshot limit throws an invalid-request error before transport upload starts.
+- [x] iOS verifies snapshot marker creation before copying the upload body.
+- [x] Partial snapshot directories are cleaned on snapshot failure.
+- [x] Existing upload replay mutation tests still pass.
 
 ## Blocked by
 

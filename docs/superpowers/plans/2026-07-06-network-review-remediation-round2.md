@@ -18,7 +18,7 @@
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/main/kotlin/com/mavio/network/core/EndpointPipeline.kt`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/test/kotlin/com/mavio/network/NetworkPipelineTest.kt`
 
-- [ ] **Step 1: Add iOS oversized snapshot regression test**
+- [x] **Step 1: Add iOS oversized snapshot regression test**
 
 Add an XCTest that builds a replay-safe `uploadFile` endpoint with a file larger than the internal replay snapshot limit, sends it through `NetworkClient`, and asserts `NetworkError.invalidRequest` before the transport records an upload attempt.
 
@@ -30,7 +30,7 @@ swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/te
 
 Expected before implementation: fail because the upload proceeds or fails for the wrong reason.
 
-- [ ] **Step 2: Add Android oversized snapshot regression test**
+- [x] **Step 2: Add Android oversized snapshot regression test**
 
 Add a JUnit test using the existing replay-safe upload-file test harness. The endpoint should fail before the fake transport sees the upload, with the same invalid-request semantics as iOS.
 
@@ -42,20 +42,20 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected before implementation: fail because the upload proceeds or fails for the wrong reason.
 
-- [ ] **Step 3: Implement internal snapshot byte limit on both platforms**
+- [x] **Step 3: Implement internal snapshot byte limit on both platforms**
 
 Add an internal constant named for replay snapshot maximum bytes in both pipelines. Check regular-file size before copy/hash. Throw existing invalid-request error text such as `Upload file exceeds replay snapshot limit.` and keep the limit internal.
 
-- [ ] **Step 4: Verify partial snapshot cleanup and marker creation**
+- [x] **Step 4: Verify partial snapshot cleanup and marker creation**
 
 Add tests that simulate marker creation/copy failure where practical and assert unmarked or partial snapshot directories are cleaned. iOS must check `createFile` result before copying. Android must retain its existing marker-failure fail-and-clean behavior.
 
-- [ ] **Step 5: Run targeted tests**
+- [x] **Step 5: Run targeted tests**
 
 Run:
 
 ```bash
-swift test --package-path Packages/MavioNetwork --filter 'NetworkPipelineTests/testReplaySafeUploadFileSnapshotRejectsOversizedFileBeforeUpload|NetworkPipelineTests/testReplaySafeUploadFileSnapshotCleansPartialDirectoryWhenMarkerCannotBeCreated'
+swift test --package-path Packages/MavioNetwork --filter 'NetworkPipelineTests/testReplaySafeUploadFileSnapshotRejectsOversizedFileBeforeUpload|NetworkPipelineTests/testReplaySafeUploadFileRetryUsesStableSnapshotWhenOriginalFileChanges|NetworkPipelineTests/testReplaySafeUploadFileFailsWhenSourceChangesDuringSnapshotCapture|NetworkPipelineTests/testReplaySafeUploadFilePreservesFileNotFoundWhenSourceDisappearsAfterCopy|NetworkPipelineTests/testReplaySafeUploadFileCleansStaleSnapshotDirectoriesBeforeCapture|NetworkPipelineTests/testReplaySafeUploadFileCleanupDoesNotDeleteUnmarkedDirectories'
 JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$JAVA_HOME/bin:$PATH" ./gradlew :mavio-network:test --tests 'com.mavio.network.NetworkPipelineTest'
 ```
 
