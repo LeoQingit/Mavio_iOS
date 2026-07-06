@@ -32,7 +32,7 @@ Do not fix these in this plan:
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-android-test-host/build.gradle.kts`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/Scripts/validate-network-ci-config.sh`
 
-- [ ] **Step 1: Add failing iOS validator probes**
+- [x] **Step 1: Add failing iOS validator probes**
 
 Extend `assert_release_gate_runner_requires_explicit_base_url` or add adjacent probes in `Scripts/validate-network-ci-config.rb`:
 
@@ -73,7 +73,7 @@ ruby Scripts/validate-network-ci-config.rb
 
 Expected before implementation: fail.
 
-- [ ] **Step 2: Add failing Swift smoke configuration test**
+- [x] **Step 2: Add failing Swift smoke configuration test**
 
 Add a test in `DisposableAccountTests`:
 
@@ -99,7 +99,7 @@ swift test --package-path Tools/MavioBackendSmoke --filter DisposableAccountTest
 
 Expected before implementation: fail.
 
-- [ ] **Step 3: Add failing Android configuration tests**
+- [x] **Step 3: Add failing Android configuration tests**
 
 Add tests to `RealBackendLifecycleReporterTest` proving `RealBackendConfiguration.fromEnvironment` rejects release-gate default fallback and still accepts fallback outside release-gate.
 
@@ -111,7 +111,7 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected before implementation: fail.
 
-- [ ] **Step 4: Implement release-gate explicit verification-code requirement**
+- [x] **Step 4: Implement release-gate explicit verification-code requirement**
 
 In each loader/runner, before accepting `MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1`, check release-gate mode. If `MAVIO_RELEASE_GATE=1`, throw/fail with:
 
@@ -121,7 +121,7 @@ MAVIO_RELEASE_GATE=1 requires an explicit verification code.
 
 Keep default fallback for local non-release runs.
 
-- [ ] **Step 5: Redact Android logcat diagnostics**
+- [x] **Step 5: Redact Android logcat diagnostics**
 
 Route `adb logcat` output through redaction before writing:
 
@@ -138,7 +138,7 @@ sed -E \
   -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<redacted-email>/g'
 ```
 
-- [ ] **Step 6: Run focused validation**
+- [x] **Step 6: Run focused validation**
 
 Run:
 

@@ -53,6 +53,10 @@ resolve_verification_code() {
   elif [[ -n "${MAVIO_REAL_BACKEND_VERIFICATION_CODE:-}" ]]; then
     printf "%s" "$MAVIO_REAL_BACKEND_VERIFICATION_CODE"
   elif [[ "${MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE:-}" == "1" ]]; then
+    if [[ "${MAVIO_RELEASE_GATE:-}" == "1" ]]; then
+      printf "MAVIO_RELEASE_GATE=1 requires an explicit verification code.\n" >&2
+      return 1
+    fi
     printf "037941"
   else
     printf "missing verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE; set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 only for local manual fallback.\n" >&2
@@ -217,7 +221,7 @@ redact_stream() {
       line="${line//$BASE_URL/<redacted-url>}"
     fi
     printf "%s\n" "$line"
-  done | perl -pe 's/(MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE)=\S+/$1=<redacted>/g; s/(MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)=\S+/$1=<redacted-url>/g;'
+  done | perl -pe 's/(MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE)=\S+/$1=<redacted>/g; s/(MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)=\S+/$1=<redacted-url>/g; s/(Bearer )[A-Za-z0-9._~+\/=-]+/$1<redacted>/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<redacted-email>/g;'
 }
 
 terminate_timed_out_process() {

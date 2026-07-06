@@ -349,6 +349,18 @@ final class DisposableAccountTests: XCTestCase {
         }
     }
 
+    func testSmokeConfigurationReleaseGateRejectsDefaultVerificationCodeFallback() throws {
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_RELEASE_GATE": "1",
+                "MAVIO_TEST_BASE_URL": "https://release-gate.example.test",
+                "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE": "1"
+            ])
+        ) { error in
+            XCTAssertEqual(String(describing: error), SmokeError.missingReleaseGateVerificationCode.description)
+        }
+    }
+
     func testSmokeConfigurationNonReleaseGateAllowsLocalDefaultBaseURL() throws {
         let configuration = try SmokeConfiguration.load(environment: [
             "MAVIO_TEST_VERIFICATION_CODE": "111111"

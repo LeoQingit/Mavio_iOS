@@ -359,6 +359,9 @@ struct SmokeConfiguration: Sendable {
             return code
         }
         if environment["MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE"] == "1" {
+            if environment["MAVIO_RELEASE_GATE"] == "1" {
+                throw SmokeError.missingReleaseGateVerificationCode
+            }
             return "037941"
         }
         throw SmokeError.missingVerificationCode
@@ -483,6 +486,7 @@ struct SmokeFailure: Error, CustomStringConvertible {
 enum SmokeError: Error, CustomStringConvertible {
     case invalidBaseURL(String)
     case missingReleaseGateBaseURL
+    case missingReleaseGateVerificationCode
     case invalidVerificationCodeFile(reason: String)
     case missingVerificationCode
     case emptyToken
@@ -503,6 +507,8 @@ enum SmokeError: Error, CustomStringConvertible {
             return "Invalid MAVIO_TEST_BASE_URL. baseURLPresent=true"
         case .missingReleaseGateBaseURL:
             return "MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL."
+        case .missingReleaseGateVerificationCode:
+            return "MAVIO_RELEASE_GATE=1 requires an explicit verification code."
         case .invalidVerificationCodeFile(let reason):
             return "Invalid verification code file. reason=\(reason) pathPresent=true"
         case .missingVerificationCode:

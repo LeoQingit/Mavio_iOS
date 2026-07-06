@@ -82,6 +82,8 @@ end
 def assert_redaction_behavior(path)
   sentinel = "codex-redaction-sentinel-#{Process.pid}"
   base_url_sentinel = "https://codex-redaction-url-sentinel-#{Process.pid}.example.test/private?token=secret"
+  bearer_sentinel = "Bearer codexBearerSecret.#{Process.pid}.token"
+  email_sentinel = "mavio-redaction-#{Process.pid}@example.com"
   function = extract_shell_function(script(path), "redact_stream")
 
   Tempfile.create(["redaction-validation", ".sh"]) do |file|
@@ -91,7 +93,7 @@ def assert_redaction_behavior(path)
       VERIFICATION_CODE="#{sentinel}"
       BASE_URL="#{base_url_sentinel}"
       #{function}
-      printf '%s\\n' 'token=#{sentinel} MAVIO_TEST_VERIFICATION_CODE=#{sentinel} MAVIO_REAL_BACKEND_VERIFICATION_CODE=#{sentinel} mavioVerificationCode=#{sentinel} MAVIO_TEST_BASE_URL=#{base_url_sentinel} MAVIO_REAL_BACKEND_BASE_URL=#{base_url_sentinel}' | redact_stream
+      printf '%s\\n' 'token=#{sentinel} MAVIO_TEST_VERIFICATION_CODE=#{sentinel} MAVIO_REAL_BACKEND_VERIFICATION_CODE=#{sentinel} mavioVerificationCode=#{sentinel} MAVIO_TEST_BASE_URL=#{base_url_sentinel} MAVIO_REAL_BACKEND_BASE_URL=#{base_url_sentinel} Authorization: #{bearer_sentinel} email=#{email_sentinel}' | redact_stream
     BASH
     file.close
 
@@ -99,8 +101,11 @@ def assert_redaction_behavior(path)
     assert(status.success?, "#{path} redact_stream behavioral probe failed: #{stderr}")
     assert(!stdout.include?(sentinel), "#{path} redact_stream leaked the verification-code sentinel")
     assert(!stdout.include?(base_url_sentinel), "#{path} redact_stream leaked the base-url sentinel")
+    assert(!stdout.include?(bearer_sentinel), "#{path} redact_stream leaked the bearer-token sentinel")
+    assert(!stdout.include?(email_sentinel), "#{path} redact_stream leaked the email sentinel")
     assert(stdout.include?("<redacted>"), "#{path} redact_stream did not emit redacted markers")
     assert(stdout.include?("<redacted-url>"), "#{path} redact_stream did not emit redacted-url markers")
+    assert(stdout.include?("<redacted-email>"), "#{path} redact_stream did not emit redacted-email markers")
     assert(!stdout.include?("MAVIO_TEST_VERIFICATION_CODE=#{sentinel}"),
            "#{path} redact_stream leaked MAVIO_TEST_VERIFICATION_CODE assignment")
   end
@@ -378,7 +383,7 @@ def assert_cross_platform_release_gate_platform_skips_fail_closed
       skip_env => "1",
       other_env => "0",
       "MAVIO_SKIP_DEVICE_TESTS" => "0",
-      "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE" => "1"
+      "MAVIO_TEST_VERIFICATION_CODE" => "111111"
     }
     stdout, stderr, status = Open3.capture3(env, "bash", File.join(ROOT, path))
     combined = "#{stdout}\n#{stderr}"
@@ -393,7 +398,7 @@ def assert_cross_platform_release_gate_platform_skips_fail_closed
     "MAVIO_SKIP_IOS" => "0",
     "MAVIO_SKIP_ANDROID" => "0",
     "MAVIO_SKIP_DEVICE_TESTS" => "1",
-    "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE" => "1"
+    "MAVIO_TEST_VERIFICATION_CODE" => "111111"
   }
   stdout, stderr, status = Open3.capture3(env, "bash", File.join(ROOT, path))
   combined = "#{stdout}\n#{stderr}"
@@ -408,7 +413,7 @@ def assert_release_gate_runner_requires_explicit_base_url(path)
     "MAVIO_SKIP_IOS" => "1",
     "MAVIO_SKIP_ANDROID" => "0",
     "MAVIO_SKIP_DEVICE_TESTS" => "0",
-    "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE" => "1"
+    "MAVIO_TEST_VERIFICATION_CODE" => "111111"
   }
   stdout, stderr, status = Open3.capture3(
     env,
@@ -422,6 +427,31 @@ def assert_release_gate_runner_requires_explicit_base_url(path)
   assert(!status.success?, "#{path} accepted MAVIO_RELEASE_GATE=1 without an explicit base URL")
   assert(combined.include?("MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL"),
          "#{path} did not report the release-gate base-url rejection before test phases")
+end
+
+def assert_release_gate_runner_rejects_default_verification_code(path)
+  env = {
+    "MAVIO_RELEASE_GATE" => "1",
+    "MAVIO_TEST_BASE_URL" => "https://release-gate.example.test",
+    "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE" => "1",
+    "MAVIO_SKIP_IOS" => "1",
+    "MAVIO_SKIP_ANDROID" => "0",
+    "MAVIO_SKIP_DEVICE_TESTS" => "0"
+  }
+  stdout, stderr, status = Open3.capture3(
+    env,
+    "env",
+    "-u", "MAVIO_TEST_VERIFICATION_CODE",
+    "-u", "MAVIO_REAL_BACKEND_VERIFICATION_CODE",
+    "-u", "MAVIO_TEST_VERIFICATION_CODE_FILE",
+    "-u", "MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE",
+    "bash",
+    File.join(ROOT, path)
+  )
+  combined = "#{stdout}\n#{stderr}"
+  assert(!status.success?, "#{path} accepted release-gate default verification code fallback")
+  assert(combined.include?("MAVIO_RELEASE_GATE=1 requires an explicit verification code"),
+         "#{path} did not report release-gate verification-code rejection before test phases")
 end
 
 def assert_no_fixed_timeout_kill_sleep(path)
@@ -1133,6 +1163,8 @@ assert(cross_platform_runner.include?('MAVIO_RELEASE_GATE:-}" == "1" && "${MAVIO
        "run-cross-platform-network-tests.sh must fail instead of passing when release-gate device phases are skipped")
 assert_release_gate_runner_requires_explicit_base_url("Scripts/run-cross-platform-network-tests.sh")
 assert_release_gate_runner_requires_explicit_base_url("Scripts/run-real-backend-tests.sh")
+assert_release_gate_runner_rejects_default_verification_code("Scripts/run-cross-platform-network-tests.sh")
+assert_release_gate_runner_rejects_default_verification_code("Scripts/run-real-backend-tests.sh")
 assert_ios_package_coverage_fails_closed
 assert_android_coverage_runner_invokes_app_gate
 assert_real_backend_cleanup_is_bounded
