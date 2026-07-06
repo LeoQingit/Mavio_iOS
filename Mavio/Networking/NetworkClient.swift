@@ -39,6 +39,7 @@ public enum MavioAPIClient {
         let authSession: any MavioNetwork.AuthSessionRefreshing
         let logger: any MavioNetwork.NetworkLogging
         let managedSession: ManagedURLSession
+        let managedSessionOwnership: NetworkClientSessionOwnership
 
         init(
             environmentProvider: any NetworkEnvironmentProviding = AppNetworkEnvironmentProvider.shared,
@@ -46,17 +47,21 @@ public enum MavioAPIClient {
             authSession: (any MavioNetwork.AuthSessionRefreshing)? = nil,
             logger: any MavioNetwork.NetworkLogging = NoopNetworkLogger(),
             sessionConfiguration: SessionConfiguration = .default,
+            managedSessionFactory: (SessionConfiguration) -> ManagedURLSession = {
+                MavioNetwork.URLSessionNetworkSession.makeCustomSession(configuration: $0)
+            },
             managedSession: ManagedURLSession? = nil
         ) {
             let environment = environmentProvider.environment
-            let resolvedManagedSession = managedSession ?? MavioNetwork.URLSessionNetworkSession.makeCustomSession(
-                configuration: sessionConfiguration
-            )
+            let ownsCreatedSession = managedSession == nil
+            let resolvedManagedSession = managedSession ?? managedSessionFactory(sessionConfiguration)
+            let resolvedManagedSessionOwnership: NetworkClientSessionOwnership = ownsCreatedSession ? .owned : .borrowed
             let resolvedAuthSession = authSession ?? Self.makeAppAuthSessionCoordinator(
                 environment: environment,
                 deviceInfoProvider: deviceInfoProvider,
                 logger: logger,
-                managedSession: resolvedManagedSession
+                managedSession: resolvedManagedSession,
+                managedSessionOwnership: resolvedManagedSessionOwnership
             )
 
             self.environmentProvider = environmentProvider
@@ -65,13 +70,15 @@ public enum MavioAPIClient {
             self.authSession = resolvedAuthSession
             self.logger = logger
             self.managedSession = resolvedManagedSession
+            self.managedSessionOwnership = resolvedManagedSessionOwnership
         }
 
         private static func makeAppAuthSessionCoordinator(
             environment: MavioNetwork.NetworkEnvironment,
             deviceInfoProvider: any MavioNetwork.DeviceInfoProviding,
             logger: any MavioNetwork.NetworkLogging,
-            managedSession: ManagedURLSession
+            managedSession: ManagedURLSession,
+            managedSessionOwnership: NetworkClientSessionOwnership
         ) -> AppAuthSessionCoordinator {
             let refreshClientBox = RefreshClientBox()
             let coordinator = AppAuthSessionCoordinator {
@@ -86,7 +93,8 @@ public enum MavioAPIClient {
                 authSession: currentTokenAuthSession,
                 deviceInfo: deviceInfoProvider,
                 logger: logger,
-                managedSession: managedSession
+                managedSession: managedSession,
+                sessionOwnership: managedSessionOwnership
             )
 
             return coordinator
@@ -103,7 +111,8 @@ public enum MavioAPIClient {
             authSession: dependencies.authSession,
             deviceInfo: dependencies.deviceInfoProvider,
             logger: dependencies.logger,
-            managedSession: dependencies.managedSession
+            managedSession: dependencies.managedSession,
+            sessionOwnership: dependencies.managedSessionOwnership
         )
     }
 

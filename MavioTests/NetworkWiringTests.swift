@@ -1091,6 +1091,58 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertTrue(client.sessionOwner === sessionOwner)
     }
 
+    func testFactoryProducedRefreshClientReceivesResolvedSessionOwnership() throws {
+        let source = try appNetworkClientSource()
+
+        XCTAssertTrue(source.contains("managedSessionOwnership: resolvedManagedSessionOwnership"))
+        XCTAssertTrue(source.contains("sessionOwnership: managedSessionOwnership"))
+    }
+
+    @available(macOS, deprecated: 10.15)
+    func testAppFactoryClientCloseInvalidatesAppCreatedManagedSession() throws {
+        let recordingSession = AppRecordingURLSession()
+        var factoryConfiguration: SessionConfiguration?
+        let dependencies = MavioAPIClient.Dependencies(
+            authSession: StaticAuthSession(token: "test-token"),
+            managedSessionFactory: { configuration in
+                factoryConfiguration = configuration
+                return ManagedURLSession(urlSession: recordingSession)
+            }
+        )
+        let client = MavioAPIClient.makeClient(dependencies: dependencies)
+
+        client.close()
+        client.close()
+
+        XCTAssertNotNil(factoryConfiguration)
+        XCTAssertEqual(recordingSession.invalidateAndCancelCallCount, 1)
+        XCTAssertEqual(recordingSession.finishTasksAndInvalidateCallCount, 0)
+        guard case .owned = dependencies.managedSessionOwnership else {
+            XCTFail("App-created managed sessions must default to owned ownership")
+            return
+        }
+    }
+
+    @available(macOS, deprecated: 10.15)
+    func testAppFactoryClientCloseDoesNotInvalidateBorrowedManagedSession() throws {
+        let recordingSession = AppRecordingURLSession()
+        let managedSession = ManagedURLSession(urlSession: recordingSession)
+        let dependencies = MavioAPIClient.Dependencies(
+            authSession: StaticAuthSession(token: "test-token"),
+            managedSession: managedSession
+        )
+        let client = MavioAPIClient.makeClient(dependencies: dependencies)
+
+        client.close()
+
+        XCTAssertEqual(recordingSession.invalidateAndCancelCallCount, 0)
+        XCTAssertEqual(recordingSession.finishTasksAndInvalidateCallCount, 0)
+        guard case .borrowed = dependencies.managedSessionOwnership else {
+            XCTFail("Caller-supplied managed sessions must default to borrowed ownership")
+            return
+        }
+    }
+
     func testFactoryProducedClientRefreshUsesFactoryDependencies() async throws {
         FactoryRefreshURLProtocol.state.reset()
         await UserCore.shared.update(token: Token(
@@ -2089,6 +2141,20 @@ private actor RefreshFailureTrackingAuthSession: AuthSessionRefreshing {
     }
 }
 
+private actor StaticAuthSession: AuthSessionRefreshing {
+    private let token: String
+
+    init(token: String) {
+        self.token = token
+    }
+
+    func accessToken(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessToken {
+        .current(token)
+    }
+
+    func handleRefreshFailure() async {}
+}
+
 private func makeClient(managedSession: ManagedURLSession) -> NetworkClient {
     NetworkClient(
         environment: try! NetworkEnvironment(
@@ -2105,6 +2171,37 @@ private func makeClient(managedSession: ManagedURLSession) -> NetworkClient {
         logger: NoopNetworkLogger(),
         managedSession: managedSession
     )
+}
+
+@available(macOS, deprecated: 10.15)
+private final class AppRecordingURLSession: URLSession, @unchecked Sendable {
+    private let lock = NSLock()
+    private var invalidateAndCancelCalls = 0
+    private var finishTasksAndInvalidateCalls = 0
+
+    var invalidateAndCancelCallCount: Int {
+        lock.withLock {
+            invalidateAndCancelCalls
+        }
+    }
+
+    var finishTasksAndInvalidateCallCount: Int {
+        lock.withLock {
+            finishTasksAndInvalidateCalls
+        }
+    }
+
+    override func invalidateAndCancel() {
+        lock.withLock {
+            invalidateAndCancelCalls += 1
+        }
+    }
+
+    override func finishTasksAndInvalidate() {
+        lock.withLock {
+            finishTasksAndInvalidateCalls += 1
+        }
+    }
 }
 
 private func appNetworkClientSource() throws -> String {

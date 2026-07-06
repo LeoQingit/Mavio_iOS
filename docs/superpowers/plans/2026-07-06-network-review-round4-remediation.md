@@ -157,7 +157,7 @@ Expected: all pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Mavio/Networking/NetworkClient.swift`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/MavioTests/NetworkWiringTests.swift`
 
-- [ ] **Step 1: Add failing app-owned close test**
+- [x] **Step 1: Add failing app-owned close test**
 
 Add a test that creates app dependencies without injecting a `ManagedURLSession`, builds a client, calls `close()`, and asserts the created owner invalidates. Use an invalidation-recording delegate/session pattern already present in `NetworkWiringTests`.
 
@@ -169,7 +169,7 @@ xcodebuild test -scheme Mavio -destination 'platform=iOS Simulator,name=iPhone 1
 
 Expected before implementation: fail.
 
-- [ ] **Step 2: Add borrowed-session regression test**
+- [x] **Step 2: Add borrowed-session regression test**
 
 Add a test that injects a caller-supplied `ManagedURLSession`, builds a client, calls `close()`, and asserts the injected session is not invalidated by close.
 
@@ -181,7 +181,7 @@ xcodebuild test -scheme Mavio -destination 'platform=iOS Simulator,name=iPhone 1
 
 Expected: pass after implementation and fail if borrowed semantics regress.
 
-- [ ] **Step 3: Implement ownership propagation**
+- [x] **Step 3: Implement ownership propagation**
 
 Add ownership state to `MavioAPIClient.Dependencies`:
 
@@ -196,7 +196,7 @@ managedSession: dependencies.managedSession,
 sessionOwnership: dependencies.managedSessionOwnership
 ```
 
-- [ ] **Step 4: Run iOS focused tests**
+- [x] **Step 4: Run iOS focused tests**
 
 Run:
 
