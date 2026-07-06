@@ -1,6 +1,4 @@
 Status: complete
-Label: complete
-
 ## What to build
 
 Restore iOS redirect fixture coverage proving blocked redirect response bodies are not retained.

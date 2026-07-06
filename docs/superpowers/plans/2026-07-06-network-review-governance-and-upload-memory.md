@@ -71,7 +71,6 @@ For completed phase issues currently missing top-level status, add:
 
 ```markdown
 Status: complete
-Label: complete
 ```
 
 For the IPv6 URL input-defense deferral issue, replace `None - can start immediately` with a blocker pointing at:

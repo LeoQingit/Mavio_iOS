@@ -826,6 +826,7 @@ end
 
 def assert_current_review_docs_do_not_use_mutable_pin_vars
   [
+    "docs/network-review/README.md",
     "docs/network-review/2026-06-28-missing-test-checklist.md",
     "docs/network-review/2026-06-28-three-round-network-review.md"
   ].each do |path|

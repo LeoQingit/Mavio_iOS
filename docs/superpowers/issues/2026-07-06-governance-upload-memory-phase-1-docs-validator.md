@@ -17,7 +17,7 @@ Make current network-review governance docs and the iOS CI validator agree on th
 - [ ] Current review docs no longer present `MAVIO_ANDROID_REF` / `MAVIO_IOS_REF` as active pin guidance.
 - [ ] `Scripts/validate-network-ci-config.rb` fails closed if stale active pin-variable guidance is reintroduced.
 - [ ] Deferred URL input-defense issue blockers no longer say implementation can start immediately.
-- [ ] Targeted completed phase issues have top-level `Status: complete` / `Label: complete`.
+- [ ] Targeted completed phase issues have top-level `Status: complete`.
 
 ## Blocked by
 

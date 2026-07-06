@@ -1,6 +1,4 @@
 Status: complete
-Label: complete
-
 ## What to build
 
 Bound replay-safe upload-file snapshots on iOS and Android so oversized files fail before upload, partial snapshot files are cleaned, and marker creation failure does not leave unmanaged temp directories.

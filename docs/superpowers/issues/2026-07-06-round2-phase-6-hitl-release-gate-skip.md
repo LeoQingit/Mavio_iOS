@@ -1,6 +1,4 @@
 Status: complete
-Label: complete
-
 ## What to build
 
 Make the cross-platform real-backend release gate fail closed when either entire platform is skipped.

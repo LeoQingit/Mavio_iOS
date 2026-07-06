@@ -1,6 +1,4 @@
 Status: complete
-Label: complete
-
 ## What to build
 
 Ensure Android protected endpoint terminal 401 remains the surfaced failure when a request used a fallback token after proactive refresh failed with a network error.

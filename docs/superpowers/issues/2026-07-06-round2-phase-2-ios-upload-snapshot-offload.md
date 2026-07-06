@@ -1,6 +1,4 @@
 Status: complete
-Label: complete
-
 ## What to build
 
 Move iOS replay-safe upload-file snapshot work off the caller executor and make cancellation observable before upload starts.

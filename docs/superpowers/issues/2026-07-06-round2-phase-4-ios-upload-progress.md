@@ -1,6 +1,4 @@
 Status: complete
-Label: complete
-
 ## What to build
 
 Make iOS upload progress match Android semantics across retry/replay attempts and prevent unbounded queued progress callbacks.

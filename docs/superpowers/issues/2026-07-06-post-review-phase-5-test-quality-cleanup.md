@@ -1,6 +1,4 @@
 Status: complete
-Label: complete
-
 ## What to build
 
 Replace the review-identified brittle tests with deterministic behavior-oriented checks.

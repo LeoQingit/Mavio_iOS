@@ -1,6 +1,4 @@
 Status: complete
-Label: complete
-
 ## What to build
 
 Replace or supplement brittle source-string tests with behavior coverage where the review found weak regression signal.
