@@ -28,7 +28,7 @@ Configure GitHub repository variables/secrets so iOS CI workflows can checkout a
 
 ```bash
 gh workflow run network-unit.yml
-gh workflow run network-real-backend.yml -f run_device_tests=false
+gh workflow run network-real-backend.yml
 ```
 
 ## Local completion notes

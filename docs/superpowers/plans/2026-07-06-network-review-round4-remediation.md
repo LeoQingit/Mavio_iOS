@@ -328,7 +328,7 @@ Expected: no stale metadata or deferred owned-session wording remains.
 - Update issue and plan status.
 - Refresh cross-repo pins once after substantive commits.
 
-- [ ] **Step 1: Run final gates**
+- [x] **Step 1: Run final gates**
 
 Run:
 
@@ -342,10 +342,10 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected: all pass.
 
-- [ ] **Step 2: Dispatch read-only multi-agent review**
+- [x] **Step 2: Dispatch read-only multi-agent review**
 
 Review runtime, CI, parity, docs, and security/privacy. Expected: no unresolved P0/P1/P2 in implemented scope.
 
-- [ ] **Step 3: Refresh pins and commit**
+- [x] **Step 3: Refresh pins and commit**
 
 Commit submodule changes first, then Android parent, then iOS parent. Refresh iOS `android-ref.txt` to the latest substantive Android parent commit and Android `ios-ref.txt` to the latest substantive iOS parent commit. Do not recursively chase docs-only or pin-only commits.
