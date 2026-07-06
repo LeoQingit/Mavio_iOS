@@ -7,7 +7,7 @@ Update stale review/pin documentation and record policy/API decisions as explici
 
 ## Acceptance criteria
 
-- [x] Current network review README lists the actual iOS Android pin `ea16dd2e807c76aeb526c3747b9928fb4709cfda`.
+- [x] Network review README listed the then-current iOS Android pin before the final Phase 9 refresh.
 - [x] Final verification docs distinguish latest substantive commits from pin-only commits.
 - [x] HITL issue exists for GitHub branch protection and required checks on all three main branches.
 - [x] HITL issue exists for standalone `MavioNetworkAndroid` CI.

@@ -317,12 +317,12 @@ Expected: affected tests pass.
 
 - [x] **Step 1: Update current pin documentation**
 
-Update current-state prose so it matches:
+Update current-state prose so it matches the then-current pin files. Final values are refreshed again in Task 9:
 
 ```text
-iOS android-ref: ea16dd2e807c76aeb526c3747b9928fb4709cfda
-Android ios-ref: 8b6fbecd17d7e14c97f96005c669b0797278a94f
-Android root HEAD may advance with pin-only commits without forcing recursive pin chasing.
+iOS android-ref: see .github/network-ci/android-ref.txt
+Android ios-ref: see Android .github/network-ci/ios-ref.txt
+Pin-only commits do not force recursive pin chasing.
 ```
 
 - [x] **Step 2: Create HITL checklist issues**
@@ -353,7 +353,7 @@ Expected: stale SHA references are gone or explicitly historical; validator pass
 - Commit by repository in dependency order.
 - Update cross-repo pins to latest substantive commits where needed.
 
-- [ ] **Step 1: Run full local gates**
+- [x] **Step 1: Run full local gates**
 
 Run:
 
@@ -366,7 +366,7 @@ bash /Users/leoqin/Developer/Mavio/mavio_android/Scripts/validate-network-ci-con
 
 Expected: all pass.
 
-- [ ] **Step 2: Run multi-agent read-only review**
+- [x] **Step 2: Run multi-agent read-only review**
 
 Dispatch focused read-only agents for:
 
@@ -378,6 +378,6 @@ Dispatch focused read-only agents for:
 
 Expected: no unresolved Critical/High findings in implemented scope.
 
-- [ ] **Step 3: Commit and pin**
+- [x] **Step 3: Commit and pin**
 
 Commit submodules first, then parent repositories. Refresh iOS `android-ref.txt` to the latest substantive Android root commit and Android `ios-ref.txt` to the latest iOS root commit. Avoid recursive pin-only chasing.

@@ -59,8 +59,8 @@ Completed first-round cross-repo pin verification is recorded in `docs/superpowe
 
 Current cross-repo CI pin files contain these exact counterpart refs:
 
-- iOS `.github/network-ci/android-ref.txt` pins Android `ea16dd2e807c76aeb526c3747b9928fb4709cfda`.
-- Android `.github/network-ci/ios-ref.txt` pins iOS `8b6fbecd17d7e14c97f96005c669b0797278a94f`.
+- iOS `.github/network-ci/android-ref.txt` pins Android `fe3edab7a0e8584321542fd9866e230b2d4146e2`.
+- Android `.github/network-ci/ios-ref.txt` pins iOS `3c43902855ec9d0c840ccdd218a72290d0de5c27`.
 
 Each completed final verification phase refreshes its counterpart refs to the latest substantive commits for that phase. Pin-only, ledger-only, or docs-only commits after a refresh do not recursively force another cross-repo pin update; Round 2 will perform its own final refresh in `docs/superpowers/issues/2026-07-06-round2-phase-9-final-verification.md`.
 
