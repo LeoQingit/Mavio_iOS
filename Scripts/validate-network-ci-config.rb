@@ -6,6 +6,7 @@ require "open3"
 require "tempfile"
 
 ROOT = File.expand_path("..", __dir__)
+ANDROID_REPO = File.expand_path("../mavio_android", ROOT)
 
 def workflow(path)
   YAML.load_file(File.join(ROOT, path))
@@ -32,6 +33,44 @@ def assert_pinned_ref_file(path, label)
   ref = script(path)
   assert(ref.match?(/\A[0-9a-fA-F]{40}\n?\z/),
          "#{label} must contain a full 40-character commit SHA and at most one trailing newline")
+end
+
+def assert_pinned_ref_resolves_when_repo_exists(path, label, repo_path, repo_label)
+  unless git_work_tree?(repo_path)
+    return warn "warning: skipping #{label} resolve check because #{repo_label} checkout is missing at #{repo_path}"
+  end
+
+  ref = script(path).strip
+  _stdout, stderr, status = Open3.capture3(
+    "git",
+    "-C",
+    repo_path,
+    "cat-file",
+    "-e",
+    "#{ref}^{commit}"
+  )
+  assert(status.success?, "#{label} must resolve to a commit in #{repo_label}: #{stderr.strip}")
+end
+
+def git_work_tree?(path)
+  return false unless Dir.exist?(path)
+
+  _stdout, _stderr, status = Open3.capture3(
+    "git",
+    "-C",
+    path,
+    "rev-parse",
+    "--is-inside-work-tree"
+  )
+  status.success?
+end
+
+def android_repo_available?
+  git_work_tree?(ANDROID_REPO)
+end
+
+def skip_android_repo_assertion(name)
+  warn "warning: skipping #{name} because mavio_android checkout is missing at #{ANDROID_REPO}"
 end
 
 def extract_shell_function(body, name)
@@ -469,9 +508,11 @@ def assert_real_backend_secret_file_handoff
   ios_runner = script("Scripts/run-real-backend-tests.sh")
   ios_tool = script("Tools/MavioBackendSmoke/Sources/MavioBackendSmoke/main.swift")
   ios_app_tests = script("MavioTests/RealBackendLifecycleTests.swift")
-  android_support = File.read(
-    File.join(ROOT, "../mavio_android/mavio-real-backend-test-support/src/main/kotlin/com/mavio/testsupport/RealBackendLifecycle.kt")
-  )
+  android_support = if android_repo_available?
+                      File.read(
+                        File.join(ANDROID_REPO, "mavio-real-backend-test-support/src/main/kotlin/com/mavio/testsupport/RealBackendLifecycle.kt")
+                      )
+                    end
 
   assert(runner.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
          runner.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
@@ -549,29 +590,38 @@ def assert_real_backend_secret_file_handoff
          !ios_app_tests.include?("String(contentsOfFile: path") &&
          !ios_app_tests.include?("String(contentsOf: url"),
          "iOS real-backend XCTest must bound verification-code file reads")
-  assert(android_support.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
-         android_support.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
-         "Android real-backend support must support verification-code file env aliases")
-  assert(android_support.include?("MaxVerificationCodeFileBytes") &&
-         android_support.include?("readVerificationCodeFile") &&
-         android_support.include?("readNBytes(MaxVerificationCodeFileBytes + 1)") &&
-         !android_support.include?("Files.readString(Path.of(path)).trim()") &&
-         !android_support.include?("Files.readString(codePath)"),
-         "Android real-backend support must bound verification-code file reads")
+  if android_support
+    assert(android_support.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
+           android_support.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
+           "Android real-backend support must support verification-code file env aliases")
+    assert(android_support.include?("MaxVerificationCodeFileBytes") &&
+           android_support.include?("readVerificationCodeFile") &&
+           android_support.include?("readNBytes(MaxVerificationCodeFileBytes + 1)") &&
+           !android_support.include?("Files.readString(Path.of(path)).trim()") &&
+           !android_support.include?("Files.readString(codePath)"),
+           "Android real-backend support must bound verification-code file reads")
+  else
+    skip_android_repo_assertion("Android real-backend support source checks")
+  end
 end
 
 def assert_android_real_backend_infra
+  unless android_repo_available?
+    skip_android_repo_assertion("Android real-backend infra source checks")
+    return
+  end
+
   support = File.read(
-    File.join(ROOT, "../mavio_android/mavio-real-backend-test-support/src/main/kotlin/com/mavio/testsupport/RealBackendLifecycle.kt")
+    File.join(ANDROID_REPO, "mavio-real-backend-test-support/src/main/kotlin/com/mavio/testsupport/RealBackendLifecycle.kt")
   )
   smoke_test = File.read(
-    File.join(ROOT, "../mavio_android/mavio-network/src/test/kotlin/com/mavio/network/RealBackendLifecycleSmokeTest.kt")
+    File.join(ANDROID_REPO, "mavio-network/src/test/kotlin/com/mavio/network/RealBackendLifecycleSmokeTest.kt")
   )
   host_gradle = File.read(
-    File.join(ROOT, "../mavio_android/mavio-android-test-host/build.gradle.kts")
+    File.join(ANDROID_REPO, "mavio-android-test-host/build.gradle.kts")
   )
   instrumented_test = File.read(
-    File.join(ROOT, "../mavio_android/mavio-android-test-host/src/androidTest/kotlin/com/mavio/androidtest/RealBackendInstrumentedTest.kt")
+    File.join(ANDROID_REPO, "mavio-android-test-host/src/androidTest/kotlin/com/mavio/androidtest/RealBackendInstrumentedTest.kt")
   )
 
   assert(support.include?("NonCancellable") && support.include?("withContext(NonCancellable)"),
@@ -728,6 +778,12 @@ def assert_android_coverage_runner_invokes_app_gate
 end
 
 assert_pinned_ref_file(".github/network-ci/android-ref.txt", ".github/network-ci/android-ref.txt")
+assert_pinned_ref_resolves_when_repo_exists(
+  ".github/network-ci/android-ref.txt",
+  ".github/network-ci/android-ref.txt",
+  ANDROID_REPO,
+  "mavio_android"
+)
 
 unit_workflow_body = script(".github/workflows/network-unit.yml")
 real_backend_workflow_body = script(".github/workflows/network-real-backend.yml")
