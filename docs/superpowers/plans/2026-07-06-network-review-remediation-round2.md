@@ -67,7 +67,7 @@ Expected: all targeted tests pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
 
-- [ ] **Step 1: Add cancellability/offload regression test**
+- [x] **Step 1: Add cancellability/offload regression test**
 
 Add a test hook around snapshot execution that records the thread or actor context and can suspend after copy. The test should start `client.send` from `MainActor`, cancel while snapshot hook is suspended, and assert cancellation is observed before upload starts.
 
@@ -79,16 +79,16 @@ swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/te
 
 Expected before implementation: fail or hang because snapshot work is synchronous before the async cancellation path.
 
-- [ ] **Step 2: Make snapshot creation async**
+- [x] **Step 2: Make snapshot creation async**
 
 Change `EndpointPipeline.send` to call an async snapshot creation function. Use a detached task or existing non-main execution mechanism to run copy/hash work away from the caller executor. Check `Task.checkCancellation()` before and after expensive file operations.
 
-- [ ] **Step 3: Run targeted iOS tests**
+- [x] **Step 3: Run targeted iOS tests**
 
 Run:
 
 ```bash
-swift test --package-path Packages/MavioNetwork --filter 'NetworkPipelineTests/testReplaySafeUploadFileSnapshotCanBeCancelledBeforeUpload|NetworkPipelineTests/testReplaySafeUploadFileMutationDuringSnapshotFails'
+swift test --package-path Packages/MavioNetwork --filter 'NetworkPipelineTests/testReplaySafeUploadFileSnapshotRunsOffMainThread|NetworkPipelineTests/testReplaySafeUploadFileSnapshotCanBeCancelledBeforeUpload|NetworkPipelineTests/testReplaySafeUploadFileFailsWhenSourceChangesDuringSnapshotCapture'
 ```
 
 Expected: cancellation and existing mutation guard pass.
