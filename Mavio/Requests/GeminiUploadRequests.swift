@@ -44,6 +44,8 @@ public enum GeminiUploadEndpoints {
             task: .body(.json(GeminiUploadInitRequestBody(
                 file: GeminiFileInfo(displayName: displayName)
             ))),
+            replayPolicy: .replaySafe,
+            transportRetryPolicy: .disabled,
             responseDecoder: uploadHeaderDecoder()
         )
     }

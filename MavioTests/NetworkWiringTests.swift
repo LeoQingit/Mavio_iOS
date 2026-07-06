@@ -309,6 +309,8 @@ final class NetworkWiringTests: XCTestCase {
 
         XCTAssertEqual(path.value, "/gemini/upload")
         XCTAssertEqual(auth, .refreshable)
+        XCTAssertEqual(forwardedInit.replayPolicy, .replaySafe)
+        XCTAssertEqual(forwardedInit.transportRetryPolicy, .disabled)
         XCTAssertEqual(directInit.headers["x-goog-api-key"], "key")
         XCTAssertNil(directUpload.headers["Authorization"])
     }
