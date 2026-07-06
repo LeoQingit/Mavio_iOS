@@ -930,7 +930,8 @@ final class NetworkWiringTests: XCTestCase {
             "AppDeviceInfoProvider": try appDeviceInfoProviderSource(),
             "NetworkEnvironmentProviding": try appNetworkEnvironmentProviderSource(),
             "AppNetworkEnvironmentProvider": try appNetworkEnvironmentProviderSource(),
-            "AppNetworkLogger": try appNetworkLoggerSource()
+            "AppNetworkLogger": try appNetworkLoggerSource(),
+            "UserCore": try userCoreSource()
         ]
 
         for (typeName, source) in sourceByType {
@@ -2246,6 +2247,15 @@ private func appAuthSessionCoordinatorSource() throws -> String {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
         .appendingPathComponent("Mavio/Networking/AppAuthSessionCoordinator.swift")
+    return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private func userCoreSource() throws -> String {
+    let testFileURL = URL(fileURLWithPath: #filePath)
+    let sourceURL = testFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Mavio/Domain/UserCore.swift")
     return try String(contentsOf: sourceURL, encoding: .utf8)
 }
 

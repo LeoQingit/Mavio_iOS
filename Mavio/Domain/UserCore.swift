@@ -26,7 +26,7 @@ public struct Token: Codable, Equatable, Sendable {
     }
 }
 
-public actor UserCore {
+actor UserCore {
     public static let shared = UserCore()
 
     private var token: Token?
