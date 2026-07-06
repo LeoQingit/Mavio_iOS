@@ -1,5 +1,5 @@
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
+Label: complete
 
 ## Parent
 
@@ -12,9 +12,15 @@ Stabilize the iOS shared redirect contract fixture so same-origin redirects dete
 
 ## Acceptance criteria
 
-- [ ] `RedirectPolicyContractFixtureTests` passes repeatedly.
-- [ ] Same-origin single-hop and multi-hop cases end at the fixture's expected 200 response.
-- [ ] Cross-origin redirect rejection behavior remains covered.
+- [x] `RedirectPolicyContractFixtureTests` passes repeatedly.
+- [x] Same-origin single-hop and multi-hop cases end at the fixture's expected 200 response.
+- [x] Cross-origin redirect rejection behavior remains covered.
+
+## Completion notes
+
+- Implemented in iOS package commit `2f8eb03`.
+- Removed the asynchronous original-302 completion race from the shared redirect fixture.
+- Verified with three repeated `RedirectPolicyContractFixtureTests` runs and focused default managed-session redirect tests.
 
 ## Blocked by
 
