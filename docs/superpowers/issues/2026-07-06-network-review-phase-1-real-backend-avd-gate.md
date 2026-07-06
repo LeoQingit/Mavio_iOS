@@ -1,5 +1,5 @@
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
+Label: complete
 
 ## Parent
 
@@ -12,9 +12,15 @@ Make the real-backend workflow provision the Android AVD required by the synchro
 
 ## Acceptance criteria
 
-- [ ] The workflow creates or verifies the default `MavioNetworkApiTest` AVD before running synchronized tests.
-- [ ] `Scripts/validate-network-ci-config.rb` fails if AVD provisioning is removed.
-- [ ] Existing real-backend workflow skip guards remain intact.
+- [x] The workflow creates or verifies the default `MavioNetworkApiTest` AVD before running synchronized tests.
+- [x] `Scripts/validate-network-ci-config.rb` fails if AVD provisioning is removed.
+- [x] Existing real-backend workflow skip guards remain intact.
+
+## Completion notes
+
+- Added a `Provision Android AVD` workflow step that installs Android API 35 emulator dependencies and creates `MavioNetworkApiTest` for the runner architecture.
+- Added validator coverage for the provisioning step, Android system image package, and default AVD name.
+- Verified with `ruby Scripts/validate-network-ci-config.rb`.
 
 ## Blocked by
 

@@ -851,10 +851,12 @@ real_checkout = checkout_step(real_steps, "Checkout Android repo")
 real_run = checkout_step(real_steps, "Run synchronized real backend tests")
 real_wrapper_validation = checkout_step(real_steps, "Validate Android Gradle wrapper")
 real_network_ci_validation = checkout_step(real_steps, "Validate network CI configuration")
+real_avd_provisioning = checkout_step(real_steps, "Provision Android AVD")
 real_validation_index = step_index(real_steps, "Read Android ref pin")
 real_checkout_index = step_index(real_steps, "Checkout Android repo")
 real_wrapper_validation_index = step_index(real_steps, "Validate Android Gradle wrapper")
 real_network_ci_validation_index = step_index(real_steps, "Validate network CI configuration")
+real_avd_provisioning_index = step_index(real_steps, "Provision Android AVD")
 real_run_index = step_index(real_steps, "Run synchronized real backend tests")
 real_triggers = real_backend["on"] || real_backend[true]
 real_skip_device_tests = real_run.dig("env", "MAVIO_SKIP_DEVICE_TESTS")
@@ -908,6 +910,20 @@ assert(real_network_ci_validation.fetch("run").include?("ruby Scripts/validate-n
        "network-real-backend.yml network CI validator must run Scripts/validate-network-ci-config.rb")
 assert(real_network_ci_validation_index && real_run_index && real_network_ci_validation_index < real_run_index,
        "network-real-backend.yml network CI validator must run before synchronized tests")
+assert(real_avd_provisioning, "network-real-backend.yml must provision the default Android AVD before synchronized tests")
+assert(real_avd_provisioning_index && real_run_index && real_avd_provisioning_index < real_run_index,
+       "network-real-backend.yml Android AVD provisioning must run before synchronized tests")
+real_avd_run = real_avd_provisioning.fetch("run")
+assert(real_avd_run.include?("sdkmanager") &&
+       real_avd_run.include?("system-images;android-${android_api_level};${android_image_channel};${android_abi}") &&
+       real_avd_run.include?("arm64-v8a") &&
+       real_avd_run.include?("x86_64"),
+       "network-real-backend.yml Android AVD provisioning must install the expected Android system image for the runner architecture")
+assert(real_avd_provisioning.dig("env", "MAVIO_ANDROID_AVD_NAME") == "MavioNetworkApiTest" &&
+       real_avd_run.include?("avdmanager create avd") &&
+       real_avd_run.include?('emulator -list-avds | grep -qx "$MAVIO_ANDROID_AVD_NAME"') &&
+       real_avd_run.include?('--name "$MAVIO_ANDROID_AVD_NAME"'),
+       "network-real-backend.yml Android AVD provisioning must create the default MavioNetworkApiTest AVD")
 
 ["Scripts/run-real-backend-tests.sh", "Scripts/run-cross-platform-network-tests.sh"].each do |path|
   body = script(path)

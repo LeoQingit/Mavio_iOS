@@ -55,6 +55,29 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Provision Android AVD
+        env:
+          MAVIO_ANDROID_AVD_NAME: MavioNetworkApiTest
+        run: |
+          set -euo pipefail
+          android_api_level="35"
+          android_image_channel="google_apis"
+          if [ "$(uname -m)" = "arm64" ]; then
+            android_abi="arm64-v8a"
+          else
+            android_abi="x86_64"
+          fi
+          android_package="system-images;android-${android_api_level};${android_image_channel};${android_abi}"
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-${android_api_level}" "emulator" "platform-tools" "$android_package"
+          if ! emulator -list-avds | grep -qx "$MAVIO_ANDROID_AVD_NAME"; then
+            echo "no" | avdmanager create avd \
+              --force \
+              --name "$MAVIO_ANDROID_AVD_NAME" \
+              --package "$android_package" \
+              --device "pixel_6"
+          fi
+
       - name: Validate Android Gradle wrapper
         working-directory: mavio_android
         run: Scripts/validate-gradle-wrapper.sh
