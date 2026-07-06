@@ -824,6 +824,17 @@ def assert_real_backend_docs_do_not_inline_verification_code
          "network-real-backend-testing.md must prefer prompt/export examples for verification codes")
 end
 
+def assert_current_review_docs_do_not_use_mutable_pin_vars
+  [
+    "docs/network-review/2026-06-28-missing-test-checklist.md",
+    "docs/network-review/2026-06-28-three-round-network-review.md"
+  ].each do |path|
+    body = script(path)
+    assert(!body.match?(/\bMAVIO_(?:ANDROID|IOS)_REF\b/),
+           "#{path} must describe source-controlled cross-repo pin files, not mutable MAVIO_*_REF variables")
+  end
+end
+
 def checkout_step(steps, name)
   steps.find { |step| step["name"] == name }
 end
@@ -915,6 +926,7 @@ assert(unit_workflow_body.include?('\A[0-9a-fA-F]{40}\n?\z'),
        "network-unit.yml must validate the Android ref pin as a whole file")
 assert(real_backend_workflow_body.include?('\A[0-9a-fA-F]{40}\n?\z'),
        "network-real-backend.yml must validate the Android ref pin as a whole file")
+assert_current_review_docs_do_not_use_mutable_pin_vars
 
 unit = workflow(".github/workflows/network-unit.yml")
 unit_triggers = unit["on"] || unit[true]

@@ -1,3 +1,6 @@
+Status: complete
+Label: complete
+
 ## What to build
 
 Improve Android decoding failure diagnostics and app-level logger privacy without introducing raw body/header/token leakage.

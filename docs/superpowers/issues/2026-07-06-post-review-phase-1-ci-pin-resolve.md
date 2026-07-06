@@ -1,3 +1,6 @@
+Status: complete
+Label: complete
+
 ## What to build
 
 Make iOS network CI reject an Android pin that does not resolve when a sibling Android checkout is available, then replace the current invalid Android pin with the correct commit.

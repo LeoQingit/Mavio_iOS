@@ -116,7 +116,7 @@
 - iOS 已完成：`Scripts/run-network-coverage.sh` 解析 `xccov view --report --json`，低于阈值 `exit 1`。
 
 ### D2 [P2] required-check + 跨仓钉死
-- 已完成 workflow 收口：`network-unit.yml` / `network-real-backend.yml` 均要求 `MAVIO_ANDROID_REF` 为 40 位 SHA，Android checkout 使用该 ref，CI 显式传 `MAVIO_NETWORK_CONTRACT_FIXTURES`，`network-unit.yml` 移除 PR path filter 以保证 required checks 稳定出现，并新增 `Network CI config gate` 守卫。剩余 human/GitHub-admin 动作：把 `Network Unit Tests / Network CI config gate`、`Network Unit Tests / iOS unit gate`、`Network Unit Tests / iOS coverage artifacts`、`Network Unit Tests / Android JVM unit gate` 配成 protected branch / release ruleset 的 required checks；`Network Real Backend Tests / Cross-platform real backend` 保持手动发布验证项。
+- 已完成 workflow 收口：`network-unit.yml` / `network-real-backend.yml` 从 source-controlled pin 文件读取 Android checkout ref（iOS `.github/network-ci/android-ref.txt`，Android `.github/network-ci/ios-ref.txt`），CI 显式传 `MAVIO_NETWORK_CONTRACT_FIXTURES`，`network-unit.yml` 移除 PR path filter 以保证 required checks 稳定出现，并新增 `Network CI config gate` 守卫。剩余 human/GitHub-admin 动作：把 `Network Unit Tests / Network CI config gate`、`Network Unit Tests / iOS unit gate`、`Network Unit Tests / iOS coverage artifacts`、`Network Unit Tests / Android JVM unit gate` 配成 protected branch / release ruleset 的 required checks；`Network Real Backend Tests / Cross-platform real backend` 保持手动发布验证项。
 
 ---
 

@@ -1,3 +1,6 @@
+Status: complete
+Label: complete
+
 ## What to build
 
 Close the Android token refresh waiter cancellation window so a cancelled waiter cannot remain registered and allow commit.

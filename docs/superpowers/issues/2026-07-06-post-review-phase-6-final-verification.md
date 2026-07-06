@@ -1,3 +1,6 @@
+Status: complete
+Label: complete
+
 ## What to build
 
 Verify all remediation slices, run read-only subagent review, and synchronize reverse CI pins after repository HEADs move.

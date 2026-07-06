@@ -56,7 +56,11 @@ The 2026-06-30 strict review findings were routed as follows:
 
 ## 2026-07-06 Current Review State
 
-Completed first-round cross-repo pin verification is recorded in `docs/superpowers/issues/2026-07-06-network-review-phase-9-final-verification.md`. The current Round 3 final verification and final pin refresh are tracked separately in `docs/superpowers/issues/2026-07-06-round3-phase-5-final-verification.md`.
+Completed first-round cross-repo pin verification is recorded in `docs/superpowers/issues/2026-07-06-network-review-phase-9-final-verification.md`. Later verification records are:
+
+- Round 3 final verification and pin refresh: `docs/superpowers/issues/2026-07-06-round3-phase-5-final-verification.md`
+- Round 4 remediation final verification: `docs/superpowers/issues/2026-07-06-round4-phase-6-final-verification.md`
+- P2 follow-up final verification: `docs/superpowers/issues/2026-07-06-network-review-p2-followup-final-verification.md`
 
 Current cross-repo CI pin files contain the exact counterpart refs:
 
@@ -68,7 +72,9 @@ Each completed final verification phase refreshes its counterpart refs to the la
 Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub. The current HITL backlog is split into:
 
 - `docs/superpowers/issues/2026-06-27-android-ci-cross-repo-checkout-secrets.md`
+- `docs/superpowers/issues/2026-06-27-network-test-github-actions.md`
 - `docs/superpowers/issues/2026-06-28-network-unit-required-release-gate.md`
+- `docs/superpowers/issues/2026-07-03-network-review-hitl-governance-and-public-api.md`
 - `docs/superpowers/issues/2026-07-06-hitl-github-required-checks.md`
 - `docs/superpowers/issues/2026-07-06-hitl-standalone-android-network-ci.md`
 - `docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`
