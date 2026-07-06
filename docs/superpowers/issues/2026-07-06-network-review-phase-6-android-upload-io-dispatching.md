@@ -23,5 +23,7 @@ Move replay-safe Android upload file snapshot work onto an I/O dispatcher so lar
 ## Completion notes
 
 - Android network module: `5f93498 fix: dispatch upload replay snapshot IO`
-- Android root pointer: `045d4f9 chore: update network module for upload snapshot IO`
+- Android network follow-up: `9542ea0 fix: close upload snapshot cancellation gaps`
+- Android root pointer: `8720ca9 chore: update network module for IO dispatch fixes`
 - Added focused dispatcher-injection coverage and kept existing upload replay snapshot tests green.
+- Added follow-up coverage for cancellation-after-snapshot cleanup and replay `UploadFile` transport execution dispatcher.

@@ -1,5 +1,5 @@
-Status: ready-for-agent
-Label: ready-for-agent
+Status: complete
+Label: complete
 
 ## Parent
 
@@ -12,10 +12,17 @@ Move Android response body collection off OkHttp callback threads while preservi
 
 ## Acceptance criteria
 
-- [ ] A focused OkHttp transport test proves body collection is dispatched off the callback thread.
-- [ ] Response and body close behavior remains covered.
-- [ ] Cancellation during collection still cancels the call and resumes exactly once.
+- [x] A focused OkHttp transport test proves body collection is dispatched off the callback thread.
+- [x] Response and body close behavior remains covered.
+- [x] Cancellation during collection still cancels the call and resumes exactly once.
 
 ## Blocked by
 
 None - can start immediately.
+
+## Completion notes
+
+- Android network module: `78e53a7 fix: dispatch response body collection`
+- Android root pointer: `8720ca9 chore: update network module for IO dispatch fixes`
+- Added focused response body dispatcher coverage.
+- Verified focused response collection, cancellation, fatal error, and call-cancel IOException tests.
