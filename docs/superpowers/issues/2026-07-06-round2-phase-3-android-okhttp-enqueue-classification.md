@@ -4,10 +4,10 @@ Fix Android OkHttp transport enqueue setup failure handling so ordinary synchron
 
 ## Acceptance criteria
 
-- [ ] Synchronous enqueue setup `Exception` surfaces as the expected transport/request failure, not `CancellationException("Network transport is closed.")`.
-- [ ] Fatal enqueue setup `Error` escapes unchanged.
-- [ ] Active call registry is cleaned when enqueue setup throws.
-- [ ] Existing close/cancel behavior remains unchanged.
+- [x] Synchronous enqueue setup `Exception` surfaces as the expected transport/request failure, not `CancellationException("Network transport is closed.")`.
+- [x] Fatal enqueue setup `Error` escapes unchanged.
+- [x] Active call registry is cleaned when enqueue setup throws.
+- [x] Existing close/cancel behavior remains unchanged.
 
 ## Blocked by
 

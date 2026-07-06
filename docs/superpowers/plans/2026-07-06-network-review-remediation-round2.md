@@ -99,7 +99,7 @@ Expected: cancellation and existing mutation guard pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/main/kotlin/com/mavio/network/session/OkHttpNetworkTransport.kt`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/test/kotlin/com/mavio/network/OkHttpTransportTest.kt`
 
-- [ ] **Step 1: Add synchronous enqueue exception test**
+- [x] **Step 1: Add synchronous enqueue exception test**
 
 Use `TestingHooks.afterRegisterBeforeEnqueue` or `afterClosedCheckBeforeEnqueue` to throw an ordinary `IllegalStateException("enqueue setup failed")`. Assert the public transport call throws `NetworkError.RequestFailed` or the expected mapped transport failure, not `CancellationException("Network transport is closed.")`.
 
@@ -111,7 +111,7 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected before implementation: fail with cancellation.
 
-- [ ] **Step 2: Add fatal Error cleanup test**
+- [x] **Step 2: Add fatal Error cleanup test**
 
 Use a hook that throws a custom `Error`. Assert the `Error` escapes unchanged and the active call registry is empty after the attempt.
 
@@ -123,11 +123,11 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected before implementation: fail because the active call remains registered until close.
 
-- [ ] **Step 3: Refactor enqueue cleanup**
+- [x] **Step 3: Refactor enqueue cleanup**
 
 In `enqueueCallIfOpen`, unregister the call on any thrown `Throwable`. For ordinary exceptions, rethrow the original and let the outer continuation mapping resume with that original error. For close-driven cancellation, preserve the existing cancellation behavior. Do not call `closeActiveCall()` for non-close setup exceptions.
 
-- [ ] **Step 4: Run transport tests**
+- [x] **Step 4: Run transport tests**
 
 Run:
 
