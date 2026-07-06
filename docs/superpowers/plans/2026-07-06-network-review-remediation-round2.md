@@ -190,7 +190,7 @@ Expected: progress tests and fixtures pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-app-networking/src/main/kotlin/com/mavio/app/networking/AppNetworkLogger.kt`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-app-networking/src/test/kotlin/com/mavio/app/networking/MavioAPIClientTest.kt`
 
-- [ ] **Step 1: Add decoding diagnostic regression test**
+- [x] **Step 1: Add decoding diagnostic regression test**
 
 Create a successful HTTP response with invalid JSON and a body containing sentinel strings such as `token=secret` and `coding.path.secret`. Assert emitted network event includes safe byte counts/status/category and does not include sentinel text.
 
@@ -202,11 +202,11 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected before implementation: fail because metadata is missing.
 
-- [ ] **Step 2: Implement safe decoding metadata**
+- [x] **Step 2: Implement safe decoding metadata**
 
 When decode fails after a successful HTTP response, pass retained/original byte counts, truncation flag, status code, and decoding error type into the recorder. Keep raw body text, header values, full URLs, and exception messages out of event strings.
 
-- [ ] **Step 3: Add app logger privacy tests**
+- [x] **Step 3: Add app logger privacy tests**
 
 Add tests proving default production dependencies still use `NoopNetworkLogger`, and that `AppNetworkLogger` requires an explicit unsafe/debug opt-in before forwarding `event.toString()` to a plain sink.
 
@@ -218,11 +218,11 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' PATH="$J
 
 Expected before implementation: fail on the new opt-in requirement.
 
-- [ ] **Step 4: Implement privacy gate**
+- [x] **Step 4: Implement privacy gate**
 
 Keep default no-op behavior. Add a constructor parameter or factory that makes string sink logging explicit. Production dependencies must not instantiate a plain string logger by default.
 
-- [ ] **Step 5: Run logging tests**
+- [x] **Step 5: Run logging tests**
 
 Run:
 

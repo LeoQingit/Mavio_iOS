@@ -4,10 +4,10 @@ Improve Android decoding failure diagnostics and app-level logger privacy withou
 
 ## Acceptance criteria
 
-- [ ] Android decode-failure network events include safe response metadata comparable to iOS.
-- [ ] Decode-failure logs do not include raw body text, token-like sentinels, full URLs, header values, or unsafe exception debug text.
-- [ ] Default app networking dependencies still use `NoopNetworkLogger`.
-- [ ] Plain string sink logging is explicit and production-safe by construction.
+- [x] Android decode-failure network events include safe response metadata comparable to iOS.
+- [x] Decode-failure logs do not include raw body text, token-like sentinels, full URLs, header values, or unsafe exception debug text.
+- [x] Default app networking dependencies still use `NoopNetworkLogger`.
+- [x] Plain string sink logging is explicit and production-safe by construction.
 
 ## Blocked by
 
