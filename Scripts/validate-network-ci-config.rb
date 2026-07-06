@@ -355,6 +355,38 @@ def assert_cross_platform_emulator_cleanup_is_bounded
          "run-cross-platform-network-tests.sh cleanup must fall back to process TERM/KILL")
 end
 
+def assert_cross_platform_release_gate_platform_skips_fail_closed
+  path = "Scripts/run-cross-platform-network-tests.sh"
+  body = script(path)
+  [
+    ["MAVIO_SKIP_IOS", "iOS"],
+    ["MAVIO_SKIP_ANDROID", "Android"]
+  ].each do |env_name, platform|
+    assert(body.include?('MAVIO_RELEASE_GATE:-}" == "1"') &&
+           body.include?(%("${#{env_name}:-}" == "1")) &&
+           body.include?("refusing to pass with MAVIO_RELEASE_GATE=1 and #{env_name}=1"),
+           "#{path} must fail closed when release-gate #{platform} phases are skipped")
+  end
+
+  [
+    ["MAVIO_SKIP_IOS", "MAVIO_SKIP_ANDROID"],
+    ["MAVIO_SKIP_ANDROID", "MAVIO_SKIP_IOS"]
+  ].each do |skip_env, other_env|
+    env = {
+      "MAVIO_RELEASE_GATE" => "1",
+      skip_env => "1",
+      other_env => "0",
+      "MAVIO_SKIP_DEVICE_TESTS" => "0",
+      "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE" => "1"
+    }
+    stdout, stderr, status = Open3.capture3(env, "bash", File.join(ROOT, path))
+    combined = "#{stdout}\n#{stderr}"
+    assert(!status.success?, "#{path} accepted MAVIO_RELEASE_GATE=1 #{skip_env}=1")
+    assert(combined.include?("refusing to pass with MAVIO_RELEASE_GATE=1 and #{skip_env}=1"),
+           "#{path} did not report the release-gate #{skip_env} rejection before test phases")
+  end
+end
+
 def assert_no_fixed_timeout_kill_sleep(path)
   body = script(path)
   function = extract_shell_function(body, "terminate_timed_out_process")
@@ -1054,6 +1086,7 @@ assert_android_coverage_runner_invokes_app_gate
 assert_real_backend_cleanup_is_bounded
 assert_real_backend_parent_secret_cleanup
 assert_real_backend_secret_file_handoff
+assert_cross_platform_release_gate_platform_skips_fail_closed
 assert_cross_platform_emulator_cleanup_is_bounded
 assert_android_real_backend_infra
 assert_real_backend_runner_has_execution_guards

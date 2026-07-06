@@ -238,7 +238,7 @@ Expected: all logging tests pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Scripts/run-cross-platform-network-tests.sh`
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/Scripts/validate-network-ci-config.rb`
 
-- [ ] **Step 1: Add validator checks for release-gate skip rejection**
+- [x] **Step 1: Add validator checks for release-gate skip rejection**
 
 Extend the Ruby validator to require explicit text and behavior for rejecting `MAVIO_RELEASE_GATE=1` with `MAVIO_SKIP_IOS=1` or `MAVIO_SKIP_ANDROID=1`.
 
@@ -250,7 +250,7 @@ ruby Scripts/validate-network-ci-config.rb
 
 Expected before implementation: fail because the new release-gate platform skip checks are missing.
 
-- [ ] **Step 2: Add script fail-closed checks**
+- [x] **Step 2: Add script fail-closed checks**
 
 In `run-cross-platform-network-tests.sh`, before preflight, reject:
 
@@ -261,7 +261,7 @@ MAVIO_RELEASE_GATE=1 MAVIO_SKIP_ANDROID=1
 
 Keep local non-release platform skips allowed.
 
-- [ ] **Step 3: Run validator**
+- [x] **Step 3: Run validator**
 
 Run:
 
