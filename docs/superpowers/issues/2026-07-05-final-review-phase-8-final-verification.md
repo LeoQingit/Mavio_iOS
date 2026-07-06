@@ -22,8 +22,8 @@ Refresh final cross-repo pins after code/doc commits and run the end-to-end veri
 
 ## Completion notes
 
-- Current iOS -> Android pin is Android `6edf2012c2e4fe2398e26c37feb9541ffa1168c4`.
-- Current Android -> iOS pin is iOS `4d8218326b05e00e6b2e7809f419950fbab55931`.
+- Historical phase-8 iOS -> Android pin was Android `6edf2012c2e4fe2398e26c37feb9541ffa1168c4`; `.github/network-ci/android-ref.txt` is the current source of truth.
+- Historical phase-8 Android -> iOS pin was iOS `4d8218326b05e00e6b2e7809f419950fbab55931`; the Android `.github/network-ci/ios-ref.txt` file is the current source of truth.
 - Earlier final-review pins `adb910d7f9d65deb3e8f26eadb654e94d30eccc0`, `7abc9db102372dbab1087a50f1ace4fbc0b7fd2a`, `251e08e04bfd933cb732f89d2d2143eeb4d7ab46`, `7c7750350c2d72a09894b4ba03daaa3623bb925f`, `3d739670e70b7e622392561380db0cdd81a0c7a1`, and `8b429015041795141ba074151cb8f89827c25b5f` are historical phase-8 values, not the current cross-repo pins after the July 5 rereview cleanup.
 - Cross-repo pins intentionally target the latest substantive counterpart commit, not the final pin-only commit. Two repositories cannot both pin the other's final pin-only commit without creating an endless hash chase.
 - Verified iOS with `ruby Scripts/validate-network-ci-config.rb` and `swift test --package-path Packages/MavioNetwork`.

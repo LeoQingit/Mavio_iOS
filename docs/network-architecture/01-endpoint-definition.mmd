@@ -42,7 +42,7 @@ flowchart TB
         direction TB
         NetworkTask["<b>NetworkTask</b><br/>plain<br/>body(RequestBody)<br/>uploadFile(fileURL, options)<br/>uploadData(data, options)"]:::core
         RequestBody["<b>RequestBody</b><br/>data<br/>json<br/>form"]:::core
-        UploadOptions["<b>UploadOptions</b><br/>progressCallbackQueue<br/>expectedFileSize"]:::component
+        UploadOptions["<b>UploadOptions</b><br/>progressCallbackQueue<br/>expectedFileSize<br/>timeoutProfile"]:::component
         JSONFactory["<b>JSONEncoderFactory</b><br/>makeEncoder"]:::component
         FormEncoder["<b>FormURLEncoder</b><br/>percent encode<br/>space -> +<br/>sorted keys option"]:::component
     end

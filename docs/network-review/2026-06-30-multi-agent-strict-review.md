@@ -113,7 +113,11 @@ have since been aligned in code:
 
 ---
 
-## Recommended action order
+## Historical Recommended Action Order
+
+This action list is preserved as the original 2026-06-30 review output. Use the
+resolution table at the top of this document and `docs/network-review/README.md`
+for current routing; many items below were later closed, accepted, or deferred.
 
 1. **F1** — add `Retry-After` / 429 / 503 backoff (true functional gap, not deferred).
 2. **SEC-F01** — gate production network logging; replace Android `System.err` default sink.

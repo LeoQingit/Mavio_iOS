@@ -19,7 +19,7 @@ flowchart LR
         DestinationNode["<b>NetworkDestination</b><br/>case .mavio(path: MavioPath, auth: MavioAuthPolicy)<br/>case .external(ExternalDestination)<br/>设计: 自有 API 与外部 URL 分边界处理"]:::core
         MavioPathNode["<b>MavioPath / MavioCorePath</b><br/>属性: value<br/>方法: dynamic, validated<br/>安全: 禁止 scheme/host/query/fragment/路径穿越<br/>MavioCorePath: sessions, currentUser, refreshToken 等固定路径"]:::safe
         ExternalDestinationNode["<b>ExternalDestination</b><br/>属性: url<br/>方法: https(url), https(url, allowedHosts)<br/>安全: 仅 HTTPS, 禁 user/password/fragment<br/>安全: 拒绝 localhost/private IP/可疑数字 host"]:::safe
-        TaskNode["<b>NetworkTask / RequestBody / UploadOptions</b><br/>NetworkTask: .plain, .body, .uploadFile, .uploadData<br/>RequestBody: .data, .json, .form<br/>UploadOptions: progressCallbackQueue, expectedFileSize<br/>设计: 请求体与上传体分离, replay 判断更明确"]:::core
+        TaskNode["<b>NetworkTask / RequestBody / UploadOptions</b><br/>NetworkTask: .plain, .body, .uploadFile, .uploadData<br/>RequestBody: .data, .json, .form<br/>UploadOptions: progressCallbackQueue, expectedFileSize, timeoutProfile<br/>设计: 请求体与上传体分离, replay 判断更明确"]:::core
         PolicyNode["<b>请求策略枚举</b><br/>HTTPMethod: GET/POST/PUT/DELETE/PATCH<br/>MavioAuthPolicy: refreshable/noRefresh/none<br/>EndpointCachePolicy: sessionDefault/reloadIgnoringLocalCacheData/noStore<br/>EndpointReplayPolicy: automatic/replaySafe/never<br/>EndpointTransportRetryPolicy: automatic/retryTransientFailures/disabled<br/>ResponseBodyLimit: bytes(Int)/unlimited"]:::core
         DecoderNode["<b>ResponseDecoder&lt;Response&gt;</b><br/>方法: decode(response:data)<br/>工厂: json, rawData, empty, custom<br/>依赖: JSONDecoderFactory<br/>设计: Endpoint 自带返回类型解码策略"]:::core
     end

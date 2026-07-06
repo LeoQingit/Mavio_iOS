@@ -149,28 +149,34 @@ Expected: all pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/docs/network-architecture/01-endpoint-definition.mmd`
 - Modify tests only if a narrow source-shape cleanup is directly supported by behavior tests.
 
-- [ ] **Step 1: Fix stale pin wording**
+- [x] **Step 1: Fix stale pin wording**
 
-Change old final-verification records from "current/currently targets" to "historical value at that phase"; point to `docs/network-review/README.md` and pin files as current source of truth.
+Change old final-verification records from present-tense pin wording to "historical value at that phase"; point to `docs/network-review/README.md` and pin files as current source of truth.
 
-- [ ] **Step 2: Mark strict-review action list historical**
+- [x] **Step 2: Mark strict-review action list historical**
 
 Add a note before the 2026-06-30 recommended action list explaining it is preserved as review history and was later closed, accepted, or deferred.
 
-- [ ] **Step 3: Fix debug proxy public API wording**
+- [x] **Step 3: Fix debug proxy public API wording**
 
 Update `MavioNetworkWiringNotes.md` so it does not instruct public callers to pass a delegate through a non-public package API.
 
-- [ ] **Step 4: Add `timeoutProfile` to architecture diagrams**
+- [x] **Step 4: Add `timeoutProfile` to architecture diagrams**
 
 Update Mermaid labels for `UploadOptions` to include `timeoutProfile`.
 
-- [ ] **Step 5: Run documentation checks**
+- [x] **Step 5: Run documentation checks**
 
 Run:
 
 ```bash
-rg -n "currently targets|Current iOS -> Android pin|Current Android -> iOS pin|UploadOptions: progressCallbackQueue, expectedFileSize|UploadOptions.*expectedFileSize" docs
+rg -n "currently targets|Current iOS -> Android pin|Current Android -> iOS pin|UploadOptions: progressCallbackQueue, expectedFileSize<br/>|expectedFileSize\\\"]:::component" \
+  docs/superpowers/issues/2026-07-05-final-review-phase-8-final-verification.md \
+  docs/superpowers/issues/2026-07-06-network-review-phase-9-final-verification.md \
+  docs/network-review/2026-06-30-multi-agent-strict-review.md \
+  docs/MavioNetworkWiringNotes.md \
+  docs/MavioNetworkRequestArchitecture.mmd \
+  docs/network-architecture/01-endpoint-definition.mmd
 ```
 
 Expected: no misleading current-pin wording remains; diagrams mention `timeoutProfile`.
