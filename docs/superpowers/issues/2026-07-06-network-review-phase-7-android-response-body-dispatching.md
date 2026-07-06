@@ -24,7 +24,7 @@ None - can start immediately.
 
 - Android network module: `78e53a7 fix: dispatch response body collection`
 - Android network follow-up: `e5992f5 fix: report fatal response collection races`
-- Android root pointer: `ca8af5f chore: update network module after final verification`
+- Historical Android root pointer at this phase completion: `ca8af5f chore: update network module after final verification`
 - Added focused response body dispatcher coverage.
 - Verified focused response collection, cancellation, fatal error, and call-cancel IOException tests.
 - Verified Android network full test suite.

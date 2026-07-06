@@ -1,6 +1,6 @@
 # Network Review Documentation Index
 
-Last reconciled: 2026-07-05
+Last reconciled: 2026-07-06
 
 This directory contains review records and follow-up checklists. Treat older review documents as audit history unless this index points to them as current source of truth.
 
@@ -55,14 +55,22 @@ The 2026-06-30 strict review findings were routed as follows:
 
 ## 2026-07-06 Current Review State
 
-Latest cross-repo pins and final verification status are recorded in `docs/superpowers/issues/2026-07-06-network-review-phase-9-final-verification.md`.
+Completed first-round cross-repo pin verification is recorded in `docs/superpowers/issues/2026-07-06-network-review-phase-9-final-verification.md`. The current Round 2 final verification and any final pin refresh are tracked separately in `docs/superpowers/issues/2026-07-06-round2-phase-9-final-verification.md`.
 
-Current cross-repo CI pins intentionally target the latest substantive counterpart commits rather than recursively chasing pin-only commits:
+Current cross-repo CI pin files contain these exact counterpart refs:
 
-- iOS `.github/network-ci/android-ref.txt` pins Android `ca8af5f3b756cfec8ebcfdb7e1bf9e1f74447588`.
-- Android `.github/network-ci/ios-ref.txt` is maintained in the Android repository and is refreshed to the latest July 6 iOS pin/docs commit. Later pin-only or ledger-only commits do not recursively force another cross-repo pin update.
+- iOS `.github/network-ci/android-ref.txt` pins Android `ea16dd2e807c76aeb526c3747b9928fb4709cfda`.
+- Android `.github/network-ci/ios-ref.txt` pins iOS `8b6fbecd17d7e14c97f96005c669b0797278a94f`.
 
-Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/branch rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub.
+Each completed final verification phase refreshes its counterpart refs to the latest substantive commits for that phase. Pin-only, ledger-only, or docs-only commits after a refresh do not recursively force another cross-repo pin update; Round 2 will perform its own final refresh in `docs/superpowers/issues/2026-07-06-round2-phase-9-final-verification.md`.
+
+Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub. The current HITL backlog is split into:
+
+- `docs/superpowers/issues/2026-07-06-hitl-github-required-checks.md`
+- `docs/superpowers/issues/2026-07-06-hitl-standalone-android-network-ci.md`
+- `docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`
+- `docs/superpowers/issues/2026-07-06-hitl-unpinned-external-https-api-policy.md`
+- `docs/superpowers/issues/2026-07-06-hitl-upload-data-payload-limit-policy.md`
 
 Production certificate/SPKI pinning is not enabled. iOS configures explicit TLS version bounds and DEBUG-only proxy trust controls. Android relies on platform/OkHttp TLS defaults unless a future HITL decision adds explicit connection specs or pinning. Production pinning remains blocked by `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md`.
 

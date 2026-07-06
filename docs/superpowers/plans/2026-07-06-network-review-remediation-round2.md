@@ -315,7 +315,7 @@ Expected: affected tests pass.
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_ios/docs/superpowers/issues/2026-07-06-network-review-phase-9-final-verification.md`
 - Modify/Create: local issues under `/Users/leoqin/Developer/Mavio/mavio_ios/docs/superpowers/issues/`
 
-- [ ] **Step 1: Update current pin documentation**
+- [x] **Step 1: Update current pin documentation**
 
 Update current-state prose so it matches:
 
@@ -325,7 +325,7 @@ Android ios-ref: 8b6fbecd17d7e14c97f96005c669b0797278a94f
 Android root HEAD may advance with pin-only commits without forcing recursive pin chasing.
 ```
 
-- [ ] **Step 2: Create HITL checklist issues**
+- [x] **Step 2: Create HITL checklist issues**
 
 Create local issues for:
 
@@ -335,7 +335,7 @@ Create local issues for:
 - Decide public API naming/deprecation for unpinned external HTTPS constructors.
 - Decide public `uploadData` payload limit semantics.
 
-- [ ] **Step 3: Run documentation checks**
+- [x] **Step 3: Run documentation checks**
 
 Run:
 

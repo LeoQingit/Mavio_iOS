@@ -24,8 +24,8 @@ Run final validators, focused tests, pin refresh, and multi-agent read-only revi
 
 ## Completion notes
 
-- iOS pin: `.github/network-ci/android-ref.txt` now targets Android root `ca8af5f3b756cfec8ebcfdb7e1bf9e1f74447588`, the latest July 6 Android root commit with substantive runtime, test, and source-audit remediation.
-- Android reverse pin was refreshed to the July 6 iOS pin/docs commit after iOS pin refresh. Pin-only and ledger-only commits are intentionally not chased recursively.
+- iOS pin: `.github/network-ci/android-ref.txt` was later refreshed by follow-up work and currently targets Android root `ea16dd2e807c76aeb526c3747b9928fb4709cfda`. This record is historical; the exact current pin file is the source of truth.
+- Android reverse pin currently targets iOS `8b6fbecd17d7e14c97f96005c669b0797278a94f`. Pin-only, ledger-only, and docs-only commits are intentionally not chased recursively; later remediation batches perform their own final pin refresh.
 - Verified iOS:
   - `ruby Scripts/validate-network-ci-config.rb`
   - `swift test --filter 'RedirectPolicyContractFixtureTests|NetworkPipelineTests/testDefaultManagedSessionAllowsSameOriginRedirect|NetworkPipelineTests/testDefaultManagedSessionRejectsCrossOriginRedirect|NetworkPipelineTests/testDefaultManagedSessionRejectsSameOriginPostRedirect'`
