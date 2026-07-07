@@ -10,6 +10,7 @@ jobs:
   real-backend:
     name: Cross-platform real backend
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout iOS repo
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -68,7 +69,7 @@ jobs:
             android_abi="x86_64"
           fi
           android_package="system-images;android-${android_api_level};${android_image_channel};${android_abi}"
-          yes | sdkmanager --licenses >/dev/null
+          yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platforms;android-${android_api_level}" "emulator" "platform-tools" "$android_package"
           if ! emulator -list-avds | grep -qx "$MAVIO_ANDROID_AVD_NAME"; then
             echo "no" | avdmanager create avd \

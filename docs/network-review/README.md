@@ -80,7 +80,44 @@ Human-owned release gate setup is still open outside the codebase: Android priva
 - `docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`
 - `docs/superpowers/issues/2026-07-06-hitl-unpinned-external-https-api-policy.md`
 
+## Required Branch Protection
+
+The following branches must be protected in GitHub:
+
+- `LeoQingit/Mavio_iOS/main`
+- `LeoQingit/Mavio_Android/main`
+
+iOS `main` must require these network checks before merge:
+
+- `Network CI config gate`
+- `iOS unit gate`
+- `iOS coverage artifacts`
+- `Android JVM unit gate`
+
+`Cross-platform real backend` is a manual `workflow_dispatch` release/HITL gate. It must pass before release sign-off when real-backend validation is required, but it must not be configured as a PR-required branch-protection context because it does not run on pull requests.
+
+Android `main` must require its repo-local network check before merge:
+
+- `android-network-unit`
+
+Maintainers can verify the current remote configuration from an authenticated checkout with:
+
+```bash
+Scripts/verify-branch-protection.sh
+```
+
+If the script reports missing protection or missing required checks, update the repository ruleset or branch protection settings in GitHub before treating the network gates as enforced. The script accepts both classic branch protection and enabled branch rulesets that target `main`. If local credentials cannot read or modify the settings, leave the script failure in the handoff and have a repository owner apply the setting through GitHub UI/API.
+
 Production certificate/SPKI pinning is not enabled. iOS configures explicit TLS version bounds and DEBUG-only proxy trust controls. Android relies on platform/OkHttp TLS defaults unless a future HITL decision adds explicit connection specs or pinning. Production pinning remains blocked by the canonical HITL issue `docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`; the older `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md` issue is superseded by it.
+
+Resolved governance decisions and completed security-log hardening are tracked separately from the open HITL backlog:
+
+- `docs/superpowers/issues/2026-07-06-hitl-upload-data-payload-limit-policy.md`
+- `docs/superpowers/issues/2026-07-06-governance-upload-memory-phase-4-gemini-memory-backed-docs.md`
+- `docs/superpowers/issues/2026-07-06-round4-phase-1-real-backend-secret-log-hardening.md`
+- `docs/superpowers/issues/2026-07-06-runtime-followup-real-backend-log-metadata-policy.md`
+
+Real-backend phase logs now retain only redacted cleanup marker status. Parent cleanup still parses raw child marker values transiently so it can remove simulator/device secret files, then `Scripts/run-cross-platform-network-tests.sh` redacts simulator IDs, Android serials, and secret-file paths before phase logs can be tailed or uploaded. `Scripts/validate-network-ci-config.rb` has a behavior probe for that parse-then-redact flow.
 
 ## Intentional Deferrals
 

@@ -3,11 +3,34 @@ import Foundation
 
 public enum MavioAPIClient {
     private final class RefreshClientBox: @unchecked Sendable {
-        var client: MavioNetwork.NetworkClient?
+        private let lock = NSLock()
+        private var client: MavioNetwork.NetworkClient?
+
+        func set(_ client: MavioNetwork.NetworkClient) {
+            lock.withLock {
+                self.client = client
+            }
+        }
+
+        func get() -> MavioNetwork.NetworkClient? {
+            lock.withLock {
+                client
+            }
+        }
+
+        func closeAndClear() {
+            let clientToClose = lock.withLock {
+                let current = client
+                client = nil
+                return current
+            }
+            clientToClose?.close()
+        }
     }
 
     private final class CurrentTokenAuthSession: MavioNetwork.AuthSessionRefreshing,
         MavioNetwork.AuthSessionCurrentAccessTokenProviding,
+        MavioNetwork.AuthSessionClosing,
         @unchecked Sendable {
         private weak var coordinator: AppAuthSessionCoordinator?
 
@@ -29,6 +52,10 @@ public enum MavioAPIClient {
 
         func handleRefreshFailure() async {
             await coordinator?.handleRefreshFailure()
+        }
+
+        func close() {
+            coordinator?.close()
         }
     }
 
@@ -81,21 +108,23 @@ public enum MavioAPIClient {
             managedSessionOwnership: NetworkClientSessionOwnership
         ) -> AppAuthSessionCoordinator {
             let refreshClientBox = RefreshClientBox()
-            let coordinator = AppAuthSessionCoordinator {
-                guard let refreshClient = refreshClientBox.client else {
+            let coordinator = AppAuthSessionCoordinator(closeOwnedResources: {
+                refreshClientBox.closeAndClear()
+            }) {
+                guard let refreshClient = refreshClientBox.get() else {
                     throw NetworkError.invalidRequest(reason: "Refresh client is not configured.")
                 }
                 return try await refreshClient.send(MavioAuthAPI.refreshSession())
             }
             let currentTokenAuthSession = CurrentTokenAuthSession(coordinator: coordinator)
-            refreshClientBox.client = MavioNetwork.NetworkClient(
+            refreshClientBox.set(MavioNetwork.NetworkClient(
                 environment: environment,
                 authSession: currentTokenAuthSession,
                 deviceInfo: deviceInfoProvider,
                 logger: logger,
                 managedSession: managedSession,
-                sessionOwnership: managedSessionOwnership
-            )
+                sessionOwnership: .borrowed
+            ))
 
             return coordinator
         }

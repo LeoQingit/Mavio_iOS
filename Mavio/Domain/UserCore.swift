@@ -26,6 +26,14 @@ public struct Token: Codable, Equatable, Sendable {
     }
 }
 
+extension Token: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String {
+        "Token(tokenPresent=\(!token.isEmpty), expiresAt=\(expiresAt.map { String(describing: $0) } ?? "nil"))"
+    }
+
+    public var debugDescription: String { description }
+}
+
 actor UserCore {
     public static let shared = UserCore()
 
@@ -56,6 +64,17 @@ actor UserCore {
         sessionGenerationValue &+= 1
         token = nil
         user = nil
+    }
+
+    func clearSessionIfSessionGeneration(_ expectedGeneration: UInt64) -> Bool {
+        guard sessionGenerationValue == expectedGeneration else {
+            return false
+        }
+
+        sessionGenerationValue &+= 1
+        token = nil
+        user = nil
+        return true
     }
 
     func sessionGeneration() -> UInt64 {

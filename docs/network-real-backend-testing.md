@@ -1,6 +1,6 @@
 # Cross-Platform Real Backend Testing
 
-The cross-platform runner exercises the iOS and Android network stacks against the testing backend. It targets `http://testing.api.mavio.ai:9000` by default and now fails closed unless a verification code is provided. Use `MAVIO_TEST_VERIFICATION_CODE` or `MAVIO_REAL_BACKEND_VERIFICATION_CODE`; set `MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1` only for local manual fallback to `037941`.
+The cross-platform runner exercises the iOS and Android network stacks against the testing backend. It targets `https://testing.api.mavio.ai:9000` by default and now fails closed unless a verification code is provided. Use `MAVIO_TEST_VERIFICATION_CODE` or `MAVIO_REAL_BACKEND_VERIFICATION_CODE`; set `MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1` only for local manual fallback to `037941`. Explicit `http://` real-backend URLs require `MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1` for isolated local testing.
 
 ```bash
 read -rsp "Mavio test verification code: " MAVIO_TEST_VERIFICATION_CODE

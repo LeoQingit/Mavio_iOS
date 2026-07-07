@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 
 ## Parent
 
@@ -10,10 +10,15 @@ Tighten Android critical coverage enforcement so low coverage in a single critic
 
 ## Acceptance criteria
 
-- [ ] The `mavio-network` coverage gate no longer uses bundle aggregation for critical line and branch rules.
-- [ ] The gate fails when a listed critical class is missing or below the configured threshold.
-- [ ] The failure identifies the class or exact XML verification target that failed.
-- [ ] A deterministic smoke test or negative probe proves bundle aggregation cannot silently pass.
+- [x] The `mavio-network` coverage gate no longer uses bundle aggregation for critical line and branch rules.
+- [x] The gate fails when a listed critical class is missing or below the configured threshold.
+- [x] The failure identifies the class or exact XML verification target that failed.
+- [x] A deterministic smoke test or negative probe proves bundle aggregation cannot silently pass.
+
+## Verification
+
+- `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew --no-daemon --dependency-verification strict :mavio-network:test :mavio-network:jacocoTestCoverageVerification --rerun-tasks` passed.
+- `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew --no-daemon --dependency-verification strict :mavio-network:test --tests 'com.mavio.network.GradleSmokeTest.critical coverage gate is enforced per class' --tests 'com.mavio.network.GradleSmokeTest.module build script gates critical network coverage with jacoco'` passed.
 
 ## Blocked by
 

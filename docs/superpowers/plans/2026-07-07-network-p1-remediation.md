@@ -223,7 +223,7 @@ git -C /Users/leoqin/Developer/Mavio/mavio_android commit --only mavio-network -
 
 ---
 
-### Task 2: Commit-Started Refresh Survives Close
+### Task 2: Authorized Commit-Started Refresh Survives Close
 
 **Files:**
 - Modify: `Packages/MavioNetwork/Sources/MavioNetwork/Auth/TokenRefreshCoordinator.swift`
@@ -234,9 +234,11 @@ git -C /Users/leoqin/Developer/Mavio/mavio_android commit --only mavio-network -
 - Modify: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-app-networking/src/main/kotlin/com/mavio/app/networking/AppAuthSessionCoordinator.kt`
 - Test: `/Users/leoqin/Developer/Mavio/mavio_android/mavio-app-networking/src/test/kotlin/com/mavio/app/networking/AppAuthSessionCoordinatorTest.kt`
 
+Commit-started means the low-level refresh flight has successfully registered authorization for the specific refresh commit. The window before authorization registration remains pre-commit; close may cancel or discard it.
+
 - [ ] **Step 1: Write the failing iOS app-layer race test**
 
-Add a test to `NetworkWiringTests` that blocks after low-level commit begins but before app coordinator commit accepts the loaded session:
+Add a test to `NetworkWiringTests` that blocks after commit authorization is registered but before app coordinator commit accepts the loaded session:
 
 ```swift
 func testCommitStartedRefreshCommitsWhenCloseArrivesBeforeAppCommitEntry() async throws {
@@ -290,7 +292,7 @@ enum TokenRefreshCommitAuthorization {
 }
 ```
 
-Wrap the commit call in `TokenRefreshCoordinator.swift` after `beginCommitIfObserved()`:
+Wrap the commit call in `TokenRefreshCoordinator.swift` after authorization registration succeeds:
 
 ```swift
 try flight.beginCommitIfObserved()
@@ -333,11 +335,11 @@ xcodebuild test -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iO
 swift test --package-path Packages/MavioNetwork --filter TokenRefreshCoordinatorTests
 ```
 
-Expected: PASS. Existing close-before-commit tests must still pass.
+Expected: PASS. Existing close-before-authorization tests must still pass.
 
 - [ ] **Step 5: Write the failing Android app-layer race test**
 
-Add a test to `AppAuthSessionCoordinatorTest.kt`:
+Add a test to `AppAuthSessionCoordinatorTest.kt` that blocks after commit authorization is registered but before app coordinator commit accepts the loaded session:
 
 ```kotlin
 @Test
@@ -399,7 +401,7 @@ internal fun CoroutineContext.isTokenRefreshCommitAuthorized(): Boolean {
 }
 ```
 
-Wrap the low-level commit:
+Wrap the low-level commit after authorization registration succeeds:
 
 ```kotlin
 withContext(NonCancellable + CurrentFlightContext(flight) + TokenRefreshCommitAuthorization(true)) {

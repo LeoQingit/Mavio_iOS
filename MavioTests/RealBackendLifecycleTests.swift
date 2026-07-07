@@ -138,7 +138,31 @@ final class RealBackendConfigurationTests: XCTestCase {
             "MAVIO_TEST_VERIFICATION_CODE": "123456"
         ])
 
-        XCTAssertEqual(configuration.baseURL.absoluteString, "http://testing.api.mavio.ai:9000")
+        XCTAssertEqual(configuration.baseURL.absoluteString, "https://testing.api.mavio.ai:9000")
+    }
+
+    func testLoadRejectsCleartextBaseURLWithoutExplicitOptIn() {
+        XCTAssertThrowsError(
+            try RealBackendConfiguration.load(environment: [
+                "MAVIO_TEST_BASE_URL": "HTTP://testing.api.mavio.ai:9000",
+                "MAVIO_TEST_VERIFICATION_CODE": "123456"
+            ])
+        ) { error in
+            XCTAssertEqual(
+                String(describing: error),
+                "Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1."
+            )
+        }
+    }
+
+    func testLoadAllowsCleartextBaseURLWithExplicitOptIn() throws {
+        let configuration = try RealBackendConfiguration.load(environment: [
+            "MAVIO_TEST_BASE_URL": "http://localhost:9000",
+            "MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND": "1",
+            "MAVIO_TEST_VERIFICATION_CODE": "123456"
+        ])
+
+        XCTAssertEqual(configuration.baseURL.absoluteString, "http://localhost:9000")
     }
 
     func testLoadReleaseGateRejectsDefaultVerificationCodeFallback() {
@@ -323,6 +347,7 @@ private struct RealBackendConfiguration: Sendable {
             XCTFail("Invalid real backend base URL. baseURLPresent=true")
             throw NetworkError.invalidURL
         }
+        try validateCleartextOptIn(baseURL: baseURL, environment: environment)
 
         return RealBackendConfiguration(
             baseURL: baseURL,
@@ -340,7 +365,16 @@ private struct RealBackendConfiguration: Sendable {
         if environment["MAVIO_RELEASE_GATE"] == "1" {
             throw RealBackendLifecycleError.missingReleaseGateBaseURL
         }
-        return "http://testing.api.mavio.ai:9000"
+        return "https://testing.api.mavio.ai:9000"
+    }
+
+    private static func validateCleartextOptIn(baseURL: URL, environment: [String: String]) throws {
+        guard baseURL.scheme?.lowercased() == "http" else {
+            return
+        }
+        guard environment["MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND"] == "1" else {
+            throw RealBackendLifecycleError.cleartextBaseURLRequiresOptIn
+        }
     }
 
     private static func verificationCode(environment: [String: String]) throws -> String {
@@ -504,6 +538,7 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
     case missingVerificationCode
     case missingReleaseGateBaseURL
     case missingReleaseGateVerificationCode
+    case cleartextBaseURLRequiresOptIn
     case invalidVerificationCodeFile(reason: String)
     case emptyToken
     case unexpectedTokenType(String)
@@ -521,6 +556,8 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
             return "MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL."
         case .missingReleaseGateVerificationCode:
             return "MAVIO_RELEASE_GATE=1 requires an explicit verification code."
+        case .cleartextBaseURLRequiresOptIn:
+            return "Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1."
         case .invalidVerificationCodeFile(let reason):
             return "Invalid verification code file. reason=\(reason) pathPresent=true"
         case .emptyToken:

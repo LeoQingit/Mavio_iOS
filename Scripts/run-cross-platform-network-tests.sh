@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DEFAULT_BASE_URL="http://testing.api.mavio.ai:9000"
+DEFAULT_BASE_URL="https://testing.api.mavio.ai:9000"
 MAX_VERIFICATION_CODE_FILE_BYTES=64
 ANDROID_REPO="${MAVIO_ANDROID_REPO:-/Users/leoqin/Developer/Mavio/mavio_android}"
 ANDROID_AVD_NAME="${MAVIO_ANDROID_AVD_NAME:-MavioNetworkApiTest}"
@@ -37,6 +37,17 @@ resolve_base_url() {
     return 1
   else
     printf "%s" "$DEFAULT_BASE_URL"
+  fi
+}
+
+validate_base_url() {
+  local base_url="$1"
+  local scheme="${base_url%%:*}"
+  scheme="$(printf "%s" "$scheme" | tr '[:upper:]' '[:lower:]')"
+
+  if [[ "$scheme" == "http" && "${MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND:-}" != "1" ]]; then
+    printf "Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1.\n" >&2
+    return 1
   fi
 }
 
@@ -124,6 +135,7 @@ read_verification_code_file() {
 }
 
 BASE_URL="$(resolve_base_url)"
+validate_base_url "$BASE_URL"
 VERIFICATION_CODE="$(resolve_verification_code)"
 VERIFICATION_CODE_SOURCE="$(verification_code_source)"
 VERIFICATION_CODE_FILE="$(mktemp)"
@@ -313,11 +325,48 @@ quote_command() {
 
   for arg in "$@"; do
     arg="$(redact_command_argument "$arg")"
+    arg="$(redact_sensitive_text "$arg")"
     printf -v arg "%q" "$arg"
     quoted+=("$arg")
   done
 
   printf "%s" "${quoted[*]}"
+}
+
+redact_sensitive_text() {
+  local text="$1"
+  local value
+
+  for value in \
+    "${VERIFICATION_CODE_FILE:-}" \
+    "${MAVIO_TEST_VERIFICATION_CODE_FILE:-}" \
+    "${MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE:-}"; do
+    if [[ -n "$value" ]]; then
+      text="${text//$value/<redacted-file>}"
+    fi
+  done
+
+  for value in \
+    "${ANDROID_SERIAL:-}" \
+    "${MAVIO_ANDROID_DEVICE_ID:-}"; do
+    if [[ -n "$value" ]]; then
+      text="${text//$value/<redacted-device>}"
+    fi
+  done
+
+  for value in \
+    "${IOS_REPO:-}" \
+    "${ANDROID_REPO:-}" \
+    "${ANDROID_HOME_RESOLVED:-}" \
+    "${ADB:-}" \
+    "${EMULATOR:-}" \
+    "${LOG_DIR:-}"; do
+    if [[ -n "$value" ]]; then
+      text="${text//$value/<redacted-path>}"
+    fi
+  done
+
+  printf "%s" "$text"
 }
 
 redact_command_argument() {
@@ -326,6 +375,9 @@ redact_command_argument() {
   case "$arg" in
     MAVIO_TEST_VERIFICATION_CODE=*|MAVIO_REAL_BACKEND_VERIFICATION_CODE=*|*mavioVerificationCode=*)
       printf "%s" "${arg%%=*}=<redacted>"
+      ;;
+    MAVIO_TEST_VERIFICATION_CODE_FILE=*|MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE=*|SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE=*|SIMCTL_CHILD_MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE=*|mavioVerificationCodeFile=*|mavioRealBackendVerificationCodeFile=*|-PmavioVerificationCodeFile=*|-PmavioRealBackendVerificationCodeFile=*)
+      printf "%s" "${arg%%=*}=<redacted-file>"
       ;;
     MAVIO_TEST_BASE_URL=*|MAVIO_REAL_BACKEND_BASE_URL=*|SIMCTL_CHILD_MAVIO_TEST_BASE_URL=*|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL=*)
       printf "%s" "${arg%%=*}=<redacted-url>"
@@ -346,8 +398,22 @@ redact_stream() {
     if [[ -n "${BASE_URL:-}" ]]; then
       line="${line//$BASE_URL/<redacted-url>}"
     fi
+    line="$(redact_sensitive_text "$line")"
     printf "%s\n" "$line"
-  done | perl -pe 's/(MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE|mavioVerificationCode)=\S+/$1=<redacted>/g; s/(MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)=\S+/$1=<redacted-url>/g; s/(Bearer )[A-Za-z0-9._~+\/=-]+/$1<redacted>/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<redacted-email>/g;'
+  done | perl -pe 's/(MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE|mavioVerificationCode)=\S+/$1=<redacted>/g; s/(-P)?(MAVIO_TEST_VERIFICATION_CODE_FILE|MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE|SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE|SIMCTL_CHILD_MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE|mavioVerificationCodeFile|mavioRealBackendVerificationCodeFile)=\S+/${1}${2}=<redacted-file>/g; s/(file=)\S+/$1<redacted-file>/g; s/(MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)=\S+/$1=<redacted-url>/g; s/(id=)[A-Fa-f0-9-]{20,}/$1<redacted-device>/g; s/\bemulator-[0-9]+\b/<redacted-device>/g; s/(Bearer )[A-Za-z0-9._~+\/=-]+/$1<redacted>/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<redacted-email>/g;'
+}
+
+redact_stream_preserving_secret_cleanup_markers() {
+  local line
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^MAVIO_SIMULATOR_SECRET_CLEANUP[[:space:]]+simulator=[^[:space:]]+[[:space:]]+file=[^[:space:]]+$ ]] ||
+       [[ "$line" =~ ^MAVIO_ANDROID_SECRET_CLEANUP[[:space:]]+serial=[^[:space:]]+[[:space:]]+file=[^[:space:]]+$ ]]; then
+      printf "%s\n" "$line"
+    else
+      printf "%s\n" "$line" | redact_stream
+    fi
+  done
 }
 
 collect_phase_secret_cleanup_markers() {
@@ -365,6 +431,19 @@ collect_phase_secret_cleanup_markers() {
       register_android_device_secret_cleanup "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
     fi
   done <"$log_file"
+}
+
+redact_phase_secret_cleanup_markers() {
+  local log_file="$1"
+
+  if [[ ! -f "$log_file" ]]; then
+    return
+  fi
+
+  perl -0pi -e '
+    s/^MAVIO_SIMULATOR_SECRET_CLEANUP[ \t]+simulator=\S+[ \t]+file=\S+$/MAVIO_SIMULATOR_SECRET_CLEANUP registered=true/gm;
+    s/^MAVIO_ANDROID_SECRET_CLEANUP[ \t]+serial=\S+[ \t]+file=\S+$/MAVIO_ANDROID_SECRET_CLEANUP registered=true/gm;
+  ' "$log_file"
 }
 
 terminate_timed_out_process() {
@@ -400,12 +479,20 @@ run_with_timeout() {
 
       if [[ -s "$stdout_file" ]]; then
         printf "\n--- stdout ---\n" >&2
-        redact_stream <"$stdout_file" >&2
+        if [[ "${MAVIO_PRESERVE_SECRET_CLEANUP_MARKERS:-0}" == "1" || "${MAVIO_PARENT_SECRET_CLEANUP_MARKERS:-0}" == "1" ]]; then
+          redact_stream_preserving_secret_cleanup_markers <"$stdout_file" >&2
+        else
+          redact_stream <"$stdout_file" >&2
+        fi
       fi
 
       if [[ -s "$stderr_file" ]]; then
         printf "\n--- stderr ---\n" >&2
-        redact_stream <"$stderr_file" >&2
+        if [[ "${MAVIO_PRESERVE_SECRET_CLEANUP_MARKERS:-0}" == "1" || "${MAVIO_PARENT_SECRET_CLEANUP_MARKERS:-0}" == "1" ]]; then
+          redact_stream_preserving_secret_cleanup_markers <"$stderr_file" >&2
+        else
+          redact_stream <"$stderr_file" >&2
+        fi
       fi
 
       cleanup_timeout_temp_files "$stdout_file" "$stderr_file"
@@ -421,11 +508,19 @@ run_with_timeout() {
   set -e
 
   if [[ -s "$stdout_file" ]]; then
-    redact_stream <"$stdout_file"
+    if [[ "${MAVIO_PRESERVE_SECRET_CLEANUP_MARKERS:-0}" == "1" || "${MAVIO_PARENT_SECRET_CLEANUP_MARKERS:-0}" == "1" ]]; then
+      redact_stream_preserving_secret_cleanup_markers <"$stdout_file"
+    else
+      redact_stream <"$stdout_file"
+    fi
   fi
 
   if [[ -s "$stderr_file" ]]; then
-    redact_stream <"$stderr_file" >&2
+    if [[ "${MAVIO_PRESERVE_SECRET_CLEANUP_MARKERS:-0}" == "1" || "${MAVIO_PARENT_SECRET_CLEANUP_MARKERS:-0}" == "1" ]]; then
+      redact_stream_preserving_secret_cleanup_markers <"$stderr_file" >&2
+    else
+      redact_stream <"$stderr_file" >&2
+    fi
   fi
 
   cleanup_timeout_temp_files "$stdout_file" "$stderr_file"
@@ -484,28 +579,30 @@ run_phase() {
   outer_timeout_seconds="$(phase_outer_timeout_seconds "$phase_function" "$timeout_seconds")"
 
   printf "\n==> %s\n" "$name"
-  printf "Log: %s\n" "$log_file"
+  printf "Log: %s\n" "$(basename "$log_file")"
 
   set +e
-  run_with_timeout "$outer_timeout_seconds" \
+  MAVIO_PRESERVE_SECRET_CLEANUP_MARKERS=1 run_with_timeout "$outer_timeout_seconds" \
     env \
       -u MAVIO_TEST_VERIFICATION_CODE \
       -u MAVIO_REAL_BACKEND_VERIFICATION_CODE \
-      -u MAVIO_TEST_VERIFICATION_CODE_FILE \
-      -u MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE \
-      MAVIO_TEST_LOG_DIR="$LOG_DIR" \
-      MAVIO_TEST_VERIFICATION_CODE_FILE="$VERIFICATION_CODE_FILE" \
-      "$BASH" "$SCRIPT_PATH" __run_phase_function "$@" >"$log_file" 2>&1
+	      -u MAVIO_TEST_VERIFICATION_CODE_FILE \
+	      -u MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE \
+	      MAVIO_TEST_LOG_DIR="$LOG_DIR" \
+	      MAVIO_TEST_VERIFICATION_CODE_FILE="$VERIFICATION_CODE_FILE" \
+	      MAVIO_PARENT_SECRET_CLEANUP_MARKERS=1 \
+	      "$BASH" "$SCRIPT_PATH" __run_phase_function "$@" >"$log_file" 2>&1
   status="$?"
   set -e
   collect_phase_secret_cleanup_markers "$log_file"
+  redact_phase_secret_cleanup_markers "$log_file"
 
   if [[ "$status" -eq 0 ]]; then
     printf "PASS %s\n" "$name"
     record_phase "$name" "PASS" "$log_file"
   else
     printf "FAIL %s (status %s)\n" "$name" "$status" >&2
-    printf "Last log lines from %s:\n" "$log_file" >&2
+    printf "Last log lines from %s:\n" "$(basename "$log_file")" >&2
     tail -n 80 "$log_file" >&2 || true
     record_phase "$name" "FAIL" "$log_file"
   fi
@@ -543,7 +640,7 @@ skip_phase() {
 
   printf "\n==> %s\n" "$name"
   printf "SKIP %s (%s)\n" "$name" "$reason"
-  printf "Log: %s\n" "$log_file"
+  printf "Log: %s\n" "$(basename "$log_file")"
   record_phase "$name" "SKIP" "$log_file"
 }
 
@@ -553,10 +650,10 @@ print_summary() {
 
   printf "\n== Cross-platform real backend summary ==\n"
   printf "Base URL: present (redacted)\n"
-  printf "Logs: %s\n" "$LOG_DIR"
+  printf "Logs: configured\n"
 
   for index in "${!phase_names[@]}"; do
-    printf "%-32s %-5s %s\n" "${phase_names[$index]}" "${phase_statuses[$index]}" "${phase_logs[$index]}"
+    printf "%-32s %-5s %s\n" "${phase_names[$index]}" "${phase_statuses[$index]}" "$(basename "${phase_logs[$index]}")"
     if [[ "${phase_statuses[$index]}" == "FAIL" ]]; then
       failed=1
     fi
@@ -628,7 +725,7 @@ print_failed_phase_context() {
   for index in "${!phase_names[@]}"; do
     if [[ "${phase_statuses[$index]}" == "FAIL" ]]; then
       name="${phase_names[$index]}"
-      printf "%s\n" "- $name: command='$(phase_command_label "$name")' log='${phase_logs[$index]}'"
+      printf "%s\n" "- $name: command='$(phase_command_label "$name")' log='$(basename "${phase_logs[$index]}")'"
     fi
   done
 }
@@ -644,7 +741,7 @@ print_failure_attribution() {
 
   printf "\nFailure attribution:\n"
   if [[ "$preflight" == "FAIL" ]]; then
-    printf "Local toolchain likely. Fix the preflight failure before interpreting backend or platform behavior. Log: %s\n" "$(phase_log "preflight")"
+    printf "Local toolchain likely. Fix the preflight failure before interpreting backend or platform behavior. Log: %s\n" "$(basename "$(phase_log "preflight")")"
     print_failed_phase_context
     return
   fi
@@ -738,13 +835,13 @@ resolve_compatible_jdk() {
 preflight() {
   printf "Base URL: present (redacted)\n"
   printf "Verification code: present (%s, redacted)\n" "$VERIFICATION_CODE_SOURCE"
-  printf "iOS repo: %s\n" "$IOS_REPO"
-  printf "Android repo: %s\n" "$ANDROID_REPO"
-  printf "Android SDK: %s\n" "$ANDROID_HOME_RESOLVED"
+  printf "iOS repo: configured\n"
+  printf "Android repo: configured\n"
+  printf "Android SDK: configured\n"
   printf "Android AVD: %s\n" "$ANDROID_AVD_NAME"
   printf "Phase timeout: %ss\n" "$TEST_TIMEOUT_SECONDS"
   printf "Android boot timeout: %ss\n" "$ANDROID_BOOT_TIMEOUT_SECONDS"
-  printf "Logs: %s\n" "$LOG_DIR"
+  printf "Logs: configured\n"
 
   if [[ "${MAVIO_SKIP_IOS:-}" == "1" ]]; then
     printf "iOS phases are skipped by MAVIO_SKIP_IOS=1; skipping xcrun/simctl checks.\n"
@@ -766,24 +863,24 @@ preflight() {
   fi
 
   if [[ ! -x "$ANDROID_REPO/gradlew" ]]; then
-    printf "missing Android Gradle wrapper at %s/gradlew. Set MAVIO_ANDROID_REPO to the Android repo path.\n" "$ANDROID_REPO" >&2
+    printf "missing Android Gradle wrapper. Set MAVIO_ANDROID_REPO to the Android repo path.\n" >&2
     return 1
   fi
 
   if [[ ! -d "$ANDROID_HOME_RESOLVED" ]]; then
-    printf "missing Android SDK at %s. Export ANDROID_HOME, ANDROID_SDK_ROOT, or MAVIO_ANDROID_HOME.\n" "$ANDROID_HOME_RESOLVED" >&2
+    printf "missing Android SDK. Export ANDROID_HOME, ANDROID_SDK_ROOT, or MAVIO_ANDROID_HOME.\n" >&2
     return 1
   fi
 
   if [[ ! -x "$ADB" ]]; then
-    printf "missing adb at %s. Install Android SDK platform-tools or fix Android SDK env vars.\n" "$ADB" >&2
+    printf "missing adb. Install Android SDK platform-tools or fix Android SDK env vars.\n" >&2
     return 1
   fi
 
   if [[ "${MAVIO_SKIP_DEVICE_TESTS:-}" == "1" ]]; then
     printf "Device phases are skipped by MAVIO_SKIP_DEVICE_TESTS=1; skipping Android emulator check.\n"
   elif [[ ! -x "$EMULATOR" ]]; then
-    printf "missing emulator at %s. Install Android Emulator or fix Android SDK env vars.\n" "$EMULATOR" >&2
+    printf "missing emulator. Install Android Emulator or fix Android SDK env vars.\n" >&2
     return 1
   fi
 
@@ -802,7 +899,7 @@ collect_android_diagnostics() {
   local prefix="$1"
 
   run_with_timeout "$ANDROID_ADB_OPERATION_TIMEOUT_SECONDS" \
-    "$ADB" devices -l >"$LOG_DIR/${prefix}_adb_devices.log" 2>&1 || true
+    "$ADB" devices -l 2>&1 | redact_stream >"$LOG_DIR/${prefix}_adb_devices.log" || true
   run_with_timeout "$ANDROID_ADB_OPERATION_TIMEOUT_SECONDS" \
     "$ADB" logcat -d -t 300 2>&1 | redact_stream >"$LOG_DIR/${prefix}_logcat.log" || true
 }
@@ -863,13 +960,13 @@ ensure_android_device() {
   local booted status
 
   if [[ -n "${MAVIO_ANDROID_DEVICE_ID:-}" ]]; then
-    printf "Using Android device from MAVIO_ANDROID_DEVICE_ID=%s\n" "$MAVIO_ANDROID_DEVICE_ID"
+    printf "Using Android device from MAVIO_ANDROID_DEVICE_ID=<redacted-device>\n"
     set +e
     run_with_timeout "$ANDROID_BOOT_TIMEOUT_SECONDS" "$ADB" -s "$MAVIO_ANDROID_DEVICE_ID" wait-for-device
     status="$?"
     set -e
     if [[ "$status" -ne 0 ]]; then
-      printf "Timed out or failed waiting for Android device %s (status %s).\n" "$MAVIO_ANDROID_DEVICE_ID" "$status" >&2
+      printf "Timed out or failed waiting for Android device <redacted-device> (status %s).\n" "$status" >&2
       collect_android_diagnostics "android_selected_device_failure"
       return "$status"
     fi
@@ -879,13 +976,13 @@ ensure_android_device() {
 
   booted="$("$ADB" devices | awk 'NR > 1 && $2 == "device" { print $1; exit }')"
   if [[ -n "$booted" ]]; then
-    printf "Using booted Android device %s\n" "$booted"
+    printf "Using booted Android device <redacted-device>\n"
     export ANDROID_SERIAL="$booted"
     return 0
   fi
 
   if ! "$EMULATOR" -list-avds | grep -qx "$ANDROID_AVD_NAME"; then
-    "$ADB" devices -l >"$LOG_DIR/android_devices_no_booted_device.log" 2>&1 || true
+    "$ADB" devices -l 2>&1 | redact_stream >"$LOG_DIR/android_devices_no_booted_device.log" || true
     printf "No booted Android device found and AVD '%s' does not exist.\n" "$ANDROID_AVD_NAME" >&2
     printf "Start a device, create that AVD, set MAVIO_ANDROID_AVD_NAME, or set MAVIO_ANDROID_DEVICE_ID.\n" >&2
     return 1
@@ -963,7 +1060,7 @@ ios_app_xctest() {
 
 android_instrumentation() {
   ensure_android_device
-  "$ADB" devices -l >"$LOG_DIR/android_devices_before_instrumentation.log" 2>&1 || true
+  "$ADB" devices -l 2>&1 | redact_stream >"$LOG_DIR/android_devices_before_instrumentation.log" || true
   local local_secret_file device_secret_file phase_started_at
   phase_started_at="$(date +%s)"
   local_secret_file="$(mktemp)"

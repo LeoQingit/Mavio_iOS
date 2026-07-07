@@ -24,15 +24,15 @@ Design:
 
 ### 2. Commit-started token refresh must survive close
 
-The intended lifecycle contract is: close before commit cancels or discards the refresh; close after commit has begun must allow that commit to finish. Current code still has a gap between low-level commit begin and app/session commit acceptance.
+The intended lifecycle contract is: close before commit authorization cancels or discards the refresh; close after commit authorization has been registered must allow that commit to finish. The commit-started boundary for this remediation is the point where the low-level flight has registered an authorization that the app/session layer can validate for the specific refresh commit.
 
 Design:
 
 - Preserve the distinction between "pre-commit" and "commit-started".
-- Once a refresh flight has begun commit, that specific commit is allowed through close gates.
+- Once a refresh flight has registered commit authorization, that specific commit is allowed through close gates.
 - Close-before-commit remains cancelable and must still discard loaded staged sessions.
 - iOS and Android use the same semantic boundary even if implementation mechanisms differ.
-- Tests create a deterministic window after commit begins and before app-layer commit entry, call close, release the gate, and assert the staged token commits.
+- Tests create a deterministic window after commit authorization is registered and before app-layer commit entry, call close, release the gate, and assert the staged token commits. The window before authorization registration is treated as pre-commit and may be canceled by close.
 
 ### 3. Session invalidation must have a production owner signal
 

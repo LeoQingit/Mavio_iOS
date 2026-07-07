@@ -12,7 +12,7 @@ Decision recorded 2026-07-06: accept no framework-level hard cap for generic `up
 ## Acceptance criteria
 
 - [x] Product/backend owners define the maximum in-memory upload payload size, or explicitly accept no framework-level limit.
-- [x] iOS and Android expose the same error category and message shape for rejected payloads.
+- [x] iOS and Android document that no framework-level memory-backed payload rejection is active under this decision.
 - [x] The policy distinguishes `uploadData` from file-backed uploads and replay snapshots.
 - [x] Shared fixture or mirrored tests cover the accepted behavior.
 - [x] Documentation states whether large uploads should use file-backed APIs.

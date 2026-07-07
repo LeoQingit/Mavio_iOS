@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "refreshable-get-automatic-replays-401",
+      "auth": "refreshable",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "responseStatuses": [401, 200],
+      "expectedOutcome": "success",
+      "expectedAttempts": 2,
+      "expectedAuthPolicies": ["reuseIfValid", "forceRefresh"],
+      "expectedAuthorizationHeaders": ["Bearer old-token", "Bearer new-token"],
+      "expectedRefreshFailureReports": 0
+    },
+    {
+      "name": "refreshable-post-body-automatic-does-not-replay-401",
+      "auth": "refreshable",
+      "method": "POST",
+      "task": "body",
+      "replayPolicy": "automatic",
+      "responseStatuses": [401],
+      "expectedOutcome": "unauthorized",
+      "expectedAttempts": 1,
+      "expectedAuthPolicies": ["reuseIfValid"],
+      "expectedAuthorizationHeaders": ["Bearer old-token"],
+      "expectedRequestBodies": ["fixture-body"],
+      "expectedRefreshFailureReports": 0
+    },
+    {
+      "name": "refreshable-post-body-replay-safe-replays-401",
+      "auth": "refreshable",
+      "method": "POST",
+      "task": "body",
+      "replayPolicy": "replaySafe",
+      "responseStatuses": [401, 200],
+      "expectedOutcome": "success",
+      "expectedAttempts": 2,
+      "expectedAuthPolicies": ["reuseIfValid", "forceRefresh"],
+      "expectedAuthorizationHeaders": ["Bearer old-token", "Bearer new-token"],
+      "expectedRequestBodies": ["fixture-body", "fixture-body"],
+      "expectedRefreshFailureReports": 0
+    },
+    {
+      "name": "refreshable-post-body-replay-safe-terminal-401-reports-once",
+      "auth": "refreshable",
+      "method": "POST",
+      "task": "body",
+      "replayPolicy": "replaySafe",
+      "responseStatuses": [401, 401],
+      "expectedOutcome": "unauthorized",
+      "expectedAttempts": 2,
+      "expectedAuthPolicies": ["reuseIfValid", "forceRefresh"],
+      "expectedAuthorizationHeaders": ["Bearer old-token", "Bearer new-token"],
+      "expectedRequestBodies": ["fixture-body", "fixture-body"],
+      "expectedRefreshFailureReports": 1
+    },
+    {
+      "name": "refreshable-get-retries-503-before-401-replay",
+      "auth": "refreshable",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "responseStatuses": [503, 401, 200],
+      "expectedOutcome": "success",
+      "expectedAttempts": 3,
+      "expectedAuthPolicies": ["reuseIfValid", "reuseIfValid", "forceRefresh"],
+      "expectedAuthorizationHeaders": ["Bearer old-token", "Bearer old-token", "Bearer new-token"],
+      "expectedRefreshFailureReports": 0
+    },
+    {
+      "name": "refreshable-get-never-does-not-replay-401",
+      "auth": "refreshable",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "never",
+      "responseStatuses": [401],
+      "expectedOutcome": "unauthorized",
+      "expectedAttempts": 1,
+      "expectedAuthPolicies": ["reuseIfValid"],
+      "expectedAuthorizationHeaders": ["Bearer old-token"],
+      "expectedRefreshFailureReports": 0
+    },
+    {
+      "name": "refreshable-post-body-never-does-not-replay-401",
+      "auth": "refreshable",
+      "method": "POST",
+      "task": "body",
+      "replayPolicy": "never",
+      "responseStatuses": [401],
+      "expectedOutcome": "unauthorized",
+      "expectedAttempts": 1,
+      "expectedAuthPolicies": ["reuseIfValid"],
+      "expectedAuthorizationHeaders": ["Bearer old-token"],
+      "expectedRequestBodies": ["fixture-body"],
+      "expectedRefreshFailureReports": 0
+    },
+    {
+      "name": "no-refresh-get-does-not-force-refresh-after-401",
+      "auth": "noRefresh",
+      "method": "GET",
+      "task": "plain",
+      "replayPolicy": "automatic",
+      "responseStatuses": [401],
+      "expectedOutcome": "unauthorized",
+      "expectedAttempts": 1,
+      "expectedAuthPolicies": ["current"],
+      "expectedAuthorizationHeaders": ["Bearer old-token"],
+      "expectedRefreshFailureReports": 0
+    }
+  ]
+}

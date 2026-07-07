@@ -50,7 +50,8 @@ public enum GeminiUploadEndpoints {
         )
     }
 
-    /// This memory-backed small-payload API stores bytes in process memory; large uploads should prefer the file-backed overload.
+    /// Memory-backed small-payload upload API. This overload keeps bytes in process memory.
+    /// Large Gemini uploads should use the file-backed `directFileUpload(uploadURL:fileURL:)` overload.
     public static func directFileUpload(
         uploadURL: URL,
         fileData: Data

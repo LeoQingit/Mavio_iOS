@@ -14,6 +14,7 @@ jobs:
   ci-config:
     name: Network CI config gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout iOS repo
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -60,6 +61,7 @@ jobs:
   ios-unit:
     name: iOS unit gate
     runs-on: macos-latest
+    timeout-minutes: 45
     needs: ci-config
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -83,6 +85,7 @@ jobs:
   ios-coverage:
     name: iOS coverage artifacts
     runs-on: macos-latest
+    timeout-minutes: 45
     needs: ci-config
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -107,6 +110,7 @@ jobs:
   android-unit:
     name: Android JVM unit gate
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: ci-config
     steps:
       - name: Checkout iOS scripts

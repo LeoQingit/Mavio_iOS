@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCHEME="Mavio"
-DEFAULT_BASE_URL="http://testing.api.mavio.ai:9000"
+DEFAULT_BASE_URL="https://testing.api.mavio.ai:9000"
 MAX_VERIFICATION_CODE_FILE_BYTES=64
 SIMULATOR_NAME="${MAVIO_REAL_BACKEND_SIM_NAME:-Mavio Real Backend iPhone}"
 DISCOVERY_TIMEOUT="${MAVIO_REAL_BACKEND_DISCOVERY_TIMEOUT:-45}"
@@ -31,6 +31,17 @@ resolve_base_url() {
     return 1
   else
     printf "%s" "$DEFAULT_BASE_URL"
+  fi
+}
+
+validate_base_url() {
+  local base_url="$1"
+  local scheme="${base_url%%:*}"
+  scheme="$(printf "%s" "$scheme" | tr '[:upper:]' '[:lower:]')"
+
+  if [[ "$scheme" == "http" && "${MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND:-}" != "1" ]]; then
+    printf "Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1.\n" >&2
+    return 1
   fi
 }
 
@@ -113,6 +124,7 @@ validate_positive_integer "MAVIO_REAL_BACKEND_TEST_TIMEOUT" "$TEST_TIMEOUT"
 validate_positive_integer "MAVIO_REAL_BACKEND_TERMINATION_GRACE_SECONDS" "$TERMINATION_GRACE_SECONDS"
 
 BASE_URL="$(resolve_base_url)"
+validate_base_url "$BASE_URL"
 VERIFICATION_CODE="$(resolve_verification_code)"
 SIMULATOR_ENV_CONFIGURED=0
 SIMULATOR_VERIFICATION_CODE_FILE=""
@@ -188,26 +200,64 @@ quote_command() {
 
   for arg in "$@"; do
     if [[ "$previous_was_secret_name" -eq 1 ]]; then
-      arg="<redacted>"
+      arg="<redacted-file>"
       previous_was_secret_name=0
     else
       case "$arg" in
-      MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE|MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)
+      MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE|MAVIO_TEST_VERIFICATION_CODE_FILE|MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE|SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE|SIMCTL_CHILD_MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE|MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)
         previous_was_secret_name=1
         ;;
       MAVIO_TEST_VERIFICATION_CODE=*|MAVIO_REAL_BACKEND_VERIFICATION_CODE=*)
         arg="${arg%%=*}=<redacted>"
+        ;;
+      MAVIO_TEST_VERIFICATION_CODE_FILE=*|MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE=*|SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE=*|SIMCTL_CHILD_MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE=*)
+        arg="${arg%%=*}=<redacted-file>"
         ;;
       MAVIO_TEST_BASE_URL=*|MAVIO_REAL_BACKEND_BASE_URL=*|SIMCTL_CHILD_MAVIO_TEST_BASE_URL=*|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL=*)
         arg="${arg%%=*}=<redacted-url>"
         ;;
       esac
     fi
+    arg="$(redact_sensitive_text "$arg")"
     printf -v arg "%q" "$arg"
     quoted+=("$arg")
   done
 
   printf "%s" "${quoted[*]}"
+}
+
+redact_sensitive_text() {
+  local text="$1"
+  local value
+
+  for value in \
+    "${VERIFICATION_CODE_FILE:-}" \
+    "${SIMULATOR_VERIFICATION_CODE_FILE:-}" \
+    "${MAVIO_TEST_VERIFICATION_CODE_FILE:-}" \
+    "${MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE:-}"; do
+    if [[ -n "$value" ]]; then
+      text="${text//$value/<redacted-file>}"
+    fi
+  done
+
+  if [[ -n "${simulator_id:-}" ]]; then
+    text="${text//$simulator_id/<redacted-device>}"
+  fi
+  for value in \
+    "${ANDROID_SERIAL:-}" \
+    "${MAVIO_ANDROID_DEVICE_ID:-}"; do
+    if [[ -n "$value" ]]; then
+      text="${text//$value/<redacted-device>}"
+    fi
+  done
+  if [[ -n "${PROJECT:-}" ]]; then
+    text="${text//$PROJECT/<redacted-path>}"
+  fi
+  if [[ -n "${repo_root:-}" ]]; then
+    text="${text//$repo_root/<redacted-path>}"
+  fi
+
+  printf "%s" "$text"
 }
 
 redact_stream() {
@@ -220,8 +270,9 @@ redact_stream() {
     if [[ -n "${BASE_URL:-}" ]]; then
       line="${line//$BASE_URL/<redacted-url>}"
     fi
+    line="$(redact_sensitive_text "$line")"
     printf "%s\n" "$line"
-  done | perl -pe 's/(MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE)=\S+/$1=<redacted>/g; s/(MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)=\S+/$1=<redacted-url>/g; s/(Bearer )[A-Za-z0-9._~+\/=-]+/$1<redacted>/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<redacted-email>/g;'
+  done | perl -pe 's/(MAVIO_TEST_VERIFICATION_CODE|MAVIO_REAL_BACKEND_VERIFICATION_CODE|mavioVerificationCode)=\S+/$1=<redacted>/g; s/(-P)?(MAVIO_TEST_VERIFICATION_CODE_FILE|MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE|SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE|SIMCTL_CHILD_MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE|mavioVerificationCodeFile|mavioRealBackendVerificationCodeFile)=\S+/${1}${2}=<redacted-file>/g; s/(file=)\S+/$1<redacted-file>/g; s/(MAVIO_TEST_BASE_URL|MAVIO_REAL_BACKEND_BASE_URL|SIMCTL_CHILD_MAVIO_TEST_BASE_URL|SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL)=\S+/$1=<redacted-url>/g; s/(id=)[A-Fa-f0-9-]{20,}/$1<redacted-device>/g; s/\bemulator-[0-9]+\b/<redacted-device>/g; s/(Bearer )[A-Za-z0-9._~+\/=-]+/$1<redacted>/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<redacted-email>/g;'
 }
 
 terminate_timed_out_process() {
@@ -499,8 +550,8 @@ fi
 
 printf "Base URL: present (redacted)\n"
 printf "Verification code: present (redacted)\n"
-printf "Simulator ID: %s\n" "$simulator_id"
-printf "Project: %s\n" "$PROJECT"
+printf "Simulator: selected\n"
+printf "Project: configured\n"
 printf "Scheme: %s\n" "$SCHEME"
 
 printf "Booting simulator\n"
@@ -512,7 +563,11 @@ run_with_timeout "$BOOT_TIMEOUT" xcrun simctl bootstatus "$simulator_id" -b
 printf "Configuring simulator test environment\n"
 SIMULATOR_ENV_CONFIGURED=1
 SIMULATOR_VERIFICATION_CODE_FILE="$(create_simulator_verification_code_file)"
-printf "MAVIO_SIMULATOR_SECRET_CLEANUP simulator=%s file=%s\n" "$simulator_id" "$SIMULATOR_VERIFICATION_CODE_FILE"
+if [[ "${MAVIO_PARENT_SECRET_CLEANUP_MARKERS:-}" == "1" ]]; then
+  printf "MAVIO_SIMULATOR_SECRET_CLEANUP simulator=%s file=%s\n" "$simulator_id" "$SIMULATOR_VERIFICATION_CODE_FILE"
+else
+  printf "MAVIO_SIMULATOR_SECRET_CLEANUP registered=true\n"
+fi
 run_with_timeout "$DISCOVERY_TIMEOUT" \
   xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_RUN_REAL_BACKEND_TESTS 1
 run_with_timeout "$DISCOVERY_TIMEOUT" \
