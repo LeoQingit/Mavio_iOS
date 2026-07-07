@@ -59,8 +59,10 @@ verify_repo() {
   shift 3
   local required_contexts=()
   local forbidden_contexts=()
+  set +u
   eval "required_contexts=(\"\${${required_array_name}[@]}\")"
   eval "forbidden_contexts=(\"\${${forbidden_array_name}[@]}\")"
+  set -u
 
   protected="$(
     gh api "repos/${repo}/branches/main" --jq '.protected' 2>/dev/null ||
@@ -73,17 +75,21 @@ verify_repo() {
     fail "${repo}/main is not protected"
   fi
 
-  for required in "${required_contexts[@]}"; do
-    if ! grep -Fxq "$required" <<<"$contexts"; then
-      fail "${repo}/main is missing required check ${required}"
-    fi
-  done
+  if ((${#required_contexts[@]})); then
+    for required in "${required_contexts[@]}"; do
+      if ! grep -Fxq "$required" <<<"$contexts"; then
+        fail "${repo}/main is missing required check ${required}"
+      fi
+    done
+  fi
 
-  for forbidden in "${forbidden_contexts[@]}"; do
-    if grep -Fxq "$forbidden" <<<"$contexts"; then
-      fail "${repo}/main must not require manual-only check ${forbidden}"
-    fi
-  done
+  if ((${#forbidden_contexts[@]})); then
+    for forbidden in "${forbidden_contexts[@]}"; do
+      if grep -Fxq "$forbidden" <<<"$contexts"; then
+        fail "${repo}/main must not require manual-only check ${forbidden}"
+      fi
+    done
+  fi
 }
 
 command -v gh >/dev/null 2>&1 || fail "GitHub CLI gh is required to verify branch protection"

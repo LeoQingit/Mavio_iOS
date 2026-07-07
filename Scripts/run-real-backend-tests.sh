@@ -469,14 +469,18 @@ create_simulator() {
 }
 
 create_simulator_verification_code_file() {
+  if [[ -z "$SIMULATOR_VERIFICATION_CODE_FILE" ]]; then
+    printf "error: simulator verification code file path was not registered before secret write\n" >&2
+    return 1
+  fi
+
   run_with_timeout "$DISCOVERY_TIMEOUT" \
     xcrun simctl spawn "$simulator_id" sh -c '
-      path="/tmp/mavio-real-backend-verification-code-$$.txt"
+      path="$1"
       umask 077
       cat > "$path"
       chmod 600 "$path"
-      printf "%s" "$path"
-    ' <"$VERIFICATION_CODE_FILE"
+    ' sh "$SIMULATOR_VERIFICATION_CODE_FILE" <"$VERIFICATION_CODE_FILE"
 }
 
 boot_simulator() {
@@ -562,12 +566,13 @@ run_with_timeout "$BOOT_TIMEOUT" xcrun simctl bootstatus "$simulator_id" -b
 
 printf "Configuring simulator test environment\n"
 SIMULATOR_ENV_CONFIGURED=1
-SIMULATOR_VERIFICATION_CODE_FILE="$(create_simulator_verification_code_file)"
+SIMULATOR_VERIFICATION_CODE_FILE="/tmp/mavio-real-backend-verification-code-$$.txt"
 if [[ "${MAVIO_PARENT_SECRET_CLEANUP_MARKERS:-}" == "1" ]]; then
   printf "MAVIO_SIMULATOR_SECRET_CLEANUP simulator=%s file=%s\n" "$simulator_id" "$SIMULATOR_VERIFICATION_CODE_FILE"
 else
   printf "MAVIO_SIMULATOR_SECRET_CLEANUP registered=true\n"
 fi
+create_simulator_verification_code_file
 run_with_timeout "$DISCOVERY_TIMEOUT" \
   xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_RUN_REAL_BACKEND_TESTS 1
 run_with_timeout "$DISCOVERY_TIMEOUT" \

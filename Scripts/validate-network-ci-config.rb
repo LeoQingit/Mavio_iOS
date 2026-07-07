@@ -597,7 +597,8 @@ def assert_real_backend_cleanup_is_bounded
   assert(body.include?("SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE"),
          "run-real-backend-tests.sh must pass only a verification-code file path to the simulator child")
   assert(body.include?("create_simulator_verification_code_file") &&
-         body.include?('SIMULATOR_VERIFICATION_CODE_FILE="$(create_simulator_verification_code_file)"') &&
+         body.include?('SIMULATOR_VERIFICATION_CODE_FILE="/tmp/mavio-real-backend-verification-code-$$.txt"') &&
+         body.include?("create_simulator_verification_code_file\n") &&
          body.include?('SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE="$SIMULATOR_VERIFICATION_CODE_FILE"'),
          "run-real-backend-tests.sh must create a simulator-side verification-code file for app-hosted XCTest")
   assert(body.include?("SIMULATOR_CREATED_BY_RUNNER=0"),
@@ -661,7 +662,13 @@ def assert_real_backend_parent_secret_cleanup
   assert(android_instrumentation.include?("MAVIO_ANDROID_SECRET_CLEANUP"),
          "run-cross-platform-network-tests.sh Android instrumentation phase must emit device cleanup markers for parent cleanup")
   assert(ios_runner.include?("MAVIO_SIMULATOR_SECRET_CLEANUP"),
-         "run-real-backend-tests.sh must emit a simulator secret cleanup marker after creating the simulator-side secret file")
+         "run-real-backend-tests.sh must emit a simulator secret cleanup marker for the simulator-side secret file")
+  configuration_index = ios_runner.index('printf "Configuring simulator test environment\n"')
+  simulator_marker_index = ios_runner.index('MAVIO_SIMULATOR_SECRET_CLEANUP simulator=%s file=%s', configuration_index)
+  simulator_secret_write_index = ios_runner.index('create_simulator_verification_code_file', configuration_index)
+  assert(configuration_index && simulator_marker_index && simulator_secret_write_index &&
+         simulator_marker_index < simulator_secret_write_index,
+         "run-real-backend-tests.sh must register simulator secret cleanup before writing the simulator-side secret file")
   assert(!ios_runner.include?('printf "Simulator ID: %s\n" "$simulator_id"'),
          "run-real-backend-tests.sh must not print raw simulator UDIDs into real-backend logs")
   assert(!ios_runner.include?('printf "Project: %s\n" "$PROJECT"'),
