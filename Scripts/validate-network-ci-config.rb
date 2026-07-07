@@ -839,6 +839,12 @@ def assert_real_backend_secret_file_handoff
   assert(ios_tool.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
          ios_tool.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
          "MavioBackendSmoke must support verification-code file env aliases")
+  assert(ios_tool.include?('"https://testing.api.mavio.ai:9000"') &&
+         !ios_tool.include?('"http://testing.api.mavio.ai:9000"'),
+         "MavioBackendSmoke must default to HTTPS real-backend base URL")
+  assert(ios_tool.include?("MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND") &&
+         ios_tool.include?("Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1"),
+         "MavioBackendSmoke must require explicit opt-in for cleartext real-backend base URLs")
   assert(ios_tool.include?("maxVerificationCodeFileBytes") &&
          ios_tool.include?("invalidVerificationCodeFile") &&
          ios_tool.include?("FileHandle(forReadingFrom:") &&
@@ -959,10 +965,10 @@ def assert_all_gradle_invocations_are_hardened(path)
     next unless line.include?("./gradlew")
     next if line.include?("printf")
 
-    window = lines[index, 10].join
-    assert(window.include?("--no-daemon"),
+    command = shell_continuation_block_from_lines(lines, index)
+    assert(command.include?("--no-daemon"),
            "#{path} Gradle invocation on line #{index + 1} must include --no-daemon")
-    assert(window.include?("--dependency-verification strict"),
+    assert(command.include?("--dependency-verification strict"),
            "#{path} Gradle invocation on line #{index + 1} must use strict dependency verification")
   end
 end
@@ -1044,6 +1050,10 @@ def shell_continuation_block(body, start_token)
   start_index = lines.index { |line| line.include?(start_token) }
   assert(start_index, "missing shell command #{start_token}")
 
+  shell_continuation_block_from_lines(lines, start_index)
+end
+
+def shell_continuation_block_from_lines(lines, start_index)
   block = []
   lines[start_index..].each do |line|
     block << line
@@ -1082,6 +1092,28 @@ def assert_android_coverage_runner_invokes_app_gate
          "run-network-coverage.sh Android coverage phase must preserve Gradle failure status after copying artifacts")
 end
 
+def collect_workflow_uses(value, refs = [])
+  case value
+  when Hash
+    value.each do |key, nested|
+      refs << nested if key == "uses" && nested.is_a?(String)
+      collect_workflow_uses(nested, refs)
+    end
+  when Array
+    value.each { |nested| collect_workflow_uses(nested, refs) }
+  end
+  refs
+end
+
+def assert_immutable_action_refs(workflow_config, path)
+  collect_workflow_uses(workflow_config).each do |uses|
+    next if uses.start_with?("./")
+
+    assert(uses.match?(/@[0-9a-fA-F]{40}\z/),
+           "#{path} action ref must be pinned to a full SHA: #{uses}")
+  end
+end
+
 assert_pinned_ref_file(".github/network-ci/android-ref.txt", ".github/network-ci/android-ref.txt")
 assert_pinned_ref_resolves_when_repo_exists(
   ".github/network-ci/android-ref.txt",
@@ -1108,6 +1140,8 @@ assert_current_review_docs_do_not_use_mutable_pin_vars
 
 unit = workflow(".github/workflows/network-unit.yml")
 real_backend = workflow(".github/workflows/network-real-backend.yml")
+assert_immutable_action_refs(unit, "network-unit.yml")
+assert_immutable_action_refs(real_backend, "network-real-backend.yml")
 branch_protection_script = script("Scripts/verify-branch-protection.sh")
 required_branch_contexts = shell_array_values(branch_protection_script, "ios_required_contexts") +
   shell_array_values(branch_protection_script, "android_required_contexts")

@@ -361,12 +361,37 @@ final class DisposableAccountTests: XCTestCase {
         }
     }
 
-    func testSmokeConfigurationNonReleaseGateAllowsLocalDefaultBaseURL() throws {
+    func testSmokeConfigurationNonReleaseGateDefaultsToHTTPSBaseURL() throws {
         let configuration = try SmokeConfiguration.load(environment: [
             "MAVIO_TEST_VERIFICATION_CODE": "111111"
         ])
 
-        XCTAssertEqual(configuration.baseURL.absoluteString, "http://testing.api.mavio.ai:9000")
+        XCTAssertEqual(configuration.baseURL.absoluteString, "https://testing.api.mavio.ai:9000")
+    }
+
+    func testSmokeConfigurationRejectsCleartextBaseURLWithoutOptIn() throws {
+        let cleartextURL = "HTTP://testing.api.mavio.ai:9000"
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_BASE_URL": cleartextURL,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1."))
+            XCTAssertTrue(description.contains("baseURLPresent=true"))
+            XCTAssertFalse(description.contains(cleartextURL))
+        }
+    }
+
+    func testSmokeConfigurationAllowsCleartextBaseURLWithExplicitOptIn() throws {
+        let configuration = try SmokeConfiguration.load(environment: [
+            "MAVIO_TEST_BASE_URL": "HTTP://testing.api.mavio.ai:9000",
+            "MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND": "1",
+            "MAVIO_TEST_VERIFICATION_CODE": "111111"
+        ])
+
+        XCTAssertEqual(configuration.baseURL.scheme?.lowercased(), "http")
     }
 
     func testSmokeConfigurationRequiresExplicitDefaultVerificationCodeOptIn() throws {

@@ -325,6 +325,10 @@ struct SmokeConfiguration: Sendable {
         guard let baseURL = URL(string: baseURLString) else {
             throw SmokeError.invalidBaseURL(baseURLString)
         }
+        if baseURL.scheme?.lowercased() == "http",
+           environment["MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND"] != "1" {
+            throw SmokeError.cleartextBaseURLNotAllowed
+        }
 
         return SmokeConfiguration(
             baseURL: baseURL,
@@ -342,7 +346,7 @@ struct SmokeConfiguration: Sendable {
         if environment["MAVIO_RELEASE_GATE"] == "1" {
             throw SmokeError.missingReleaseGateBaseURL
         }
-        return "http://testing.api.mavio.ai:9000"
+        return "https://testing.api.mavio.ai:9000"
     }
 
     private static func verificationCode(environment: [String: String]) throws -> String {
@@ -485,6 +489,7 @@ struct SmokeFailure: Error, CustomStringConvertible {
 
 enum SmokeError: Error, CustomStringConvertible {
     case invalidBaseURL(String)
+    case cleartextBaseURLNotAllowed
     case missingReleaseGateBaseURL
     case missingReleaseGateVerificationCode
     case invalidVerificationCodeFile(reason: String)
@@ -505,6 +510,8 @@ enum SmokeError: Error, CustomStringConvertible {
         switch self {
         case .invalidBaseURL:
             return "Invalid MAVIO_TEST_BASE_URL. baseURLPresent=true"
+        case .cleartextBaseURLNotAllowed:
+            return "Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1. baseURLPresent=true"
         case .missingReleaseGateBaseURL:
             return "MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL."
         case .missingReleaseGateVerificationCode:
