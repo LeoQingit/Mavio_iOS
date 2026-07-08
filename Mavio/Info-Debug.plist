@@ -42,6 +42,15 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Sansation-Regular.ttf</string>
+		<string>Sansation-Bold.ttf</string>
+		<string>Sansation-Italic.ttf</string>
+		<string>Sansation-BoldItalic.ttf</string>
+		<string>Sansation-Light.ttf</string>
+		<string>Sansation-LightItalic.ttf</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations~iphone</key>
