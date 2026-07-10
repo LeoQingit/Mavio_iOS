@@ -27,6 +27,7 @@
 - Session files use `FileProtectionType.completeUntilFirstUserAuthentication` and are excluded from backup.
 - Clip downloads export separate videos. Stitch requires at least two clips and produces one video ordered by source time.
 - Use Lanhu values and existing Mavio tokens exactly. Do not replace provided icons with SF Symbols or hand-drawn approximations.
+- Do not begin Clips UI implementation until the user has explicitly confirmed a complete parameter table. Screenshot scaling, proportional conversion, interpolation, visual estimation, and deriving one value from another are prohibited.
 - The custom tab bar remains unchanged on root tabs and is hidden for picker, Upload, Clips, and playback overlays.
 
 ## Target File Structure
@@ -1169,7 +1170,7 @@ Cover first-clip default, no entry autoplay, normal-row autoplay command, select
 
 - [ ] **Step 2: Add failing design metric and copy tests**
 
-Define `ClipsView.Metrics` and `Copy` from the Lanhu annotations using the design canvas normalization `375 / 187.5 = 2`. Assert exact values for segmented control, top summary, timeline, player card, list header, 80-point list rows, typography, colors, selected border, and `No clips available`.
+Before writing this test, verify that the design spec contains the user's explicit parameter table for every Clips state and that no entry is marked unknown. Copy those confirmed point values directly into `ClipsView.Metrics` and `Copy`; do not scale, normalize, infer, or calculate a missing layout parameter from the screenshot. Assert exact values for segmented control, top summary, timeline, player card, list header, list rows, typography, colors, selected border, and `No clips available`.
 
 - [ ] **Step 3: Run tests to verify RED**
 
