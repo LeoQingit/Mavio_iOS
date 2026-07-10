@@ -324,12 +324,9 @@ actor AppAuthSessionCoordinator:
             if policy == .reuseIfValid, snapshot.token?.nearlyExpired() ?? true {
                 return try await refreshAfterExpiredReplacementToken(currentToken)
             }
-            return AuthSessionAccessContext(
-                token: .current(currentToken),
-                failureReportGate: context.failureReportGate
-            )
+            return currentAccessContext(token: currentToken, sessionGeneration: snapshot.sessionGeneration)
         }
-        return context
+        return bindingCurrentAccessContext(context, sessionGeneration: snapshot.sessionGeneration)
     }
 
     private func refreshAfterExpiredReplacementToken(_ currentToken: String) async throws -> AuthSessionAccessContext {
@@ -362,10 +359,7 @@ actor AppAuthSessionCoordinator:
             )
         }
         if let token = snapshot.token?.token, !token.isEmpty {
-            return AuthSessionAccessContext(
-                token: .current(token),
-                failureReportGate: context.failureReportGate
-            )
+            return currentAccessContext(token: token, sessionGeneration: snapshot.sessionGeneration)
         }
         let failureReportGate = context.failureReportGate ?? TokenRefreshFailureReportGate()
         failureReportGate.bindSessionGenerationIfUnset(snapshot.sessionGeneration)
@@ -376,6 +370,30 @@ actor AppAuthSessionCoordinator:
         try ensureOpen()
         throw NetworkError.invalidRequest(
             reason: "Protected Mavio endpoints require a current access token."
+        )
+    }
+
+    private func bindingCurrentAccessContext(
+        _ context: AuthSessionAccessContext,
+        sessionGeneration: UInt64
+    ) -> AuthSessionAccessContext {
+        let failureReportGate = context.failureReportGate ?? TokenRefreshFailureReportGate()
+        failureReportGate.bindSessionGenerationIfUnset(sessionGeneration)
+        return AuthSessionAccessContext(
+            token: context.token,
+            failureReportGate: failureReportGate
+        )
+    }
+
+    private func currentAccessContext(
+        token: String,
+        sessionGeneration: UInt64
+    ) -> AuthSessionAccessContext {
+        let failureReportGate = TokenRefreshFailureReportGate()
+        failureReportGate.bindSessionGenerationIfUnset(sessionGeneration)
+        return AuthSessionAccessContext(
+            token: .current(token),
+            failureReportGate: failureReportGate
         )
     }
 
@@ -518,7 +536,7 @@ actor AppAuthSessionCoordinator:
         guard let refreshID = result.refreshID else {
             return
         }
-        _ = stagedLoadedSessions.removeValue(forKey: refreshID)?.failureReportGate?.takeSessionGeneration()
+        stagedLoadedSessions.removeValue(forKey: refreshID)?.failureReportGate?.invalidateSessionBinding()
     }
 
     func handleRefreshFailure() async {
@@ -568,7 +586,15 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
         }
         let pendingClear: PendingRefreshFailureClear
         let shouldCaptureClearSessionGeneration: Bool
-        let reportedFailureGeneration = failureReportGate?.takeSessionGeneration()
+        let reportedFailureGeneration: UInt64?
+        if let failureReportGate {
+            guard let generation = failureReportGate.takeSessionGeneration() else {
+                return
+            }
+            reportedFailureGeneration = generation
+        } else {
+            reportedFailureGeneration = nil
+        }
         if let currentPendingClear = pendingRefreshFailureClear {
             pendingClear = currentPendingClear
             shouldCaptureClearSessionGeneration = false
@@ -689,7 +715,7 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
         let stagedSessions = stagedLoadedSessions.filter { !preservedRefreshIDs.contains($0.key) }.values
         stagedLoadedSessions = stagedLoadedSessions.filter { preservedRefreshIDs.contains($0.key) }
         stagedSessions.forEach { staged in
-            _ = staged.failureReportGate?.takeSessionGeneration()
+            staged.failureReportGate?.invalidateSessionBinding()
         }
     }
 }

@@ -2185,6 +2185,48 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAuthSessionCoordinatorCurrentTokenContextCarriesSessionGenerationGate() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "current-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_448_400)
+        }
+
+        let context = try await coordinator.currentAccessTokenContext()
+        let sessionGeneration = await userCore.sessionGeneration()
+
+        XCTAssertEqual(context.accessToken, "current-token")
+        XCTAssertEqual(context.failureReportGate?.takeSessionGeneration(), sessionGeneration)
+        await userCore.clearSession()
+    }
+
+    func testAppAuthSessionCoordinatorInvalidatedFailureGateDoesNotClearCurrentSession() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "current-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_448_400)
+        }
+        let gate = TokenRefreshFailureReportGate()
+        gate.bindSessionIfUnset(epoch: 0, generation: await userCore.sessionGeneration())
+        gate.invalidateSessionBinding()
+
+        await coordinator.handleRefreshFailure(failureReportGate: gate)
+
+        let storedToken = await userCore.currentToken()?.token
+        let loginRequired = await userCore.loginRequired()
+        XCTAssertEqual(storedToken, "current-token")
+        XCTAssertFalse(loginRequired)
+        await userCore.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceDoesNotReturnStaleTokenWhenLoginRequired() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -2370,6 +2412,7 @@ final class NetworkWiringTests: XCTestCase {
         ))
         let snapshotStarted = AsyncGate()
         let releaseSnapshot = AsyncGate()
+        let refreshGate = FailureReportGateBox()
         let coordinator = AppAuthSessionCoordinator(
             userCore: userCore,
             beforeCurrentTokenContextSnapshotForTesting: {
@@ -2377,7 +2420,8 @@ final class NetworkWiringTests: XCTestCase {
                 await releaseSnapshot.wait()
             }
         ) {
-            jwtDetail(token: "refreshed-token", expiresAtUnixSeconds: 4_102_448_400)
+            refreshGate.store(TokenRefreshFailureReportGate.current)
+            return jwtDetail(token: "refreshed-token", expiresAtUnixSeconds: 4_102_448_400)
         }
         let tokenRequest = Task {
             try await coordinator.accessTokenContext(policy: .forceRefresh)
@@ -2405,6 +2449,13 @@ final class NetworkWiringTests: XCTestCase {
             let storedToken = await userCore.currentToken()?.token
             XCTAssertEqual(context.accessToken, "newer-login-token")
             XCTAssertEqual(storedToken, "newer-login-token")
+            XCTAssertNotNil(refreshGate.value)
+            XCTAssertFalse(context.failureReportGate === refreshGate.value)
+            let sessionGeneration = await userCore.sessionGeneration()
+            XCTAssertEqual(
+                context.failureReportGate?.takeSessionGeneration(),
+                sessionGeneration
+            )
             await userCore.clearSession()
         } catch {
             await releaseSnapshot.open()
@@ -4824,6 +4875,21 @@ private func appAuthSessionCoordinatorSource() throws -> String {
         .deletingLastPathComponent()
         .appendingPathComponent("Mavio/Networking/AppAuthSessionCoordinator.swift")
     return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private final class FailureReportGateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValue: TokenRefreshFailureReportGate?
+
+    var value: TokenRefreshFailureReportGate? {
+        lock.withLock { storedValue }
+    }
+
+    func store(_ value: TokenRefreshFailureReportGate?) {
+        lock.withLock {
+            storedValue = value
+        }
+    }
 }
 
 private func userCoreSource() throws -> String {
