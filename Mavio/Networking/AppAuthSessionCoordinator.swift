@@ -860,21 +860,33 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
                   currentPendingClear.sourceEpoch == terminalEpoch else {
                 return false
             }
-            activeRefreshFailureClearCount += 1
-            refreshGeneration &+= 1
-            clearStagedLoadedSessions(except: [])
             if failureReportGate == nil {
+                activeRefreshFailureClearCount += 1
+                refreshGeneration &+= 1
+                clearStagedLoadedSessions(except: [])
                 await beforeExistingPendingRefreshFailureGenerationCaptureForTesting()
+                let snapshot = await userCore.currentTokenSnapshot()
+                guard pendingRefreshFailureClear === currentPendingClear,
+                      !snapshot.loginRequired || snapshot.token != nil else {
+                    return await finishRefreshFailureParticipation(currentPendingClear)
+                }
+                currentPendingClear.addClearSessionGeneration(snapshot.sessionGeneration)
+                return await performRefreshFailureClear(currentPendingClear)
             }
+            await beforeExistingPendingRefreshFailureGenerationCaptureForTesting()
             let snapshot = await userCore.currentTokenSnapshot()
-            guard !snapshot.loginRequired || snapshot.token != nil,
+            guard pendingRefreshFailureClear === currentPendingClear,
+                  !snapshot.loginRequired || snapshot.token != nil,
                   consumesFailureBindingIfValid(
                     failureReportGate,
                     epoch: terminalEpoch,
                     generation: snapshot.sessionGeneration
                   ) else {
-                return await finishRefreshFailureParticipation(currentPendingClear)
+                return false
             }
+            activeRefreshFailureClearCount += 1
+            refreshGeneration &+= 1
+            clearStagedLoadedSessions(except: [])
             currentPendingClear.addClearSessionGeneration(snapshot.sessionGeneration)
             return await performRefreshFailureClear(currentPendingClear)
         }

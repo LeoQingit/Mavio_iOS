@@ -3826,6 +3826,93 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testStaleFailureGateCannotJoinOverlappingPendingCleanup() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let firstClearStarted = AsyncGate()
+        let releaseFirstClear = AsyncGate()
+        let staleGateValidationStarted = AsyncGate()
+        let releaseStaleGateValidation = AsyncGate()
+        let clearCalls = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await clearCalls.increment()
+                if await clearCalls.value == 1 {
+                    await firstClearStarted.open()
+                    await releaseFirstClear.wait()
+                }
+            },
+            beforeExistingPendingRefreshFailureGenerationCaptureForTesting: {
+                await staleGateValidationStarted.open()
+                await releaseStaleGateValidation.wait()
+            }
+        ) {
+            jwtDetail(token: "unused-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let initialLease = try coordinator.acquireNetworkRequestEpochLease()
+        let initialEpoch = initialLease.epoch.rawValue
+        initialLease.finish()
+        let firstFailure = Task {
+            await coordinator.handleRefreshFailure()
+        }
+
+        guard await XCTAssertGateOpens(
+            firstClearStarted,
+            "First refresh failure should leave a pending cleanup before the stale failure arrives"
+        ) else {
+            await releaseFirstClear.open()
+            firstFailure.cancel()
+            _ = await firstFailure.result
+            await userCore.clearSession()
+            return
+        }
+
+        let staleGate = TokenRefreshFailureReportGate()
+        staleGate.bindSessionIfUnset(
+            epoch: initialEpoch + 1,
+            generation: await userCore.sessionGeneration() + 1
+        )
+        let staleFailure = Task {
+            await coordinator.handleRefreshFailure(failureReportGate: staleGate)
+        }
+
+        guard await XCTAssertGateOpens(
+            staleGateValidationStarted,
+            "Stale failure should pause before validating its epoch-generation gate"
+        ) else {
+            await releaseFirstClear.open()
+            await releaseStaleGateValidation.open()
+            firstFailure.cancel()
+            staleFailure.cancel()
+            _ = await firstFailure.result
+            _ = await staleFailure.result
+            await userCore.clearSession()
+            return
+        }
+
+        let stateBeforeRejection = try appAuthSessionCoordinatorRefreshFailureState(for: coordinator)
+        XCTAssertEqual(stateBeforeRejection.refreshGeneration, 1)
+        XCTAssertEqual(stateBeforeRejection.activeParticipantCount, 1)
+        XCTAssertEqual(stateBeforeRejection.stagedSessionCount, 0)
+
+        await releaseFirstClear.open()
+        await firstFailure.value
+        await releaseStaleGateValidation.open()
+        await staleFailure.value
+
+        let finalState = try appAuthSessionCoordinatorRefreshFailureState(for: coordinator)
+        XCTAssertEqual(finalState.refreshGeneration, 1)
+        XCTAssertEqual(finalState.activeParticipantCount, 0)
+        XCTAssertEqual(finalState.stagedSessionCount, 0)
+        let currentToken = await userCore.currentToken()
+        let loginRequired = await userCore.loginRequired()
+        XCTAssertNil(currentToken)
+        XCTAssertTrue(loginRequired)
+        await userCore.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorOverlappingRefreshFailureClearReportsAnySuccessfulClearToWaiters() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -4544,7 +4631,30 @@ private enum NetworkWiringTestError: Error {
     case expectedJSONBody
     case expectedJSONObject
     case missingAppAuthSessionRefreshFlightObserver
+    case missingAppAuthSessionRefreshFailureState
     case timedOutWaitingForRefreshWaiters(expected: Int, actual: Int)
+}
+
+private struct AppAuthSessionCoordinatorRefreshFailureState {
+    let refreshGeneration: UInt64
+    let activeParticipantCount: Int
+    let stagedSessionCount: Int
+}
+
+private func appAuthSessionCoordinatorRefreshFailureState(
+    for coordinator: AppAuthSessionCoordinator
+) throws -> AppAuthSessionCoordinatorRefreshFailureState {
+    let mirror = Mirror(reflecting: coordinator)
+    guard let refreshGeneration = mirror.childValue(named: "refreshGeneration") as? UInt64,
+          let activeParticipantCount = mirror.childValue(named: "activeRefreshFailureClearCount") as? Int,
+          let stagedSessions = mirror.childValue(named: "stagedLoadedSessions") else {
+        throw NetworkWiringTestError.missingAppAuthSessionRefreshFailureState
+    }
+    return AppAuthSessionCoordinatorRefreshFailureState(
+        refreshGeneration: refreshGeneration,
+        activeParticipantCount: activeParticipantCount,
+        stagedSessionCount: Mirror(reflecting: stagedSessions).children.count
+    )
 }
 
 private enum CancellationWaitOutcome: Equatable {

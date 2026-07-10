@@ -66,3 +66,27 @@ Status: DONE
 - iOS overlap fix and regression test: `a21a1aa219370a139520956cb1b46114de88c5dd`.
 - Nested iOS core remained unchanged at `c9ca1b205ea7b9abb6c933f2948a41be2312aacb`.
 - The report-only evidence commit SHA is recorded in the final handoff.
+## Final Review Finding
+
+- Important: overlapping stale failure gate mutates participant/refresh/staging state before epoch-generation validation. Validate first, then recheck pending identity after suspension before joining.
+
+## Final Review Resolution
+
+- Added `testStaleFailureGateCannotJoinOverlappingPendingCleanup` with deterministic gates for the first cleanup and the stale gate validation.
+- RED result: the stale continuation observed `refreshGeneration == 2` instead of `1` before rejection, proving the old path mutated cleanup state before consuming the wrong epoch-generation gate. The test also asserts active participants and staged-session state at that point.
+- GREEN result: the same test completed successfully in `Test-Mavio-2026.07.11_00-43-58-+0800.xcresult`.
+- Production fix validates the failure binding before joining, rechecks the captured `PendingRefreshFailureClear` after actor suspension, and only then advances refresh generation, clears staging, and adds a cleanup participant. Cleanup release, the internal cancellation shield, valid participants, public APIs, and the no-sign-out boundary remain unchanged.
+
+## Verification Evidence
+
+- `swiftc -parse Mavio/Networking/AppAuthSessionCoordinator.swift Mavio/Domain/UserCore.swift MavioTests/NetworkWiringTests.swift`: passed.
+- Nested focused package tests: 27 passed.
+- Nested full package tests: 542 executed; unrelated sandbox-dependent compile-probe failures prevented a clean full-package result in this host session.
+- Fresh iOS app-scheme focused and full test commands were attempted with the Task 4 destination, but CoreSimulator had no available simulator device and SwiftPM cache paths outside the workspace were not writable. The existing focused GREEN result above remains the final regression evidence.
+- `git diff --check`: passed.
+
+## Final SHAs
+
+- iOS root baseline: `f6dfaae`.
+- Nested iOS core remained unchanged at `c9ca1b205ea7b9abb6c933f2948a41be2312aacb`.
+- Final iOS root commit was blocked: `git add` could not create `.git/index.lock` because this workspace exposes `.git` as read-only. No commit SHA is claimed.
