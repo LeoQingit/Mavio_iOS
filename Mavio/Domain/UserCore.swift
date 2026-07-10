@@ -32,6 +32,11 @@ struct CurrentTokenSnapshot: Sendable {
     let loginRequired: Bool
 }
 
+struct RetiredUserSession: Sendable {
+    let token: Token?
+    let sessionGeneration: UInt64
+}
+
 extension Token: CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String {
         "Token(tokenPresent=\(!token.isEmpty), expiresAt=\(expiresAt.map { String(describing: $0) } ?? "nil"))"
@@ -54,6 +59,10 @@ actor UserCore {
 
     public func currentToken() -> Token? {
         token
+    }
+
+    func currentUser() -> User? {
+        user
     }
 
     func currentTokenSnapshot() -> CurrentTokenSnapshot {
@@ -86,6 +95,15 @@ actor UserCore {
         token = nil
         user = nil
         setLoginRequired(true)
+    }
+
+    func retireSession() -> RetiredUserSession {
+        let retiredToken = token
+        sessionGenerationValue &+= 1
+        token = nil
+        user = nil
+        setLoginRequired(true)
+        return RetiredUserSession(token: retiredToken, sessionGeneration: sessionGenerationValue)
     }
 
     func clearSessionIfSessionGeneration(_ expectedGeneration: UInt64) -> Bool {

@@ -191,14 +191,14 @@ public enum MavioAPIClient {
     }
 
     public static func beginAuthSessionCommit() async -> UInt64 {
-        await UserCore.shared.sessionGeneration()
+        await (sharedDependencies.authSession as! AppAuthSessionCoordinator).beginAuthSessionCommit()
     }
 
     @discardableResult
     public static func commitAuthSession(_ jwt: JwtDetail, expectedSessionGeneration: UInt64) async -> Bool {
-        await UserCore.shared.updateTokenIfSessionGeneration(
-            token: Token(token: jwt.token, expiresAt: jwt.expiresAtDate),
-            expectedGeneration: expectedSessionGeneration
+        await (sharedDependencies.authSession as! AppAuthSessionCoordinator).commitAuthSession(
+            jwt,
+            expectedSessionGeneration: expectedSessionGeneration
         )
     }
 

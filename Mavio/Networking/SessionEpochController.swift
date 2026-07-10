@@ -5,7 +5,7 @@ import Foundation
 @_spi(SessionEpochFencing) import MavioNetwork
 
 struct SessionEpochTransition: Equatable, Sendable {
-    fileprivate let epoch: NetworkSessionEpoch
+    let epoch: NetworkSessionEpoch
     fileprivate let id: UUID
 }
 
@@ -36,12 +36,24 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
     }
 
     func beginTransition() -> SessionEpochTransition {
+        beginTransition(ifOpen: nil)!
+    }
+
+    func beginTransition(ifOpen expectedEpoch: NetworkSessionEpoch) -> SessionEpochTransition? {
+        beginTransition(ifOpen: Optional(expectedEpoch))
+    }
+
+    private func beginTransition(ifOpen expectedEpoch: NetworkSessionEpoch?) -> SessionEpochTransition? {
         let retiredLeases: [SessionEpochLease]
         let transition: SessionEpochTransition
 
         lock.lock()
         switch state {
         case .open(let epoch):
+            if let expectedEpoch, epoch != expectedEpoch {
+                lock.unlock()
+                return nil
+            }
             transition = SessionEpochTransition(
                 epoch: NetworkSessionEpoch(rawValue: epoch.rawValue + 1),
                 id: UUID()
@@ -74,6 +86,15 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
 
     var activeLeaseCountForTesting: Int {
         lock.withLock { leases.count }
+    }
+
+    func isOpen(epoch: NetworkSessionEpoch) -> Bool {
+        lock.withLock {
+            guard case .open(let currentEpoch) = state else {
+                return false
+            }
+            return currentEpoch == epoch
+        }
     }
 
     private func removeLease(id: UUID) {

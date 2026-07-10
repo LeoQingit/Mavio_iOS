@@ -897,7 +897,10 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(spiImportFiles, ["AppAuthSessionCoordinator.swift", "NetworkClient.swift"])
         XCTAssertTrue(try appAuthSessionCoordinatorSource().contains("AuthSessionAccessContextProviding"))
         XCTAssertTrue(try appAuthSessionCoordinatorSource().contains("AuthSessionCurrentAccessTokenProviding"))
-        XCTAssertFalse(source.contains("TokenRefreshFlightError"))
+        XCTAssertEqual(
+            sources.filter { $0.source.contains("TokenRefreshFlightError") }.map(\.fileName),
+            ["AppAuthSessionCoordinator.swift"]
+        )
         XCTAssertFalse(source.contains("refreshFlight(using:"))
     }
 
@@ -1561,7 +1564,7 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
-    func testFactoryProducedRefreshClientTerminalFailureMarksLoginRequired() async throws {
+    func testFactoryProducedRefreshClientTerminalFailureMarksLoginRequiredAndCancelsRetiredCaller() async throws {
         FactoryRefreshTerminalFailureURLProtocol.state.reset()
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -1596,10 +1599,10 @@ final class NetworkWiringTests: XCTestCase {
         do {
             _ = try await client.refreshTokenIfNeeded()
             XCTFail("Expected refresh failure")
-        } catch NetworkError.unauthorized {
+        } catch is CancellationError {
         } catch {
             await userCore.clearSession()
-            XCTFail("Expected unauthorized, got \(error)")
+            XCTFail("Expected CancellationError, got \(error)")
             return
         }
 
@@ -1703,6 +1706,219 @@ final class NetworkWiringTests: XCTestCase {
         await UserCore.shared.clearSession()
     }
 
+    func testBeginAuthSessionCommitRetiresCurrentAccountBeforeLoginStarts() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(token: "old-session-token"))
+        await UserCore.shared.update(user: User(id: "old-user"))
+        let generationBeforeRetirement = await UserCore.shared.sessionGeneration()
+
+        let commitGeneration = await MavioAPIClient.beginAuthSessionCommit()
+
+        let currentToken = await UserCore.shared.currentToken()
+        let currentUser = await UserCore.shared.currentUser()
+        let loginRequired = await UserCore.shared.loginRequired()
+
+        XCTAssertEqual(commitGeneration, generationBeforeRetirement + 1)
+        XCTAssertNil(currentToken)
+        XCTAssertNil(currentUser)
+        XCTAssertTrue(loginRequired)
+
+        // A failed login has no commit call and must not restore the retired account.
+        let tokenAfterFailedLogin = await UserCore.shared.currentToken()
+        let loginRequiredAfterFailedLogin = await UserCore.shared.loginRequired()
+        XCTAssertNil(tokenAfterFailedLogin)
+        XCTAssertTrue(loginRequiredAfterFailedLogin)
+        await UserCore.shared.clearSession()
+    }
+
+    func testBeginAuthSessionCommitCancelsOldLeaseAndRotatesOnlyRefreshScope() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "old-session-token"))
+        let refreshCoordinator = TokenRefreshCoordinator()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            refreshCoordinator: refreshCoordinator
+        ) {
+            jwtDetail(token: "refreshed-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let oldRefreshScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let oldLease = try coordinator.acquireNetworkRequestEpochLease()
+
+        let commitGeneration = await coordinator.beginAuthSessionCommit()
+
+        XCTAssertThrowsError(try oldLease.checkActive()) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        let newLease = try coordinator.acquireNetworkRequestEpochLease()
+        defer { newLease.finish() }
+        let newRefreshScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        XCTAssertEqual(newLease.epoch.rawValue, 1)
+        XCTAssertTrue(oldRefreshScope.coordinator === newRefreshScope.coordinator)
+        XCTAssertNotEqual(oldRefreshScope.scope, newRefreshScope.scope)
+
+        let didCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "new-login-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: commitGeneration
+        )
+        XCTAssertTrue(didCommit)
+        let refreshed = try await coordinator.accessToken(policy: .forceRefresh)
+        XCTAssertEqual(refreshed.accessToken, "refreshed-token")
+        await userCore.clearSession()
+    }
+
+    func testBeginAuthSessionCommitClosesActiveRefreshScopeBeforeOpeningNextEpoch() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "old-session-token"))
+        let loaderStarted = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            await loaderStarted.open()
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+            return jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let oldScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let refresh = Task {
+            try await oldScope.session.accessToken(policy: .forceRefresh)
+        }
+        await loaderStarted.wait()
+        try await waitForAppAuthRefreshWaiterCount(oldScope, expectedCount: 1)
+
+        _ = await coordinator.beginAuthSessionCommit()
+
+        await XCTAssertThrowsErrorAsync({
+            _ = try await refresh.value
+        }) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        let oldWaiterCount = await oldScope.coordinator.activeWaiterCount(for: oldScope.scope)
+        XCTAssertEqual(oldWaiterCount, 0)
+        let nextLease = try coordinator.acquireNetworkRequestEpochLease()
+        XCTAssertEqual(nextLease.epoch.rawValue, 1)
+        nextLease.finish()
+        await userCore.clearSession()
+    }
+
+    func testRefreshLoadStartedInRetiredEpochCannotStageIntoNextEpoch() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-a-token"))
+        let loaderStarted = AsyncGate()
+        let releaseLoader = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            await loaderStarted.open()
+            await releaseLoader.wait()
+            return jwtDetail(token: "stale-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let staleLoad = Task {
+            try await coordinator.loadRefreshedSession()
+        }
+        await loaderStarted.wait()
+
+        let loginGeneration = await coordinator.beginAuthSessionCommit()
+        let didCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "account-b-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: loginGeneration
+        )
+        XCTAssertTrue(didCommit)
+        await releaseLoader.open()
+
+        await XCTAssertThrowsErrorAsync({
+            _ = try await staleLoad.value
+        }) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        let storedToken = await userCore.currentToken()?.token
+        XCTAssertEqual(storedToken, "account-b-token")
+        await userCore.clearSession()
+    }
+
+    func testRetiredRefreshScopeCommitCannotOverwriteNewLogin() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-a-token"))
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "stale-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let retiredScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let staleRefresh = try await retiredScope.session.loadRefreshedSession()
+
+        let loginGeneration = await coordinator.beginAuthSessionCommit()
+        let didCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "account-b-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: loginGeneration
+        )
+        XCTAssertTrue(didCommit)
+
+        await XCTAssertThrowsErrorAsync({
+            try await retiredScope.session.commitRefreshedSession(staleRefresh)
+        }) { _ in }
+        let storedToken = await userCore.currentToken()?.token
+        let loginRequired = await userCore.loginRequired()
+        XCTAssertEqual(storedToken, "account-b-token")
+        XCTAssertFalse(loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testRetiredRefreshScopeDiscardCannotRemoveCurrentEpochRefresh() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-a-token"))
+        let loader = QueuedTokenRefreshLoader(tokens: [
+            jwtDetail(token: "stale-refresh-token", expiresAtUnixSeconds: 4_102_444_800),
+            jwtDetail(token: "current-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        ])
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            try await loader.load()
+        }
+        let retiredScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let staleRefresh = try await retiredScope.session.loadRefreshedSession()
+
+        let loginGeneration = await coordinator.beginAuthSessionCommit()
+        let didCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "account-b-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: loginGeneration
+        )
+        XCTAssertTrue(didCommit)
+        let currentScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let currentRefresh = try await currentScope.session.loadRefreshedSession()
+
+        await retiredScope.session.discardLoadedSession(staleRefresh)
+        try await currentScope.session.commitRefreshedSession(currentRefresh)
+
+        let storedToken = await userCore.currentToken()?.token
+        let loginRequired = await userCore.loginRequired()
+        XCTAssertEqual(storedToken, "current-refresh-token")
+        XCTAssertFalse(loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testSameEpochRefreshAdvancesGenerationWithoutRotatingEpoch() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "current-token"))
+        let generationBeforeRefresh = await userCore.sessionGeneration()
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "refreshed-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let requestLease = try coordinator.acquireNetworkRequestEpochLease()
+
+        let refreshed = try await coordinator.accessToken(policy: .forceRefresh)
+
+        XCTAssertNoThrow(try requestLease.checkActive())
+        let nextLease = try coordinator.acquireNetworkRequestEpochLease()
+        defer {
+            requestLease.finish()
+            nextLease.finish()
+        }
+        let generationAfterRefresh = await userCore.sessionGeneration()
+        XCTAssertEqual(refreshed.accessToken, "refreshed-token")
+        XCTAssertEqual(requestLease.epoch.rawValue, 0)
+        XCTAssertEqual(nextLease.epoch.rawValue, 0)
+        XCTAssertEqual(generationAfterRefresh, generationBeforeRefresh + 1)
+        await userCore.clearSession()
+    }
+
     func testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterLoginRequired() async throws {
         await UserCore.shared.clearSession()
         let staleCommitGeneration = await MavioAPIClient.beginAuthSessionCommit()
@@ -1772,6 +1988,38 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertFalse(didCommit)
         XCTAssertEqual(storedToken?.token, "newer-login-token")
         await UserCore.shared.clearSession()
+    }
+
+    func testConcurrentLoginBeginsAuthorizeOnlyNewestEpochCommit() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-a-token"))
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "unused-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+
+        async let firstGeneration = coordinator.beginAuthSessionCommit()
+        async let secondGeneration = coordinator.beginAuthSessionCommit()
+        let generations = await [firstGeneration, secondGeneration].sorted()
+
+        XCTAssertEqual(generations.count, 2)
+        XCTAssertNotEqual(generations[0], generations[1])
+        let staleDidCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "stale-login-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: generations[0]
+        )
+        let newestDidCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "newest-login-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: generations[1]
+        )
+        let currentLease = try coordinator.acquireNetworkRequestEpochLease()
+        defer { currentLease.finish() }
+        XCTAssertFalse(staleDidCommit)
+        XCTAssertTrue(newestDidCommit)
+        XCTAssertEqual(currentLease.epoch.rawValue, 2)
+        let storedToken = await userCore.currentToken()?.token
+        XCTAssertEqual(storedToken, "newest-login-token")
+        await userCore.clearSession()
     }
 
     func testAppAPIClientSignOutClearsLocalSessionAfterServerSignOut() async throws {
@@ -3704,6 +3952,185 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testCurrentTerminalInvalidationRetiresLeaseAndOpensNextEpoch() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "expired-token", expiresAt: Date().addingTimeInterval(-3600)))
+        let generation = await userCore.sessionGeneration()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let oldLease = try coordinator.acquireNetworkRequestEpochLease()
+        let failureGate = TokenRefreshFailureReportGate()
+        failureGate.bindSessionIfUnset(epoch: oldLease.epoch.rawValue, generation: generation)
+
+        await coordinator.handleRefreshFailure(failureReportGate: failureGate)
+
+        XCTAssertThrowsError(try oldLease.checkActive()) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        let nextLease = try coordinator.acquireNetworkRequestEpochLease()
+        defer { nextLease.finish() }
+        let currentToken = await userCore.currentToken()
+        let loginRequired = await userCore.loginRequired()
+        let invalidationCount = await invalidations.value
+        XCTAssertEqual(nextLease.epoch.rawValue, 1)
+        XCTAssertNil(currentToken)
+        XCTAssertTrue(loginRequired)
+        XCTAssertEqual(invalidationCount, 1)
+        await userCore.clearSession()
+    }
+
+    func testTerminalInvalidationShieldsCleanupButCallerRemainsCancelled() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "expired-token"))
+        let generation = await userCore.sessionGeneration()
+        let cleanupCancellationObservations = ProtectedCounter()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            },
+            beforeRefreshFailureClearForTesting: {
+                if Task.isCancelled {
+                    await cleanupCancellationObservations.increment()
+                }
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let lease = try coordinator.acquireNetworkRequestEpochLease()
+        let failureGate = TokenRefreshFailureReportGate()
+        failureGate.bindSessionIfUnset(epoch: lease.epoch.rawValue, generation: generation)
+        let start = AsyncGate()
+        let request = Task {
+            await start.wait()
+            await coordinator.handleRefreshFailure(failureReportGate: failureGate)
+            try Task.checkCancellation()
+        }
+        lease.installCancellation {
+            request.cancel()
+        }
+
+        await start.open()
+        await XCTAssertThrowsErrorAsync({
+            try await request.value
+        }) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+
+        let currentToken = await userCore.currentToken()
+        let loginRequired = await userCore.loginRequired()
+        let cleanupSawCancellation = await cleanupCancellationObservations.value
+        let invalidationCount = await invalidations.value
+        XCTAssertNil(currentToken)
+        XCTAssertTrue(loginRequired)
+        XCTAssertEqual(cleanupSawCancellation, 0)
+        XCTAssertEqual(invalidationCount, 1)
+        await userCore.clearSession()
+    }
+
+    func testRetiredRefreshScopeFailureCleanupCannotInvalidateNewLogin() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-a-token"))
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let retiredScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+
+        let loginGeneration = await coordinator.beginAuthSessionCommit()
+        let didCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "account-b-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: loginGeneration
+        )
+        XCTAssertTrue(didCommit)
+
+        await retiredScope.session.handleRefreshFailure()
+
+        let storedToken = await userCore.currentToken()?.token
+        let loginRequired = await userCore.loginRequired()
+        let invalidationCount = await invalidations.value
+        let currentLease = try coordinator.acquireNetworkRequestEpochLease()
+        defer { currentLease.finish() }
+        XCTAssertEqual(storedToken, "account-b-token")
+        XCTAssertFalse(loginRequired)
+        XCTAssertEqual(currentLease.epoch.rawValue, 1)
+        XCTAssertEqual(invalidationCount, 0)
+        await userCore.clearSession()
+    }
+
+    func testTerminalInvalidationRejectsWrongEpochWithCurrentGeneration() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "current-token"))
+        let generation = await userCore.sessionGeneration()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let currentLease = try coordinator.acquireNetworkRequestEpochLease()
+        defer { currentLease.finish() }
+        let staleGate = TokenRefreshFailureReportGate()
+        staleGate.bindSessionIfUnset(
+            epoch: currentLease.epoch.rawValue + 1,
+            generation: generation
+        )
+
+        await coordinator.handleRefreshFailure(failureReportGate: staleGate)
+
+        XCTAssertNoThrow(try currentLease.checkActive())
+        let storedToken = await userCore.currentToken()?.token
+        let loginRequired = await userCore.loginRequired()
+        let invalidationCount = await invalidations.value
+        XCTAssertEqual(storedToken, "current-token")
+        XCTAssertFalse(loginRequired)
+        XCTAssertEqual(invalidationCount, 0)
+        await userCore.clearSession()
+    }
+
+    func testSameEpochStaleScopeCleanupCannotInvalidateNewerRefreshGeneration() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-token"))
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "newer-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let scope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let requestLease = try coordinator.acquireNetworkRequestEpochLease()
+        defer { requestLease.finish() }
+        let refreshed = try await scope.session.loadRefreshedSession()
+        try await scope.session.commitRefreshedSession(refreshed)
+
+        await scope.session.handleRefreshFailure()
+
+        XCTAssertNoThrow(try requestLease.checkActive())
+        let storedToken = await userCore.currentToken()?.token
+        let loginRequired = await userCore.loginRequired()
+        XCTAssertEqual(storedToken, "newer-refresh-token")
+        XCTAssertFalse(loginRequired)
+        await userCore.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureWhileLoginRequiredDoesNotReemitInvalidation() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -4104,6 +4531,7 @@ private actor QueuedTokenRefreshLoader {
 }
 
 private struct AppAuthSessionRefreshFlightObserver {
+    let session: CoordinatedAuthSession
     let coordinator: TokenRefreshCoordinator
     let scope: TokenRefreshScope
 }
@@ -4123,7 +4551,11 @@ private func appAuthSessionRefreshFlightObserver(
         throw NetworkWiringTestError.missingAppAuthSessionRefreshFlightObserver
     }
 
-    return AppAuthSessionRefreshFlightObserver(coordinator: refreshCoordinator, scope: refreshScope)
+    return AppAuthSessionRefreshFlightObserver(
+        session: coordinatedSession,
+        coordinator: refreshCoordinator,
+        scope: refreshScope
+    )
 }
 
 private func waitForAppAuthRefreshWaiterCount(

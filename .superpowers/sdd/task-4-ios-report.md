@@ -1,0 +1,40 @@
+# Task 4 iOS Report
+
+Status: DONE
+
+## Scope
+
+- Completed only the iOS app root and `Packages/MavioNetwork` work for Task 4.
+- Did not inspect, modify, test, or commit Android.
+- Did not implement the Task 5 server sign-out path.
+
+## Implementation
+
+- Added atomic `UserCore.retireSession()` capture, generation advance, token/user clear, and login-required transition.
+- Made `beginAuthSessionCommit()` serialize transition ownership, retire the open epoch, clear app state, close only the old `CoordinatedAuthSession`, install a fresh per-epoch refresh scope, and reopen admission without closing the long-lived coordinator, refresh client, or managed session owner.
+- Bound refresh callbacks, staged loads, commits, discards, failure cleanup, login commits, and terminal invalidation to the captured epoch and session generation.
+- Kept ordinary token refresh within the same epoch while advancing only session generation.
+- Shielded terminal cleanup in an internal Swift `Task`; the cleanup completes after self-cancellation while the initiating request still observes cancellation.
+- Preserved completed low-level refresh commits across plain owner close during final token revalidation.
+
+## Recovered Defects
+
+- Fixed direct refresh loads that could recapture a newly opened epoch after starting in a retired epoch.
+- Fixed terminal invalidation fallback so an explicitly bound wrong epoch cannot pass through the legacy generation-only gate path.
+- Made active refresh-scope teardown assertions wait for observable caller cancellation instead of racing asynchronous waiter deregistration.
+- Updated the production terminal-refresh contract to expect cancellation after epoch retirement while still asserting login-required state.
+
+## Verification
+
+- `swift test --filter TokenRefreshCoordinatorTests`: passed, 27 tests.
+- `swift test --filter NetworkPipelineTests/testRetiredRequestLeasePreventsFailureGateSessionBindingConsumption`: passed, 1 test.
+- `swift test`: passed, 542 tests, 0 failures.
+- Focused Task 4 `NetworkWiringTests`: passed.
+- `xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iOS Simulator,id=53A7EADB-933B-439D-94E5-E2B24A3905CF' -only-testing:MavioTests/NetworkWiringTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO`: passed, 145 tests, 0 failures.
+- `xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iOS Simulator,id=53A7EADB-933B-439D-94E5-E2B24A3905CF' -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO`: passed, 163 tests, 1 skipped, 0 failures.
+- `git diff --check`: passed in both the nested package and iOS root.
+
+## Commits
+
+- Nested iOS core: `c9ca1b2` (`fix: reject retired iOS auth invalidation gates`).
+- iOS root: the Task 4 root commit containing this report; exact SHA is recorded in the final handoff.
