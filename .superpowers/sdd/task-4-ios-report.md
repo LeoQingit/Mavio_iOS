@@ -90,3 +90,31 @@ Status: DONE
 - iOS root baseline: `f6dfaae`.
 - Nested iOS core remained unchanged at `c9ca1b205ea7b9abb6c933f2948a41be2312aacb`.
 - Final iOS root commit was blocked: `git add` could not create `.git/index.lock` because this workspace exposes `.git` as read-only. No commit SHA is claimed.
+## Arbitration Review Finding
+
+- Important: stale explicit gate can acquire transition ownership and suspend before pending-clear registration; a concurrent valid one-shot cleanup sees no owner/no pending clear and returns permanently. Contenders must retry after owner exit when no clear was installed, without consuming their gate early.
+
+## Arbitration Review Resolution
+
+- Added `testValidFailureGateRetriesAfterStaleTransitionOwnerExitsWithoutPendingCleanup` with deterministic suspension before the stale owner's snapshot and a marker at the valid contender's no-pending arbitration branch.
+- The valid contender now waits on the existing FIFO session-transition queue when an owner exists without a pending clear, resumes with transition ownership after the stale owner exits, and validates and consumes its one-shot gate only when cleanup can proceed.
+- Existing pending-clear joining, including the nil-gate path, remains unchanged. The internal cancellation shield, public APIs, sign-out boundary, and Android sources were not changed.
+- The regression asserts the current session is cleared exactly once by generation advance, login-required is set, cleanup is entered once, and session invalidation is notified once.
+
+## Arbitration TDD And Verification Evidence
+
+- RED: `Test-Mavio-2026.07.11_01-20-52-+0800.xcresult` failed the new race with the token still present, login-required false, session generation unchanged (`2` instead of `3`), 0 clear calls, and 0 invalidation notifications.
+- GREEN: `Test-Mavio-2026.07.11_01-21-55-+0800.xcresult` passed the focused race, 1 test, 0 failures.
+- Determinism stress: `Test-Mavio-2026.07.11_01-22-29-+0800.xcresult` passed 20 focused race repetitions, 0 failures.
+- Focused `NetworkWiringTests`: `Test-Mavio-2026.07.11_01-22-38-+0800.xcresult` passed 148 tests, 0 failures.
+- Full nested Swift package: passed 542 tests, 0 failures.
+- Full iOS app scheme: `Test-Mavio-2026.07.11_01-23-11-+0800.xcresult` passed 166 tests, 1 skipped, 0 failures.
+- `swiftc -parse Mavio/Networking/AppAuthSessionCoordinator.swift MavioTests/NetworkWiringTests.swift`: passed.
+- `git diff --check`: passed; `Packages/MavioNetwork` remained clean and unchanged.
+
+## Arbitration SHAs
+
+- iOS root baseline: `b9a95bda9b4424c6e69c938350a12af752309290`.
+- iOS arbitration fix and regression: `82d2f1a0fc9d90de418caabdfb0480fd2f5f9d9c`.
+- Nested iOS core remained unchanged at `c9ca1b205ea7b9abb6c933f2948a41be2312aacb`.
+- The report-only evidence commit SHA is recorded in the final handoff.
