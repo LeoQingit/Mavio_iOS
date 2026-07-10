@@ -13,6 +13,7 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
     private enum AdmissionState {
         case open(NetworkSessionEpoch)
         case transitioning(SessionEpochTransition)
+        case closed
     }
 
     private let lock = NSLock()
@@ -64,6 +65,9 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
         case .transitioning(let currentTransition):
             transition = currentTransition
             retiredLeases = []
+        case .closed:
+            lock.unlock()
+            return nil
         }
         lock.unlock()
 
@@ -82,6 +86,19 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
 
         state = .open(transition.epoch)
         return true
+    }
+
+    func close() {
+        let retiredLeases: [SessionEpochLease] = lock.withLock {
+            if case .closed = state {
+                return []
+            }
+            state = .closed
+            let retiredLeases = Array(leases.values)
+            leases.removeAll()
+            return retiredLeases
+        }
+        retiredLeases.forEach { $0.retire() }
     }
 
     var activeLeaseCountForTesting: Int {

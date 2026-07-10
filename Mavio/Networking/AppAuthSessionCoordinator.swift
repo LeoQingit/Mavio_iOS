@@ -203,6 +203,7 @@ actor AppAuthSessionCoordinator:
     private let beforeCurrentTokenContextSnapshotForTesting: @Sendable () async -> Void
     private let beforePendingRefreshFailureWaitForTesting: @Sendable () async -> Void
     private let beforeUserCoreUpdateForTesting: @Sendable () async -> Void
+    private let afterSessionRetirementForTesting: @Sendable () async -> Void
     private let afterAuthSessionCommitUserCoreUpdateForTesting: @Sendable () async -> Void
     private let beforeSetLoginVCForTesting: @Sendable () async -> Void
     private let beforeSessionInvalidationHandlerForTesting: @Sendable () async -> Void
@@ -238,6 +239,7 @@ actor AppAuthSessionCoordinator:
         beforeCurrentTokenContextSnapshotForTesting: @escaping @Sendable () async -> Void = {},
         beforePendingRefreshFailureWaitForTesting: @escaping @Sendable () async -> Void = {},
         beforeUserCoreUpdateForTesting: @escaping @Sendable () async -> Void = {},
+        afterSessionRetirementForTesting: @escaping @Sendable () async -> Void = {},
         afterAuthSessionCommitUserCoreUpdateForTesting: @escaping @Sendable () async -> Void = {},
         beforeSetLoginVCForTesting: @escaping @Sendable () async -> Void = {},
         beforeSessionInvalidationHandlerForTesting: @escaping @Sendable () async -> Void = {},
@@ -261,6 +263,7 @@ actor AppAuthSessionCoordinator:
         self.beforeCurrentTokenContextSnapshotForTesting = beforeCurrentTokenContextSnapshotForTesting
         self.beforePendingRefreshFailureWaitForTesting = beforePendingRefreshFailureWaitForTesting
         self.beforeUserCoreUpdateForTesting = beforeUserCoreUpdateForTesting
+        self.afterSessionRetirementForTesting = afterSessionRetirementForTesting
         self.afterAuthSessionCommitUserCoreUpdateForTesting = afterAuthSessionCommitUserCoreUpdateForTesting
         self.beforeSetLoginVCForTesting = beforeSetLoginVCForTesting
         self.beforeSessionInvalidationHandlerForTesting = beforeSessionInvalidationHandlerForTesting
@@ -280,6 +283,7 @@ actor AppAuthSessionCoordinator:
         guard lifecycle.close() else {
             return
         }
+        sessionEpochController.close()
         Task {
             await closeAfterCloseRequest()
         }
@@ -480,18 +484,28 @@ actor AppAuthSessionCoordinator:
     private func retireCurrentSessionAndOpenNextEpoch(
         recordPendingAuthSessionCommit: Bool
     ) async -> RetiredUserSession {
-        let transition = sessionEpochController.beginTransition()
+        let transition = sessionEpochController.beginTransition(ifOpen: scopeEpoch)
         pendingAuthSessionCommit = nil
+        await beforeUserCoreUpdateForTesting()
         let retiredSession = await userCore.retireSession()
+        await afterSessionRetirementForTesting()
         coordinatedSession?.close()
         refreshGeneration &+= 1
         clearStagedLoadedSessions(except: [])
+        guard let transition, !lifecycle.isClosed else {
+            return retiredSession
+        }
         coordinatedSession = MavioNetwork.CoordinatedAuthSession(
             callbacks: callbackTarget.makeRefreshCallbacks(scopeEpoch: transition.epoch),
             refreshCoordinator: refreshCoordinator
         )
         scopeEpoch = transition.epoch
-        if sessionEpochController.open(transition), recordPendingAuthSessionCommit {
+        guard sessionEpochController.open(transition) else {
+            coordinatedSession?.close()
+            coordinatedSession = nil
+            return retiredSession
+        }
+        if recordPendingAuthSessionCommit {
             pendingAuthSessionCommit = (retiredSession.sessionGeneration, transition.epoch)
         }
         return retiredSession
@@ -712,7 +726,7 @@ actor AppAuthSessionCoordinator:
         scopeEpoch capturedEpoch: NetworkSessionEpoch
     ) async throws {
         try Task.checkCancellation()
-        guard isCurrentScope(capturedEpoch) else {
+        guard isCurrentOrClosedScope(capturedEpoch) else {
             throw AppAuthSessionCoordinatorError.staleRefreshCommit
         }
         if lifecycle.isClosed, !isAuthorizedRefreshCommit(result) {
@@ -733,7 +747,7 @@ actor AppAuthSessionCoordinator:
         }
 
         await beforeUserCoreUpdateForTesting()
-        guard isCurrentScope(capturedEpoch),
+        guard isCurrentOrClosedScope(capturedEpoch),
               staged.scopeEpoch == capturedEpoch,
               staged.refreshGeneration == refreshGeneration else {
             throw AppAuthSessionCoordinatorError.staleRefreshCommit
@@ -751,6 +765,12 @@ actor AppAuthSessionCoordinator:
                 generation: await userCore.sessionGeneration()
             )
         }
+    }
+
+    private func isCurrentOrClosedScope(_ capturedEpoch: NetworkSessionEpoch) -> Bool {
+        capturedEpoch == scopeEpoch && (
+            sessionEpochController.isOpen(epoch: capturedEpoch) || lifecycle.isClosed
+        )
     }
 
     func discardLoadedSession(_ result: AuthSessionRefreshResult) async {

@@ -76,6 +76,32 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(try controller.acquireNetworkRequestEpochLease().epoch.rawValue, 2)
     }
 
+    func testCloseRetiresLeasesAndPermanentlyClosesAdmission() throws {
+        let controller = SessionEpochController()
+        let lease = try controller.acquireNetworkRequestEpochLease()
+
+        controller.close()
+
+        XCTAssertThrowsError(try lease.checkActive()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertThrowsError(try controller.acquireNetworkRequestEpochLease()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
+    func testClosePreventsInFlightTransitionFromReopeningAdmission() throws {
+        let controller = SessionEpochController()
+        let transition = controller.beginTransition()
+
+        controller.close()
+
+        XCTAssertFalse(controller.open(transition))
+        XCTAssertThrowsError(try controller.acquireNetworkRequestEpochLease()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
     func testGCSCheckRangeEndpointUsesExternalDestinationAndParsesPermanentRedirectRange() throws {
         let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
         let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
@@ -2609,6 +2635,164 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(loadCallCount, 0)
         let storedToken = await userCore.currentToken()?.token
         XCTAssertEqual(storedToken, "valid-token")
+        await userCore.clearSession()
+    }
+
+    func testClosedCoordinatorSignOutRetiresLocalSessionWithoutReopeningAdmissionOrRefreshScope() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-a-token"))
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "unexpected-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let initialLease = try coordinator.acquireNetworkRequestEpochLease()
+        let initialScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+
+        coordinator.close()
+
+        XCTAssertThrowsError(try initialLease.checkActive()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertThrowsError(try coordinator.acquireNetworkRequestEpochLease()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+
+        _ = await coordinator.retireSessionForSignOut()
+
+        let scopeAfterSignOut = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let currentToken = await userCore.currentToken()
+        let loginRequired = await userCore.loginRequired()
+        XCTAssertTrue(initialScope.session === scopeAfterSignOut.session)
+        XCTAssertNil(currentToken)
+        XCTAssertTrue(loginRequired)
+        XCTAssertThrowsError(try coordinator.acquireNetworkRequestEpochLease()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        await userCore.clearSession()
+    }
+
+    func testCloseDuringSignOutRetirementCannotReopenAdmissionOrClearNewSession() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-a-token"))
+        let retirementStarted = AsyncGate()
+        let releaseRetirement = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeUserCoreUpdateForTesting: {
+                await retirementStarted.open()
+                await releaseRetirement.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let initialLease = try coordinator.acquireNetworkRequestEpochLease()
+        let initialScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let signOut = Task {
+            await coordinator.retireSessionForSignOut()
+        }
+
+        guard await XCTAssertGateOpens(
+            retirementStarted,
+            "Sign-out should suspend immediately before retiring UserCore."
+        ) else {
+            await releaseRetirement.open()
+            _ = await signOut.value
+            await userCore.clearSession()
+            return
+        }
+
+        coordinator.close()
+        XCTAssertThrowsError(try initialLease.checkActive()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertThrowsError(try coordinator.acquireNetworkRequestEpochLease()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+
+        await releaseRetirement.open()
+        _ = await signOut.value
+
+        let scopeAfterSignOut = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let tokenAfterSignOut = await userCore.currentToken()
+        let loginRequiredAfterSignOut = await userCore.loginRequired()
+        XCTAssertTrue(initialScope.session === scopeAfterSignOut.session)
+        XCTAssertNil(tokenAfterSignOut)
+        XCTAssertTrue(loginRequiredAfterSignOut)
+
+        let replacementCoordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "unused-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let replacementGeneration = await replacementCoordinator.beginAuthSessionCommit()
+        let didCommitReplacement = await replacementCoordinator.commitAuthSession(
+            jwtDetail(token: "account-b-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: replacementGeneration
+        )
+        XCTAssertTrue(didCommitReplacement)
+        await coordinator.handleRefreshFailure()
+
+        let storedToken = await userCore.currentToken()?.token
+        let loginRequired = await userCore.loginRequired()
+        XCTAssertEqual(storedToken, "account-b-token")
+        XCTAssertFalse(loginRequired)
+        XCTAssertThrowsError(try coordinator.acquireNetworkRequestEpochLease()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        replacementCoordinator.close()
+        await userCore.clearSession()
+    }
+
+    func testCloseAfterLocalSignOutRetirementCannotInstallReplacementRefreshScope() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-a-token"))
+        let retirementFinished = AsyncGate()
+        let releaseScopeReplacement = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            afterSessionRetirementForTesting: {
+                await retirementFinished.open()
+                await releaseScopeReplacement.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let initialLease = try coordinator.acquireNetworkRequestEpochLease()
+        let initialScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        let signOut = Task {
+            await coordinator.retireSessionForSignOut()
+        }
+
+        guard await XCTAssertGateOpens(
+            retirementFinished,
+            "Sign-out should suspend after local retirement and before replacing its refresh scope."
+        ) else {
+            await releaseScopeReplacement.open()
+            _ = await signOut.value
+            await userCore.clearSession()
+            return
+        }
+        let tokenAfterRetirement = await userCore.currentToken()
+        let loginRequiredAfterRetirement = await userCore.loginRequired()
+        XCTAssertNil(tokenAfterRetirement)
+        XCTAssertTrue(loginRequiredAfterRetirement)
+
+        coordinator.close()
+        XCTAssertThrowsError(try initialLease.checkActive()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertThrowsError(try coordinator.acquireNetworkRequestEpochLease()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+
+        await releaseScopeReplacement.open()
+        _ = await signOut.value
+
+        let scopeAfterSignOut = try appAuthSessionRefreshFlightObserver(for: coordinator)
+        XCTAssertTrue(initialScope.session === scopeAfterSignOut.session)
+        XCTAssertThrowsError(try coordinator.acquireNetworkRequestEpochLease()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
         await userCore.clearSession()
     }
 
