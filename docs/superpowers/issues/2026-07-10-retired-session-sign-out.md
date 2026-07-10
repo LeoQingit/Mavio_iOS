@@ -1,6 +1,6 @@
 # Sign Out With One-Shot Retired Session Authorization
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 
 ## Parent
@@ -14,11 +14,11 @@ Make sign-out security-first by retiring local state before transport, then send
 
 ## Acceptance criteria
 
-- [ ] Sign-out racing with refresh leaves no local session and refresh cannot restore it.
-- [ ] Sign-out racing with B login sends only A's retired token and never clears B.
-- [ ] Retired authorization is thread-safe, consumes once, and is accepted only by the fixed sign-out path.
-- [ ] A 2xx or 401 completes; network/5xx is returned without local rollback.
-- [ ] Missing retired token skips the server call and completes local logout.
+- [x] Sign-out racing with refresh leaves no local session and refresh cannot restore it.
+- [x] Sign-out racing with B login sends only A's retired token and never clears B.
+- [x] Retired authorization is thread-safe, consumes once, and is accepted only by the fixed sign-out path.
+- [x] A 2xx or 401 completes; network/5xx is returned without local rollback.
+- [x] Missing retired token skips the server call and completes local logout.
 
 ## Blocked by
 
