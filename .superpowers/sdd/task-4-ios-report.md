@@ -38,3 +38,31 @@ Status: DONE
 
 - Nested iOS core: `c9ca1b2` (`fix: reject retired iOS auth invalidation gates`).
 - iOS root: the Task 4 root commit containing this report; exact SHA is recorded in the final handoff.
+
+## Review Finding
+
+- Important: actor reentrancy lets a stale login commit resume after a newer `beginAuthSessionCommit` and unconditionally clear the newer pending tuple. Revalidate/consume the exact tuple after the store suspension and add a deterministic overlap test.
+
+## Review Resolution
+
+- Added a deterministic overlap test that pauses an old `commitAuthSession` continuation after its successful `UserCore` update, completes a newer `beginAuthSessionCommit`, and then resumes the old continuation.
+- `commitAuthSession` now consumes `pendingAuthSessionCommit` only when its generation and epoch still match the tuple captured before the store suspension.
+- Preserved the old commit's successful result because its store write already linearized before the newer transition retired it; the newest login remains authorized to commit.
+- Preserved public signatures and existing transition behavior. No sign-out, nested-core source, or Android changes were made.
+
+## Follow-up TDD And Verification Evidence
+
+- RED overlap: `xcodebuild test -project Mavio.xcodeproj -scheme Mavio -destination 'platform=iOS Simulator,id=53A7EADB-933B-439D-94E5-E2B24A3905CF' -only-testing:MavioTests/NetworkWiringTests/testSuspendedAuthSessionCommitDoesNotConsumeNewerPendingCommit -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO` failed at `XCTAssertTrue(newestDidCommit)`, proving the old continuation consumed the newer tuple.
+- GREEN overlap: the same focused test passed, 1 test, 0 failures.
+- Focused `NetworkWiringTests`: passed, 146 tests, 0 failures.
+- Full iOS app scheme: passed, 164 tests passed, 1 skipped, 0 failures.
+- Full nested `swift test`: the first run had one transient failure in unchanged `testClosingDuringCommitAuthorizationCallbackDiscardsLoadedResult`; that test then passed in isolation and the immediate full rerun passed, 542 tests, 0 failures.
+- Independent read-only review: no Critical, Important, or Minor findings.
+- `git diff --check`: passed; the nested package remained clean and unchanged.
+
+## Follow-up SHAs
+
+- Task 4 iOS root baseline: `8f0bad3b35c599a21895389380f19a769c97f6fb`.
+- iOS overlap fix and regression test: `a21a1aa219370a139520956cb1b46114de88c5dd`.
+- Nested iOS core remained unchanged at `c9ca1b205ea7b9abb6c933f2948a41be2312aacb`.
+- The report-only evidence commit SHA is recorded in the final handoff.
