@@ -5,11 +5,146 @@ Encoding.default_external = Encoding::UTF_8
 Encoding.default_internal = Encoding::UTF_8
 
 require "yaml"
+require "json"
 require "open3"
+require "shellwords"
 require "tempfile"
+require "tmpdir"
+require "fileutils"
+require "set"
 
 ROOT = File.expand_path("..", __dir__)
-ANDROID_REPO = File.expand_path("../mavio_android", ROOT)
+ANDROID_REPO = File.expand_path(ENV.fetch("MAVIO_ANDROID_REPO", "../mavio_android"), ROOT)
+ANDROID_CI_REPOSITORY = "LeoQingit/Mavio_Android"
+FORBIDDEN_IOS_COVERAGE_ENV_KEYS = %w[
+  MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT
+  MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT
+  MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS
+  MAVIO_IOS_APP_COVERAGE_TARGET_NAME
+  MAVIO_IOS_APP_COVERAGE_MIN_PERCENT
+  MAVIO_IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT
+  MAVIO_IOS_APP_CRITICAL_COVERAGE_PATTERNS
+].freeze
+FORBIDDEN_WORKFLOW_STARTUP_ENV_KEYS = %w[
+  BASH_ENV
+  ENV
+  GITHUB_ENV
+  GITHUB_PATH
+  RUBYOPT
+  PYTHONSTARTUP
+  NODE_OPTIONS
+  PATH
+].freeze
+ANDROID_NETWORK_DIRTY_PATHS = [
+  ".github",
+  "Scripts",
+  "gradlew",
+  "gradlew.bat",
+  "gradle.properties",
+  "gradle/verification-metadata.xml",
+  "gradle/wrapper/gradle-wrapper.jar",
+  "gradle/wrapper/gradle-wrapper.properties",
+  "build.gradle.kts",
+  "settings.gradle.kts",
+  "mavio-app-networking/gradle.lockfile",
+  "mavio-app-networking/build.gradle.kts",
+  "mavio-app-networking/src/main",
+  "mavio-app-networking/src/test",
+  "mavio-android-test-host",
+  "mavio-real-backend-test-support/gradle.lockfile",
+  "mavio-real-backend-test-support/build.gradle.kts",
+  "mavio-real-backend-test-support/src",
+  "mavio-network/build.gradle.kts",
+  "mavio-network"
+].freeze
+ANDROID_GRADLE_TRUST_PATHS = [
+  "gradlew",
+  "gradlew.bat",
+  "gradle/verification-metadata.xml",
+  "gradle/wrapper/gradle-wrapper.jar",
+  "gradle/wrapper/gradle-wrapper.properties",
+  "mavio-app-networking/gradle.lockfile",
+  "mavio-real-backend-test-support/gradle.lockfile"
+].freeze
+IOS_NETWORK_DIRTY_PATHS = [
+  ".github",
+  ".gitmodules",
+  "Mavio.xcodeproj",
+  "Mavio/Networking",
+  "Mavio/Requests",
+  "Mavio/App/AppSessionViewState.swift",
+  "Mavio/App/ContentView.swift",
+  "Mavio/Domain/UserCore.swift",
+  "MavioTests",
+  "NetworkContractFixtures",
+  "NetworkContractFixtures.sha256",
+  "Packages/MavioNetwork",
+  "Scripts",
+  "Tools/MavioBackendSmoke"
+].freeze
+IOS_APP_NETWORK_WIRING_REQUIRED_TESTS = [
+  "testDefaultAPIClientDependenciesLetCoordinatorOwnLoginReset()",
+  "testDefaultAPIClientSessionInvalidationDrivesLoginRequiredState()",
+  "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequired()",
+  "testAppAuthSessionCoordinatorDoesNotReturnStaleTokenWhenLoginRequired()",
+  "testUserCoreTerminalSessionClearRequiresLoginUntilNewTokenStored()",
+  "testUserCoreLoginRequiredResetRejectsStaleRefreshCommitGeneration()",
+  "testAppAPIClientCommitAuthSessionRequiresCurrentSessionGeneration()",
+  "testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterLoginRequired()",
+  "testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterNewerLogin()",
+  "testAppAuthSessionCoordinatorCurrentTokenContextCloseRaceDoesNotReturnToken()",
+  "testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceDoesNotReturnStaleTokenWhenLoginRequired()",
+  "testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceRefreshesExpiredReplacementToken()",
+  "testSetLoginVCEmitsLoginRequiredNotification()",
+  "testUserCoreLoginRequiredStateIsDurableAndClearedByTokenUpdate()",
+  "testAppSessionViewStateMarksLoginRequiredWhenNotificationArrives()",
+  "testAppSessionViewStateReadsDurableLoginRequiredStateForLateObservers()",
+  "testAppSessionViewStateDoesNotShowNetworkWiringBeforeDurableLoginStateLoads()",
+  "testAppSessionViewStateClearsLoginRequiredWhenTokenIsStored()",
+  "testAppSessionViewStateRemovesObserverFromInjectedNotificationCenter()",
+  "testContentViewBindsLoginRequiredStateToRenderedBranchContent()",
+  "testContentViewBodyUsesSessionStateToSelectRenderedBranch()",
+  "testContentViewBranchMappingUsesSessionDisplayState()",
+  "testFactoryProducedRefreshClientFailureDoesNotClearNewerLoginGeneration()",
+  "testAppAuthSessionCoordinatorSkipsStaleLoginResetWhenNewTokenArrivesAfterClear()",
+  "testAppAuthSessionCoordinatorRequiresLoginWhenProtectedCurrentTokenIsMissing()",
+  "testAppAuthSessionCoordinatorMissingProtectedTokenReportsLoginRequiredOnce()",
+  "testAppAuthSessionCoordinatorMissingProtectedTokenDoesNotClearNewerLogin()",
+  "testAppAuthSessionCoordinatorCancellationBeforeMissingProtectedTokenReportDoesNotRequireLogin()",
+  "testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureWhileLoginRequiredDoesNotReemitInvalidation()",
+  "testAppAuthSessionCoordinatorOverlappingFailureMarksLoginRequiredForLatestClearedGeneration()",
+  "testAppAuthSessionCoordinatorOverlappingRefreshFailureClearHonorsLaterBoundGeneration()",
+  "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration()",
+  "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureDoesNotLoseInvalidationDuringGenerationCapture()",
+  "testAppAuthSessionCoordinatorCloseThenRefreshFailureEmitsNoSessionInvalidationSignal()",
+  "testAppAuthSessionCoordinatorCloseBeforeSessionInvalidationHookEmitsNoSignal()",
+  "testAppAuthSessionCoordinatorCloseAfterInvalidationDecisionEmitsNoSignal()",
+  "testAppAuthSessionCoordinatorCloseMakesRefreshFailureHandlingNoOp()",
+  "testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearEmitOneSessionInvalidationSignal()",
+  "testAppAuthSessionCoordinatorRefreshFailureThatPreservesNewerTokenEmitsNoSessionInvalidationSignal()"
+].freeze
+IOS_APP_REAL_BACKEND_CONFIGURATION_REQUIRED_TESTS = [
+  "testLoadRequiresExplicitVerificationCodeByDefault()",
+  "testLoadRequiresExplicitBaseURLInReleaseGateMode()"
+].freeze
+ANDROID_REF_PIN_RUN_COMMAND = <<~'SH'.freeze
+  android_ref_file="mavio_ios/.github/network-ci/android-ref.txt"
+  if [ ! -s "$android_ref_file" ]; then
+    echo "::error title=Missing Android CI pin::.github/network-ci/android-ref.txt must contain a pinned Android commit SHA."
+    exit 1
+  fi
+  ref_bytes="$(wc -c < "$android_ref_file" | tr -d '[:space:]')"
+  android_ref="$(cat "$android_ref_file")"
+  if [ "$ref_bytes" != "40" ] && [ "$ref_bytes" != "41" ]; then
+    echo "::error title=Invalid Android CI pin::.github/network-ci/android-ref.txt must contain a full 40-character commit SHA."
+    exit 1
+  fi
+  if [ "${#android_ref}" -ne 40 ] || [ -z "${android_ref##*[!0-9a-fA-F]*}" ]; then
+    echo "::error title=Invalid Android CI pin::.github/network-ci/android-ref.txt must contain a full 40-character commit SHA."
+    exit 1
+  fi
+  echo "android_ref=$android_ref" >> "$GITHUB_OUTPUT"
+SH
 
 def workflow(path)
   YAML.load_file(File.join(ROOT, path))
@@ -28,8 +163,23 @@ def assert(condition, message)
   exit 1
 end
 
+def exits_with_status?(expected_status)
+  original_stderr = $stderr
+  File.open(File::NULL, "w") do |null|
+    $stderr = null
+    begin
+      yield
+      false
+    rescue SystemExit => error
+      error.status == expected_status
+    ensure
+      $stderr = original_stderr
+    end
+  end
+end
+
 def script(path)
-  File.read(File.join(ROOT, path), encoding: "UTF-8")
+  File.read(File.absolute_path(path) == path ? path : File.join(ROOT, path), encoding: "UTF-8")
 end
 
 def workflow_triggers(workflow_config)
@@ -76,6 +226,31 @@ def assert_pinned_ref_resolves_when_repo_exists(path, label, repo_path, repo_lab
   assert(status.success?, "#{label} must resolve to a commit in #{repo_label}: #{stderr.strip}")
 end
 
+def git_head(repo_path)
+  stdout, stderr, status = Open3.capture3(
+    "git",
+    "-C",
+    repo_path,
+    "rev-parse",
+    "HEAD"
+  )
+  assert(status.success?, "failed to read git HEAD in #{repo_path}: #{stderr.strip}")
+  stdout.strip
+end
+
+def assert_repo_head_matches_pinned_ref(path, label, repo_path, repo_label)
+  unless git_work_tree?(repo_path)
+    return warn "warning: skipping #{label} HEAD check because #{repo_label} checkout is missing at #{repo_path}"
+  end
+
+  expected = script(path).strip
+  actual = git_head(repo_path)
+  assert(
+    actual.casecmp(expected).zero?,
+    "#{repo_label} checkout HEAD #{actual} must match #{label} #{expected}; local source checks must not use a different sibling checkout"
+  )
+end
+
 def git_work_tree?(path)
   return false unless Dir.exist?(path)
 
@@ -93,30 +268,698 @@ def android_repo_available?
   git_work_tree?(ANDROID_REPO)
 end
 
-def untracked_git_files(repo_path, paths)
+def dirty_git_files(repo_path, paths)
   return [] unless git_work_tree?(repo_path)
 
   stdout, stderr, status = Open3.capture3(
     "git",
     "-C",
     repo_path,
-    "ls-files",
-    "--others",
-    "--exclude-standard",
+    "status",
+    "--porcelain",
+    "--ignore-submodules=none",
+    "--untracked-files=normal",
     "--",
     *paths
   )
-  assert(status.success?, "failed to inspect untracked files in #{repo_path}: #{stderr.strip}")
+  assert(status.success?, "failed to inspect dirty files in #{repo_path}: #{stderr.strip}")
   stdout.lines.map(&:strip).reject(&:empty?)
 end
 
-def assert_no_untracked_git_files(repo_path, label, paths)
-  files = untracked_git_files(repo_path, paths)
+def assert_no_dirty_git_files(repo_path, label, paths)
+  files = dirty_git_files(repo_path, paths)
   return if files.empty?
 
-  warn "error: #{label} has untracked network files that would be absent from a clean CI checkout:"
+  warn "error: #{label} has dirty network files that would differ from a clean CI checkout:"
   files.each { |file| warn "  #{file}" }
   exit 1
+end
+
+def assert_dirty_git_files_behavior
+  Dir.mktmpdir("mavio-dirty-git-files") do |repo|
+    Open3.capture3("git", "-C", repo, "init")
+    File.write(File.join(repo, "tracked.txt"), "clean\n")
+    _stdout, stderr, status = Open3.capture3("git", "-C", repo, "add", "tracked.txt")
+    assert(status.success?, "dirty git probe failed to add tracked file: #{stderr.strip}")
+    _stdout, stderr, status = Open3.capture3(
+      "git",
+      "-C",
+      repo,
+      "-c",
+      "user.name=Codex",
+      "-c",
+      "user.email=codex@example.invalid",
+      "commit",
+      "-m",
+      "probe"
+    )
+    assert(status.success?, "dirty git probe failed to commit tracked file: #{stderr.strip}")
+
+    File.write(File.join(repo, "tracked.txt"), "dirty\n")
+    File.write(File.join(repo, "untracked.txt"), "new\n")
+    dirty = dirty_git_files(repo, ["tracked.txt", "untracked.txt"])
+    assert(dirty.any? { |line| line.include?("tracked.txt") },
+           "dirty git probe must report modified tracked files")
+    assert(dirty.any? { |line| line.include?("untracked.txt") },
+           "dirty git probe must report untracked files")
+  end
+end
+
+def assert_ios_dirty_path_coverage
+  required_paths = [
+    "Mavio/Networking",
+    "Mavio/Requests",
+    "Mavio/App/ContentView.swift",
+    "Mavio/Domain/UserCore.swift",
+    "MavioTests",
+    "NetworkContractFixtures",
+    "NetworkContractFixtures.sha256",
+    "Packages/MavioNetwork",
+    "Scripts",
+    "Tools/MavioBackendSmoke"
+  ]
+  missing = required_paths - IOS_NETWORK_DIRTY_PATHS
+  assert(missing.empty?, "iOS dirty-tree guard is missing network truth path(s): #{missing.join(", ")}")
+end
+
+def forbidden_ios_coverage_env_entries(workflow_config)
+  entries = []
+  if workflow_config.fetch("env", {}).is_a?(Hash)
+    (workflow_config.fetch("env", {}).keys.map(&:to_s) & FORBIDDEN_IOS_COVERAGE_ENV_KEYS).each do |key|
+      entries << "workflow env #{key}"
+    end
+    (workflow_config.fetch("env", {}).keys.map(&:to_s) & FORBIDDEN_WORKFLOW_STARTUP_ENV_KEYS).each do |key|
+      entries << "workflow env #{key}"
+    end
+  end
+
+  workflow_config.fetch("jobs", {}).each do |job_name, job|
+    next unless job.is_a?(Hash)
+
+    if job.fetch("env", {}).is_a?(Hash)
+      (job.fetch("env", {}).keys.map(&:to_s) & FORBIDDEN_IOS_COVERAGE_ENV_KEYS).each do |key|
+        entries << "job #{job_name} env #{key}"
+      end
+      (job.fetch("env", {}).keys.map(&:to_s) & FORBIDDEN_WORKFLOW_STARTUP_ENV_KEYS).each do |key|
+        entries << "job #{job_name} env #{key}"
+      end
+    end
+
+    job.fetch("steps", []).each do |step|
+      next unless step.is_a?(Hash) && step.fetch("env", {}).is_a?(Hash)
+
+      step_name = step.fetch("name", "unnamed step")
+      (step.fetch("env", {}).keys.map(&:to_s) & FORBIDDEN_IOS_COVERAGE_ENV_KEYS).each do |key|
+        entries << "job #{job_name} step #{step_name} env #{key}"
+      end
+      (step.fetch("env", {}).keys.map(&:to_s) & FORBIDDEN_WORKFLOW_STARTUP_ENV_KEYS).each do |key|
+        entries << "job #{job_name} step #{step_name} env #{key}"
+      end
+    end
+  end
+  entries
+end
+
+def assert_no_forbidden_ios_coverage_env(workflow_config, path)
+  entries = forbidden_ios_coverage_env_entries(workflow_config)
+  assert(
+    entries.empty?,
+    "#{path} must not override iOS coverage policy through workflow env: #{entries.join(", ")}"
+  )
+end
+
+def network_contract_fixture_env_override_entries(workflow_config)
+  entries = []
+  expected_fixture_root = "${{ github.workspace }}/mavio_ios/NetworkContractFixtures"
+
+  if workflow_config.fetch("env", {}).is_a?(Hash) &&
+     workflow_config.fetch("env", {}).key?("MAVIO_NETWORK_CONTRACT_FIXTURES")
+    entries << "workflow env MAVIO_NETWORK_CONTRACT_FIXTURES"
+  end
+
+  workflow_config.fetch("jobs", {}).each do |job_name, job|
+    next unless job.is_a?(Hash)
+
+    if job.fetch("env", {}).is_a?(Hash) &&
+       job.fetch("env", {}).key?("MAVIO_NETWORK_CONTRACT_FIXTURES")
+      entries << "job #{job_name} env MAVIO_NETWORK_CONTRACT_FIXTURES"
+    end
+
+    job.fetch("steps", []).each do |step|
+      next unless step.is_a?(Hash)
+      env = step.fetch("env", {})
+      next unless env.is_a?(Hash) && env.key?("MAVIO_NETWORK_CONTRACT_FIXTURES")
+
+      run = step.fetch("run", "").to_s
+      step_name = step.fetch("name", "unnamed step")
+      allowed_contract_runner =
+        run.include?("run-network-unit-tests.sh") ||
+        run.include?("run-cross-platform-network-tests.sh")
+      if !allowed_contract_runner || env.fetch("MAVIO_NETWORK_CONTRACT_FIXTURES") != expected_fixture_root
+        entries << "job #{job_name} step #{step_name} env MAVIO_NETWORK_CONTRACT_FIXTURES"
+      end
+    end
+  end
+  entries
+end
+
+def assert_no_network_contract_fixture_env_override(workflow_config, path)
+  entries = network_contract_fixture_env_override_entries(workflow_config)
+  assert(
+    entries.empty?,
+    "#{path} must not redirect shared network contract fixtures through workflow env: #{entries.join(", ")}"
+  )
+end
+
+def persistent_env_mutation_entries(workflow_config)
+  entries = []
+  workflow_config.fetch("jobs", {}).each do |job_name, job|
+    next unless job.is_a?(Hash)
+
+    job.fetch("steps", []).each do |step|
+      next unless step.is_a?(Hash) && step.key?("run")
+
+      run = step.fetch("run").to_s
+      step_name = step.fetch("name", "unnamed step")
+      if run.include?("GITHUB_ENV") || run.include?("GITHUB_PATH") || run.include?("BASH_ENV")
+        entries << "job #{job_name} step #{step_name} mutates persistent shell environment"
+      end
+
+      normalized = run.gsub(/[$"\x27\{\}\s]/, "")
+      synthesized = %w[GITHUB_ENV GITHUB_PATH BASH_ENV].any? { |token| normalized.include?(token) }
+      dynamic = run.match?(/\$\{![A-Za-z_][A-Za-z0-9_]*\}/) || run.match?(/(?:^|\s)(?:eval|printf\s+-v)\b/)
+      language_env = run.match?(/\b(?:ruby|python3?|node|perl)\b/) &&
+        run.match?(/(?:ENV\[|process\.env|os\.environ|GITHUB|BASH_ENV|GITHUB_ENV|GITHUB_PATH)/)
+      inline_interpreter = run.match?(/\b(?:ruby|python3?|node|perl)\b\s+(?:-[A-Za-z]*e\b|<<)/)
+      entries << "job #{job_name} step #{step_name} synthesizes persistent shell environment variables" if synthesized || dynamic
+      entries << "job #{job_name} step #{step_name} uses language-level environment access" if language_env
+      entries << "job #{job_name} step #{step_name} uses inline script interpreter" if inline_interpreter
+    end
+  end
+  entries
+end
+
+def assert_no_persistent_env_mutation(workflow_config, path)
+  entries = persistent_env_mutation_entries(workflow_config)
+  assert(
+    entries.empty?,
+    "#{path} must not mutate or synthesize persistent shell environment: #{entries.join(", ")}"
+  )
+end
+
+def validator_android_repo_override_entries(workflow_config)
+  entries = []
+  expected_runner_repo = "${{ github.workspace }}/mavio_android"
+  if workflow_config.fetch("env", {}).is_a?(Hash) &&
+     workflow_config.fetch("env", {}).keys.map(&:to_s).include?("MAVIO_ANDROID_REPO")
+    entries << "workflow env MAVIO_ANDROID_REPO"
+  end
+
+  workflow_config.fetch("jobs", {}).each do |job_name, job|
+    next unless job.is_a?(Hash)
+
+    job_has_validator = job.fetch("steps", []).any? do |step|
+      step.is_a?(Hash) && step.fetch("run", "").to_s.include?("validate-network-ci-config.rb")
+    end
+    job_has_runner = job.fetch("steps", []).any? do |step|
+      next false unless step.is_a?(Hash)
+
+      run = step.fetch("run", "").to_s
+      run.include?("run-network-unit-tests.sh") ||
+        run.include?("run-network-coverage.sh") ||
+        run.include?("run-cross-platform-network-tests.sh")
+    end
+    if job_has_validator &&
+       job.fetch("env", {}).is_a?(Hash) &&
+       job.fetch("env", {}).keys.map(&:to_s).include?("MAVIO_ANDROID_REPO")
+      entries << "job #{job_name} env MAVIO_ANDROID_REPO"
+    end
+    if job_has_runner &&
+       job.fetch("env", {}).is_a?(Hash) &&
+       job.fetch("env", {}).key?("MAVIO_ANDROID_REPO") &&
+       job.fetch("env", {}).fetch("MAVIO_ANDROID_REPO") != expected_runner_repo
+      entries << "job #{job_name} env MAVIO_ANDROID_REPO"
+    end
+
+    job.fetch("steps", []).each do |step|
+      next unless step.is_a?(Hash)
+      run = step.fetch("run", "").to_s
+      next unless run.include?("validate-network-ci-config.rb")
+
+      step_name = step.fetch("name", "unnamed step")
+      env_keys = step.fetch("env", {}).keys.map(&:to_s)
+      entries << "job #{job_name} step #{step_name} env MAVIO_ANDROID_REPO" if env_keys.include?("MAVIO_ANDROID_REPO")
+      entries << "job #{job_name} step #{step_name} run MAVIO_ANDROID_REPO" if run.include?("MAVIO_ANDROID_REPO")
+    end
+
+    job.fetch("steps", []).each do |step|
+      next unless step.is_a?(Hash)
+
+      run = step.fetch("run", "").to_s
+      next unless run.include?("run-network-unit-tests.sh") ||
+                  run.include?("run-network-coverage.sh") ||
+                  run.include?("run-cross-platform-network-tests.sh")
+
+      step_name = step.fetch("name", "unnamed step")
+      env = step.fetch("env", {})
+      next unless env.is_a?(Hash)
+
+      if env.key?("MAVIO_ANDROID_REPO") && env.fetch("MAVIO_ANDROID_REPO") != expected_runner_repo
+        entries << "job #{job_name} step #{step_name} env MAVIO_ANDROID_REPO"
+      end
+      entries << "job #{job_name} step #{step_name} run MAVIO_ANDROID_REPO" if run.include?("MAVIO_ANDROID_REPO")
+    end
+  end
+  entries
+end
+
+def assert_no_validator_android_repo_override(workflow_config, path)
+  entries = validator_android_repo_override_entries(workflow_config)
+  assert(
+    entries.empty?,
+    "#{path} must not override MAVIO_ANDROID_REPO for the network CI validator: #{entries.join(", ")}"
+  )
+end
+
+def assert_forbidden_ios_coverage_env_behavior
+  base = {
+    "jobs" => {
+      "ios-coverage" => {
+        "steps" => [
+          {
+            "name" => "Collect iOS network coverage",
+            "env" => { "MAVIO_SKIP_ANDROID" => "1" }
+          }
+        ]
+      }
+    }
+  }
+  assert(forbidden_ios_coverage_env_entries(base).empty?,
+         "coverage env probe must allow non-policy workflow environment")
+
+  top = Marshal.load(Marshal.dump(base))
+  top["env"] = { "MAVIO_IOS_APP_COVERAGE_MIN_PERCENT" => "0" }
+  assert(forbidden_ios_coverage_env_entries(top).include?("workflow env MAVIO_IOS_APP_COVERAGE_MIN_PERCENT"),
+         "coverage env probe must detect workflow-level threshold downgrades")
+
+  job = Marshal.load(Marshal.dump(base))
+  job["jobs"]["ios-coverage"]["env"] = { "MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT" => "0" }
+  assert(forbidden_ios_coverage_env_entries(job).include?("job ios-coverage env MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT"),
+         "coverage env probe must detect job-level threshold downgrades")
+
+  step = Marshal.load(Marshal.dump(base))
+  step["jobs"]["ios-coverage"]["steps"][0]["env"]["MAVIO_IOS_APP_CRITICAL_COVERAGE_PATTERNS"] = "Mavio/Networking/AppNetworkEnvironmentProvider.swift"
+  assert(
+    forbidden_ios_coverage_env_entries(step).include?(
+      "job ios-coverage step Collect iOS network coverage env MAVIO_IOS_APP_CRITICAL_COVERAGE_PATTERNS"
+    ),
+    "coverage env probe must detect step-level critical pattern downgrades"
+  )
+
+  path_injection = Marshal.load(Marshal.dump(base))
+  path_injection["jobs"]["ios-coverage"]["steps"][0]["env"]["PATH"] = "/tmp/greenwash"
+  assert(
+    forbidden_ios_coverage_env_entries(path_injection).include?(
+      "job ios-coverage step Collect iOS network coverage env PATH"
+    ),
+    "coverage env probe must detect step-level PATH injection"
+  )
+end
+
+def assert_network_contract_fixture_env_override_behavior
+  base = {
+    "jobs" => {
+      "android-unit" => {
+        "steps" => [
+          {
+            "name" => "Run Android JVM network tests",
+            "env" => {
+              "MAVIO_NETWORK_CONTRACT_FIXTURES" => "${{ github.workspace }}/mavio_ios/NetworkContractFixtures"
+            },
+            "run" => "Scripts/run-network-unit-tests.sh"
+          }
+        ]
+      }
+    }
+  }
+  assert(network_contract_fixture_env_override_entries(base).empty?,
+         "fixture env probe must allow canonical contract fixture root on synchronized Android runner step")
+
+  top = Marshal.load(Marshal.dump(base))
+  top["env"] = { "MAVIO_NETWORK_CONTRACT_FIXTURES" => "/tmp/spoofed" }
+  assert(
+    network_contract_fixture_env_override_entries(top).include?("workflow env MAVIO_NETWORK_CONTRACT_FIXTURES"),
+    "fixture env probe must detect workflow-level fixture redirection"
+  )
+
+  job = Marshal.load(Marshal.dump(base))
+  job["jobs"]["android-unit"]["env"] = { "MAVIO_NETWORK_CONTRACT_FIXTURES" => "/tmp/spoofed" }
+  assert(
+    network_contract_fixture_env_override_entries(job).include?("job android-unit env MAVIO_NETWORK_CONTRACT_FIXTURES"),
+    "fixture env probe must detect job-level fixture redirection"
+  )
+
+  wrong_step = Marshal.load(Marshal.dump(base))
+  wrong_step["jobs"]["android-unit"]["steps"][0]["env"]["MAVIO_NETWORK_CONTRACT_FIXTURES"] = "/tmp/spoofed"
+  assert(
+    network_contract_fixture_env_override_entries(wrong_step).include?(
+      "job android-unit step Run Android JVM network tests env MAVIO_NETWORK_CONTRACT_FIXTURES"
+    ),
+    "fixture env probe must reject non-canonical fixture root on runner steps"
+  )
+end
+
+def assert_persistent_env_mutation_behavior
+  workflow_config = {
+    "jobs" => {
+      "ios-coverage" => {
+        "steps" => [
+          {
+            "name" => "Poison coverage",
+            "run" => "echo 'MAVIO_IOS_APP_COVERAGE_MIN_PERCENT=0' >> \"$GITHUB_ENV\""
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    persistent_env_mutation_entries(workflow_config).include?("job ios-coverage step Poison coverage mutates persistent shell environment"),
+    "persistent env mutation probe must reject GITHUB_ENV writes"
+  )
+
+  synthesized = {
+    "jobs" => {
+      "ios-coverage" => {
+        "steps" => [
+          {
+            "name" => "Poison coverage dynamically",
+            "run" => "n=ENV\nprintf -v k 'GITHUB_%s' \"$n\"\neval \"echo x >> \\\"\\$$k\\\"\""
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    persistent_env_mutation_entries(synthesized).include?(
+      "job ios-coverage step Poison coverage dynamically synthesizes persistent shell environment variables"
+    ),
+    "persistent env mutation probe must reject dynamic GITHUB_ENV synthesis"
+  )
+
+  language = {
+    "jobs" => {
+      "ios-coverage" => {
+        "steps" => [
+          {
+            "name" => "Poison coverage through Ruby",
+            "run" => 'ruby -e "File.open(ENV[\"GITHUB\"+\"_\"+\"ENV\"], \"a\") { |f| f.puts \"MAVIO_IOS_APP_COVERAGE_MIN_PERCENT=0\" }"'
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    persistent_env_mutation_entries(language).include?(
+      "job ios-coverage step Poison coverage through Ruby uses language-level environment access"
+    ),
+    "persistent env mutation probe must reject language-level GITHUB_ENV synthesis"
+  )
+
+  obfuscated_language = {
+    "jobs" => {
+      "ios-coverage" => {
+        "steps" => [
+          {
+            "name" => "Poison coverage through obfuscated Ruby",
+            "run" => 'ruby -e "k=[71,73,84,72,85,66,95,69,78,86].pack(\"C*\"); File.open(ENV[k], \"a\") { |f| f.puts \"MAVIO_IOS_APP_COVERAGE_MIN_PERCENT=0\" }"'
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    persistent_env_mutation_entries(obfuscated_language).include?(
+      "job ios-coverage step Poison coverage through obfuscated Ruby uses inline script interpreter"
+    ),
+    "persistent env mutation probe must reject inline interpreter obfuscation"
+  )
+
+  perl_language = {
+    "jobs" => {
+      "ios-coverage" => {
+        "steps" => [
+          {
+            "name" => "Poison coverage through Perl",
+            "run" => 'perl -e "$k = q(GITHUB_ENV); open my $fh, q(>>), $ENV{$k}; print $fh qq(MAVIO_IOS_APP_COVERAGE_MIN_PERCENT=0\n)"'
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    persistent_env_mutation_entries(perl_language).include?(
+      "job ios-coverage step Poison coverage through Perl uses language-level environment access"
+    ),
+    "persistent env mutation probe must reject Perl ENV access"
+  )
+end
+
+def conditional_required_job_entries(workflow_config, required_job_names)
+  workflow_config.fetch("jobs", {}).each_with_object([]) do |(job_name, job), entries|
+    next unless required_job_names.include?(job_name)
+    next unless job.is_a?(Hash)
+
+    entries << "job #{job_name} if" if job.key?("if")
+    entries << "job #{job_name} continue-on-error" if job.key?("continue-on-error")
+  end
+end
+
+def assert_no_conditional_required_jobs(workflow_config, path, required_job_names)
+  entries = conditional_required_job_entries(workflow_config, required_job_names)
+  assert(
+    entries.empty?,
+    "#{path} required jobs must not be conditionally skipped: #{entries.join(", ")}"
+  )
+end
+
+def assert_conditional_required_job_behavior
+  workflow_config = {
+    "jobs" => {
+      "ios-coverage" => {
+        "if" => "${{ false }}",
+        "steps" => []
+      },
+      "docs-only" => {
+        "if" => "${{ false }}",
+        "steps" => []
+      }
+    }
+  }
+  assert(
+    conditional_required_job_entries(workflow_config, ["ios-coverage"]).include?("job ios-coverage if"),
+    "required job probe must reject job-level if on required checks"
+  )
+  workflow_config["jobs"]["ios-coverage"].delete("if")
+  workflow_config["jobs"]["ios-coverage"]["continue-on-error"] = true
+  assert(
+    conditional_required_job_entries(workflow_config, ["ios-coverage"]).include?("job ios-coverage continue-on-error"),
+    "required job probe must reject job-level continue-on-error on required checks"
+  )
+  assert(
+    conditional_required_job_entries(workflow_config, ["android-unit"]).empty?,
+    "required job probe must ignore non-required conditional jobs"
+  )
+end
+
+def assert_allowed_uses_step_behavior
+  allowed = {
+    "Checkout iOS repo" => "actions/checkout",
+    "Upload logs" => "actions/upload-artifact"
+  }
+  valid_steps = [
+    { "name" => "Checkout iOS repo", "uses" => "actions/checkout@#{"a" * 40}" },
+    { "name" => "Upload logs", "uses" => "actions/upload-artifact@#{"b" * 40}" }
+  ]
+  assert(
+    uses_step_entries(valid_steps, "network-unit.yml", "ios-unit", allowed).empty?,
+    "uses-step probe must accept the reviewed action surface"
+  )
+
+  shadow_checkout = valid_steps + [
+    { "name" => "Shadow checkout", "uses" => "actions/checkout@#{"c" * 40}" }
+  ]
+  assert(
+    uses_step_entries(shadow_checkout, "network-unit.yml", "ios-unit", allowed).any? do |entry|
+      entry.include?("step Shadow checkout uses unreviewed action")
+    end,
+    "uses-step probe must reject unreviewed extra checkout steps"
+  )
+
+  wrong_action = [
+    { "name" => "Checkout iOS repo", "uses" => "actions/cache@#{"a" * 40}" },
+    { "name" => "Upload logs", "uses" => "actions/upload-artifact@#{"b" * 40}" }
+  ]
+  assert(
+    uses_step_entries(wrong_action, "network-unit.yml", "ios-unit", allowed).any? do |entry|
+      entry.include?("step Checkout iOS repo uses actions/cache, expected actions/checkout")
+    end,
+    "uses-step probe must reject reviewed step names backed by the wrong action"
+  )
+
+  duplicate_checkout = valid_steps + [
+    { "name" => "Checkout iOS repo", "uses" => "actions/checkout@#{"c" * 40}" }
+  ]
+  assert(
+    uses_step_entries(duplicate_checkout, "network-unit.yml", "ios-unit", allowed).any? do |entry|
+      entry.include?("step Checkout iOS repo expected exactly once, found 2")
+    end,
+    "uses-step probe must reject duplicate reviewed checkout steps"
+  )
+end
+
+def assert_validator_android_repo_override_behavior
+  workflow_config = {
+    "jobs" => {
+      "ci-config" => {
+        "steps" => [
+          {
+            "name" => "Validate network CI configuration",
+            "env" => { "MAVIO_ANDROID_REPO" => "/tmp/missing" },
+            "run" => "ruby Scripts/validate-network-ci-config.rb"
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    validator_android_repo_override_entries(workflow_config).include?(
+      "job ci-config step Validate network CI configuration env MAVIO_ANDROID_REPO"
+    ),
+    "validator env probe must reject MAVIO_ANDROID_REPO override"
+  )
+
+  job_env = {
+    "jobs" => {
+      "ci-config" => {
+        "env" => { "MAVIO_ANDROID_REPO" => "/tmp/missing" },
+        "steps" => [
+          {
+            "name" => "Validate network CI configuration",
+            "run" => "ruby Scripts/validate-network-ci-config.rb"
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    validator_android_repo_override_entries(job_env).include?("job ci-config env MAVIO_ANDROID_REPO"),
+    "validator env probe must reject job-level MAVIO_ANDROID_REPO override"
+  )
+
+  run_env = {
+    "jobs" => {
+      "ci-config" => {
+        "steps" => [
+          {
+            "name" => "Validate network CI configuration",
+            "run" => "MAVIO_ANDROID_REPO=/tmp/missing ruby Scripts/validate-network-ci-config.rb"
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    validator_android_repo_override_entries(run_env).include?(
+      "job ci-config step Validate network CI configuration run MAVIO_ANDROID_REPO"
+    ),
+    "validator env probe must reject inline MAVIO_ANDROID_REPO override"
+  )
+
+  runner_env = {
+    "jobs" => {
+      "android-unit" => {
+        "steps" => [
+          {
+            "name" => "Run Android JVM network tests",
+            "env" => { "MAVIO_ANDROID_REPO" => "/tmp/missing" },
+            "run" => "Scripts/run-network-unit-tests.sh"
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    validator_android_repo_override_entries(runner_env).include?(
+      "job android-unit step Run Android JVM network tests env MAVIO_ANDROID_REPO"
+    ),
+    "validator env probe must reject runner-step MAVIO_ANDROID_REPO override"
+  )
+
+  runner_job_env = {
+    "jobs" => {
+      "android-unit" => {
+        "env" => { "MAVIO_ANDROID_REPO" => "/tmp/missing" },
+        "steps" => [
+          {
+            "name" => "Run Android JVM network tests",
+            "run" => "Scripts/run-network-unit-tests.sh"
+          }
+        ]
+      }
+    }
+  }
+  assert(
+    validator_android_repo_override_entries(runner_job_env).include?("job android-unit env MAVIO_ANDROID_REPO"),
+    "validator env probe must reject runner job-level MAVIO_ANDROID_REPO override"
+  )
+end
+
+def assert_android_ref_pin_step_gate_behavior
+  valid_step = {
+    "name" => "Read Android ref pin",
+    "id" => "android_pin",
+    "shell" => "/bin/sh -e {0}",
+    "run" => ANDROID_REF_PIN_RUN_COMMAND
+  }
+  assert(
+    !exits_with_status?(1) do
+      assert_required_run_gate(
+        valid_step,
+        "network-unit.yml",
+        "Read Android ref pin",
+        ANDROID_REF_PIN_RUN_COMMAND
+      )
+    end,
+    "Android ref pin gate probe must accept the reviewed exact command"
+  )
+
+  mutated_step = valid_step.merge(
+    "run" => "#{ANDROID_REF_PIN_RUN_COMMAND}\necho \"android_ref=#{"f" * 40}\" >> \"$GITHUB_OUTPUT\"\n"
+  )
+  assert(
+    exits_with_status?(1) do
+      assert_required_run_gate(
+        mutated_step,
+        "network-unit.yml",
+        "Read Android ref pin",
+        ANDROID_REF_PIN_RUN_COMMAND
+      )
+    end,
+    "Android ref pin gate probe must reject command injection after the reviewed output"
+  )
+
+  default_shell_step = valid_step.reject { |key, _| key == "shell" }
+  assert(
+    exits_with_status?(1) do
+      assert_required_run_gate(
+        default_shell_step,
+        "network-unit.yml",
+        "Read Android ref pin",
+        ANDROID_REF_PIN_RUN_COMMAND
+      )
+    end,
+    "Android ref pin gate probe must reject default GitHub shell"
+  )
 end
 
 def skip_android_repo_assertion(name)
@@ -127,6 +970,26 @@ def extract_shell_function(body, name)
   match = body.match(/^#{Regexp.escape(name)}\(\) \{\n.*?^\}/m)
   assert(match, "missing shell function #{name}")
   match[0]
+end
+
+def extract_braced_declaration(body, marker, label)
+  start = body.index(marker)
+  assert(start, "missing #{label}")
+  brace = body.index("{", start)
+  assert(brace, "missing body for #{label}")
+
+  depth = 0
+  (brace...body.length).each do |index|
+    case body[index]
+    when "{"
+      depth += 1
+    when "}"
+      depth -= 1
+      return body[brace..index] if depth.zero?
+    end
+  end
+
+  assert(false, "unclosed body for #{label}")
 end
 
 def assert_redaction_behavior(path)
@@ -317,33 +1180,350 @@ end
 def assert_real_backend_xctest_guard_behavior
   body = script("Scripts/run-real-backend-tests.sh")
   function = extract_shell_function(body, "assert_real_backend_xctest_executed")
+  json_function = extract_shell_function(body, "assert_real_backend_xctest_results_json")
 
-  Tempfile.create(["xctest-guard-skipped", ".log"]) do |skipped_log|
-    skipped_log.write("RealBackendLifecycleTests testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle skipped\nExecuted 1 test, with 0 failures\n")
-    skipped_log.close
+  assert(body.include?("-resultBundlePath"),
+         "run-real-backend-tests.sh must write an xcresult bundle")
+  assert(function.include?("xcrun xcresulttool get test-results tests"),
+         "run-real-backend-tests.sh real backend guard must parse structured xcresult test results")
+  assert(!function.include?("grep"),
+         "run-real-backend-tests.sh real backend guard must not prove execution with log grep")
 
-    Tempfile.create(["xctest-guard-passed", ".log"]) do |passed_log|
-      passed_log.write("RealBackendLifecycleTests testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle passed\n")
-      passed_log.close
+  passed_json = {
+    "testNodes" => [
+      {
+        "nodeType" => "Test Suite",
+        "name" => "RealBackendLifecycleTests",
+        "result" => "Passed",
+        "children" => [
+          {
+            "nodeType" => "Test Case",
+            "name" => "testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle()",
+            "result" => "Passed",
+            "children" => []
+          }
+        ]
+      }
+    ]
+  }
+  skipped_json = {
+    "testNodes" => [
+      {
+        "nodeType" => "Test Suite",
+        "name" => "RealBackendLifecycleTests",
+        "result" => "Skipped",
+        "children" => [
+          {
+            "nodeType" => "Test Case",
+            "name" => "testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle()",
+            "result" => "Skipped",
+            "children" => []
+          }
+        ]
+      }
+    ]
+  }
+  missing_json = { "testNodes" => [] }
 
-      Tempfile.create(["xctest-guard-validation", ".sh"]) do |file|
-        file.write(<<~BASH)
+  Tempfile.create(["xctest-guard-passed", ".json"]) do |passed|
+    passed.write(JSON.generate(passed_json))
+    passed.close
+    Tempfile.create(["xctest-guard-skipped", ".json"]) do |skipped|
+      skipped.write(JSON.generate(skipped_json))
+      skipped.close
+      Tempfile.create(["xctest-guard-missing", ".json"]) do |missing|
+        missing.write(JSON.generate(missing_json))
+        missing.close
+        Tempfile.create(["xctest-guard-validation", ".sh"]) do |file|
+          file.write(<<~BASH)
           #!/usr/bin/env bash
           set -euo pipefail
+          #{json_function}
           #{function}
-          if assert_real_backend_xctest_executed "#{skipped_log.path}" >/dev/null 2>&1; then
-            printf 'skipped real-backend XCTest log was accepted\\n' >&2
+          assert_real_backend_xctest_results_json <"#{passed.path}"
+          if assert_real_backend_xctest_results_json <"#{skipped.path}" >/dev/null 2>&1; then
+            printf 'skipped real-backend XCTest result was accepted\\n' >&2
             exit 1
           fi
-          assert_real_backend_xctest_executed "#{passed_log.path}"
+          if assert_real_backend_xctest_results_json <"#{missing.path}" >/dev/null 2>&1; then
+            printf 'missing real-backend XCTest result was accepted\\n' >&2
+            exit 1
+          fi
         BASH
-        file.close
+          file.close
 
-        stdout, stderr, status = Open3.capture3("bash", file.path)
-        assert(status.success?, "run-real-backend-tests.sh XCTest execution guard probe failed: #{stdout}\n#{stderr}")
+          stdout, stderr, status = Open3.capture3("bash", file.path)
+          assert(status.success?, "run-real-backend-tests.sh XCTest execution guard probe failed: #{stdout}\n#{stderr}")
+        end
       end
     end
   end
+end
+
+def xcresult_test_nodes_json(suite_tests, omitted_tests: [], test_result_overrides: {})
+  omitted_tests = omitted_tests.to_set
+  nodes = suite_tests.map do |suite, tests|
+    {
+      "nodeType" => "Test Suite",
+      "name" => suite,
+      "result" => "Passed",
+      "children" => tests.reject { |test| omitted_tests.include?("#{suite}.#{test}") }.map do |test|
+        {
+          "nodeType" => "Test Case",
+          "name" => test,
+          "result" => test_result_overrides.fetch("#{suite}.#{test}", "Passed"),
+          "children" => []
+        }
+      end
+    }
+  end
+  JSON.generate("testNodes" => nodes)
+end
+
+def assert_xcresult_test_guard_behavior(function:, guard_name:, suite_tests:, label:)
+  first_suite, first_tests = suite_tests.first
+  skipped_test = "#{first_suite}.#{first_tests.first}"
+  missing_test = "#{first_suite}.#{first_tests.last}"
+  passed_json = xcresult_test_nodes_json(suite_tests)
+  skipped_json = xcresult_test_nodes_json(
+    suite_tests,
+    test_result_overrides: { skipped_test => "Skipped" }
+  )
+  missing_json = xcresult_test_nodes_json(
+    suite_tests,
+    omitted_tests: [missing_test]
+  )
+
+  Tempfile.create(["#{label}-xctest-passed", ".json"]) do |passed|
+    passed.write(passed_json)
+    passed.close
+    Tempfile.create(["#{label}-xctest-skipped", ".json"]) do |skipped|
+      skipped.write(skipped_json)
+      skipped.close
+      Tempfile.create(["#{label}-xctest-missing", ".json"]) do |missing|
+        missing.write(missing_json)
+        missing.close
+        Tempfile.create(["#{label}-xctest-guard-validation", ".sh"]) do |file|
+          file.write(<<~BASH)
+            #!/usr/bin/env bash
+            set -euo pipefail
+            #{function}
+            xcrun() {
+              local path=""
+              while [[ "$#" -gt 0 ]]; do
+                if [[ "$1" == "--path" ]]; then
+                  path="$2"
+                  shift 2
+                else
+                  shift
+                fi
+              done
+              case "$path" in
+                passed) cat "#{passed.path}" ;;
+                skipped) cat "#{skipped.path}" ;;
+                missing) cat "#{missing.path}" ;;
+                *) printf 'unexpected xcresult path: %s\\n' "$path" >&2; return 2 ;;
+              esac
+            }
+            #{guard_name} passed
+            if #{guard_name} skipped >/dev/null 2>&1; then
+              printf 'skipped #{label} XCTest result was accepted\\n' >&2
+              exit 1
+            fi
+            if #{guard_name} missing >/dev/null 2>&1; then
+              printf 'missing #{label} XCTest result was accepted\\n' >&2
+              exit 1
+            fi
+          BASH
+          file.close
+
+          stdout, stderr, status = Open3.capture3("bash", file.path)
+          assert(status.success?, "#{label} XCTest execution guard probe failed: #{stdout}\n#{stderr}")
+        end
+      end
+    end
+  end
+end
+
+def assert_ios_app_xctest_guard_behavior
+  body = script("Scripts/run-network-unit-tests.sh")
+  function = extract_shell_function(body, "assert_ios_app_xctest_executed")
+  phase = extract_shell_function(body, "phase_ios_app_network_wiring_tests")
+  test_source = script("MavioTests/NetworkWiringTests.swift")
+
+  assert(phase.include?("-resultBundlePath"),
+         "run-network-unit-tests.sh iOS app XCTest phase must write an xcresult bundle")
+  assert(phase.include?('assert_ios_app_xctest_executed "$result_bundle"'),
+         "run-network-unit-tests.sh iOS app XCTest phase must invoke the structured XCTest execution guard on its result bundle")
+  assert(function.include?("xcrun xcresulttool get test-results tests"),
+         "run-network-unit-tests.sh iOS app XCTest guard must parse structured xcresult test results")
+  assert(function.include?('"nodeType"] == "Test Suite"') &&
+         function.include?('"result"].to_s') &&
+         function.include?('"Passed"'),
+         "run-network-unit-tests.sh iOS app XCTest guard must require required suites to have Passed result")
+  assert(function.include?('"NetworkWiringTests"') &&
+         function.include?('"RealBackendConfigurationTests"'),
+         "run-network-unit-tests.sh iOS app XCTest guard must assert both required suite names")
+  assert(function.include?('"nodeType"] == "Test Case"') &&
+         function.include?("required_tests.fetch(current_suite") &&
+         function.include?("testDefaultAPIClientSessionInvalidationDrivesLoginRequiredState") &&
+         function.include?("testAppAuthSessionCoordinatorOverlappingFailureMarksLoginRequiredForLatestClearedGeneration") &&
+         function.include?("testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration"),
+         "run-network-unit-tests.sh iOS app XCTest guard must assert required test case names scoped to their suite")
+  assert(!function.include?("grep"),
+         "run-network-unit-tests.sh iOS app XCTest guard must not trust spoofable xcodebuild logs")
+  overlapping_public_failure_test = extract_braced_declaration(
+    test_source,
+    "func testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration",
+    "NetworkWiringTests.testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration"
+  )
+  assert(overlapping_public_failure_test.include?("await coordinator.handleRefreshFailure()") &&
+         overlapping_public_failure_test.include?("await userCore.loginRequired()") &&
+         overlapping_public_failure_test.include?("XCTAssertTrue(loginRequired)") &&
+         overlapping_public_failure_test.include?("XCTAssertNil(storedToken)"),
+         "NetworkWiringTests must keep a behavior-bearing public no-gate overlapping refresh-failure test")
+  assert_xcresult_test_guard_behavior(
+    function: function,
+    guard_name: "assert_ios_app_xctest_executed",
+    suite_tests: {
+      "NetworkWiringTests" => IOS_APP_NETWORK_WIRING_REQUIRED_TESTS,
+      "RealBackendConfigurationTests" => IOS_APP_REAL_BACKEND_CONFIGURATION_REQUIRED_TESTS
+    },
+    label: "run-network-unit-tests.sh iOS app"
+  )
+end
+
+def assert_ios_package_swift_test_guard_behavior
+  body = script("Scripts/run-network-unit-tests.sh")
+  filter_function = extract_shell_function(body, "ios_package_required_swift_test_filters")
+  function = extract_shell_function(body, "assert_ios_package_swift_tests_executed")
+  phase = extract_shell_function(body, "phase_ios_package_tests")
+
+  assert(phase.include?("ios-package-swift-test-output.log") &&
+         phase.include?("assert_ios_package_swift_tests_executed"),
+         "run-network-unit-tests.sh iOS package phase must capture SwiftPM output and assert required tests execute independently")
+  assert(function.include?("swift test --package-path Packages/MavioNetwork list") &&
+         function.include?('exact_identifier="MavioNetworkTests.$filter"') &&
+         function.include?("Regexp.escape") &&
+         function.include?('swift test --package-path Packages/MavioNetwork --filter "$anchored_filter"') &&
+         function.include?("Executed 0 tests") &&
+         function.include?("Executed 1 test, with 0 failures") &&
+         !function.include?("' passed"),
+         "run-network-unit-tests.sh iOS package guard must list exact required SwiftPM tests and execute them through anchored filters")
+
+  required_filters = [
+    "RetryIdempotencyContractFixtureTests/testPipelineMatchesSharedRetryIdempotencyFixtures",
+    "RedirectPolicyContractFixtureTests/testManagedSessionMatchesSharedRedirectPolicyFixtures",
+    "Auth401ReplayContractFixtureTests/testPipelineMatchesSharedAuth401ReplayFixtures",
+    "Auth401ReplayContractFixtureTests/testCorePipelineMissingTokenRemainsInvalidRequestBeforeTransport",
+    "ContractFixtureLoaderTests/testFixtureChecksumManifestMatchesSharedFixtures",
+    "EndpointAuthPolicyTests/testRefreshableEndpointProactiveRefreshFailureUsesCurrentTokenAndDoesNotNotify",
+    "CoordinatedAuthSessionTests/testCoordinatedAuthSessionRefreshFailureNotifiesOnce",
+    "TokenRefreshCoordinatorTests/testSameRefreshFlightCanReportFailureOnlyOnce",
+    "NetworkPipelineTests/testUploadTimeoutProfileRoutesNonStandardUploadDataThroughDedicatedURLSession",
+    "NetworkPipelineTests/testUploadSessionInheritsParentConfigurationAndAppliesUploadTimeouts",
+    "NetworkPipelineTests/testUploadTimeoutProfileDedicatedSessionInvalidatesOnSuccessFailureAndCancellation",
+    "NetworkPipelineTests/testEndpointFailureClassifierMapsRefreshableUnauthorizedAndTerminalFailures",
+    "NetworkPipelineTests/testHTTPStatusRetryRetriesGet429UsingRetryAfterDelta",
+    "NetworkPipelineTests/testCancellationDoesNotRetryHTTPStatusRetryAfterSleep",
+    "NetworkPipelineTests/testNetworkClientCloseCancelsInFlightOwnedURLSessionRequest",
+    "NetworkPipelineTests/testDefaultManagedSessionRejectsCrossOriginRedirect",
+    "NetworkPipelineTests/testRequestLoggingRedactsAuthorizationHeader",
+    "NetworkPipelineTests/testQueuedUploadProgressReleasesHandlerAfterCancellation"
+  ]
+  required_filters.each do |filter|
+    assert(filter_function.include?(filter), "run-network-unit-tests.sh iOS package required filters missing #{filter}")
+  end
+
+  Dir.mktmpdir("ios-package-required-test-guard") do |tmpdir|
+    Tempfile.create(["ios-package-required-test-guard", ".sh"]) do |file|
+      file.write(<<~BASH)
+        #!/usr/bin/env bash
+        set -euo pipefail
+        IOS_REPO="#{ROOT}"
+        LOG_DIR="#{tmpdir}"
+        #{filter_function}
+        #{function}
+	        swift() {
+	          local mode="run"
+	          local filter=""
+	          while [[ "$#" -gt 0 ]]; do
+	            if [[ "$1" == "list" ]]; then
+	              mode="list"
+	              shift
+	            elif [[ "$1" == "--filter" ]]; then
+	              filter="$2"
+	              shift 2
+	            else
+	              shift
+	            fi
+	          done
+	          if [[ "$mode" == "list" ]]; then
+	            #{required_filters.map { |filter| "if [[ \"${MISSING_TEST_NAME:-}\" != \"#{filter.split("/", 2).fetch(1)}\" ]]; then printf 'MavioNetworkTests.#{filter}\\n'; fi" }.join("\n            ")}
+	            return 0
+	          fi
+	          if [[ -n "${ZERO_TEST_FILTER_FRAGMENT:-}" && "$filter" == *"$ZERO_TEST_FILTER_FRAGMENT"* ]]; then
+	            printf "Test Case '-[MavioNetworkTests.SpoofedTests %s]' passed (0.001 seconds).\\n" "$ZERO_TEST_FILTER_FRAGMENT"
+	            printf "Test Suite 'Selected tests' passed.\\n\\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 seconds\\n"
+	            return 0
+	          fi
+	          printf "Test Suite 'Selected tests' passed.\\n\\t Executed 1 test, with 0 failures (0 unexpected) in 0.001 seconds\\n"
+	        }
+	        assert_ios_package_swift_tests_executed
+	        MISSING_TEST_NAME="#{required_filters.fetch(3).split("/", 2).fetch(1)}"
+	        export MISSING_TEST_NAME
+	        if assert_ios_package_swift_tests_executed >/dev/null 2>&1; then
+	          printf 'missing required SwiftPM filtered test was accepted\\n' >&2
+	          exit 1
+	        fi
+	        unset MISSING_TEST_NAME
+	        ZERO_TEST_FILTER_FRAGMENT="#{required_filters.fetch(4).split("/", 2).fetch(1)}"
+	        export ZERO_TEST_FILTER_FRAGMENT
+	        if assert_ios_package_swift_tests_executed >/dev/null 2>&1; then
+	          printf 'stdout-spoofed SwiftPM filtered test was accepted\\n' >&2
+	          exit 1
+	        fi
+	      BASH
+      file.close
+
+      stdout, stderr, status = Open3.capture3("bash", file.path)
+      assert(status.success?, "iOS package SwiftPM required-test filtered probe failed: #{stdout}\n#{stderr}")
+    end
+  end
+end
+
+def assert_ios_app_coverage_xctest_guard_behavior
+  body = script("Scripts/run-network-coverage.sh")
+  function = extract_shell_function(body, "assert_ios_app_coverage_xctest_executed")
+  phase = extract_shell_function(body, "phase_ios_app_coverage")
+
+  assert(phase.include?("-resultBundlePath"),
+         "run-network-coverage.sh iOS app coverage phase must write an xcresult bundle")
+  assert(phase.include?('assert_ios_app_coverage_xctest_executed "$IOS_APP_RESULT_BUNDLE"'),
+         "run-network-coverage.sh iOS app coverage phase must invoke the structured XCTest execution guard on its result bundle")
+  assert(function.include?("xcrun xcresulttool get test-results tests"),
+         "run-network-coverage.sh iOS app coverage guard must parse structured xcresult test results")
+  assert(function.include?('"nodeType"] == "Test Suite"') &&
+         function.include?('"result"].to_s') &&
+         function.include?('"Passed"'),
+         "run-network-coverage.sh iOS app coverage guard must require required suites to have Passed result")
+  assert(function.include?('"NetworkWiringTests"'),
+         "run-network-coverage.sh iOS app coverage guard must assert required suite names")
+  assert(function.include?('"nodeType"] == "Test Case"') &&
+         function.include?("required_tests.fetch(current_suite") &&
+         function.include?("testAppAuthSessionCoordinatorOverlappingFailureMarksLoginRequiredForLatestClearedGeneration") &&
+         function.include?("testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration"),
+         "run-network-coverage.sh iOS app coverage guard must assert required test case names scoped to their suite")
+  assert(!function.include?("grep"),
+         "run-network-coverage.sh iOS app coverage guard must not trust spoofable xcodebuild logs")
+  assert_xcresult_test_guard_behavior(
+    function: function,
+    guard_name: "assert_ios_app_coverage_xctest_executed",
+    suite_tests: {
+      "NetworkWiringTests" => IOS_APP_NETWORK_WIRING_REQUIRED_TESTS
+    },
+    label: "run-network-coverage.sh iOS app coverage"
+  )
 end
 
 def assert_junit_execution_guard_behavior
@@ -355,37 +1535,55 @@ def assert_junit_execution_guard_behavior
     wrong_method.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="notTheLifecycleMethod"/></testsuite>')
     wrong_method.close
 
-    Tempfile.create(["junit-skipped", ".xml"]) do |skipped|
-      skipped.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="real backend disposable account lifecycle"><skipped/></testcase></testsuite>')
-      skipped.close
+      Tempfile.create(["junit-skipped", ".xml"]) do |skipped|
+        skipped.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="real backend disposable account lifecycle"><skipped/></testcase></testsuite>')
+        skipped.close
 
-      Tempfile.create(["junit-passed", ".xml"]) do |passed|
-        passed.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="real backend disposable account lifecycle"/></testsuite>')
-        passed.close
+        Tempfile.create(["junit-failure", ".xml"]) do |failure|
+          failure.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="real backend disposable account lifecycle"><failure message="boom"/></testcase></testsuite>')
+          failure.close
 
-        Tempfile.create(["junit-guard-validation", ".sh"]) do |file|
-          file.write(<<~BASH)
-            #!/usr/bin/env bash
-            set -euo pipefail
-            #{function}
-            if assert_junit_test_executed "#{wrong_method.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe" >/dev/null 2>&1; then
-              printf 'wrong JUnit method was accepted\\n' >&2
-              exit 1
-            fi
-            if assert_junit_test_executed "#{skipped.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe" >/dev/null 2>&1; then
-              printf 'skipped JUnit testcase was accepted\\n' >&2
-              exit 1
-            fi
-            assert_junit_test_executed "#{passed.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe"
-          BASH
-          file.close
+          Tempfile.create(["junit-error", ".xml"]) do |error|
+            error.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="real backend disposable account lifecycle"><error message="boom"/></testcase></testsuite>')
+            error.close
 
-          stdout, stderr, status = Open3.capture3("bash", file.path)
-          assert(status.success?, "run-cross-platform-network-tests.sh JUnit execution guard probe failed: #{stdout}\n#{stderr}")
+            Tempfile.create(["junit-passed", ".xml"]) do |passed|
+              passed.write('<testsuite><testcase classname="com.mavio.network.RealBackendLifecycleSmokeTest" name="real backend disposable account lifecycle"/></testsuite>')
+              passed.close
+
+              Tempfile.create(["junit-guard-validation", ".sh"]) do |file|
+                file.write(<<~BASH)
+                  #!/usr/bin/env bash
+                  set -euo pipefail
+                  #{function}
+                  if assert_junit_test_executed "#{wrong_method.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe" >/dev/null 2>&1; then
+                    printf 'wrong JUnit method was accepted\\n' >&2
+                    exit 1
+                  fi
+                  if assert_junit_test_executed "#{skipped.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe" >/dev/null 2>&1; then
+                    printf 'skipped JUnit testcase was accepted\\n' >&2
+                    exit 1
+                  fi
+                  if assert_junit_test_executed "#{failure.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe" >/dev/null 2>&1; then
+                    printf 'failing JUnit testcase was accepted\\n' >&2
+                    exit 1
+                  fi
+                  if assert_junit_test_executed "#{error.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe" >/dev/null 2>&1; then
+                    printf 'errored JUnit testcase was accepted\\n' >&2
+                    exit 1
+                  fi
+                  assert_junit_test_executed "#{passed.path}" "com.mavio.network.RealBackendLifecycleSmokeTest" "real backend disposable account lifecycle" "#{now}" "probe"
+                BASH
+                file.close
+
+                stdout, stderr, status = Open3.capture3("bash", file.path)
+                assert(status.success?, "run-cross-platform-network-tests.sh JUnit execution guard probe failed: #{stdout}\n#{stderr}")
+              end
+            end
+          end
         end
       end
     end
-  end
 end
 
 def assert_cross_platform_runner_timeout_shape
@@ -494,6 +1692,49 @@ def assert_cross_platform_release_gate_platform_skips_fail_closed
   assert(!status.success?, "#{path} accepted MAVIO_RELEASE_GATE=1 MAVIO_SKIP_DEVICE_TESTS=1")
   assert(combined.include?("refusing to pass with MAVIO_RELEASE_GATE=1 and MAVIO_SKIP_DEVICE_TESTS=1"),
          "#{path} did not report the release-gate device skip rejection before test phases")
+end
+
+def assert_network_strict_evidence_behavior
+  [
+    ["Scripts/run-network-unit-tests.sh", "MAVIO_SKIP_IOS"],
+    ["Scripts/run-network-unit-tests.sh", "MAVIO_SKIP_ANDROID"],
+    ["Scripts/run-network-coverage.sh", "MAVIO_SKIP_IOS"],
+    ["Scripts/run-network-coverage.sh", "MAVIO_SKIP_ANDROID"]
+  ].each do |path, skip_env|
+    env = {
+      "MAVIO_NETWORK_STRICT_EVIDENCE" => "1",
+      skip_env => "1"
+    }
+    stdout, stderr, status = Open3.capture3(env, "bash", File.join(ROOT, path))
+    combined = "#{stdout}\n#{stderr}"
+    assert(!status.success?, "#{path} accepted MAVIO_NETWORK_STRICT_EVIDENCE=1 #{skip_env}=1")
+    assert(
+      combined.include?("refusing to pass with MAVIO_NETWORK_STRICT_EVIDENCE=1 and #{skip_env}=1"),
+      "#{path} did not report strict-evidence #{skip_env} rejection before test phases"
+    )
+  end
+
+  [
+    "MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT",
+    "MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT",
+    "MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS",
+    "MAVIO_IOS_APP_COVERAGE_TARGET_NAME",
+    "MAVIO_IOS_APP_COVERAGE_MIN_PERCENT",
+    "MAVIO_IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT",
+    "MAVIO_IOS_APP_CRITICAL_COVERAGE_PATTERNS"
+  ].each do |env_name|
+    env = {
+      "MAVIO_NETWORK_STRICT_EVIDENCE" => "1",
+      env_name => "0"
+    }
+    stdout, stderr, status = Open3.capture3(env, "bash", File.join(ROOT, "Scripts/run-network-coverage.sh"))
+    combined = "#{stdout}\n#{stderr}"
+    assert(!status.success?, "run-network-coverage.sh accepted strict-evidence #{env_name} override")
+    assert(
+      combined.include?("refusing to pass with MAVIO_NETWORK_STRICT_EVIDENCE=1 and #{env_name} override"),
+      "run-network-coverage.sh did not report strict-evidence #{env_name} override rejection before test phases"
+    )
+  end
 end
 
 def assert_release_gate_runner_requires_explicit_base_url(path)
@@ -947,6 +2188,8 @@ def assert_real_backend_runner_has_execution_guards
   assert(android_instrumentation.include?("--rerun-tasks") &&
          android_instrumentation.include?('rm -rf "$ANDROID_REPO/mavio-android-test-host/build/outputs/androidTest-results/connected"'),
          "Android instrumentation phase must avoid stale JUnit XML")
+  assert(android_instrumentation.include?("validate_android_gradle_wrapper || {\n    cleanup_android_secret_file\n    set -e\n    return 1\n  }"),
+         "Android instrumentation phase must fail fast if wrapper validation fails while set +e is active")
   assert(android_jvm.include?('assert_junit_test_executed "$ANDROID_REPO/mavio-network/build/test-results/test/TEST-*.xml"') &&
          android_jvm.include?('"real backend disposable account lifecycle"') &&
          android_jvm.include?("com.mavio.network.RealBackendLifecycleSmokeTest"),
@@ -962,15 +2205,108 @@ end
 def assert_all_gradle_invocations_are_hardened(path)
   lines = script(path).lines
   lines.each_with_index do |line, index|
-    next unless line.include?("./gradlew")
-    next if line.include?("printf")
+    next unless gradle_invocation_line?(line)
 
-    command = shell_continuation_block_from_lines(lines, index)
-    assert(command.include?("--no-daemon"),
+    command_block = shell_continuation_block_from_lines(lines, index)
+    assert(!gradle_invocation_has_shell_control_operator?(command_block),
+           "#{path} Gradle invocation on line #{index + 1} must not be masked or chained with shell control operators")
+    assert(!gradle_invocation_has_later_gradle_segment?(command_block),
+           "#{path} Gradle invocation on line #{index + 1} must not be followed by another Gradle command in the same shell block")
+    command = gradle_invocation_segment(command_block)
+    assert(gradle_invocation_has_token?(command, "--no-daemon"),
            "#{path} Gradle invocation on line #{index + 1} must include --no-daemon")
-    assert(command.include?("--dependency-verification strict"),
+    assert(gradle_invocation_has_strict_dependency_verification?(command),
            "#{path} Gradle invocation on line #{index + 1} must use strict dependency verification")
   end
+end
+
+def assert_android_gradle_private_home_cleanup(path, function_name)
+  body = extract_shell_function(script(path), function_name)
+  assert(body.include?('private_root="$(mktemp -d)"'),
+         "#{path} #{function_name} must allocate one private temp root for Android Gradle HOME and GRADLE_USER_HOME")
+  assert(body.include?('private_home="$private_root/home"') &&
+         body.include?('private_gradle_home="$private_root/gradle-user-home"'),
+         "#{path} #{function_name} must place private Gradle homes under the private temp root")
+  assert(body.include?("trap 'rm -rf \"$private_root\"' EXIT INT TERM"),
+         "#{path} #{function_name} must clean private Gradle homes on subshell exit and interruption")
+  assert(body.include?('rm -rf "$private_root"'),
+         "#{path} #{function_name} must also clean the private temp root after the Gradle command returns")
+end
+
+def gradle_invocation_line?(line)
+  effective = line.sub(/#.*$/, "").strip
+  return false if effective.match?(/\Arun_android_gradle(?:_with_timeout)?\s*\(\)\s*\{?\z/)
+  return false unless effective.include?("./gradlew") ||
+                      effective.include?("run_android_gradle")
+  return true if effective.match?(/(?:^|[;&|]\s*)\.\/gradlew\b/)
+  return true if effective.match?(/(?:^|[;&|]\s*)run_with_timeout\b.*\.\/gradlew\b/)
+  return true if effective.match?(/(?:^|[;&|]\s*)run_android_gradle(?:_with_timeout)?\b/)
+  return true if effective.match?(/(?:^|[;&|]\s*)env\b.*\.\/gradlew\b/)
+
+  false
+end
+
+def effective_shell_lines(lines)
+  lines.map { |line| line.sub(/#.*$/, "").strip }
+    .reject(&:empty?)
+end
+
+def android_gradle_wrapper_recheck_missing_entries(path)
+  lines = script(path).lines
+  entries = []
+  lines.each_with_index do |line, index|
+    next unless gradle_invocation_line?(line)
+
+    window = effective_shell_lines(lines[[0, index - 24].max...index]).reverse
+    has_recheck = false
+    window.each do |candidate|
+      break if candidate.match?(/\A(?:fi|done|esac|\})\b/)
+      break if candidate.match?(/\A(?:if|for|while|case|function)\b/)
+
+      if candidate == "validate_android_gradle_wrapper" ||
+          candidate.start_with?("validate_android_gradle_wrapper ||")
+        has_recheck = true
+        break
+      end
+    end
+    entries << "#{path}:#{index + 1}" unless has_recheck
+  end
+  entries
+end
+
+def assert_android_gradle_wrapper_rechecked_before_invocations(path)
+  entries = android_gradle_wrapper_recheck_missing_entries(path)
+  assert(entries.empty?,
+         "#{path} Gradle invocation(s) must revalidate Android Gradle wrapper inside the runner before Gradle: #{entries.join(", ")}")
+end
+
+def android_gradle_trust_mutation_entries(path)
+  entries = []
+  script(path).lines.each_with_index do |line, index|
+    next if line.strip.start_with?("#")
+
+    effective = line
+    normalized = effective.delete("\"'").gsub("${ANDROID_REPO}", "$ANDROID_REPO")
+    next if effective.strip.empty?
+    next unless ANDROID_GRADLE_TRUST_PATHS.any? do |trust_path|
+      normalized.include?("$ANDROID_REPO/#{trust_path}") || normalized.match?(/(?:^|\s|[=>])#{Regexp.escape(trust_path)}(?:\s|$)/)
+    end
+
+    mutates = normalized.match?(/(^|\s)(cp|mv|rm|tee|chmod|perl|python3?|ruby|sed|install|rsync)\b/) ||
+      normalized.match?(/(^|\s)dd\b.*\bof=/) ||
+      effective.include?(">") ||
+      effective.include?(">>")
+    next unless mutates
+
+    entries << "#{path}:#{index + 1}"
+  end
+  entries
+end
+
+def assert_no_android_gradle_trust_file_mutation(path)
+  entries = android_gradle_trust_mutation_entries(path)
+  assert(entries.empty?,
+         "#{path} must not mutate Android Gradle wrapper, dependency metadata, or lockfiles: #{entries.join(", ")}")
 end
 
 def assert_ios_package_coverage_fails_closed
@@ -978,12 +2314,291 @@ def assert_ios_package_coverage_fails_closed
   package_phase = extract_shell_function(body, "phase_ios_package_coverage")
   assert(body.include?("MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT"),
          "run-network-coverage.sh must define a SwiftPM package coverage minimum")
+  assert(body.include?("MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT") &&
+         body.include?("MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS"),
+         "run-network-coverage.sh must define SwiftPM package critical coverage policy")
   assert(body.include?("enforce_ios_package_coverage_threshold"),
          "run-network-coverage.sh must fail closed on SwiftPM package coverage")
+  assert(body.include?("enforce_ios_package_critical_coverage_threshold"),
+         "run-network-coverage.sh must fail closed on SwiftPM package critical coverage")
+  assert(body.include?('match?(%r{(?:^|/)Tests/})'),
+         "run-network-coverage.sh iOS package coverage must exclude package Tests from the source coverage threshold")
+  assert(body.include?('match?(%r{(?:^|/)\\.build/})') &&
+         body.include?('match?(%r{(?:^|/)MavioNetworkPackageTests\\.derived/})'),
+         "run-network-coverage.sh iOS package coverage must exclude SwiftPM generated test runner files")
   assert(package_phase.include?("--show-codecov-path") && package_phase.include?("cp \"$coverage_report_json\""),
          "run-network-coverage.sh must use SwiftPM's generated codecov report for package line coverage")
   assert(package_phase.include?("enforce_ios_package_coverage_threshold"),
          "run-network-coverage.sh iOS package coverage phase must enforce its minimum")
+  assert(package_phase.include?("enforce_ios_package_critical_coverage_threshold"),
+         "run-network-coverage.sh iOS package coverage phase must enforce critical file minimums")
+
+  Tempfile.create(["ios-package-coverage", ".json"]) do |json|
+    json.write(
+      JSON.generate(
+        "data" => [
+          {
+            "files" => [
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift",
+                "summary" => { "lines" => { "covered" => 8, "count" => 10 } }
+              },
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Tests/MavioNetworkTests/FakeHighCoverageTests.swift",
+                "summary" => { "lines" => { "covered" => 10_000, "count" => 10_000 } }
+              }
+            ]
+          }
+        ]
+      )
+    )
+    json.flush
+
+    _stdout, _stderr, status = Open3.capture3(
+      "bash",
+      File.join(ROOT, "Scripts/run-network-coverage.sh"),
+      "__enforce_ios_package_coverage_threshold",
+      json.path,
+      "90.0"
+    )
+    assert(!status.success?, "iOS package coverage accepted high test coverage masking low source coverage")
+  end
+
+  Tempfile.create(["ios-package-critical-coverage", ".json"]) do |json|
+    json.write(
+      JSON.generate(
+        "data" => [
+          {
+            "files" => [
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Auth/TokenRefreshCoordinator.swift",
+                "summary" => { "lines" => { "covered" => 90, "count" => 100 } }
+              },
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift",
+                "summary" => { "lines" => { "covered" => 9, "count" => 10 } }
+              },
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient+EndpointPipeline.swift",
+                "summary" => { "lines" => { "covered" => 9, "count" => 10 } }
+              },
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift",
+                "summary" => { "lines" => { "covered" => 9, "count" => 10 } }
+              },
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Core/AuthRetryHandler.swift",
+                "summary" => { "lines" => { "covered" => 9, "count" => 10 } }
+              },
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Session/NetworkSession.swift",
+                "summary" => { "lines" => { "covered" => 9, "count" => 10 } }
+              },
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Session/URLSessionSafetyDelegates.swift",
+                "summary" => { "lines" => { "covered" => 9, "count" => 10 } }
+              },
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Session/UploadProgressReporter.swift",
+                "summary" => { "lines" => { "covered" => 9, "count" => 10 } }
+              }
+            ]
+          }
+        ]
+      )
+    )
+    json.flush
+
+    patterns = "Packages/MavioNetwork/Sources/MavioNetwork/Auth/:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient+EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/AuthRetryHandler.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/NetworkSession.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/URLSessionSafetyDelegates.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/UploadProgressReporter.swift"
+    _stdout, stderr, status = Open3.capture3(
+      "bash",
+      File.join(ROOT, "Scripts/run-network-coverage.sh"),
+      "__enforce_ios_package_critical_coverage_threshold",
+      json.path,
+      "80.0",
+      patterns
+    )
+    assert(status.success?, "iOS package critical coverage passing probe failed: #{stderr}")
+  end
+
+  Tempfile.create(["ios-package-critical-coverage-low", ".json"]) do |json|
+    json.write(
+      JSON.generate(
+        "data" => [
+          {
+            "files" => [
+              {
+                "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift",
+                "summary" => { "lines" => { "covered" => 1, "count" => 10 } }
+              }
+            ]
+          }
+        ]
+      )
+    )
+    json.flush
+
+    _stdout, _stderr, status = Open3.capture3(
+      "bash",
+      File.join(ROOT, "Scripts/run-network-coverage.sh"),
+      "__enforce_ios_package_critical_coverage_threshold",
+      json.path,
+      "80.0",
+      "Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift"
+    )
+    assert(!status.success?, "iOS package critical coverage accepted a low-coverage critical file")
+  end
+
+  Dir.mktmpdir("ios-package-critical-coverage-source") do |repo_root|
+    expected_file = File.join(repo_root, "Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift")
+    FileUtils.mkdir_p(File.dirname(expected_file))
+    File.write(expected_file, "")
+    Tempfile.create(["ios-package-critical-coverage-missing-file", ".json"]) do |json|
+      json.write(
+        JSON.generate(
+          "data" => [
+            {
+              "files" => [
+                {
+                  "filename" => File.join(repo_root, "Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift"),
+                  "summary" => { "lines" => { "covered" => 9, "count" => 10 } }
+                }
+              ]
+            }
+          ]
+        )
+      )
+      json.flush
+
+      _stdout, _stderr, status = Open3.capture3(
+        "bash",
+        File.join(ROOT, "Scripts/run-network-coverage.sh"),
+        "__enforce_ios_package_critical_coverage_threshold",
+        json.path,
+        "80.0",
+        "Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift",
+        repo_root
+      )
+      assert(!status.success?, "iOS package critical coverage accepted a missing repo-root critical file")
+    end
+  end
+end
+
+def write_ios_app_coverage_json(file, files)
+  file.write(
+    JSON.generate(
+      "targets" => [
+        {
+          "name" => "Mavio.app",
+          "lineCoverage" => 0.9,
+          "coveredLines" => 90,
+          "executableLines" => 100,
+          "files" => files
+        }
+      ]
+    )
+  )
+  file.flush
+end
+
+def run_ios_app_critical_coverage_probe(files, minimum = "80.0", repo_root = nil)
+  Tempfile.create(["ios-app-critical-coverage", ".json"]) do |json|
+    write_ios_app_coverage_json(json, files)
+    args = [
+      "bash",
+      File.join(ROOT, "Scripts/run-network-coverage.sh"),
+      "__enforce_ios_app_critical_coverage_threshold",
+      json.path,
+	      "Mavio.app",
+	      minimum,
+	      "Mavio/Networking/:Mavio/Requests/:Mavio/App/ContentView.swift:Mavio/Domain/UserCore.swift"
+	    ]
+    args << repo_root if repo_root
+    Open3.capture3(*args)
+  end
+end
+
+def assert_ios_app_critical_coverage_guard_behavior
+  body = script("Scripts/run-network-coverage.sh")
+  assert(body.include?("ruby -rjson -rpathname -e"),
+         "run-network-coverage.sh critical coverage checker must require pathname before using Pathname")
+
+	  passing_files = [
+	    { "path" => "/tmp/source/Mavio/Networking/AppNetworkEnvironmentProvider.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Requests/ProfileRequest.swift", "lineCoverage" => 0.85, "coveredLines" => 17, "executableLines" => 20 },
+	    { "path" => "/tmp/source/Mavio/App/ContentView.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Domain/UserCore.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 }
+	  ]
+  _stdout, stderr, status = run_ios_app_critical_coverage_probe(passing_files)
+  assert(status.success?, "iOS app critical coverage passing probe failed: #{stderr}")
+
+  Dir.mktmpdir("ios-app-critical-coverage-source") do |repo_root|
+	    networking_file = File.join(repo_root, "Mavio/Networking/AppNetworkEnvironmentProvider.swift")
+	    request_file = File.join(repo_root, "Mavio/Requests/ProfileRequest.swift")
+	    content_view_file = File.join(repo_root, "Mavio/App/ContentView.swift")
+	    user_core_file = File.join(repo_root, "Mavio/Domain/UserCore.swift")
+	    FileUtils.mkdir_p(File.dirname(networking_file))
+	    FileUtils.mkdir_p(File.dirname(request_file))
+	    FileUtils.mkdir_p(File.dirname(content_view_file))
+	    FileUtils.mkdir_p(File.dirname(user_core_file))
+	    File.write(networking_file, "")
+	    File.write(request_file, "")
+	    File.write(content_view_file, "")
+	    File.write(user_core_file, "")
+	    real_xccov_shape_files = [
+	      { "path" => networking_file, "name" => "AppNetworkEnvironmentProvider.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	      { "path" => request_file, "name" => "ProfileRequest.swift", "lineCoverage" => 0.85, "coveredLines" => 17, "executableLines" => 20 },
+	      { "path" => content_view_file, "name" => "ContentView.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	      { "path" => user_core_file, "name" => "UserCore.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 }
+	    ]
+    _stdout, stderr, status = run_ios_app_critical_coverage_probe(real_xccov_shape_files, "80.0", repo_root)
+    assert(status.success?, "iOS app critical coverage must accept real xccov path+name shape: #{stderr}")
+  end
+
+	  missing_request_files = [
+	    { "path" => "/tmp/source/Mavio/Networking/AppNetworkEnvironmentProvider.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/App/ContentView.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Domain/UserCore.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 }
+	  ]
+  _stdout, _stderr, status = run_ios_app_critical_coverage_probe(missing_request_files)
+  assert(!status.success?, "iOS app critical coverage accepted missing Mavio/Requests coverage")
+
+	  zero_line_files = [
+	    { "path" => "/tmp/source/Mavio/Networking/AppNetworkEnvironmentProvider.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Requests/ProfileRequest.swift", "lineCoverage" => 1.0, "coveredLines" => 0, "executableLines" => 0 },
+	    { "path" => "/tmp/source/Mavio/App/ContentView.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Domain/UserCore.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 }
+	  ]
+  _stdout, _stderr, status = run_ios_app_critical_coverage_probe(zero_line_files)
+  assert(!status.success?, "iOS app critical coverage accepted zero-executable-line critical files")
+
+	  low_coverage_files = [
+	    { "path" => "/tmp/source/Mavio/Networking/AppNetworkEnvironmentProvider.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Requests/ProfileRequest.swift", "lineCoverage" => 0.25, "coveredLines" => 5, "executableLines" => 20 },
+	    { "path" => "/tmp/source/Mavio/App/ContentView.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Domain/UserCore.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 }
+	  ]
+  _stdout, _stderr, status = run_ios_app_critical_coverage_probe(low_coverage_files)
+  assert(!status.success?, "iOS app critical coverage accepted below-threshold critical files")
+
+	  masked_low_file = [
+	    { "path" => "/tmp/source/Mavio/Networking/AppNetworkEnvironmentProvider.swift", "lineCoverage" => 1.0, "coveredLines" => 100, "executableLines" => 100 },
+	    { "path" => "/tmp/source/Mavio/Networking/AuthRefreshClient.swift", "lineCoverage" => 0.0, "coveredLines" => 0, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Requests/ProfileRequest.swift", "lineCoverage" => 0.85, "coveredLines" => 17, "executableLines" => 20 },
+	    { "path" => "/tmp/source/Mavio/App/ContentView.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Domain/UserCore.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 }
+	  ]
+  _stdout, _stderr, status = run_ios_app_critical_coverage_probe(masked_low_file)
+  assert(!status.success?, "iOS app critical coverage accepted a low-coverage critical file masked by a sibling file")
+
+	  spoofed_path_files = [
+	    { "path" => "/tmp/source/NotMavio/Networking/FakeCovered.swift", "lineCoverage" => 1.0, "coveredLines" => 100, "executableLines" => 100 },
+	    { "path" => "/tmp/source/Mavio/Requests/ProfileRequest.swift", "lineCoverage" => 0.85, "coveredLines" => 17, "executableLines" => 20 },
+	    { "path" => "/tmp/source/Mavio/App/ContentView.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 },
+	    { "path" => "/tmp/source/Mavio/Domain/UserCore.swift", "lineCoverage" => 0.9, "coveredLines" => 9, "executableLines" => 10 }
+	  ]
+  _stdout, _stderr, status = run_ios_app_critical_coverage_probe(spoofed_path_files)
+  assert(!status.success?, "iOS app critical coverage accepted a spoofed NotMavio/Networking path")
 end
 
 def assert_real_backend_docs_do_not_inline_verification_code
@@ -1003,6 +2618,110 @@ def assert_current_review_docs_do_not_use_mutable_pin_vars
     body = script(path)
     assert(!body.match?(/\bMAVIO_(?:ANDROID|IOS)_REF\b/),
            "#{path} must describe source-controlled cross-repo pin files, not mutable MAVIO_*_REF variables")
+  end
+end
+
+def codeowners_owner_token?(token)
+  token == "@LeoQingit"
+end
+
+def codeowners_pattern_matches?(pattern, path)
+  normalized_pattern = pattern.delete_prefix("/")
+  normalized_path = path.delete_prefix("/")
+  return true if normalized_pattern == normalized_path
+
+  if normalized_pattern.end_with?("/**")
+    prefix = normalized_pattern.delete_suffix("/**")
+    return normalized_path == prefix || normalized_path.start_with?("#{prefix}/")
+  end
+
+  regex = "\\A" + Regexp.escape(normalized_pattern)
+    .gsub("\\*\\*", ".*")
+    .gsub("\\*", "[^/]*") + "\\z"
+  normalized_path.match?(Regexp.new(regex))
+end
+
+def parsed_codeowners_rules(body)
+  body.lines.each_with_object([]) do |line, rules|
+    stripped = line.sub(/#.*/, "").strip
+    next if stripped.empty? || stripped.start_with?("#")
+
+    tokens = stripped.split(/\s+/)
+    path = tokens.shift
+    rules << [path, tokens.any? { |token| codeowners_owner_token?(token) }]
+  end
+end
+
+def codeowners_paths_with_trusted_effective_owners(body, required_paths)
+  rules = parsed_codeowners_rules(body)
+  required_paths.each_with_object(Set.new) do |path, trusted_paths|
+    effective_rule = rules.reverse.find { |pattern, _trusted| codeowners_pattern_matches?(pattern, path) }
+    trusted_paths.add(path) if effective_rule&.last
+  end
+end
+
+def assert_network_ci_codeowners_guard_behavior
+  body = <<~CODEOWNERS
+    # .github/workflows/** @CommentedOwner
+    .github/CODEOWNERS @LeoQingit
+    .github/workflows/** # ownerless spoof
+    Scripts/** @LeoQingit
+    Scripts/run-network-unit-tests.sh security@example.com
+    Scripts/run-network-coverage.sh @TypoOwner
+    Scripts/run-cross-platform-network-tests.sh # @LeoQingit
+    Scripts/run-real-backend-tests.sh @TypoOwner
+  CODEOWNERS
+  required_paths = [
+    ".github/CODEOWNERS",
+    ".github/workflows/**",
+    "Scripts/run-network-unit-tests.sh",
+    "Scripts/run-network-coverage.sh",
+    "Scripts/run-cross-platform-network-tests.sh",
+    "Scripts/run-real-backend-tests.sh"
+  ]
+  paths = codeowners_paths_with_trusted_effective_owners(body, required_paths)
+
+  assert(paths.include?(".github/CODEOWNERS"),
+         "CODEOWNERS parser must accept the trusted repository owner token")
+  assert(!paths.include?("Scripts/run-network-unit-tests.sh"),
+         "CODEOWNERS parser must reject email owner tokens for trust-root rules")
+  assert(!paths.include?("Scripts/run-network-coverage.sh"),
+         "CODEOWNERS parser must reject unknown owner-looking tokens for trust-root rules")
+  assert(!paths.include?("Scripts/run-cross-platform-network-tests.sh"),
+         "CODEOWNERS parser must reject trusted owner tokens inside inline comments")
+  assert(!paths.include?(".github/workflows/**"),
+         "CODEOWNERS parser must reject commented or ownerless trust-root rules")
+  assert(!paths.include?("Scripts/run-real-backend-tests.sh"),
+         "CODEOWNERS parser must reject later untrusted owner overrides")
+end
+
+def assert_network_ci_codeowners_guard
+  required_paths = [
+    ".github/CODEOWNERS",
+    ".github/workflows/**",
+    ".github/network-ci/**",
+    "Mavio.xcodeproj/**",
+    "Mavio/App/AppSessionViewState.swift",
+    "Mavio/App/ContentView.swift",
+    "Mavio/Domain/UserCore.swift",
+    "Mavio/Networking/**",
+    "Mavio/Requests/**",
+    "NetworkContractFixtures/**",
+    "NetworkContractFixtures.sha256",
+    "Packages/MavioNetwork",
+    ".gitmodules",
+    "Scripts/validate-network-ci-config.rb",
+    "Scripts/run-network-unit-tests.sh",
+    "Scripts/run-network-coverage.sh",
+    "Scripts/run-cross-platform-network-tests.sh",
+    "Scripts/run-real-backend-tests.sh",
+    "Scripts/verify-branch-protection.sh",
+    "Scripts/verify-branch-protection-tests.sh",
+    "Tools/MavioBackendSmoke"
+  ]
+  rules = codeowners_paths_with_trusted_effective_owners(script(".github/CODEOWNERS"), required_paths)
+  required_paths.each do |path|
+    assert(rules.include?(path), ".github/CODEOWNERS must cover network CI trust root #{path}")
   end
 end
 
@@ -1028,16 +2747,81 @@ def normalized_run_command(run)
     .gsub(/\\\s+/, " ")
 end
 
-def assert_required_run_gate(step, workflow_name, step_name, expected_command = nil)
+def assert_required_run_gate(step, workflow_name, step_name, expected_command = nil, expected_shell: "/bin/sh -e {0}")
   assert(step, "#{workflow_name} must include #{step_name}")
   assert(step.key?("run"), "#{workflow_name} #{step_name} must be a run step")
   assert(!step.key?("if"), "#{workflow_name} #{step_name} must not be conditionally skipped")
   assert(!step.key?("continue-on-error"), "#{workflow_name} #{step_name} must fail the job on errors")
+  assert(step["shell"] == expected_shell,
+         "#{workflow_name} #{step_name} must use hardened shell #{expected_shell.inspect}, got #{step["shell"].inspect}")
   return unless expected_command
 
   command = normalized_run_command(step.fetch("run").to_s)
-  assert(command == expected_command,
-         "#{workflow_name} #{step_name} must run #{expected_command}, got #{command.inspect}")
+  expected = normalized_run_command(expected_command.to_s)
+  assert(command == expected,
+         "#{workflow_name} #{step_name} must run #{expected}, got #{command.inspect}")
+end
+
+def assert_android_ref_pin_step(step, workflow_name, context)
+  assert_required_run_gate(
+    step,
+    workflow_name,
+    "#{context} Android ref pin",
+    ANDROID_REF_PIN_RUN_COMMAND
+  )
+  assert(step["id"] == "android_pin",
+         "#{workflow_name} #{context} Android ref pin step must expose android_pin outputs")
+  assert(!step.key?("working-directory"),
+         "#{workflow_name} #{context} Android ref pin step must run from the workspace root")
+  assert(step.fetch("env", {}).empty?,
+         "#{workflow_name} #{context} Android ref pin step must not accept custom environment")
+end
+
+def assert_only_allowed_run_steps(steps, workflow_name, job_name, allowed_names)
+  unexpected = steps
+    .select { |step| step.is_a?(Hash) && step.key?("run") }
+    .map { |step| step.fetch("name", "unnamed step").to_s }
+    .reject { |name| allowed_names.include?(name) }
+  assert(
+    unexpected.empty?,
+    "#{workflow_name} job #{job_name} must not include unreviewed run steps: #{unexpected.join(", ")}"
+  )
+end
+
+def uses_step_entries(steps, workflow_name, job_name, allowed_action_slugs_by_name)
+  seen = Hash.new(0)
+  entries = []
+  steps.each do |step|
+    next unless step.is_a?(Hash) && step.key?("uses")
+
+    name = step.fetch("name", "unnamed step").to_s
+    uses = step.fetch("uses").to_s
+    action_slug = uses.split("@", 2).first
+    expected_slug = allowed_action_slugs_by_name[name]
+    if expected_slug.nil?
+      entries << "job #{job_name} step #{name} uses unreviewed action #{uses}"
+      next
+    end
+    seen[name] += 1
+    unless action_slug == expected_slug
+      entries << "job #{job_name} step #{name} uses #{action_slug}, expected #{expected_slug}"
+    end
+  end
+
+  allowed_action_slugs_by_name.each_key do |name|
+    next if seen[name] == 1
+
+    entries << "job #{job_name} step #{name} expected exactly once, found #{seen[name]}"
+  end
+  entries.map { |entry| "#{workflow_name} #{entry}" }
+end
+
+def assert_only_allowed_uses_steps(steps, workflow_name, job_name, allowed_action_slugs_by_name)
+  entries = uses_step_entries(steps, workflow_name, job_name, allowed_action_slugs_by_name)
+  assert(
+    entries.empty?,
+    "#{workflow_name} job #{job_name} must not include unreviewed uses steps: #{entries.join(", ")}"
+  )
 end
 
 def job_needs?(job, dependency)
@@ -1055,11 +2839,69 @@ end
 
 def shell_continuation_block_from_lines(lines, start_index)
   block = []
-  lines[start_index..].each do |line|
+  index = start_index
+  while index < lines.length
+    line = lines[index]
     block << line
-    break unless line.rstrip.end_with?("\\")
+
+    unless line.rstrip.end_with?("\\")
+      if line.match?(/\|\|\s*\{\s*$/)
+        index += 1
+        while index < lines.length
+          block << lines[index]
+          break if lines[index].match?(/^\s*\}\s*$/)
+          index += 1
+        end
+      end
+      break
+    end
+
+    index += 1
   end
   block.join
+end
+
+def gradle_invocation_segment(command)
+  command.split(/\s*(?:;|&&|\|\|)\s*/, 2).first.to_s.strip
+end
+
+def gradle_invocation_has_later_gradle_segment?(command)
+  command.split(/\s*(?:;|&&|\|\|)\s*/)[1..].to_a.any? do |segment|
+    segment.include?("./gradlew") || segment.include?("run_android_gradle")
+  end
+end
+
+def gradle_invocation_has_shell_control_operator?(command)
+  return true if command.match?(/&&|;/) || command.match?(/(?<!\|)\|(?!\|)/)
+
+  failure_handler = command.split(/\|\|/, 2)[1]
+  return false unless failure_handler
+
+  return true unless failure_handler.match?(/\A\s*\{(?:.|\n)*\}\s*\z/m)
+
+  handler_body = failure_handler
+    .sub(/\A\s*\{\s*/m, "")
+    .sub(/\s*\}\s*\z/m, "")
+  effective_lines = handler_body.lines
+    .map { |line| line.sub(/#.*$/, "").strip }
+    .reject(&:empty?)
+  effective_lines.last !~ /\A(?:return|exit)\s+1\z/
+end
+
+def gradle_invocation_tokens(command)
+  Shellwords.split(gradle_invocation_segment(command))
+rescue ArgumentError
+  []
+end
+
+def gradle_invocation_has_strict_dependency_verification?(command)
+  tokens = gradle_invocation_tokens(command)
+  tokens.each_cons(2).any? { |name, value| name == "--dependency-verification" && value == "strict" } ||
+    tokens.include?("--dependency-verification=strict")
+end
+
+def gradle_invocation_has_token?(command, token)
+  gradle_invocation_tokens(command).include?(token)
 end
 
 def line_index(body, token)
@@ -1068,18 +2910,20 @@ end
 
 def assert_android_coverage_runner_invokes_app_gate
   android_phase = extract_shell_function(script("Scripts/run-network-coverage.sh"), "phase_android_reports")
-  gradle_invocation = shell_continuation_block(android_phase, "./gradlew")
+  gradle_invocation = gradle_invocation_segment(shell_continuation_block(android_phase, "run_android_gradle"))
   set_plus_e_index = line_index(android_phase, "set +e")
-  gradle_invocation_index = line_index(android_phase, "./gradlew")
+  gradle_invocation_index = line_index(android_phase, "run_android_gradle")
   gradle_status_index = line_index(android_phase, 'gradle_status="$?"')
   set_minus_e_index = line_index(android_phase, "set -e")
   first_artifact_copy_index = line_index(android_phase, "copy_if_exists")
   return_status_index = line_index(android_phase, 'return "$gradle_status"')
 
-  assert(gradle_invocation.include?(":mavio-app-networking:jacocoTestCoverageVerification"),
-         "run-network-coverage.sh Android coverage phase must run mavio-app-networking Jacoco coverage verification in its Gradle invocation")
-  assert(gradle_invocation.include?("--no-daemon") &&
-         gradle_invocation.include?("--dependency-verification strict"),
+  assert(gradle_invocation_has_token?(gradle_invocation, ":mavio-app-networking:check"),
+         "run-network-coverage.sh Android coverage phase must run mavio-app-networking check so required-test, critical-target, and Jacoco gates execute")
+  assert(!gradle_invocation_has_token?(gradle_invocation, ":mavio-app-networking:test"),
+         "run-network-coverage.sh Android coverage phase must not bypass mavio-app-networking check with test-only execution")
+  assert(gradle_invocation_has_token?(gradle_invocation, "--no-daemon") &&
+         gradle_invocation_has_strict_dependency_verification?(gradle_invocation),
          "run-network-coverage.sh Android coverage phase Gradle invocation must stay hardened")
   assert(set_plus_e_index && gradle_invocation_index && gradle_status_index &&
          set_minus_e_index && first_artifact_copy_index && return_status_index &&
@@ -1090,6 +2934,122 @@ def assert_android_coverage_runner_invokes_app_gate
          set_minus_e_index < first_artifact_copy_index &&
          first_artifact_copy_index < return_status_index,
          "run-network-coverage.sh Android coverage phase must preserve Gradle failure status after copying artifacts")
+end
+
+def assert_gradle_invocation_segment_behavior
+  spoofed = './gradlew --no-daemon :mavio-network:check :mavio-app-networking:check; echo "--dependency-verification strict"'
+  segment = gradle_invocation_segment(spoofed)
+  assert(segment == "./gradlew --no-daemon :mavio-network:check :mavio-app-networking:check",
+         "Gradle invocation segment must ignore later shell commands")
+  assert(!gradle_invocation_has_strict_dependency_verification?(spoofed),
+         "Gradle invocation tokens must not accept strict flags from later shell text")
+  assert(!gradle_invocation_has_later_gradle_segment?(spoofed),
+         "Gradle invocation extra-segment guard must allow non-Gradle cleanup/logging segments")
+
+  property_spoof = './gradlew --no-daemon -Pnote="--dependency-verification strict" :mavio-network:check :mavio-app-networking:check'
+  assert(!gradle_invocation_has_strict_dependency_verification?(property_spoof),
+         "Gradle invocation tokens must not accept strict flags embedded in another argument")
+
+  second_gradle = './gradlew --no-daemon --dependency-verification strict :mavio-network:check :mavio-app-networking:check; ./gradlew :mavio-app-networking:test'
+  assert(gradle_invocation_has_later_gradle_segment?(second_gradle),
+         "Gradle invocation extra-segment guard must detect later Gradle commands")
+  masked = './gradlew --no-daemon --dependency-verification strict :mavio-network:check :mavio-app-networking:check || true'
+  assert(gradle_invocation_has_shell_control_operator?(masked),
+         "Gradle invocation shell control guard must detect failure masking")
+
+  fail_fast_cleanup = "./gradlew --no-daemon --dependency-verification strict :mavio-network:check || {\n  cleanup_android_secret_file\n  return 1\n}"
+  assert(!gradle_invocation_has_shell_control_operator?(fail_fast_cleanup),
+         "Gradle invocation shell control guard must allow fail-fast cleanup handlers")
+
+  masked_cleanup = "./gradlew --no-daemon --dependency-verification strict :mavio-network:check || {\n  cleanup_android_secret_file\n  return 1 || true\n}"
+  assert(gradle_invocation_has_shell_control_operator?(masked_cleanup),
+         "Gradle invocation shell control guard must reject masked cleanup handlers")
+
+  comment_spoof_cleanup = "./gradlew --no-daemon --dependency-verification strict :mavio-network:check || {\n  # return 1\n  true\n}"
+  assert(gradle_invocation_has_shell_control_operator?(comment_spoof_cleanup),
+         "Gradle invocation shell control guard must reject comment-spoofed cleanup handlers")
+end
+
+def assert_android_gradle_runner_hardening_behavior
+  missing_recheck = <<~'BASH'
+    phase_android() {
+      cd "$ANDROID_REPO"
+      ./gradlew --no-daemon --dependency-verification strict :mavio-network:check
+    }
+  BASH
+  Tempfile.create(["android-runner-hardening", ".sh"]) do |file|
+    file.write(missing_recheck)
+    file.close
+    entries = android_gradle_wrapper_recheck_missing_entries(file.path)
+    assert(entries.any?, "runner hardening probe accepted missing wrapper recheck")
+  end
+
+  unreachable_recheck = <<~'BASH'
+    phase_android() {
+      cd "$ANDROID_REPO"
+      if false; then
+        validate_android_gradle_wrapper
+      fi
+      ./gradlew --no-daemon --dependency-verification strict :mavio-network:check
+    }
+  BASH
+  Tempfile.create(["android-runner-unreachable-recheck", ".sh"]) do |file|
+    file.write(unreachable_recheck)
+    file.close
+    entries = android_gradle_wrapper_recheck_missing_entries(file.path)
+    assert(entries.any?, "runner hardening probe accepted unreachable wrapper recheck")
+  end
+
+  printf_chained_gradle = <<~'BASH'
+    phase_android() {
+      cd "$ANDROID_REPO"
+      validate_android_gradle_wrapper
+      printf '%s\n' starting; ./gradlew :mavio-network:check
+    }
+  BASH
+  Tempfile.create(["android-runner-printf-gradle", ".sh"]) do |file|
+    file.write(printf_chained_gradle)
+    file.close
+    entries = android_gradle_wrapper_recheck_missing_entries(file.path)
+    command_block = shell_continuation_block_from_lines(script(file.path).lines, 3)
+    assert(gradle_invocation_line?(script(file.path).lines.fetch(3)),
+           "runner hardening probe must scan same-line printf plus Gradle")
+    assert(entries.empty?, "runner hardening probe must recognize same-line printf plus Gradle as a Gradle invocation")
+    assert(gradle_invocation_has_shell_control_operator?(command_block),
+           "runner hardening probe must reject same-line printf plus weak Gradle invocation")
+    assert(exits_with_status?(1) { assert_all_gradle_invocations_are_hardened(file.path) },
+           "runner hardening probe must fail through the complete Gradle hardening scan")
+  end
+
+  mutating_runner = <<~'BASH'
+    phase_android() {
+      cd "$ANDROID_REPO"
+      printf '%s\\n' '#!/bin/sh' 'exit 0' > "$ANDROID_REPO/gradlew"
+      validate_android_gradle_wrapper
+      ./gradlew --no-daemon --dependency-verification strict :mavio-network:check
+    }
+  BASH
+  Tempfile.create(["android-runner-mutation", ".sh"]) do |file|
+    file.write(mutating_runner)
+    file.close
+    entries = android_gradle_trust_mutation_entries(file.path)
+    assert(entries.any?, "runner hardening probe must reject Android Gradle trust file mutation")
+  end
+
+  brace_mutating_runner = <<~'BASH'
+    phase_android() {
+      cd "$ANDROID_REPO"
+      install ./replacement "${ANDROID_REPO}/gradle/wrapper/gradle-wrapper.jar"
+      validate_android_gradle_wrapper
+      ./gradlew --no-daemon --dependency-verification strict :mavio-network:check
+    }
+  BASH
+  Tempfile.create(["android-runner-brace-mutation", ".sh"]) do |file|
+    file.write(brace_mutating_runner)
+    file.close
+    entries = android_gradle_trust_mutation_entries(file.path)
+    assert(entries.any?, "runner hardening probe must reject braced Android Gradle trust file mutation")
+  end
 end
 
 def collect_workflow_uses(value, refs = [])
@@ -1121,6 +3081,12 @@ assert_pinned_ref_resolves_when_repo_exists(
   ANDROID_REPO,
   "mavio_android"
 )
+assert_repo_head_matches_pinned_ref(
+  ".github/network-ci/android-ref.txt",
+  ".github/network-ci/android-ref.txt",
+  ANDROID_REPO,
+  "mavio_android"
+)
 
 unit_workflow_body = script(".github/workflows/network-unit.yml")
 real_backend_workflow_body = script(".github/workflows/network-real-backend.yml")
@@ -1128,23 +3094,51 @@ assert(!unit_workflow_body.include?("vars.MAVIO_ANDROID_REF"),
        "network-unit.yml must use .github/network-ci/android-ref.txt instead of mutable vars.MAVIO_ANDROID_REF")
 assert(!real_backend_workflow_body.include?("vars.MAVIO_ANDROID_REF"),
        "network-real-backend.yml must use .github/network-ci/android-ref.txt instead of mutable vars.MAVIO_ANDROID_REF")
-assert(!unit_workflow_body.include?("tr -d '[:space:]'"),
-       "network-unit.yml must not normalize whitespace in the Android ref pin")
-assert(!real_backend_workflow_body.include?("tr -d '[:space:]'"),
-       "network-real-backend.yml must not normalize whitespace in the Android ref pin")
-assert(unit_workflow_body.include?('\A[0-9a-fA-F]{40}\n?\z'),
-       "network-unit.yml must validate the Android ref pin as a whole file")
-assert(real_backend_workflow_body.include?('\A[0-9a-fA-F]{40}\n?\z'),
-       "network-real-backend.yml must validate the Android ref pin as a whole file")
+assert(!unit_workflow_body.include?("vars.MAVIO_ANDROID_REPOSITORY"),
+       "network-unit.yml must pin Android repository identity in source control")
+assert(!real_backend_workflow_body.include?("vars.MAVIO_ANDROID_REPOSITORY"),
+       "network-real-backend.yml must pin Android repository identity in source control")
+assert(unit_workflow_body.include?('ref_bytes="$(wc -c < "$android_ref_file" | tr -d ') &&
+       !unit_workflow_body.include?('${ref_bytes//[[:space:]]/}') &&
+       unit_workflow_body.include?('android_ref="$(cat "$android_ref_file")') &&
+       unit_workflow_body.include?('[ "$ref_bytes" != "40" ] && [ "$ref_bytes" != "41" ]') &&
+       unit_workflow_body.include?('${android_ref##*[!0-9a-fA-F]*}'),
+       "network-unit.yml must validate the Android ref pin as a whole file with POSIX-safe byte counting")
+assert(real_backend_workflow_body.include?('ref_bytes="$(wc -c < "$android_ref_file" | tr -d ') &&
+       !real_backend_workflow_body.include?('${ref_bytes//[[:space:]]/}') &&
+       real_backend_workflow_body.include?('android_ref="$(cat "$android_ref_file")') &&
+       real_backend_workflow_body.include?('[ "$ref_bytes" != "40" ] && [ "$ref_bytes" != "41" ]') &&
+       real_backend_workflow_body.include?('${android_ref##*[!0-9a-fA-F]*}'),
+       "network-real-backend.yml must validate the Android ref pin as a whole file with POSIX-safe byte counting")
 assert_current_review_docs_do_not_use_mutable_pin_vars
+assert_network_ci_codeowners_guard_behavior
+assert_network_ci_codeowners_guard
 
 unit = workflow(".github/workflows/network-unit.yml")
 real_backend = workflow(".github/workflows/network-real-backend.yml")
+assert_no_forbidden_ios_coverage_env(unit, "network-unit.yml")
+assert_no_forbidden_ios_coverage_env(real_backend, "network-real-backend.yml")
+assert_no_network_contract_fixture_env_override(unit, "network-unit.yml")
+assert_no_network_contract_fixture_env_override(real_backend, "network-real-backend.yml")
+assert_no_persistent_env_mutation(unit, "network-unit.yml")
+assert_no_persistent_env_mutation(real_backend, "network-real-backend.yml")
+assert_no_conditional_required_jobs(unit, "network-unit.yml", %w[ci-config ios-unit ios-coverage android-unit])
+assert_no_validator_android_repo_override(unit, "network-unit.yml")
+assert_no_validator_android_repo_override(real_backend, "network-real-backend.yml")
 assert_immutable_action_refs(unit, "network-unit.yml")
 assert_immutable_action_refs(real_backend, "network-real-backend.yml")
 branch_protection_script = script("Scripts/verify-branch-protection.sh")
+assert(branch_protection_script.include?('github_actions_app_id="15368"'),
+       "verify-branch-protection.sh must bind required checks to the GitHub Actions app source")
+assert(branch_protection_script.include?("requires_github_actions_check"),
+       "verify-branch-protection.sh must reject required checks from any-source or non-Actions sources")
+assert(branch_protection_script.include?('verify_repo "LeoQingit/MavioNetworkAndroid"'),
+       "verify-branch-protection.sh must verify the standalone Android network repository")
+assert(branch_protection_script.include?('select((.enforcement // "disabled") == "active")'),
+       "verify-branch-protection.sh must only accept active GitHub rulesets, not evaluate-mode rulesets")
 required_branch_contexts = shell_array_values(branch_protection_script, "ios_required_contexts") +
-  shell_array_values(branch_protection_script, "android_required_contexts")
+  shell_array_values(branch_protection_script, "android_required_contexts") +
+  shell_array_values(branch_protection_script, "android_network_required_contexts")
 forbidden_branch_contexts = shell_array_values(branch_protection_script, "ios_forbidden_contexts")
 manual_only_contexts = [
   unit,
@@ -1182,24 +3176,123 @@ ci_config_ios_checkout = checkout_step(ci_config_steps, "Checkout iOS repo")
 ci_config_android_validation = checkout_step(ci_config_steps, "Read Android ref pin")
 ci_config_android_checkout = checkout_step(ci_config_steps, "Checkout Android repo")
 ci_config_network_validation = checkout_step(ci_config_steps, "Validate network CI configuration")
+ci_config_branch_protection_tests = checkout_step(ci_config_steps, "Run branch protection verifier probes")
+ci_config_branch_protection = ci_config_steps.find { |step| step["name"] == "Verify remote branch protection" }
 ci_config_android_validation_index = step_index(ci_config_steps, "Read Android ref pin")
 ci_config_android_checkout_index = step_index(ci_config_steps, "Checkout Android repo")
 ci_config_network_validation_index = step_index(ci_config_steps, "Validate network CI configuration")
+ci_config_branch_protection_tests_index = step_index(ci_config_steps, "Run branch protection verifier probes")
+ci_config_branch_protection_index = step_index(ci_config_steps, "Verify remote branch protection")
+assert(ci_config_branch_protection,
+       "network-unit.yml ci-config job must run remote branch-protection verification")
+assert(fetch_path(ci_config_branch_protection, "env", "GH_TOKEN") == "${{ secrets.MAVIO_BRANCH_PROTECTION_READ_TOKEN }}",
+       "network-unit.yml branch-protection verification must use MAVIO_BRANCH_PROTECTION_READ_TOKEN through GH_TOKEN")
+branch_protection_run = ci_config_branch_protection.fetch("run")
+expected_branch_protection_run = <<~SH.strip
+  if [ -z "${GH_TOKEN:-}" ]; then
+    echo "::error title=Missing branch protection verifier token::Set MAVIO_BRANCH_PROTECTION_READ_TOKEN so the required ci-config gate can verify remote branch protection."
+    exit 1
+  fi
+  Scripts/verify-branch-protection.sh
+SH
+assert(branch_protection_run.strip == expected_branch_protection_run,
+       "network-unit.yml branch-protection step must fail closed without credentials and run exactly Scripts/verify-branch-protection.sh")
+assert(!ci_config_branch_protection.key?("if"),
+       "network-unit.yml Verify remote branch protection must not be conditionally skipped at the step level")
+assert(!ci_config_branch_protection.key?("continue-on-error"),
+       "network-unit.yml Verify remote branch protection must fail the job when the verifier runs and fails")
+assert(ci_config_branch_protection["shell"] == "/bin/sh -e {0}",
+       "network-unit.yml Verify remote branch protection must use /bin/sh -e {0}")
 unit_ios_steps = fetch_path(unit, "jobs", "ios-unit", "steps")
 unit_coverage_steps = fetch_path(unit, "jobs", "ios-coverage", "steps")
-unit_ios_checkout = unit_ios_steps.find { |step| step["uses"]&.start_with?("actions/checkout@") }
+unit_ios_checkout = checkout_step(unit_ios_steps, "Checkout iOS repo")
 unit_ios_run = checkout_step(unit_ios_steps, "Run iOS network unit tests")
-unit_coverage_checkout = unit_coverage_steps.find { |step| step["uses"]&.start_with?("actions/checkout@") }
+unit_coverage_checkout = checkout_step(unit_coverage_steps, "Checkout iOS repo")
 unit_coverage_run = checkout_step(unit_coverage_steps, "Collect iOS network coverage")
 android_steps = fetch_path(unit, "jobs", "android-unit", "steps")
 unit_validation = checkout_step(android_steps, "Read Android ref pin")
 unit_checkout = checkout_step(android_steps, "Checkout Android repo")
 unit_run = checkout_step(android_steps, "Run Android JVM network tests")
 unit_wrapper_validation = checkout_step(android_steps, "Validate Android Gradle wrapper")
+unit_dependency_validation = checkout_step(android_steps, "Validate Android dependency verification")
 unit_validation_index = step_index(android_steps, "Read Android ref pin")
 unit_checkout_index = step_index(android_steps, "Checkout Android repo")
 unit_wrapper_validation_index = step_index(android_steps, "Validate Android Gradle wrapper")
+unit_dependency_validation_index = step_index(android_steps, "Validate Android dependency verification")
 unit_run_index = step_index(android_steps, "Run Android JVM network tests")
+
+assert_only_allowed_run_steps(
+  ci_config_steps,
+  "network-unit.yml",
+  "ci-config",
+  [
+    "Read Android ref pin",
+    "Validate network CI configuration",
+    "Run branch protection verifier probes",
+    "Verify remote branch protection"
+  ]
+)
+assert_only_allowed_run_steps(
+  unit_ios_steps,
+  "network-unit.yml",
+  "ios-unit",
+  ["Run iOS network unit tests"]
+)
+assert_only_allowed_run_steps(
+  unit_coverage_steps,
+  "network-unit.yml",
+  "ios-coverage",
+  ["Collect iOS network coverage"]
+)
+assert_only_allowed_run_steps(
+  android_steps,
+  "network-unit.yml",
+  "android-unit",
+  [
+    "Read Android ref pin",
+    "Validate Android Gradle wrapper",
+    "Validate Android dependency verification",
+    "Run Android JVM network tests"
+  ]
+)
+assert_only_allowed_uses_steps(
+  ci_config_steps,
+  "network-unit.yml",
+  "ci-config",
+  {
+    "Checkout iOS repo" => "actions/checkout",
+    "Checkout Android repo" => "actions/checkout"
+  }
+)
+assert_only_allowed_uses_steps(
+  unit_ios_steps,
+  "network-unit.yml",
+  "ios-unit",
+  {
+    "Checkout iOS repo" => "actions/checkout",
+    "Upload logs" => "actions/upload-artifact"
+  }
+)
+assert_only_allowed_uses_steps(
+  unit_coverage_steps,
+  "network-unit.yml",
+  "ios-coverage",
+  {
+    "Checkout iOS repo" => "actions/checkout",
+    "Upload coverage artifacts" => "actions/upload-artifact"
+  }
+)
+assert_only_allowed_uses_steps(
+  android_steps,
+  "network-unit.yml",
+  "android-unit",
+  {
+    "Checkout iOS scripts" => "actions/checkout",
+    "Checkout Android repo" => "actions/checkout",
+    "Set up JDK 17" => "actions/setup-java",
+    "Upload logs" => "actions/upload-artifact"
+  }
+)
 
 assert_recursive_checkout(ci_config_ios_checkout, "network-unit.yml ci-config iOS checkout")
 assert(ci_config_ios_checkout.dig("with", "path") == "mavio_ios",
@@ -1212,22 +3305,39 @@ assert(ci_config_android_validation_index && ci_config_android_checkout_index &&
 assert(ci_config_android_checkout_index && ci_config_network_validation_index &&
        ci_config_android_checkout_index < ci_config_network_validation_index,
        "network-unit.yml ci-config must checkout Android before validate-network-ci-config.rb")
+assert(ci_config_network_validation_index && ci_config_branch_protection_index &&
+       ci_config_network_validation_index < ci_config_branch_protection_index,
+       "network-unit.yml ci-config must validate source configuration before remote branch protection")
 assert(ci_config_android_checkout.dig("with", "path") == "mavio_android",
        "network-unit.yml ci-config Android checkout must use path mavio_android")
-assert(ci_config_android_validation["id"] == "android_pin",
-       "network-unit.yml ci-config Android ref pin step must expose android_pin outputs")
-assert(ci_config_android_validation.dig("env", "MAVIO_ANDROID_REPOSITORY") == "${{ vars.MAVIO_ANDROID_REPOSITORY }}",
-       "network-unit.yml ci-config must validate MAVIO_ANDROID_REPOSITORY")
-assert(ci_config_android_validation.fetch("run").include?(".github/network-ci/android-ref.txt"),
-       "network-unit.yml ci-config must read .github/network-ci/android-ref.txt")
-assert(ci_config_android_validation.fetch("run").include?("android_ref="),
-       "network-unit.yml ci-config must expose android_ref as a step output")
+assert_android_ref_pin_step(ci_config_android_validation, "network-unit.yml", "ci-config")
 assert(ci_config_android_checkout.dig("with", "ref") == "${{ steps.android_pin.outputs.android_ref }}",
        "network-unit.yml ci-config Android checkout must use the source-controlled Android ref pin")
+assert(ci_config_android_checkout.dig("with", "repository") == ANDROID_CI_REPOSITORY,
+       "network-unit.yml ci-config Android checkout must use the source-controlled Android repository")
 assert(ci_config_android_checkout.dig("with", "submodules") == "recursive",
        "network-unit.yml ci-config Android checkout must fetch submodules recursively")
+assert(!ci_config_android_checkout.key?("if"),
+       "network-unit.yml ci-config Android checkout must not be conditionally skipped")
 assert(ci_config_network_validation.dig("working-directory") == "mavio_ios",
        "network-unit.yml ci-config validator must run from mavio_ios")
+assert_required_run_gate(
+  ci_config_network_validation,
+  "network-unit.yml",
+  "Validate network CI configuration",
+  'env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" /usr/bin/ruby --disable=gems Scripts/validate-network-ci-config.rb'
+)
+assert(ci_config_branch_protection_tests,
+       "network-unit.yml ci-config job must run mocked branch-protection verifier probes")
+assert_required_run_gate(
+  ci_config_branch_protection_tests,
+  "network-unit.yml",
+  "Run branch protection verifier probes",
+  "bash Scripts/verify-branch-protection-tests.sh"
+)
+assert(ci_config_branch_protection_tests_index && ci_config_branch_protection_index &&
+       ci_config_branch_protection_tests_index < ci_config_branch_protection_index,
+       "network-unit.yml ci-config must run branch-protection probes before remote branch protection verification")
 assert_recursive_checkout(unit_ios_checkout, "network-unit.yml iOS unit checkout")
 assert_required_run_gate(
   unit_ios_run,
@@ -1247,20 +3357,11 @@ assert(android_steps.count { |step| step["name"] == "Checkout Android repo" } ==
        "network-unit.yml must checkout the Android repo exactly once")
 assert(unit_validation_index && unit_checkout_index && unit_validation_index < unit_checkout_index,
        "network-unit.yml must read the Android ref pin before checkout")
-assert(unit_validation["id"] == "android_pin",
-       "network-unit.yml Android ref pin step must expose android_pin outputs")
-assert(unit_validation.dig("env", "MAVIO_ANDROID_REPOSITORY") == "${{ vars.MAVIO_ANDROID_REPOSITORY }}",
-       "network-unit.yml must validate MAVIO_ANDROID_REPOSITORY")
-assert(!unit_validation.fetch("env", {}).key?("MAVIO_ANDROID_REF"),
-       "network-unit.yml must not read MAVIO_ANDROID_REF from mutable repository variables")
-assert(unit_validation.fetch("run").include?(".github/network-ci/android-ref.txt"),
-       "network-unit.yml must read .github/network-ci/android-ref.txt")
-assert(unit_validation.fetch("run").include?("android_ref="),
-       "network-unit.yml must expose android_ref as a step output")
-assert(unit_validation.fetch("run").include?('\A[0-9a-fA-F]{40}\n?\z'),
-       "network-unit.yml must validate the Android ref pin as a whole file")
+assert_android_ref_pin_step(unit_validation, "network-unit.yml", "android-unit")
 assert(unit_checkout.dig("with", "ref") == "${{ steps.android_pin.outputs.android_ref }}",
        "network-unit.yml Android checkout must use the source-controlled Android ref pin")
+assert(unit_checkout.dig("with", "repository") == ANDROID_CI_REPOSITORY,
+       "network-unit.yml Android checkout must use the source-controlled Android repository")
 assert(unit_checkout.dig("with", "submodules") == "recursive",
        "network-unit.yml Android checkout must fetch submodules recursively")
 assert(!unit_checkout.key?("if"), "network-unit.yml Android checkout must not be conditionally skipped")
@@ -1275,8 +3376,26 @@ assert(unit_run.dig("env", "MAVIO_NETWORK_CONTRACT_FIXTURES") == "${{ github.wor
 assert(unit_wrapper_validation, "network-unit.yml must validate Android Gradle wrapper before running Gradle")
 assert(unit_wrapper_validation_index && unit_run_index && unit_wrapper_validation_index < unit_run_index,
        "network-unit.yml must validate Android Gradle wrapper before Android Gradle tests")
-assert(unit_wrapper_validation.fetch("run").include?("Scripts/validate-gradle-wrapper.sh"),
-       "network-unit.yml Android wrapper validation must run Scripts/validate-gradle-wrapper.sh")
+assert_required_run_gate(
+  unit_wrapper_validation,
+  "network-unit.yml",
+  "Validate Android Gradle wrapper",
+  "Scripts/validate-gradle-wrapper.sh"
+)
+assert(unit_dependency_validation, "network-unit.yml must validate Android dependency verification before running Gradle")
+assert(unit_dependency_validation_index && unit_run_index && unit_dependency_validation_index < unit_run_index,
+       "network-unit.yml must validate Android dependency verification before Android Gradle tests")
+assert(unit_wrapper_validation_index && unit_dependency_validation_index &&
+       unit_wrapper_validation_index < unit_dependency_validation_index,
+       "network-unit.yml must validate Android Gradle wrapper before dependency verification")
+assert(unit_dependency_validation.dig("working-directory") == "mavio_android",
+       "network-unit.yml Android dependency verification validator must run from mavio_android")
+assert_required_run_gate(
+  unit_dependency_validation,
+  "network-unit.yml",
+  "Validate Android dependency verification",
+  "bash Scripts/validate-gradle-dependency-verification.sh"
+)
 
 real_steps = fetch_path(real_backend, "jobs", "real-backend", "steps")
 real_ios_checkout = checkout_step(real_steps, "Checkout iOS repo")
@@ -1284,11 +3403,13 @@ real_validation = checkout_step(real_steps, "Read Android ref pin")
 real_checkout = checkout_step(real_steps, "Checkout Android repo")
 real_run = checkout_step(real_steps, "Run synchronized real backend tests")
 real_wrapper_validation = checkout_step(real_steps, "Validate Android Gradle wrapper")
+real_dependency_validation = checkout_step(real_steps, "Validate Android dependency verification")
 real_network_ci_validation = checkout_step(real_steps, "Validate network CI configuration")
 real_avd_provisioning = checkout_step(real_steps, "Provision Android AVD")
 real_validation_index = step_index(real_steps, "Read Android ref pin")
 real_checkout_index = step_index(real_steps, "Checkout Android repo")
 real_wrapper_validation_index = step_index(real_steps, "Validate Android Gradle wrapper")
+real_dependency_validation_index = step_index(real_steps, "Validate Android dependency verification")
 real_network_ci_validation_index = step_index(real_steps, "Validate network CI configuration")
 real_avd_provisioning_index = step_index(real_steps, "Provision Android AVD")
 real_run_index = step_index(real_steps, "Run synchronized real backend tests")
@@ -1296,6 +3417,30 @@ real_triggers = real_backend["on"] || real_backend[true]
 real_skip_device_tests = real_run.dig("env", "MAVIO_SKIP_DEVICE_TESTS")
 real_inputs = real_triggers.fetch("workflow_dispatch").fetch("inputs", {})
 
+assert_only_allowed_run_steps(
+  real_steps,
+  "network-real-backend.yml",
+  "real-backend",
+  [
+    "Read Android ref pin",
+    "Validate network CI configuration",
+    "Provision Android AVD",
+    "Validate Android Gradle wrapper",
+    "Validate Android dependency verification",
+    "Run synchronized real backend tests"
+  ]
+)
+assert_only_allowed_uses_steps(
+  real_steps,
+  "network-real-backend.yml",
+  "real-backend",
+  {
+    "Checkout iOS repo" => "actions/checkout",
+    "Checkout Android repo" => "actions/checkout",
+    "Set up JDK 17" => "actions/setup-java",
+    "Upload logs" => "actions/upload-artifact"
+  }
+)
 assert_recursive_checkout(real_ios_checkout, "network-real-backend.yml iOS checkout")
 assert(!real_inputs.key?("run_device_tests"),
        "network-real-backend.yml release gate must not expose a run_device_tests input")
@@ -1310,21 +3455,12 @@ assert(real_steps.count { |step| step["name"] == "Checkout Android repo" } == 1,
        "network-real-backend.yml must checkout the Android repo exactly once")
 assert(real_validation_index && real_checkout_index && real_validation_index < real_checkout_index,
        "network-real-backend.yml must read the Android ref pin before checkout")
-assert(real_validation["id"] == "android_pin",
-       "network-real-backend.yml Android ref pin step must expose android_pin outputs")
-assert(real_validation.dig("env", "MAVIO_ANDROID_REPOSITORY") == "${{ vars.MAVIO_ANDROID_REPOSITORY }}",
-       "network-real-backend.yml must validate MAVIO_ANDROID_REPOSITORY")
-assert(!real_validation.fetch("env", {}).key?("MAVIO_ANDROID_REF"),
-       "network-real-backend.yml must not read MAVIO_ANDROID_REF from mutable repository variables")
-assert(real_validation.fetch("run").include?(".github/network-ci/android-ref.txt"),
-       "network-real-backend.yml must read .github/network-ci/android-ref.txt")
-assert(real_validation.fetch("run").include?("android_ref="),
-       "network-real-backend.yml must expose android_ref as a step output")
-assert(real_validation.fetch("run").include?('\A[0-9a-fA-F]{40}\n?\z'),
-       "network-real-backend.yml must validate the Android ref pin as a whole file")
+assert_android_ref_pin_step(real_validation, "network-real-backend.yml", "real-backend")
 assert(!real_checkout.key?("if"), "network-real-backend.yml Android checkout must not be conditionally skipped")
 assert(real_checkout.dig("with", "ref") == "${{ steps.android_pin.outputs.android_ref }}",
        "network-real-backend.yml Android checkout must use the source-controlled Android ref pin")
+assert(real_checkout.dig("with", "repository") == ANDROID_CI_REPOSITORY,
+       "network-real-backend.yml Android checkout must use the source-controlled Android repository")
 assert(real_checkout.dig("with", "submodules") == "recursive",
        "network-real-backend.yml Android checkout must fetch submodules recursively")
 assert_required_run_gate(
@@ -1342,16 +3478,44 @@ assert(real_run.dig("env", "MAVIO_NETWORK_CONTRACT_FIXTURES") == "${{ github.wor
 assert(real_wrapper_validation, "network-real-backend.yml must validate Android Gradle wrapper before running Gradle")
 assert(real_wrapper_validation_index && real_run_index && real_wrapper_validation_index < real_run_index,
        "network-real-backend.yml must validate Android Gradle wrapper before real backend tests")
-assert(real_wrapper_validation.fetch("run").include?("Scripts/validate-gradle-wrapper.sh"),
-       "network-real-backend.yml Android wrapper validation must run Scripts/validate-gradle-wrapper.sh")
+assert_required_run_gate(
+  real_wrapper_validation,
+  "network-real-backend.yml",
+  "Validate Android Gradle wrapper",
+  "Scripts/validate-gradle-wrapper.sh"
+)
+assert(real_dependency_validation, "network-real-backend.yml must validate Android dependency verification before running Gradle")
+assert(real_dependency_validation_index && real_run_index && real_dependency_validation_index < real_run_index,
+       "network-real-backend.yml must validate Android dependency verification before real backend tests")
+assert(real_wrapper_validation_index && real_dependency_validation_index &&
+       real_wrapper_validation_index < real_dependency_validation_index,
+       "network-real-backend.yml must validate Android Gradle wrapper before dependency verification")
+assert(real_dependency_validation.dig("working-directory") == "mavio_android",
+       "network-real-backend.yml Android dependency verification validator must run from mavio_android")
+assert_required_run_gate(
+  real_dependency_validation,
+  "network-real-backend.yml",
+  "Validate Android dependency verification",
+  "bash Scripts/validate-gradle-dependency-verification.sh"
+)
 assert(real_network_ci_validation, "network-real-backend.yml must run the network CI configuration validator")
 assert(real_network_ci_validation.dig("working-directory") == "mavio_ios",
        "network-real-backend.yml network CI validator must run from mavio_ios")
-assert(real_network_ci_validation.fetch("run").include?("ruby Scripts/validate-network-ci-config.rb"),
-       "network-real-backend.yml network CI validator must run Scripts/validate-network-ci-config.rb")
+assert_required_run_gate(
+  real_network_ci_validation,
+  "network-real-backend.yml",
+  "Validate network CI configuration",
+  'env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" /usr/bin/ruby --disable=gems Scripts/validate-network-ci-config.rb'
+)
 assert(real_network_ci_validation_index && real_run_index && real_network_ci_validation_index < real_run_index,
        "network-real-backend.yml network CI validator must run before synchronized tests")
+assert(real_network_ci_validation_index && real_wrapper_validation_index &&
+       real_network_ci_validation_index < real_wrapper_validation_index,
+       "network-real-backend.yml network CI validator must run before Android wrapper validation")
 assert(real_avd_provisioning, "network-real-backend.yml must provision the default Android AVD before synchronized tests")
+assert(real_network_ci_validation_index && real_avd_provisioning_index &&
+       real_network_ci_validation_index < real_avd_provisioning_index,
+       "network-real-backend.yml network CI validator must run before Android AVD provisioning")
 assert(real_avd_provisioning_index && real_run_index && real_avd_provisioning_index < real_run_index,
        "network-real-backend.yml Android AVD provisioning must run before synchronized tests")
 real_avd_run = real_avd_provisioning.fetch("run")
@@ -1389,7 +3553,12 @@ end
 
 ["Scripts/run-cross-platform-network-tests.sh", "Scripts/run-network-unit-tests.sh", "Scripts/run-network-coverage.sh"].each do |path|
   assert_all_gradle_invocations_are_hardened(path)
+  assert_android_gradle_wrapper_rechecked_before_invocations(path)
+  assert_no_android_gradle_trust_file_mutation(path)
 end
+assert_android_gradle_private_home_cleanup("Scripts/run-cross-platform-network-tests.sh", "run_android_gradle_with_timeout")
+assert_android_gradle_private_home_cleanup("Scripts/run-network-unit-tests.sh", "run_android_gradle")
+assert_android_gradle_private_home_cleanup("Scripts/run-network-coverage.sh", "run_android_gradle")
 
 unit_runner = script("Scripts/run-network-unit-tests.sh")
 assert(unit_runner.include?("phase_ios_backend_smoke_tool_tests"),
@@ -1400,6 +3569,10 @@ assert(unit_runner.include?('skip_phase "iOS backend smoke tool tests" "MAVIO_SK
        "run-network-unit-tests.sh must explicitly skip backend smoke tool tests only when iOS is skipped")
 assert(unit_runner.include?("-only-testing:MavioTests/RealBackendConfigurationTests"),
        "run-network-unit-tests.sh iOS app network wiring phase must include RealBackendConfigurationTests")
+assert(unit_runner.include?("assert_ios_app_xctest_executed"),
+       "run-network-unit-tests.sh must fail if its app XCTest targets are skipped or not executed")
+assert_ios_app_xctest_guard_behavior
+assert_ios_package_swift_test_guard_behavior
 assert(unit_runner.include?(":mavio-app-networking:check"),
        "run-network-unit-tests.sh Android phase must run mavio-app-networking check so Jacoco coverage verification is part of the unit gate")
 assert(!unit_runner.include?(":mavio-app-networking:test"),
@@ -1432,6 +3605,7 @@ cross_platform_runner = script("Scripts/run-cross-platform-network-tests.sh")
 assert(cross_platform_runner.include?('MAVIO_RELEASE_GATE:-}" == "1" && "${MAVIO_SKIP_DEVICE_TESTS:-}" == "1"') &&
        cross_platform_runner.include?("refusing to pass with MAVIO_RELEASE_GATE=1 and MAVIO_SKIP_DEVICE_TESTS=1"),
        "run-cross-platform-network-tests.sh must fail instead of passing when release-gate device phases are skipped")
+assert_network_strict_evidence_behavior
 assert_release_gate_runner_requires_explicit_base_url("Scripts/run-cross-platform-network-tests.sh")
 assert_release_gate_runner_requires_explicit_base_url("Scripts/run-real-backend-tests.sh")
 assert_release_gate_runner_rejects_default_verification_code("Scripts/run-cross-platform-network-tests.sh")
@@ -1441,7 +3615,20 @@ assert_real_backend_runner_defaults_to_https("Scripts/run-real-backend-tests.sh"
 assert_real_backend_runner_rejects_cleartext_without_opt_in("Scripts/run-cross-platform-network-tests.sh")
 assert_real_backend_runner_rejects_cleartext_without_opt_in("Scripts/run-real-backend-tests.sh")
 assert_ios_package_coverage_fails_closed
+assert_ios_app_coverage_xctest_guard_behavior
+assert_ios_app_critical_coverage_guard_behavior
+assert_gradle_invocation_segment_behavior
+assert_android_gradle_runner_hardening_behavior
 assert_android_coverage_runner_invokes_app_gate
+assert_dirty_git_files_behavior
+assert_ios_dirty_path_coverage
+assert_forbidden_ios_coverage_env_behavior
+assert_network_contract_fixture_env_override_behavior
+assert_persistent_env_mutation_behavior
+assert_conditional_required_job_behavior
+assert_allowed_uses_step_behavior
+assert_validator_android_repo_override_behavior
+assert_android_ref_pin_step_gate_behavior
 assert_real_backend_cleanup_is_bounded
 assert_real_backend_parent_secret_cleanup
 assert_real_backend_secret_file_handoff
@@ -1450,20 +3637,17 @@ assert_cross_platform_emulator_cleanup_is_bounded
 assert_android_real_backend_infra
 assert_real_backend_runner_has_execution_guards
 assert_real_backend_docs_do_not_inline_verification_code
-assert_no_untracked_git_files(
+assert_no_dirty_git_files(
   ROOT,
   "iOS root",
-  [
-    ".github",
-    "Mavio/Networking",
-    "Mavio/Domain/UserCore.swift",
-    "MavioTests",
-    "NetworkContractFixtures",
-    "NetworkContractFixtures.sha256",
-    "Scripts"
-  ]
+  IOS_NETWORK_DIRTY_PATHS
 )
-assert_no_untracked_git_files(
+assert_no_dirty_git_files(
+  ANDROID_REPO,
+  "Android sibling checkout",
+  ANDROID_NETWORK_DIRTY_PATHS
+) if android_repo_available?
+assert_no_dirty_git_files(
   File.join(ROOT, "Packages/MavioNetwork"),
   "iOS MavioNetwork package",
   [

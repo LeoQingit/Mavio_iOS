@@ -51,6 +51,52 @@ validate_base_url() {
   fi
 }
 
+validate_android_gradle_wrapper() {
+  if [[ ! -x "$ANDROID_REPO/Scripts/validate-gradle-wrapper.sh" ]]; then
+    printf "missing Android Gradle wrapper validator. Set MAVIO_ANDROID_REPO to the Android repo path.\n" >&2
+    return 1
+  fi
+
+  (cd "$ANDROID_REPO" && bash Scripts/validate-gradle-wrapper.sh)
+}
+
+run_android_gradle_with_timeout() {
+  local timeout_seconds="$1"
+  shift
+
+  local private_root private_home private_gradle_home wrapper_name status errexit_was_set=0
+  private_root="$(mktemp -d)"
+  private_home="$private_root/home"
+  private_gradle_home="$private_root/gradle-user-home"
+  mkdir -p "$private_home" "$private_gradle_home" || {
+    rm -rf "$private_root"
+    return 1
+  }
+  wrapper_name="gradle""w"
+  case "$-" in
+    *e*) errexit_was_set=1; set +e ;;
+  esac
+  (
+    trap 'rm -rf "$private_root"' EXIT INT TERM
+    run_with_timeout "$timeout_seconds" \
+      env \
+        -u GRADLE_OPTS \
+        -u JAVA_TOOL_OPTIONS \
+        -u JDK_JAVA_OPTIONS \
+        -u _JAVA_OPTIONS \
+        HOME="$private_home" \
+        GRADLE_USER_HOME="$private_gradle_home" \
+        "$PWD/$wrapper_name" \
+        "$@"
+  )
+  status="$?"
+  rm -rf "$private_root"
+  if [[ "$errexit_was_set" -eq 1 ]]; then
+    set -e
+  fi
+  return "$status"
+}
+
 verification_code_source() {
   if [[ -n "${MAVIO_TEST_VERIFICATION_CODE_FILE:-}" ]]; then
     printf "MAVIO_TEST_VERIFICATION_CODE_FILE"
@@ -541,6 +587,7 @@ assert_junit_test_executed() {
 
     matched_tests = 0
     matched_skipped = 0
+    matched_failed = 0
     files.each do |path|
       next if File.mtime(path).to_i < phase_started_at.to_i
       document = REXML::Document.new(File.read(path))
@@ -550,11 +597,13 @@ assert_junit_test_executed() {
 
         matched_tests += 1
         matched_skipped += 1 if testcase.elements["skipped"]
+        matched_failed += 1 if testcase.elements["failure"] || testcase.elements["error"]
       end
     end
 
     abort "error: #{label} did not execute #{class_name}.#{method_name} in fresh JUnit XML" if matched_tests.zero?
     abort "error: #{label} skipped #{matched_skipped} #{class_name}.#{method_name} test(s)" if matched_skipped.positive?
+    abort "error: #{label} failed #{matched_failed} #{class_name}.#{method_name} test(s)" if matched_failed.positive?
   ' "$xml_glob" "$class_name" "$method_name" "$phase_started_at" "$label"
 }
 
@@ -1011,19 +1060,18 @@ android_jvm_smoke() {
   local phase_started_at
   phase_started_at="$(date +%s)"
   rm -rf "$ANDROID_REPO/mavio-network/build/test-results/test"
-  run_with_timeout "$TEST_TIMEOUT_SECONDS" \
-    env \
-      MAVIO_RUN_REAL_BACKEND_TESTS=1 \
-      MAVIO_TEST_BASE_URL="$BASE_URL" \
-      MAVIO_TEST_VERIFICATION_CODE_FILE="$VERIFICATION_CODE_FILE" \
-      MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
-      ./gradlew \
-        --no-daemon \
-        --dependency-verification strict \
-        --rerun-tasks \
-        -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
-        -Dmavio.requireExternalContractFixtures=true \
-        :mavio-network:test --tests com.mavio.network.RealBackendLifecycleSmokeTest
+  validate_android_gradle_wrapper
+  MAVIO_RUN_REAL_BACKEND_TESTS=1 \
+    MAVIO_TEST_BASE_URL="$BASE_URL" \
+    MAVIO_TEST_VERIFICATION_CODE_FILE="$VERIFICATION_CODE_FILE" \
+    MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
+    run_android_gradle_with_timeout "$TEST_TIMEOUT_SECONDS" \
+      --no-daemon \
+      --dependency-verification strict \
+      --rerun-tasks \
+      -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
+      -Dmavio.requireExternalContractFixtures=true \
+      :mavio-network:test --tests com.mavio.network.RealBackendLifecycleSmokeTest
   assert_junit_test_executed "$ANDROID_REPO/mavio-network/build/test-results/test/TEST-*.xml" \
     "com.mavio.network.RealBackendLifecycleSmokeTest" \
     "real backend disposable account lifecycle" \
@@ -1084,17 +1132,16 @@ android_instrumentation() {
   printf "%s" "$VERIFICATION_CODE" >"$local_secret_file"
 
   cd "$ANDROID_REPO"
-  run_with_timeout "$TEST_TIMEOUT_SECONDS" \
-    env \
-      MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
-      ./gradlew \
-        --no-daemon \
-        --dependency-verification strict \
-        --rerun-tasks \
-        -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
-        -Dmavio.requireExternalContractFixtures=true \
-        :mavio-android-test-host:installDebug \
-        :mavio-android-test-host:installDebugAndroidTest || {
+  validate_android_gradle_wrapper
+  MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
+    run_android_gradle_with_timeout "$TEST_TIMEOUT_SECONDS" \
+      --no-daemon \
+      --dependency-verification strict \
+      --rerun-tasks \
+      -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
+      -Dmavio.requireExternalContractFixtures=true \
+      :mavio-android-test-host:installDebug \
+      :mavio-android-test-host:installDebugAndroidTest || {
           cleanup_android_secret_file
           return 1
         }
@@ -1110,19 +1157,22 @@ android_instrumentation() {
   rm -f "$local_secret_file"
 
   set +e
-  run_with_timeout "$TEST_TIMEOUT_SECONDS" \
-    env \
-      MAVIO_RUN_REAL_BACKEND_TESTS=1 \
-      MAVIO_TEST_BASE_URL="$BASE_URL" \
-      MAVIO_TEST_VERIFICATION_CODE_FILE="$device_secret_file" \
-      MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
-      ./gradlew \
-        --no-daemon \
-        --dependency-verification strict \
-        --rerun-tasks \
-        -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
-        -Dmavio.requireExternalContractFixtures=true \
-        :mavio-android-test-host:connectedDebugAndroidTest
+  validate_android_gradle_wrapper || {
+    cleanup_android_secret_file
+    set -e
+    return 1
+  }
+  MAVIO_RUN_REAL_BACKEND_TESTS=1 \
+    MAVIO_TEST_BASE_URL="$BASE_URL" \
+    MAVIO_TEST_VERIFICATION_CODE_FILE="$device_secret_file" \
+    MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
+    run_android_gradle_with_timeout "$TEST_TIMEOUT_SECONDS" \
+      --no-daemon \
+      --dependency-verification strict \
+      --rerun-tasks \
+      -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
+      -Dmavio.requireExternalContractFixtures=true \
+      :mavio-android-test-host:connectedDebugAndroidTest
   local status="$?"
   set -e
   cleanup_android_secret_file

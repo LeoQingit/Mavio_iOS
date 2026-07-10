@@ -1,3 +1,5 @@
+Status: ready-for-agent
+
 ## What to build
 
 Reconcile Android standalone network CI to the reviewed iOS fixture commit and fail validation when required canonical fixtures are missing.

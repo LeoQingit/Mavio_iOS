@@ -1,3 +1,5 @@
+Status: ready-for-agent
+
 ## What to build
 
 Make `Tools/MavioBackendSmoke` default to HTTPS and require explicit cleartext opt-in for HTTP real-backend URLs.

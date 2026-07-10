@@ -1,3 +1,5 @@
+Status: ready-for-agent
+
 ## What to build
 
 Make local workflow validators reject mutable GitHub Action refs.

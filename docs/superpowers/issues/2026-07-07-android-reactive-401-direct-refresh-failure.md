@@ -1,3 +1,5 @@
+Status: ready-for-agent
+
 ## What to build
 
 Fix Android reactive 401 handling so direct `AuthSessionRefreshing` refresh transport failures are surfaced instead of being converted to terminal Unauthorized.

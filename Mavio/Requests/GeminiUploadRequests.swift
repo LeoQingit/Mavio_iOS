@@ -82,8 +82,7 @@ public enum GeminiUploadEndpoints {
                     expectedFileSize: Int64(fileSize),
                     timeoutProfile: .largeFileUploadOptimized
                 )
-            ),
-            replayPolicy: .replaySafe
+            )
         )
     }
 
@@ -139,6 +138,7 @@ public enum GeminiUploadEndpoints {
             ],
             task: task,
             replayPolicy: replayPolicy,
+            transportRetryPolicy: .disabled,
             responseDecoder: .json()
         )
     }

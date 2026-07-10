@@ -1,3 +1,5 @@
+Status: ready-for-agent
+
 ## What to build
 
 Close the iOS real-backend simulator verification-code cleanup race by making the simulator-side secret path known and registered before the secret is written.

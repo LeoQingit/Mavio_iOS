@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "sign-out-204-clears-matching-session",
+      "operation": "signOut",
+      "initialToken": "local-session-token",
+      "initialExpiresAtUnixSeconds": 4102444800,
+      "responseStatus": 204,
+      "expectedStoredToken": null,
+      "expectedLoginRequired": true,
+      "expectedLoadedPaths": ["/sessions/current"],
+      "expectedAuthorizationHeaders": ["Bearer local-session-token"]
+    },
+    {
+      "name": "sign-out-401-treated-as-invalidated",
+      "operation": "signOut",
+      "initialToken": "local-session-token",
+      "initialExpiresAtUnixSeconds": 4102444800,
+      "responseStatus": 401,
+      "expectedStoredToken": null,
+      "expectedLoginRequired": true,
+      "expectedLoadedPaths": ["/sessions/current"],
+      "expectedAuthorizationHeaders": ["Bearer local-session-token"]
+    },
+    {
+      "name": "sign-out-preserves-newer-login",
+      "operation": "signOut",
+      "initialToken": "sign-out-token",
+      "initialExpiresAtUnixSeconds": 4102444800,
+      "responseStatus": 204,
+      "replacementTokenBeforeResponse": "newer-login-token",
+      "replacementExpiresAtUnixSeconds": 4102448400,
+      "expectedStoredToken": "newer-login-token",
+      "expectedLoginRequired": false,
+      "expectedLoadedPaths": ["/sessions/current"],
+      "expectedAuthorizationHeaders": ["Bearer sign-out-token"]
+    },
+    {
+      "name": "sign-out-expired-token-does-not-refresh",
+      "operation": "signOut",
+      "initialToken": "expired-sign-out-token",
+      "initialExpiresAtUnixSeconds": 0,
+      "responseStatus": 204,
+      "expectedStoredToken": null,
+      "expectedLoginRequired": true,
+      "expectedLoadedPaths": ["/sessions/current"],
+      "expectedAuthorizationHeaders": ["Bearer expired-sign-out-token"]
+    }
+  ]
+}

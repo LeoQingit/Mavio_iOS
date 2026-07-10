@@ -1,5 +1,7 @@
 import Foundation
 @_spi(AuthSessionRefreshLoading) @testable import MavioNetwork
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Mavio
 
@@ -381,6 +383,7 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(destination.url, uploadURL)
         XCTAssertEqual(endpoint.method, .post)
         XCTAssertEqual(endpoint.replayPolicy, .automatic)
+        XCTAssertEqual(endpoint.transportRetryPolicy, .disabled)
         XCTAssertEqual(endpoint.headers["Content-Length"], "3")
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Offset"], "0")
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Command"], "upload, finalize")
@@ -468,7 +471,8 @@ final class NetworkWiringTests: XCTestCase {
         )
 
         XCTAssertEqual(endpoint.headers["Content-Length"], "\(fileData.count)")
-        XCTAssertEqual(endpoint.replayPolicy, .replaySafe)
+        XCTAssertEqual(endpoint.replayPolicy, .automatic)
+        XCTAssertEqual(endpoint.transportRetryPolicy, .disabled)
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Offset"], "0")
         XCTAssertEqual(endpoint.headers["X-Goog-Upload-Command"], "upload, finalize")
 
@@ -864,6 +868,201 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(sessionOwner.configuration.httpCookieAcceptPolicy, .never)
     }
 
+    func testDefaultAPIClientDependenciesLetCoordinatorOwnLoginReset() throws {
+        let source = try appNetworkClientSource()
+        let factoryBody = try XCTUnwrap(source.staticFunctionBody(named: "makeAppAuthSessionCoordinator"))
+
+        XCTAssertFalse(factoryBody.contains("sessionInvalidationHandler:"))
+        XCTAssertFalse(factoryBody.contains("UserCore.shared.setLoginVC()"))
+    }
+
+    func testDefaultAPIClientSessionInvalidationDrivesLoginRequiredState() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(token: "expired-token", expiresAt: Date(timeIntervalSince1970: 1)))
+        let client = MavioAPIClient.makeClient(dependencies: MavioAPIClient.Dependencies())
+        defer {
+            client.sessionOwner?.invalidateAndCancel()
+        }
+        let coordinator = try XCTUnwrap(client.authSession as? AppAuthSessionCoordinator)
+
+        await coordinator.handleRefreshFailure()
+
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertTrue(loginRequired)
+        await UserCore.shared.clearSession()
+    }
+
+    @MainActor
+    func testSetLoginVCEmitsLoginRequiredNotification() async throws {
+        await UserCore.shared.clearSession()
+        let expectation = expectation(description: "login required notification")
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserCore.loginRequiredNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            expectation.fulfill()
+        }
+        defer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+
+        await UserCore.shared.setLoginVC()
+
+        await fulfillment(of: [expectation], timeout: 1.0)
+    }
+
+    @MainActor
+    func testUserCoreLoginRequiredStateIsDurableAndClearedByTokenUpdate() async throws {
+        await UserCore.shared.clearSession()
+
+        await UserCore.shared.setLoginVC()
+        let loginRequiredAfterReset = await UserCore.shared.loginRequired()
+        XCTAssertTrue(loginRequiredAfterReset)
+
+        await UserCore.shared.update(token: Token(token: "new-login", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let loginRequiredAfterUpdate = await UserCore.shared.loginRequired()
+        XCTAssertFalse(loginRequiredAfterUpdate)
+
+        await UserCore.shared.clearSession()
+    }
+
+    @MainActor
+    func testAppSessionViewStateMarksLoginRequiredWhenNotificationArrives() async throws {
+        await UserCore.shared.clearSession()
+        let state = AppSessionViewState()
+        await state.waitForInitialLoginRequiredLoadForTesting()
+
+        XCTAssertFalse(state.loginRequired)
+
+        NotificationCenter.default.post(
+            name: UserCore.loginRequiredNotification,
+            object: nil,
+            userInfo: [UserCore.loginRequiredNotificationValueKey: true]
+        )
+
+        await waitForAppSessionViewState(state, toEqual: .loginRequired)
+    }
+
+    @MainActor
+    func testAppSessionViewStateReadsDurableLoginRequiredStateForLateObservers() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.setLoginVC()
+
+        let state = AppSessionViewState()
+        await state.waitForInitialLoginRequiredLoadForTesting()
+
+        XCTAssertTrue(state.loginRequired)
+
+        await UserCore.shared.clearSession()
+    }
+
+    @MainActor
+    func testAppSessionViewStateDoesNotShowNetworkWiringBeforeDurableLoginStateLoads() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.setLoginVC()
+
+        let state = AppSessionViewState()
+
+        XCTAssertFalse(state.showsNetworkWiring)
+
+        await UserCore.shared.clearSession()
+    }
+
+    @MainActor
+    func testAppSessionViewStateClearsLoginRequiredWhenTokenIsStored() async throws {
+        await UserCore.shared.clearSession()
+        let state = AppSessionViewState()
+
+        await UserCore.shared.setLoginVC()
+        await waitForAppSessionViewState(state, toEqual: .loginRequired)
+
+        await UserCore.shared.update(token: Token(token: "new-login", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        await waitForAppSessionViewState(state, toEqual: .networkWiring)
+
+        await UserCore.shared.clearSession()
+    }
+
+    @MainActor
+    func testAppSessionViewStateRemovesObserverFromInjectedNotificationCenter() async throws {
+        final class RecordingNotificationCenter: NotificationCenter {
+            private(set) var removedObserverCount = 0
+
+            override func removeObserver(_ observer: Any) {
+                removedObserverCount += 1
+                super.removeObserver(observer)
+            }
+        }
+
+        let notificationCenter = RecordingNotificationCenter()
+        var state: AppSessionViewState? = AppSessionViewState(notificationCenter: notificationCenter)
+
+        XCTAssertEqual(0, notificationCenter.removedObserverCount)
+
+        state = nil
+
+        XCTAssertEqual(1, notificationCenter.removedObserverCount)
+    }
+
+    func testContentViewBindsLoginRequiredStateToRenderedBranchContent() {
+        let loading = ContentView.content(for: ContentView.branch(for: .loading))
+        let loginRequired = ContentView.content(for: ContentView.branch(for: .loginRequired))
+        let networkWiring = ContentView.content(for: ContentView.branch(for: .networkWiring))
+
+        XCTAssertEqual(loading.accessibilityIdentifier, "session-state-loading")
+        XCTAssertNil(loading.title)
+        XCTAssertNil(loading.subtitle)
+        XCTAssertEqual(loginRequired.accessibilityIdentifier, "session-state-login-required")
+        XCTAssertEqual(loginRequired.title, "Mavio")
+        XCTAssertEqual(loginRequired.subtitle, "Login required")
+        XCTAssertEqual(networkWiring.accessibilityIdentifier, "session-state-network-wiring")
+        XCTAssertEqual(networkWiring.title, "Mavio")
+        XCTAssertEqual(networkWiring.subtitle, "MavioNetwork wiring host")
+    }
+
+    func testContentViewBranchMappingUsesSessionDisplayState() {
+        XCTAssertEqual(ContentView.branch(for: .loading), .loading)
+        XCTAssertEqual(ContentView.branch(for: .loginRequired), .loginRequired)
+        XCTAssertEqual(ContentView.branch(for: .networkWiring), .networkWiring)
+    }
+
+    @MainActor
+    func testContentViewBodyUsesSessionStateToSelectRenderedBranch() async throws {
+        await UserCore.shared.clearSession()
+        let state = AppSessionViewState()
+        var renderedBranches: [ContentView.Branch] = []
+        let host = UIHostingController(
+            rootView: ContentView(sessionState: state) { branch in
+                renderedBranches.append(branch)
+            }
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            host.view.removeFromSuperview()
+        }
+
+        host.loadViewIfNeeded()
+        host.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+
+        await waitForAppSessionViewState(state, toEqual: .networkWiring)
+        await waitForRenderedBranch(.networkWiring, in: { renderedBranches.last })
+
+        await UserCore.shared.setLoginVC()
+        await waitForAppSessionViewState(state, toEqual: .loginRequired)
+        await waitForRenderedBranch(.loginRequired, in: { renderedBranches.last })
+
+        await UserCore.shared.update(token: Token(token: "rendered-session", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        await waitForAppSessionViewState(state, toEqual: .networkWiring)
+        await waitForRenderedBranch(.networkWiring, in: { renderedBranches.last })
+
+        XCTAssertEqual(Array(renderedBranches.suffix(3)), [.networkWiring, .loginRequired, .networkWiring])
+        await UserCore.shared.clearSession()
+    }
+
     func testAPIClientDependenciesPreserveExplicitAppNetworkLogger() throws {
         let dependencies = MavioAPIClient.Dependencies(logger: AppNetworkLogger())
 
@@ -1240,6 +1439,219 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testFactoryProducedRefreshClientFailureDoesNotClearNewerLoginGeneration() async throws {
+        FactoryRefreshFailureURLProtocol.state.reset()
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "expired-token",
+            expiresAt: Date().addingTimeInterval(-3600)
+        ))
+
+        let managedSession = URLSessionNetworkSession.makeCustomSession { configuration in
+            configuration.protocolClasses = [FactoryRefreshFailureURLProtocol.self]
+        }
+        let dependencies = MavioAPIClient.Dependencies(
+            environmentProvider: StaticNetworkEnvironmentProvider(
+                environment: try NetworkEnvironment(
+                    baseURL: URL(string: "https://refresh-failure.custom.test/api")!,
+                    isDebug: false
+                )
+            ),
+            deviceInfoProvider: StaticDeviceInfoProvider(
+                appCode: "com.mavio.test",
+                appVersion: "1.0",
+                appPlatform: "iPhone",
+                appPlatformVersion: "26.0.0"
+            ),
+            logger: NoopNetworkLogger(),
+            managedSession: managedSession
+        )
+        let client = MavioAPIClient.makeClient(dependencies: dependencies)
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer { sessionOwner.invalidateAndCancel() }
+
+        do {
+            do {
+                _ = try await client.refreshTokenIfNeeded()
+                XCTFail("Expected refresh failure")
+            } catch NetworkError.unauthorized {
+            } catch {
+                XCTFail("Expected unauthorized, got \(error)")
+            }
+
+            let storedToken = await userCore.currentToken()?.token
+            let loginRequired = await userCore.loginRequired()
+            XCTAssertEqual(storedToken, "newer-token")
+            XCTAssertFalse(loginRequired)
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testFactoryProducedRefreshClientTerminalFailureMarksLoginRequired() async throws {
+        FactoryRefreshTerminalFailureURLProtocol.state.reset()
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "expired-token",
+            expiresAt: Date().addingTimeInterval(-3600)
+        ))
+
+        let managedSession = URLSessionNetworkSession.makeCustomSession { configuration in
+            configuration.protocolClasses = [FactoryRefreshTerminalFailureURLProtocol.self]
+        }
+        let dependencies = MavioAPIClient.Dependencies(
+            environmentProvider: StaticNetworkEnvironmentProvider(
+                environment: try NetworkEnvironment(
+                    baseURL: URL(string: "https://refresh-terminal-failure.custom.test/api")!,
+                    isDebug: false
+                )
+            ),
+            deviceInfoProvider: StaticDeviceInfoProvider(
+                appCode: "com.mavio.test",
+                appVersion: "1.0",
+                appPlatform: "iPhone",
+                appPlatformVersion: "26.0.0"
+            ),
+            logger: NoopNetworkLogger(),
+            managedSession: managedSession
+        )
+        let client = MavioAPIClient.makeClient(dependencies: dependencies)
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer { sessionOwner.invalidateAndCancel() }
+
+        do {
+            _ = try await client.refreshTokenIfNeeded()
+            XCTFail("Expected refresh failure")
+        } catch NetworkError.unauthorized {
+        } catch {
+            await userCore.clearSession()
+            XCTFail("Expected unauthorized, got \(error)")
+            return
+        }
+
+        let storedToken = await userCore.currentToken()
+        let loginRequired = await userCore.loginRequired()
+        XCTAssertNil(storedToken)
+        XCTAssertTrue(loginRequired)
+        XCTAssertEqual(FactoryRefreshTerminalFailureURLProtocol.state.loadedURLs.map(\.absoluteString), [
+            "https://refresh-terminal-failure.custom.test/api/sessions/current/refresh"
+        ])
+        await userCore.clearSession()
+    }
+
+    func testAppAuthSessionCoordinatorDoesNotReturnStaleTokenWhenLoginRequired() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(
+            token: "stale-token",
+            expiresAt: Date().addingTimeInterval(3600)
+        ))
+        await UserCore.shared.setLoginVC()
+        let dependencies = MavioAPIClient.Dependencies(
+            environmentProvider: StaticNetworkEnvironmentProvider(
+                environment: try NetworkEnvironment(
+                    baseURL: URL(string: "https://api.mavio.test")!,
+                    isDebug: false
+                )
+            ),
+            deviceInfoProvider: StaticDeviceInfoProvider(
+                appCode: "com.mavio.test",
+                appVersion: "1.0",
+                appPlatform: "iPhone",
+                appPlatformVersion: "26.0.0"
+            ),
+            logger: NoopNetworkLogger(),
+            managedSession: MavioAPIClient.createCustomSession()
+        )
+        let coordinator = try XCTUnwrap(dependencies.authSession as? AppAuthSessionCoordinator)
+
+        do {
+            _ = try await coordinator.currentAccessTokenContext()
+            XCTFail("Expected missing token while login is required")
+        } catch NetworkError.invalidRequest(let reason) {
+            XCTAssertTrue(reason.contains("current access token"))
+        } catch {
+            XCTFail("Expected invalidRequest, got \(error)")
+        }
+
+        await UserCore.shared.clearSession()
+    }
+
+    func testUserCoreTerminalSessionClearRequiresLoginUntilNewTokenStored() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(token: "session-token"))
+
+        await UserCore.shared.clearSessionAndRequireLogin()
+
+        let token = await UserCore.shared.currentToken()
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertNil(token)
+        XCTAssertTrue(loginRequired)
+
+        await UserCore.shared.update(token: Token(token: "fresh-session-token"))
+        let loginRequiredAfterUpdate = await UserCore.shared.loginRequired()
+        XCTAssertFalse(loginRequiredAfterUpdate)
+        await UserCore.shared.clearSession()
+    }
+
+    func testUserCoreLoginRequiredResetRejectsStaleRefreshCommitGeneration() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(token: "old-session-token"))
+        let staleGeneration = await UserCore.shared.sessionGeneration()
+
+        await UserCore.shared.setLoginVC()
+        let didCommit = await UserCore.shared.updateTokenIfSessionGeneration(
+            token: Token(token: "stale-refresh-token"),
+            expectedGeneration: staleGeneration
+        )
+
+        XCTAssertFalse(didCommit)
+        let currentToken = await UserCore.shared.currentToken()
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertNil(currentToken)
+        XCTAssertTrue(loginRequired)
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientCommitAuthSessionRequiresCurrentSessionGeneration() async throws {
+        await UserCore.shared.clearSession()
+        let commitGeneration = await MavioAPIClient.beginAuthSessionCommit()
+        let jwt = jwtDetail(token: "seeded-token", expiresAtUnixSeconds: 4_102_444_800)
+        let expectedToken = Token(token: "seeded-token", expiresAt: jwt.expiresAtDate)
+
+        let didCommit = await MavioAPIClient.commitAuthSession(
+            jwt,
+            expectedSessionGeneration: commitGeneration
+        )
+
+        let storedToken = await UserCore.shared.currentToken()
+        XCTAssertTrue(didCommit)
+        XCTAssertEqual(storedToken, expectedToken)
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterLoginRequired() async throws {
+        await UserCore.shared.clearSession()
+        let staleCommitGeneration = await MavioAPIClient.beginAuthSessionCommit()
+        let jwt = jwtDetail(token: "stale-login-token", expiresAtUnixSeconds: 4_102_444_800)
+
+        await UserCore.shared.setLoginVC()
+        let didCommit = await MavioAPIClient.commitAuthSession(
+            jwt,
+            expectedSessionGeneration: staleCommitGeneration
+        )
+
+        let storedToken = await UserCore.shared.currentToken()
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertFalse(didCommit)
+        XCTAssertNil(storedToken)
+        XCTAssertTrue(loginRequired)
+        await UserCore.shared.clearSession()
+    }
+
     func testSDKRefreshSessionUsesRefreshPathAndNoRecursiveRefresh() {
         let endpoint = MavioAuthAPI.refreshSession()
 
@@ -1272,16 +1684,140 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
-    func testAppAPIClientCommitAuthSessionSeedsSharedUserCoreToken() async throws {
+    func testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterNewerLogin() async throws {
         await UserCore.shared.clearSession()
-        let jwt = jwtDetail(token: "seeded-token", expiresAtUnixSeconds: 4_102_444_800)
-        let expectedToken = Token(token: "seeded-token", expiresAt: jwt.expiresAtDate)
+        let staleCommitGeneration = await MavioAPIClient.beginAuthSessionCommit()
+        let staleJWT = jwtDetail(token: "stale-login-token", expiresAtUnixSeconds: 4_102_444_800)
 
-        await MavioAPIClient.commitAuthSession(jwt)
+        await UserCore.shared.update(token: Token(
+            token: "newer-login-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_448_400)
+        ))
+        let didCommit = await MavioAPIClient.commitAuthSession(
+            staleJWT,
+            expectedSessionGeneration: staleCommitGeneration
+        )
 
         let storedToken = await UserCore.shared.currentToken()
-        XCTAssertEqual(storedToken, expectedToken)
+        XCTAssertFalse(didCommit)
+        XCTAssertEqual(storedToken?.token, "newer-login-token")
         await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientSignOutClearsLocalSessionAfterServerSignOut() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(
+            token: "local-session-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        let client = try makeSignOutTestClient()
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        try await MavioAPIClient.signOut(using: client)
+
+        let storedToken = await UserCore.shared.currentToken()
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertNil(storedToken)
+        XCTAssertTrue(loginRequired)
+        XCTAssertEqual(SignOutURLProtocol.state.loadedPaths, ["/sessions/current"])
+        XCTAssertEqual(SignOutURLProtocol.state.authorizationHeaders, ["Bearer local-session-token"])
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientSignOutDoesNotClearNewerLogin() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(
+            token: "local-session-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue) {
+            await UserCore.shared.update(token: Token(
+                token: "newer-login-token",
+                expiresAt: Date(timeIntervalSince1970: 4_102_448_400)
+            ))
+        }
+        let client = try makeSignOutTestClient()
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        try await MavioAPIClient.signOut(using: client)
+
+        let storedToken = await UserCore.shared.currentToken()?.token
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertEqual(storedToken, "newer-login-token")
+        XCTAssertFalse(loginRequired)
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientSignOutDoesNotRefreshExpiredTokenBeforeClearingLocalSession() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(
+            token: "expired-sign-out-token",
+            expiresAt: Date(timeIntervalSince1970: 0)
+        ))
+        SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        let client = try makeSignOutTestClient()
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        try await MavioAPIClient.signOut(using: client)
+
+        let storedToken = await UserCore.shared.currentToken()
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertNil(storedToken)
+        XCTAssertTrue(loginRequired)
+        XCTAssertEqual(SignOutURLProtocol.state.loadedPaths, ["/sessions/current"])
+        XCTAssertEqual(SignOutURLProtocol.state.authorizationHeaders, ["Bearer expired-sign-out-token"])
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientSignOutMatchesSharedAppAuthSessionFixtures() async throws {
+        for testCase in try appAuthSessionFixtureCases() {
+            XCTAssertEqual(testCase.operation, "signOut", testCase.name)
+            await UserCore.shared.clearSession()
+            await UserCore.shared.update(token: Token(
+                token: testCase.initialToken,
+                expiresAt: Date(timeIntervalSince1970: TimeInterval(testCase.initialExpiresAtUnixSeconds))
+            ))
+            SignOutURLProtocol.state.reset(statusCode: testCase.responseStatus) {
+                if let replacementToken = testCase.replacementTokenBeforeResponse,
+                   let replacementExpiry = testCase.replacementExpiresAtUnixSeconds {
+                    await UserCore.shared.update(token: Token(
+                        token: replacementToken,
+                        expiresAt: Date(timeIntervalSince1970: TimeInterval(replacementExpiry))
+                    ))
+                }
+            }
+            let client = try makeSignOutTestClient()
+            let sessionOwner = try XCTUnwrap(client.sessionOwner)
+
+            try await MavioAPIClient.signOut(using: client)
+
+            let storedToken = await UserCore.shared.currentToken()?.token
+            let loginRequired = await UserCore.shared.loginRequired()
+            XCTAssertEqual(storedToken, testCase.expectedStoredToken, testCase.name)
+            XCTAssertEqual(loginRequired, testCase.expectedLoginRequired, testCase.name)
+            XCTAssertEqual(SignOutURLProtocol.state.loadedPaths, testCase.expectedLoadedPaths, testCase.name)
+            XCTAssertEqual(
+                SignOutURLProtocol.state.authorizationHeaders,
+                testCase.expectedAuthorizationHeaders.map(Optional.some),
+                testCase.name
+            )
+            await UserCore.shared.clearSession()
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
     }
 
     func testAppTokenDescriptionDoesNotExposeRawToken() {
@@ -1524,6 +2060,484 @@ final class NetworkWiringTests: XCTestCase {
         let storedToken = await userCore.currentToken()?.token
         XCTAssertEqual(storedToken, "valid-token")
         await userCore.clearSession()
+    }
+
+    func testAppAuthSessionCoordinatorCurrentTokenContextCloseRaceDoesNotReturnToken() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "valid-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        let snapshotStarted = AsyncGate()
+        let releaseSnapshot = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeCurrentTokenContextSnapshotForTesting: {
+                await snapshotStarted.open()
+                await releaseSnapshot.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-token", expiresAtUnixSeconds: 4_102_448_400)
+        }
+        let tokenRequest = Task {
+            try await coordinator.currentAccessTokenContext()
+        }
+
+        do {
+            guard await XCTAssertGateOpens(
+                snapshotStarted,
+                "Current-token context should suspend before returning snapshot token"
+            ) else {
+                await releaseSnapshot.open()
+                tokenRequest.cancel()
+                _ = await tokenRequest.result
+                await userCore.clearSession()
+                return
+            }
+
+            coordinator.close()
+            await releaseSnapshot.open()
+            await XCTAssertThrowsErrorAsync({
+                _ = try await tokenRequest.value
+            }) { error in
+                XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+            }
+            let storedToken = await userCore.currentToken()?.token
+            XCTAssertEqual(storedToken, "valid-token")
+            await userCore.clearSession()
+        } catch {
+            await releaseSnapshot.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceDoesNotReturnStaleTokenWhenLoginRequired() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "stale-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        let snapshotStarted = AsyncGate()
+        let releaseSnapshot = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeCurrentTokenContextSnapshotForTesting: {
+                await snapshotStarted.open()
+                await releaseSnapshot.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-token", expiresAtUnixSeconds: 4_102_448_400)
+        }
+        let tokenRequest = Task {
+            try await coordinator.accessTokenContext(policy: .reuseIfValid)
+        }
+
+        do {
+            guard await XCTAssertGateOpens(
+                snapshotStarted,
+                "Refreshable current-token access should revalidate UserCore before returning"
+            ) else {
+                await releaseSnapshot.open()
+                tokenRequest.cancel()
+                _ = await tokenRequest.result
+                await userCore.clearSession()
+                return
+            }
+
+            await userCore.setLoginVC()
+            await releaseSnapshot.open()
+            await XCTAssertThrowsErrorAsync({
+                _ = try await tokenRequest.value
+            }) { error in
+                guard case NetworkError.invalidRequest(let reason) = error else {
+                    XCTFail("Expected invalidRequest, got \(error)")
+                    return
+                }
+                XCTAssertTrue(reason.contains("current access token"))
+            }
+            let storedToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            XCTAssertNil(storedToken)
+            XCTAssertTrue(loginRequired)
+            await userCore.clearSession()
+        } catch {
+            await releaseSnapshot.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceRefreshesExpiredReplacementToken() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "initial-valid-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        let snapshotStarted = AsyncGate()
+        let releaseSnapshot = AsyncGate()
+        let loadCalls = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeCurrentTokenContextSnapshotForTesting: {
+                await snapshotStarted.open()
+                await releaseSnapshot.wait()
+            }
+        ) {
+            await loadCalls.increment()
+            return jwtDetail(token: "refreshed-token", expiresAtUnixSeconds: 4_102_448_400)
+        }
+        let tokenRequest = Task {
+            try await coordinator.accessTokenContext(policy: .reuseIfValid)
+        }
+
+        do {
+            guard await XCTAssertGateOpens(
+                snapshotStarted,
+                "Refreshable current-token access should inspect the replacement token before returning"
+            ) else {
+                await releaseSnapshot.open()
+                tokenRequest.cancel()
+                _ = await tokenRequest.result
+                await userCore.clearSession()
+                return
+            }
+
+            await userCore.update(token: Token(
+                token: "replacement-expired-token",
+                expiresAt: Date(timeIntervalSince1970: 1)
+            ))
+            await releaseSnapshot.open()
+
+            let context = try await tokenRequest.value
+            XCTAssertEqual(context.accessToken, "refreshed-token")
+            let storedToken = await userCore.currentToken()?.token
+            let loadCallCount = await loadCalls.value
+            XCTAssertEqual(storedToken, "refreshed-token")
+            XCTAssertEqual(loadCallCount, 1)
+            await userCore.clearSession()
+        } catch {
+            await releaseSnapshot.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorRefreshedTokenRaceDoesNotReturnTokenWhenLoginRequired() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "expired-token",
+            expiresAt: Date(timeIntervalSince1970: 1)
+        ))
+        let snapshotStarted = AsyncGate()
+        let releaseSnapshot = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeCurrentTokenContextSnapshotForTesting: {
+                await snapshotStarted.open()
+                await releaseSnapshot.wait()
+            }
+        ) {
+            jwtDetail(token: "refreshed-token", expiresAtUnixSeconds: 4_102_448_400)
+        }
+        let tokenRequest = Task {
+            try await coordinator.accessTokenContext(policy: .forceRefresh)
+        }
+
+        do {
+            guard await XCTAssertGateOpens(
+                snapshotStarted,
+                "Refreshed token access should revalidate UserCore before returning"
+            ) else {
+                await releaseSnapshot.open()
+                tokenRequest.cancel()
+                _ = await tokenRequest.result
+                await userCore.clearSession()
+                return
+            }
+
+            await userCore.setLoginVC()
+            await releaseSnapshot.open()
+            await XCTAssertThrowsErrorAsync({
+                _ = try await tokenRequest.value
+            }) { error in
+                guard case NetworkError.invalidRequest(let reason) = error else {
+                    XCTFail("Expected invalidRequest, got \(error)")
+                    return
+                }
+                XCTAssertTrue(reason.contains("current access token"))
+            }
+            let storedToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            XCTAssertNil(storedToken)
+            XCTAssertTrue(loginRequired)
+            await userCore.clearSession()
+        } catch {
+            await releaseSnapshot.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorRefreshedTokenRaceReturnsNewerLoginToken() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "expired-token",
+            expiresAt: Date(timeIntervalSince1970: 1)
+        ))
+        let snapshotStarted = AsyncGate()
+        let releaseSnapshot = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeCurrentTokenContextSnapshotForTesting: {
+                await snapshotStarted.open()
+                await releaseSnapshot.wait()
+            }
+        ) {
+            jwtDetail(token: "refreshed-token", expiresAtUnixSeconds: 4_102_448_400)
+        }
+        let tokenRequest = Task {
+            try await coordinator.accessTokenContext(policy: .forceRefresh)
+        }
+
+        do {
+            guard await XCTAssertGateOpens(
+                snapshotStarted,
+                "Refreshed token access should inspect newer local login before returning"
+            ) else {
+                await releaseSnapshot.open()
+                tokenRequest.cancel()
+                _ = await tokenRequest.result
+                await userCore.clearSession()
+                return
+            }
+
+            await userCore.update(token: Token(
+                token: "newer-login-token",
+                expiresAt: Date(timeIntervalSince1970: 4_102_448_400)
+            ))
+            await releaseSnapshot.open()
+
+            let context = try await tokenRequest.value
+            let storedToken = await userCore.currentToken()?.token
+            XCTAssertEqual(context.accessToken, "newer-login-token")
+            XCTAssertEqual(storedToken, "newer-login-token")
+            await userCore.clearSession()
+        } catch {
+            await releaseSnapshot.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorRequiresLoginWhenProtectedCurrentTokenIsMissing() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+
+        do {
+            await XCTAssertThrowsErrorAsync({
+                try await coordinator.currentAccessTokenContext()
+            }) { error in
+                guard case NetworkError.invalidRequest(let reason) = error else {
+                    XCTFail("Expected invalidRequest, got \(error)")
+                    return
+                }
+                XCTAssertTrue(reason.contains("current access token"))
+            }
+
+            let storedToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            let invalidationCount = await invalidations.value
+            XCTAssertNil(storedToken)
+            XCTAssertTrue(loginRequired)
+            XCTAssertEqual(invalidationCount, 1)
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorMissingProtectedTokenReportsLoginRequiredOnce() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+
+        do {
+            for _ in 0..<2 {
+                await XCTAssertThrowsErrorAsync({
+                    try await coordinator.currentAccessTokenContext()
+                }) { error in
+                    guard case NetworkError.invalidRequest(let reason) = error else {
+                        XCTFail("Expected invalidRequest, got \(error)")
+                        return
+                    }
+                    XCTAssertTrue(reason.contains("current access token"))
+                }
+            }
+
+            let storedToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            let invalidationCount = await invalidations.value
+            XCTAssertNil(storedToken)
+            XCTAssertTrue(loginRequired)
+            XCTAssertEqual(invalidationCount, 1)
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorMissingProtectedTokenDoesNotClearNewerLogin() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let missingTokenObserved = AsyncGate()
+        let releaseFailureReport = AsyncGate()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            },
+            beforeMissingCurrentTokenFailureReportForTesting: {
+                await missingTokenObserved.open()
+                await releaseFailureReport.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let tokenRequest = Task {
+            try await coordinator.currentAccessTokenContext()
+        }
+
+        do {
+            guard await XCTAssertGateOpens(
+                missingTokenObserved,
+                "Protected no-token path should suspend before reporting refresh failure"
+            ) else {
+                await releaseFailureReport.open()
+                tokenRequest.cancel()
+                _ = await tokenRequest.result
+                await userCore.clearSession()
+                return
+            }
+
+            await userCore.update(token: Token(token: "new-login", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+            await releaseFailureReport.open()
+            await XCTAssertThrowsErrorAsync({
+                _ = try await tokenRequest.value
+            }) { error in
+                guard case NetworkError.invalidRequest = error else {
+                    XCTFail("Expected invalidRequest, got \(error)")
+                    return
+                }
+            }
+
+            let storedToken = await userCore.currentToken()?.token
+            let loginRequired = await userCore.loginRequired()
+            let invalidationCount = await invalidations.value
+            XCTAssertEqual(storedToken, "new-login")
+            XCTAssertFalse(loginRequired)
+            XCTAssertEqual(invalidationCount, 0)
+            await userCore.clearSession()
+        } catch {
+            await releaseFailureReport.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorCancellationBeforeMissingProtectedTokenReportDoesNotRequireLogin() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let missingTokenObserved = AsyncGate()
+        let releaseFailureReport = AsyncGate()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            },
+            beforeMissingCurrentTokenFailureReportForTesting: {
+                await missingTokenObserved.open()
+                await releaseFailureReport.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let tokenRequest = Task {
+            try await coordinator.currentAccessTokenContext()
+        }
+
+        do {
+            guard await XCTAssertGateOpens(
+                missingTokenObserved,
+                "Protected no-token path should suspend before reporting refresh failure"
+            ) else {
+                await releaseFailureReport.open()
+                tokenRequest.cancel()
+                _ = await tokenRequest.result
+                await userCore.clearSession()
+                return
+            }
+
+            tokenRequest.cancel()
+            await releaseFailureReport.open()
+            await XCTAssertThrowsErrorAsync({
+                _ = try await tokenRequest.value
+            }) { error in
+                XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+            }
+
+            let storedToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            let invalidationCount = await invalidations.value
+            XCTAssertNil(storedToken)
+            XCTAssertFalse(loginRequired)
+            XCTAssertEqual(invalidationCount, 0)
+            await userCore.clearSession()
+        } catch {
+            await releaseFailureReport.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            throw error
+        }
     }
 
     func testAppAuthSessionCoordinatorRejectsStaleRefreshCommitAfterExternalSessionChange() async throws {
@@ -2081,6 +3095,77 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAuthSessionCoordinatorSkipsStaleLoginResetWhenNewTokenArrivesAfterClear() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let loginCalls = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await loginCalls.increment()
+                await userCore.setLoginVC()
+            },
+            beforeSetLoginVCForTesting: {
+                await userCore.update(token: Token(token: "newer-token", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+            }
+        ) {
+            jwtDetail(token: "refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+
+        await coordinator.handleRefreshFailure()
+
+        let storedToken = await userCore.currentToken()?.token
+        XCTAssertEqual(storedToken, "newer-token")
+        let loginCallCount = await loginCalls.value
+        XCTAssertEqual(loginCallCount, 0)
+        let loginRequired = await userCore.loginRequired()
+        XCTAssertFalse(loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testAppAuthSessionCoordinatorOverlappingFailureMarksLoginRequiredForLatestClearedGeneration() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let overlapFailures = ProtectedCounter()
+        let invalidations = ProtectedCounter()
+        var coordinator: AppAuthSessionCoordinator?
+        coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            },
+            beforeSetLoginVCForTesting: {
+                guard await overlapFailures.value == 0 else {
+                    return
+                }
+                await overlapFailures.increment()
+                await userCore.update(token: Token(token: "newer-token", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+                let gate = TokenRefreshFailureReportGate()
+                gate.bindSessionGenerationIfUnset(await userCore.sessionGeneration())
+                await coordinator?.handleRefreshFailure(failureReportGate: gate)
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+
+        do {
+            await coordinator?.handleRefreshFailure()
+
+            let currentToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            let invalidationCount = await invalidations.value
+            XCTAssertNil(currentToken)
+            XCTAssertTrue(loginRequired)
+            XCTAssertEqual(invalidationCount, 1)
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
     func testAppAuthSessionCoordinatorRefreshLoadWaitingBehindSkippedFailureClearCanCommitNewerSessionRefresh() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -2204,6 +3289,120 @@ final class NetworkWiringTests: XCTestCase {
             await userCore.clearSession()
         } catch {
             await releaseFirstClear.open()
+            firstFailure.cancel()
+            _ = await firstFailure.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let firstClearStarted = AsyncGate()
+        let releaseFirstClear = AsyncGate()
+        let clearCalls = ProtectedCounter()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            },
+            beforeRefreshFailureClearForTesting: {
+                await clearCalls.increment()
+                if await clearCalls.value == 1 {
+                    await firstClearStarted.open()
+                    await releaseFirstClear.wait()
+                }
+            }
+        ) {
+            jwtDetail(token: "refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let firstFailure = Task {
+            await coordinator.handleRefreshFailure()
+        }
+
+        do {
+            await firstClearStarted.wait()
+            await userCore.update(token: Token(token: "newer-token", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+
+            await coordinator.handleRefreshFailure()
+            await releaseFirstClear.open()
+            await firstFailure.value
+
+            let storedToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            let invalidationCount = await invalidations.value
+            XCTAssertNil(storedToken)
+            XCTAssertTrue(loginRequired)
+            XCTAssertEqual(invalidationCount, 1)
+            await userCore.clearSession()
+        } catch {
+            await releaseFirstClear.open()
+            firstFailure.cancel()
+            _ = await firstFailure.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureDoesNotLoseInvalidationDuringGenerationCapture() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let firstClearStarted = AsyncGate()
+        let releaseFirstClear = AsyncGate()
+        let secondGenerationCaptureStarted = AsyncGate()
+        let releaseSecondGenerationCapture = AsyncGate()
+        let clearCalls = ProtectedCounter()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            },
+            beforeRefreshFailureClearForTesting: {
+                await clearCalls.increment()
+                if await clearCalls.value == 1 {
+                    await firstClearStarted.open()
+                    await releaseFirstClear.wait()
+                }
+            },
+            beforeExistingPendingRefreshFailureGenerationCaptureForTesting: {
+                await secondGenerationCaptureStarted.open()
+                await releaseSecondGenerationCapture.wait()
+            }
+        ) {
+            jwtDetail(token: "refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let firstFailure = Task {
+            await coordinator.handleRefreshFailure()
+        }
+
+        do {
+            await firstClearStarted.wait()
+            await userCore.update(token: Token(token: "newer-token", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+            let secondFailure = Task {
+                await coordinator.handleRefreshFailure()
+            }
+            await secondGenerationCaptureStarted.wait()
+
+            await releaseFirstClear.open()
+            await firstFailure.value
+            await releaseSecondGenerationCapture.open()
+            await secondFailure.value
+
+            let storedToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            let invalidationCount = await invalidations.value
+            XCTAssertNil(storedToken)
+            XCTAssertTrue(loginRequired)
+            XCTAssertEqual(invalidationCount, 1)
+            await userCore.clearSession()
+        } catch {
+            await releaseFirstClear.open()
+            await releaseSecondGenerationCapture.open()
             firstFailure.cancel()
             _ = await firstFailure.result
             await userCore.clearSession()
@@ -2384,6 +3583,37 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureWhileLoginRequiredDoesNotReemitInvalidation() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "expired-token", expiresAt: Date().addingTimeInterval(-3600)))
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+
+        do {
+            await coordinator.handleRefreshFailure()
+            await coordinator.handleRefreshFailure()
+
+            let currentToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            let invalidationCount = await invalidations.value
+            XCTAssertNil(currentToken)
+            XCTAssertTrue(loginRequired)
+            XCTAssertEqual(invalidationCount, 1)
+            await userCore.clearSession()
+        } catch {
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
     func testAppAuthSessionCoordinatorCloseThenRefreshFailureEmitsNoSessionInvalidationSignal() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -2402,8 +3632,10 @@ final class NetworkWiringTests: XCTestCase {
         await coordinator.handleRefreshFailure()
 
         let storedToken = await userCore.currentToken()?.token
+        let loginRequired = await userCore.loginRequired()
         let invalidationCount = await invalidations.value
         XCTAssertEqual(storedToken, "current-token")
+        XCTAssertFalse(loginRequired)
         XCTAssertEqual(invalidationCount, 0)
         await userCore.clearSession()
     }
@@ -2448,12 +3680,69 @@ final class NetworkWiringTests: XCTestCase {
             await failure.value
 
             let currentToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
             let invalidationCount = await invalidations.value
             XCTAssertNil(currentToken)
+            XCTAssertTrue(loginRequired)
             XCTAssertEqual(invalidationCount, 0)
             await userCore.clearSession()
         } catch {
             await releasePreInvalidation.open()
+            failure.cancel()
+            _ = await failure.result
+            await userCore.clearSession()
+            throw error
+        }
+    }
+
+    func testAppAuthSessionCoordinatorCloseAfterInvalidationDecisionEmitsNoSignal() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "expired-token", expiresAt: Date().addingTimeInterval(-3600)))
+        let beforeHandlerStarted = AsyncGate()
+        let releaseBeforeHandler = AsyncGate()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            },
+            beforeSessionInvalidationHandlerForTesting: {
+                await beforeHandlerStarted.open()
+                await releaseBeforeHandler.wait()
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let failure = Task {
+            await coordinator.handleRefreshFailure()
+        }
+
+        do {
+            guard await XCTAssertGateOpens(
+                beforeHandlerStarted,
+                "Refresh failure should reach the final session invalidation window"
+            ) else {
+                await releaseBeforeHandler.open()
+                failure.cancel()
+                _ = await failure.result
+                await userCore.clearSession()
+                return
+            }
+
+            coordinator.close()
+            await releaseBeforeHandler.open()
+            await failure.value
+
+            let currentToken = await userCore.currentToken()
+            let loginRequired = await userCore.loginRequired()
+            let invalidationCount = await invalidations.value
+            XCTAssertNil(currentToken)
+            XCTAssertTrue(loginRequired)
+            XCTAssertEqual(invalidationCount, 0)
+            await userCore.clearSession()
+        } catch {
+            await releaseBeforeHandler.open()
             failure.cancel()
             _ = await failure.result
             await userCore.clearSession()
@@ -2595,9 +3884,11 @@ final class NetworkWiringTests: XCTestCase {
         await coordinator.handleRefreshFailure()
 
         let storedToken = await userCore.currentToken()?.token
+        let loginRequired = await userCore.loginRequired()
         let clearCallCount = await clearCalls.value
         let loginCallCount = await loginCalls.value
         XCTAssertEqual(storedToken, "current-token")
+        XCTAssertFalse(loginRequired)
         XCTAssertEqual(clearCallCount, 0)
         XCTAssertEqual(loginCallCount, 0)
         await userCore.clearSession()
@@ -2900,6 +4191,94 @@ private struct StaticNetworkEnvironmentProvider: NetworkEnvironmentProviding {
     let environment: NetworkEnvironment
 }
 
+private final class SignOutURLProtocol: URLProtocol {
+    static let state = SignOutURLProtocolState()
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "api.mavio.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        Task {
+            await Self.state.beforeResponse()
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            Self.state.record(
+                path: url.path,
+                authorizationHeader: request.value(forHTTPHeaderField: "Authorization")
+            )
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: Self.state.statusCode,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+private final class SignOutURLProtocolState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var paths: [String] = []
+    private var authorizationHeaderValues: [String?] = []
+    private var responseStatusCode = HTTPStatusCode.noContent.rawValue
+    private var beforeResponseHook: (@Sendable () async -> Void)?
+
+    var loadedPaths: [String] {
+        lock.withLock {
+            paths
+        }
+    }
+
+    var authorizationHeaders: [String?] {
+        lock.withLock {
+            authorizationHeaderValues
+        }
+    }
+
+    var statusCode: Int {
+        lock.withLock {
+            responseStatusCode
+        }
+    }
+
+    func reset(
+        statusCode: Int,
+        beforeResponse: (@Sendable () async -> Void)? = nil
+    ) {
+        lock.withLock {
+            paths = []
+            authorizationHeaderValues = []
+            responseStatusCode = statusCode
+            beforeResponseHook = beforeResponse
+        }
+    }
+
+    func record(path: String, authorizationHeader: String?) {
+        lock.withLock {
+            paths.append(path)
+            authorizationHeaderValues.append(authorizationHeader)
+        }
+    }
+
+    func beforeResponse() async {
+        let hook = lock.withLock {
+            beforeResponseHook
+        }
+        await hook?()
+    }
+}
+
 private final class FactoryRefreshURLProtocol: URLProtocol {
     static let state = FactoryRefreshURLProtocolState()
 
@@ -2935,6 +4314,138 @@ private final class FactoryRefreshURLProtocol: URLProtocol {
 }
 
 private final class FactoryRefreshURLProtocolState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = []
+    private var authorizationHeaderValues: [String?] = []
+
+    var loadedURLs: [URL] {
+        lock.withLock {
+            urls
+        }
+    }
+
+    var authorizationHeaders: [String?] {
+        lock.withLock {
+            authorizationHeaderValues
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            urls = []
+            authorizationHeaderValues = []
+        }
+    }
+
+    func record(_ url: URL, authorizationHeader: String?) {
+        lock.withLock {
+            urls.append(url)
+            authorizationHeaderValues.append(authorizationHeader)
+        }
+    }
+}
+
+private final class FactoryRefreshFailureURLProtocol: URLProtocol {
+    static let state = FactoryRefreshFailureURLProtocolState()
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "refresh-failure.custom.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        Self.state.record(url, authorizationHeader: request.value(forHTTPHeaderField: "Authorization"))
+        Task { [client] in
+            await UserCore.shared.update(token: Token(
+                token: "newer-token",
+                expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+            ))
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: HTTPStatusCode.unauthorized.rawValue,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+private final class FactoryRefreshFailureURLProtocolState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = []
+    private var authorizationHeaderValues: [String?] = []
+
+    var loadedURLs: [URL] {
+        lock.withLock {
+            urls
+        }
+    }
+
+    var authorizationHeaders: [String?] {
+        lock.withLock {
+            authorizationHeaderValues
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            urls = []
+            authorizationHeaderValues = []
+        }
+    }
+
+    func record(_ url: URL, authorizationHeader: String?) {
+        lock.withLock {
+            urls.append(url)
+            authorizationHeaderValues.append(authorizationHeader)
+        }
+    }
+}
+
+private final class FactoryRefreshTerminalFailureURLProtocol: URLProtocol {
+    static let state = FactoryRefreshTerminalFailureURLProtocolState()
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "refresh-terminal-failure.custom.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        Self.state.record(url, authorizationHeader: request.value(forHTTPHeaderField: "Authorization"))
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: HTTPStatusCode.unauthorized.rawValue,
+            httpVersion: nil,
+            headerFields: nil
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class FactoryRefreshTerminalFailureURLProtocolState: @unchecked Sendable {
     private let lock = NSLock()
     private var urls: [URL] = []
     private var authorizationHeaderValues: [String?] = []
@@ -3105,6 +4616,61 @@ private func makeClient(managedSession: ManagedURLSession) -> NetworkClient {
     )
 }
 
+private func makeSignOutTestClient() throws -> NetworkClient {
+    let managedSession = URLSessionNetworkSession.makeCustomSession {
+        $0.protocolClasses = [SignOutURLProtocol.self]
+    }
+    let dependencies = MavioAPIClient.Dependencies(
+        environmentProvider: StaticNetworkEnvironmentProvider(
+            environment: try NetworkEnvironment(
+                baseURL: URL(string: "https://api.mavio.test")!,
+                isDebug: false
+            )
+        ),
+        deviceInfoProvider: StaticDeviceInfoProvider(
+            appCode: "com.mavio.test",
+            appVersion: "1.0",
+            appPlatform: "iPhone",
+            appPlatformVersion: "26.0.0"
+        ),
+        logger: NoopNetworkLogger(),
+        managedSession: managedSession
+    )
+    return MavioAPIClient.makeClient(dependencies: dependencies)
+}
+
+private func appAuthSessionFixtureCases() throws -> [AppAuthSessionFixtureCase] {
+    let testFileURL = URL(fileURLWithPath: #filePath)
+    let repositoryRoot = testFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let fixtureURL = repositoryRoot
+        .appendingPathComponent("NetworkContractFixtures", isDirectory: true)
+        .appendingPathComponent("app-auth-session.json", isDirectory: false)
+    let data = try Data(contentsOf: fixtureURL)
+    let envelope = try JSONDecoder().decode(AppAuthSessionFixtureEnvelope.self, from: data)
+    return envelope.cases
+}
+
+private struct AppAuthSessionFixtureEnvelope: Decodable {
+    let version: Int
+    let cases: [AppAuthSessionFixtureCase]
+}
+
+private struct AppAuthSessionFixtureCase: Decodable {
+    let name: String
+    let operation: String
+    let initialToken: String
+    let initialExpiresAtUnixSeconds: Int
+    let responseStatus: Int
+    let replacementTokenBeforeResponse: String?
+    let replacementExpiresAtUnixSeconds: Int?
+    let expectedStoredToken: String?
+    let expectedLoginRequired: Bool
+    let expectedLoadedPaths: [String]
+    let expectedAuthorizationHeaders: [String]
+}
+
 @available(macOS, deprecated: 10.15)
 private final class AppRecordingURLSession: URLSession, @unchecked Sendable {
     private let lock = NSLock()
@@ -3142,6 +4708,15 @@ private func appNetworkClientSource() throws -> String {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
         .appendingPathComponent("Mavio/Networking/NetworkClient.swift")
+    return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+private func contentViewSource() throws -> String {
+    let testFileURL = URL(fileURLWithPath: #filePath)
+    let sourceURL = testFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Mavio/App/ContentView.swift")
     return try String(contentsOf: sourceURL, encoding: .utf8)
 }
 
@@ -3217,6 +4792,46 @@ private func appRequestSource(named fileName: String) throws -> String {
         .deletingLastPathComponent()
         .appendingPathComponent("Mavio/Requests/\(fileName)")
     return try String(contentsOf: sourceURL, encoding: .utf8)
+}
+
+@MainActor
+private func waitForAppSessionViewState(
+    _ state: AppSessionViewState,
+    toEqual expected: AppSessionViewState.DisplayState,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async {
+    for _ in 0..<100 {
+        if state.displayState == expected {
+            return
+        }
+        await Task.yield()
+    }
+    XCTFail(
+        "Timed out waiting for AppSessionViewState \(expected); current state is \(state.displayState)",
+        file: file,
+        line: line
+    )
+}
+
+@MainActor
+private func waitForRenderedBranch(
+    _ expected: ContentView.Branch,
+    in currentBranch: () -> ContentView.Branch?,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async {
+    for _ in 0..<100 {
+        if currentBranch() == expected {
+            return
+        }
+        await Task.yield()
+    }
+    XCTFail(
+        "Timed out waiting for rendered ContentView branch \(expected); current branch is \(String(describing: currentBranch()))",
+        file: file,
+        line: line
+    )
 }
 
 private extension String {

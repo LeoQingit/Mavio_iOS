@@ -26,6 +26,12 @@ public struct Token: Codable, Equatable, Sendable {
     }
 }
 
+struct CurrentTokenSnapshot: Sendable {
+    let token: Token?
+    let sessionGeneration: UInt64
+    let loginRequired: Bool
+}
+
 extension Token: CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String {
         "Token(tokenPresent=\(!token.isEmpty), expiresAt=\(expiresAt.map { String(describing: $0) } ?? "nil"))"
@@ -36,15 +42,22 @@ extension Token: CustomStringConvertible, CustomDebugStringConvertible {
 
 actor UserCore {
     public static let shared = UserCore()
+    public static let loginRequiredNotification = Notification.Name("Mavio.UserCore.loginRequired")
+    public static let loginRequiredNotificationValueKey = "loginRequired"
 
     private var token: Token?
     private var user: User?
     private var sessionGenerationValue: UInt64 = 0
+    private var loginRequiredValue = false
 
     private init() {}
 
     public func currentToken() -> Token? {
         token
+    }
+
+    func currentTokenSnapshot() -> CurrentTokenSnapshot {
+        CurrentTokenSnapshot(token: token, sessionGeneration: sessionGenerationValue, loginRequired: loginRequiredValue)
     }
 
     public func isTokenNearlyExpired() -> Bool {
@@ -54,6 +67,7 @@ actor UserCore {
     public func update(token: Token) {
         sessionGenerationValue &+= 1
         self.token = token
+        setLoginRequired(false)
     }
 
     public func update(user: User?) {
@@ -64,17 +78,45 @@ actor UserCore {
         sessionGenerationValue &+= 1
         token = nil
         user = nil
+        setLoginRequired(false)
+    }
+
+    public func clearSessionAndRequireLogin() {
+        sessionGenerationValue &+= 1
+        token = nil
+        user = nil
+        setLoginRequired(true)
     }
 
     func clearSessionIfSessionGeneration(_ expectedGeneration: UInt64) -> Bool {
+        clearSessionIfSessionGenerationReturningCurrentGeneration(expectedGeneration) != nil
+    }
+
+    func clearSessionIfSessionGenerationReturningCurrentGeneration(_ expectedGeneration: UInt64) -> UInt64? {
         guard sessionGenerationValue == expectedGeneration else {
-            return false
+            return nil
         }
 
         sessionGenerationValue &+= 1
         token = nil
         user = nil
-        return true
+        setLoginRequired(false)
+        return sessionGenerationValue
+    }
+
+    func clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(_ expectedGeneration: UInt64) -> UInt64? {
+        guard sessionGenerationValue == expectedGeneration else {
+            return nil
+        }
+        guard token != nil || user != nil || !loginRequiredValue else {
+            return nil
+        }
+
+        sessionGenerationValue &+= 1
+        token = nil
+        user = nil
+        setLoginRequired(true)
+        return sessionGenerationValue
     }
 
     func sessionGeneration() -> UInt64 {
@@ -88,11 +130,45 @@ actor UserCore {
 
         sessionGenerationValue &+= 1
         self.token = token
+        setLoginRequired(false)
         return true
     }
 
-    @MainActor
+    public func loginRequired() -> Bool {
+        loginRequiredValue
+    }
+
     public func setLoginVC() {
-        // Hook the real app login transition here when the full UI module is reattached.
+        sessionGenerationValue &+= 1
+        token = nil
+        user = nil
+        setLoginRequired(true)
+    }
+
+    func setLoginVCIfSessionGeneration(_ expectedGeneration: UInt64) -> Bool {
+        guard sessionGenerationValue == expectedGeneration else {
+            return false
+        }
+        sessionGenerationValue &+= 1
+        token = nil
+        user = nil
+        setLoginRequired(true)
+        return true
+    }
+
+    func sessionRequiresLoginIfSessionGeneration(_ expectedGeneration: UInt64) -> Bool {
+        sessionGenerationValue == expectedGeneration && token == nil && loginRequiredValue
+    }
+
+    private func setLoginRequired(_ required: Bool) {
+        guard loginRequiredValue != required else {
+            return
+        }
+        loginRequiredValue = required
+        NotificationCenter.default.post(
+            name: Self.loginRequiredNotification,
+            object: nil,
+            userInfo: [Self.loginRequiredNotificationValueKey: required]
+        )
     }
 }

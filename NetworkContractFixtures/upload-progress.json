@@ -41,7 +41,7 @@
       "name": "cancel-no-terminal-one",
       "outcome": "cancelled",
       "transportProgressValues": [],
-      "expectedObservedProgressValues": [],
+      "expectedObservedProgressValues": [0.0],
       "expectsIntermediateOneClamped": false,
       "expectsFinalOne": false,
       "expectedFailure": "cancelled"

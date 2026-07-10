@@ -1,6 +1,6 @@
 # Network Review Documentation Index
 
-Last reconciled: 2026-07-06
+Last reconciled: 2026-07-09
 
 This directory contains review records and follow-up checklists. Treat older review documents as audit history unless this index points to them as current source of truth.
 
@@ -69,6 +69,8 @@ Current cross-repo CI pin files contain the exact counterpart refs:
 
 Each completed final verification phase refreshes its counterpart refs to the latest substantive commits for that phase. Pin-only, ledger-only, or docs-only commits after a refresh do not recursively force another cross-repo pin update unless they change shared fixtures, runtime behavior, or CI enforcement; later remediation rounds perform their own final refresh. Read the pin files for current exact SHAs instead of copying static refs into this index.
 
+Local targeted test success and full CI-validator success are different signals. In a dirty remediation worktree, focused tests may pass while `Scripts/validate-network-ci-config.rb` intentionally fails at its dirty-tree guard because the clean CI checkout would not contain the same staged/untracked network truth files. Treat that dirty-tree failure as a merge-readiness blocker, not as evidence that the targeted runtime fix failed.
+
 Human-owned release gate setup is still open outside the codebase: Android private-repo checkout credentials, required GitHub status checks/rulesets, and real-backend verification secrets must be configured by repository owners before these gates can be claimed as enforced in GitHub. The current HITL backlog is split into:
 
 - `docs/superpowers/issues/2026-06-27-android-ci-cross-repo-checkout-secrets.md`
@@ -86,6 +88,7 @@ The following branches must be protected in GitHub:
 
 - `LeoQingit/Mavio_iOS/main`
 - `LeoQingit/Mavio_Android/main`
+- `LeoQingit/MavioNetworkAndroid/main`
 
 iOS `main` must require these network checks before merge:
 
@@ -96,8 +99,14 @@ iOS `main` must require these network checks before merge:
 
 `Cross-platform real backend` is a manual `workflow_dispatch` release/HITL gate. It must pass before release sign-off when real-backend validation is required, but it must not be configured as a PR-required branch-protection context because it does not run on pull requests.
 
-Android `main` must require its repo-local network check before merge:
+Android `main` must require its repo-local network checks before merge:
 
+- `android-network-ci-configuration`
+- `android-network-unit`
+
+The standalone Android network repository must require the same repo-local network checks before merge:
+
+- `android-network-ci-configuration`
 - `android-network-unit`
 
 Maintainers can verify the current remote configuration from an authenticated checkout with:
@@ -106,7 +115,13 @@ Maintainers can verify the current remote configuration from an authenticated ch
 Scripts/verify-branch-protection.sh
 ```
 
-If the script reports missing protection or missing required checks, update the repository ruleset or branch protection settings in GitHub before treating the network gates as enforced. The script accepts both classic branch protection and enabled branch rulesets that target `main`. If local credentials cannot read or modify the settings, leave the script failure in the handoff and have a repository owner apply the setting through GitHub UI/API.
+If the script reports missing protection, missing required checks, or required checks from a non-GitHub-Actions source, update the repository ruleset or branch protection settings in GitHub before treating the network gates as enforced. The script accepts both classic branch protection and enabled branch rulesets that target `main`, but required checks must be bound to GitHub Actions rather than any-source context names. If local credentials cannot read or modify the settings, leave the script failure in the handoff and have a repository owner apply the setting through GitHub UI/API.
+
+Gemini `Data`/`ByteArray` memory-backed upload overloads remain intentionally uncapped in source code. They are documented as small-payload APIs; large Gemini uploads should use file-backed overloads. Add an endpoint-level hard cap only if production memory evidence shows the documentation-only guard is insufficient.
+
+Transport retry can still repeat proactive auth refresh work when auth service instability overlaps with 429/503 retryable responses. This is accepted for now and tracked in `docs/superpowers/issues/2026-07-09-accepted-risk-transport-retry-proactive-refresh-amplification.md`; do not add a heavier auth state machine in the current parity batch.
+
+HTTP error objects still retain a bounded response body for diagnostics. Redaction/minimization beyond the current bounded retention is a deferred product/security policy decision tracked in `docs/superpowers/issues/2026-07-09-deferred-http-retained-body-policy.md`; do not implement retained-body policy changes in the current parity batch.
 
 Production certificate/SPKI pinning is not enabled. iOS configures explicit TLS version bounds and DEBUG-only proxy trust controls. Android relies on platform/OkHttp TLS defaults unless a future HITL decision adds explicit connection specs or pinning. Production pinning remains blocked by the canonical HITL issue `docs/superpowers/issues/2026-07-06-hitl-production-certificate-pinning-policy.md`; the older `docs/superpowers/issues/2026-07-05-network-tls-pinning-hitl-decision.md` issue is superseded by it.
 

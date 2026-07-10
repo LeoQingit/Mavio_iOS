@@ -51,7 +51,7 @@ public enum MavioAPIClient {
         }
 
         func handleRefreshFailure() async {
-            await coordinator?.handleRefreshFailure()
+            await coordinator?.handleRefreshFailure(failureReportGate: TokenRefreshFailureReportGate.current)
         }
 
         func close() {
@@ -108,9 +108,11 @@ public enum MavioAPIClient {
             managedSessionOwnership: NetworkClientSessionOwnership
         ) -> AppAuthSessionCoordinator {
             let refreshClientBox = RefreshClientBox()
-            let coordinator = AppAuthSessionCoordinator(closeOwnedResources: {
-                refreshClientBox.closeAndClear()
-            }) {
+            let coordinator = AppAuthSessionCoordinator(
+                closeOwnedResources: {
+                    refreshClientBox.closeAndClear()
+                }
+            ) {
                 guard let refreshClient = refreshClientBox.get() else {
                     throw NetworkError.invalidRequest(reason: "Refresh client is not configured.")
                 }
@@ -161,8 +163,48 @@ public enum MavioAPIClient {
         try await shared.send(endpoint, progress: progressHandler)
     }
 
+    public static func signOut() async throws {
+        try await signOut(using: shared)
+    }
+
+    static func signOut(using client: MavioNetwork.NetworkClient) async throws {
+        let sessionGeneration = await UserCore.shared.sessionGeneration()
+
+        do {
+            _ = try await client.send(appSignOutEndpoint())
+        } catch NetworkError.unauthorized {
+            // Server-side session is already invalid; still clear the matching local session.
+        }
+
+        _ = await UserCore.shared.clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(sessionGeneration)
+    }
+
+    private static func appSignOutEndpoint() -> Endpoint<EmptyResponse> {
+        Endpoint(
+            destination: .mavio(path: MavioCorePath.currentSession.mavioPath, auth: .noRefresh),
+            method: .delete,
+            cachePolicy: .noStore,
+            replayPolicy: .replaySafe,
+            transportRetryPolicy: .disabled,
+            responseDecoder: .empty
+        )
+    }
+
+    public static func beginAuthSessionCommit() async -> UInt64 {
+        await UserCore.shared.sessionGeneration()
+    }
+
+    @discardableResult
+    public static func commitAuthSession(_ jwt: JwtDetail, expectedSessionGeneration: UInt64) async -> Bool {
+        await UserCore.shared.updateTokenIfSessionGeneration(
+            token: Token(token: jwt.token, expiresAt: jwt.expiresAtDate),
+            expectedGeneration: expectedSessionGeneration
+        )
+    }
+
+    @available(*, unavailable, message: "Capture beginAuthSessionCommit() before starting auth and call commitAuthSession(_:expectedSessionGeneration:) so stale auth responses cannot overwrite newer session state.")
     public static func commitAuthSession(_ jwt: JwtDetail) async {
-        await UserCore.shared.update(token: Token(token: jwt.token, expiresAt: jwt.expiresAtDate))
+        _ = jwt
     }
 
     @discardableResult

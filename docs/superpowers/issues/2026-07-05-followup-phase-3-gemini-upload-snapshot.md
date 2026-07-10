@@ -7,20 +7,19 @@ Plan: `docs/superpowers/plans/2026-07-05-network-rereview-followup-hardening.md`
 
 ## What to build
 
-Make Gemini direct file uploads on iOS and Android opt into the existing replay-safe upload-file snapshot mechanism, while keeping byte-array upload overloads automatic.
+Superseded by later runtime-review decisions: Gemini direct `upload, finalize` file uploads must keep transient transport retry disabled because the endpoint sequence is not replay-safe. File-backed overloads remain preferred for large payload memory behavior, but they do not opt into upload replay snapshots.
 
 ## Acceptance criteria
 
-- [x] iOS file-path Gemini direct upload endpoint has `.replaySafe`.
-- [x] Android file-path Gemini direct upload endpoint has `EndpointReplayPolicy.ReplaySafe`.
+- [x] iOS file-path Gemini direct upload endpoint remains `.automatic` with transient transport retry disabled.
+- [x] Android file-path Gemini direct upload endpoint remains `EndpointReplayPolicy.Automatic` with transient transport retry disabled.
 - [x] iOS and Android byte-array/data Gemini upload overloads remain automatic.
 - [x] Focused iOS `NetworkWiringTests` and Android `GeminiUploadRequestsTest` pass.
 
 ## Completion notes
 
-- iOS commit: `7ee2456` `fix: make ios gemini file upload replay safe`.
-- Android commit: `a57c6da` `fix: make android gemini file upload replay safe`.
-- Verified with focused xcodebuild and Gradle test invocations, plus two read-only subagent reviews for spec compliance and code quality.
+- Earlier notes in this issue incorrectly described direct file upload as replay-safe. Later review and implementation converged on disabled transient retry for Gemini direct `upload, finalize`.
+- Current guards live in iOS `NetworkWiringTests` and Android `GeminiUploadRequestsTest`.
 
 ## Blocked by
 

@@ -1,3 +1,5 @@
+Status: ready-for-agent
+
 ## What to build
 
 Expand Android CI config validation so dependency lock/checksum artifacts cannot be modified or left untracked without failing the local gate.

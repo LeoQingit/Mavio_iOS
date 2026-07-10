@@ -1,3 +1,5 @@
+Status: ready-for-agent
+
 ## What to build
 
 Harden Gradle strict dependency verification validators so strict mode must be on the actual executed Gradle command.

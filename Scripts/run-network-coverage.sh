@@ -11,9 +11,23 @@ LOG_DIR="${MAVIO_TEST_LOG_DIR:-$IOS_REPO/.network-test-logs/coverage/$(date +%Y%
 ARTIFACT_DIR="$LOG_DIR/artifacts"
 IOS_PACKAGE_ARTIFACT_DIR="$ARTIFACT_DIR/ios-package"
 IOS_APP_RESULT_BUNDLE="$ARTIFACT_DIR/Mavio-Network.xcresult"
-IOS_PACKAGE_COVERAGE_MIN_PERCENT="${MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT:-80.0}"
-IOS_APP_COVERAGE_TARGET_NAME="${MAVIO_IOS_APP_COVERAGE_TARGET_NAME:-Mavio.app}"
-IOS_APP_COVERAGE_MIN_PERCENT="${MAVIO_IOS_APP_COVERAGE_MIN_PERCENT:-80.0}"
+if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+  IOS_PACKAGE_COVERAGE_MIN_PERCENT="80.0"
+  IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT="$IOS_PACKAGE_COVERAGE_MIN_PERCENT"
+  IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS="Packages/MavioNetwork/Sources/MavioNetwork/Auth/:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient+EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/AuthRetryHandler.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/NetworkSession.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/URLSessionSafetyDelegates.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/UploadProgressReporter.swift"
+  IOS_APP_COVERAGE_TARGET_NAME="Mavio.app"
+  IOS_APP_COVERAGE_MIN_PERCENT="80.0"
+  IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT="$IOS_APP_COVERAGE_MIN_PERCENT"
+  IOS_APP_CRITICAL_COVERAGE_PATTERNS="Mavio/Networking/:Mavio/Requests/:Mavio/App/ContentView.swift:Mavio/Domain/UserCore.swift"
+else
+  IOS_PACKAGE_COVERAGE_MIN_PERCENT="${MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT:-80.0}"
+  IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT="${MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT:-$IOS_PACKAGE_COVERAGE_MIN_PERCENT}"
+  IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS="${MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS:-Packages/MavioNetwork/Sources/MavioNetwork/Auth/:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient+EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/AuthRetryHandler.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/NetworkSession.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/URLSessionSafetyDelegates.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/UploadProgressReporter.swift}"
+  IOS_APP_COVERAGE_TARGET_NAME="${MAVIO_IOS_APP_COVERAGE_TARGET_NAME:-Mavio.app}"
+  IOS_APP_COVERAGE_MIN_PERCENT="${MAVIO_IOS_APP_COVERAGE_MIN_PERCENT:-80.0}"
+  IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT="${MAVIO_IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT:-$IOS_APP_COVERAGE_MIN_PERCENT}"
+  IOS_APP_CRITICAL_COVERAGE_PATTERNS="${MAVIO_IOS_APP_CRITICAL_COVERAGE_PATTERNS:-Mavio/Networking/:Mavio/Requests/:Mavio/App/ContentView.swift:Mavio/Domain/UserCore.swift}"
+fi
 ANDROID_ARTIFACT_DIR="$ARTIFACT_DIR/android"
 
 phase_names=()
@@ -36,6 +50,44 @@ validate_positive_integer "MAVIO_TEST_TIMEOUT_SECONDS" "$TEST_TIMEOUT_SECONDS"
 validate_positive_integer "MAVIO_IOS_SIM_DISCOVERY_TIMEOUT_SECONDS" "$DISCOVERY_TIMEOUT_SECONDS"
 validate_positive_integer "MAVIO_COVERAGE_TERMINATION_GRACE_SECONDS" "$TERMINATION_GRACE_SECONDS"
 
+strict_network_evidence_enabled() {
+  [[ "${MAVIO_NETWORK_STRICT_EVIDENCE:-}" == "1" ]]
+}
+
+enforce_strict_network_evidence_preflight() {
+  local forbidden_coverage_policy_env=(
+    MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT
+    MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT
+    MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS
+    MAVIO_IOS_APP_COVERAGE_TARGET_NAME
+    MAVIO_IOS_APP_COVERAGE_MIN_PERCENT
+    MAVIO_IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT
+    MAVIO_IOS_APP_CRITICAL_COVERAGE_PATTERNS
+  )
+  local env_name
+
+  if ! strict_network_evidence_enabled; then
+    return 0
+  fi
+
+  if [[ "${MAVIO_SKIP_IOS:-}" == "1" ]]; then
+    printf "error: refusing to pass with MAVIO_NETWORK_STRICT_EVIDENCE=1 and MAVIO_SKIP_IOS=1.\n" >&2
+    return 1
+  fi
+
+  if [[ "${MAVIO_SKIP_ANDROID:-}" == "1" ]]; then
+    printf "error: refusing to pass with MAVIO_NETWORK_STRICT_EVIDENCE=1 and MAVIO_SKIP_ANDROID=1.\n" >&2
+    return 1
+  fi
+
+  for env_name in "${forbidden_coverage_policy_env[@]}"; do
+    if [[ -n "${!env_name+x}" ]]; then
+      printf "error: refusing to pass with MAVIO_NETWORK_STRICT_EVIDENCE=1 and %s override.\n" "$env_name" >&2
+      return 1
+    fi
+  done
+}
+
 quote_command() {
   local quoted=()
   local arg
@@ -46,6 +98,47 @@ quote_command() {
   done
 
   printf "%s" "${quoted[*]}"
+}
+
+validate_android_gradle_wrapper() {
+  if [[ ! -x "$ANDROID_REPO/Scripts/validate-gradle-wrapper.sh" ]]; then
+    printf "error: missing Android Gradle wrapper validator at %s/Scripts/validate-gradle-wrapper.sh. Set MAVIO_ANDROID_REPO.\n" "$ANDROID_REPO" >&2
+    return 1
+  fi
+
+  (cd "$ANDROID_REPO" && bash Scripts/validate-gradle-wrapper.sh)
+}
+
+run_android_gradle() {
+  local private_root private_home private_gradle_home wrapper_name status errexit_was_set=0
+  private_root="$(mktemp -d)"
+  private_home="$private_root/home"
+  private_gradle_home="$private_root/gradle-user-home"
+  mkdir -p "$private_home" "$private_gradle_home" || {
+    rm -rf "$private_root"
+    return 1
+  }
+  wrapper_name="gradle""w"
+  case "$-" in
+    *e*) errexit_was_set=1; set +e ;;
+  esac
+  (
+    trap 'rm -rf "$private_root"' EXIT INT TERM
+    env \
+      -u GRADLE_OPTS \
+      -u JAVA_TOOL_OPTIONS \
+      -u JDK_JAVA_OPTIONS \
+      -u _JAVA_OPTIONS \
+      HOME="$private_home" \
+      GRADLE_USER_HOME="$private_gradle_home" \
+      "$PWD/$wrapper_name" "$@"
+  )
+  status="$?"
+  rm -rf "$private_root"
+  if [[ "$errexit_was_set" -eq 1 ]]; then
+    set -e
+  fi
+  return "$status"
 }
 
 terminate_timed_out_process() {
@@ -288,7 +381,7 @@ enforce_ios_app_coverage_threshold() {
   local target_name="$2"
   local minimum_percent="$3"
 
-  ruby -rjson -e '
+  ruby -rjson -rpathname -e '
     report_path, target_name, minimum_text = ARGV
 
     minimum = Float(minimum_text)
@@ -317,6 +410,100 @@ enforce_ios_app_coverage_threshold() {
   ' "$report_json" "$target_name" "$minimum_percent"
 }
 
+enforce_ios_app_critical_coverage_threshold() {
+  local report_json="$1"
+  local target_name="$2"
+  local minimum_percent="$3"
+  local critical_patterns="$4"
+  local repo_root="${5:-}"
+
+  ruby -rjson -rpathname -e '
+    report_path, target_name, minimum_text, pattern_text, repo_root = ARGV
+
+    minimum = Float(minimum_text)
+    if minimum < 0.0 || minimum > 100.0
+      warn "error: critical coverage minimum must be between 0 and 100, got #{minimum_text}"
+      exit 2
+    end
+
+    patterns = pattern_text.split(":").map(&:strip).reject(&:empty?)
+    if patterns.empty?
+      warn "error: at least one iOS app critical coverage pattern is required"
+      exit 2
+    end
+
+    report = JSON.parse(File.read(report_path))
+    target = report.fetch("targets", []).find { |candidate| candidate.fetch("name", nil) == target_name }
+    unless target
+      names = report.fetch("targets", []).map { |candidate| candidate.fetch("name", "<unknown>") }.join(", ")
+      warn "error: coverage target #{target_name.inspect} was not found. Available targets: #{names}"
+      exit 2
+    end
+
+    def coverage_file_path(file)
+      (file["path"] || file["name"] || "").tr("\\", "/")
+    end
+
+	    def critical_path_match?(file, pattern)
+	      display_path = coverage_file_path(file)
+	      normalized_pattern = pattern.tr("\\", "/")
+	      display_path.match?(%r{(?:^|/)#{Regexp.escape(normalized_pattern)}})
+	    end
+
+	    def expected_critical_files(repo_root, pattern)
+	      normalized_pattern = pattern.tr("\\", "/")
+	      absolute_pattern = File.join(repo_root, normalized_pattern)
+	      if File.file?(absolute_pattern)
+	        return [Pathname.new(absolute_pattern).relative_path_from(Pathname.new(repo_root)).to_s.tr("\\", "/")]
+	      end
+
+	      Dir.glob(File.join(absolute_pattern, "**/*.swift")).map do |path|
+	        Pathname.new(path).relative_path_from(Pathname.new(repo_root)).to_s.tr("\\", "/")
+	      end.sort
+	    end
+
+	    files = target.fetch("files", [])
+	    patterns.each do |pattern|
+	      if repo_root && !repo_root.empty?
+	        expected_files = expected_critical_files(repo_root, pattern)
+	        expected_files.each do |relative_path|
+	          unless files.any? { |file| coverage_file_path(file).end_with?(relative_path) }
+	            warn "error: iOS app critical coverage file #{relative_path.inspect} is missing from xccov output"
+	            exit 2
+          end
+        end
+      end
+
+      matches = files.select do |file|
+        critical_path_match?(file, pattern)
+      end
+
+      if matches.empty?
+        warn "error: iOS app critical coverage pattern #{pattern.inspect} matched no files"
+        exit 2
+      end
+
+      matches.each do |file|
+        display_path = coverage_file_path(file)
+        display_path = "<unknown>" if display_path.empty?
+        executable = file.fetch("executableLines", 0).to_i
+        covered = file.fetch("coveredLines", 0).to_i
+        if executable <= 0
+          warn "error: iOS app critical coverage file #{display_path.inspect} has no executable lines"
+          exit 2
+        end
+
+        percent = (covered.to_f / executable.to_f) * 100.0
+        puts format("iOS app critical coverage for %s: %.2f%% (%d/%d), minimum %.2f%%", display_path, percent, covered, executable, minimum)
+        if percent + 0.000001 < minimum
+          warn format("error: iOS app critical coverage for %s %.2f%% is below minimum %.2f%%", display_path, percent, minimum)
+          exit 1
+        end
+      end
+    end
+  ' "$report_json" "$target_name" "$minimum_percent" "$critical_patterns" "$repo_root"
+}
+
 enforce_ios_package_coverage_threshold() {
   local report_json="$1"
   local minimum_percent="$2"
@@ -330,18 +517,125 @@ enforce_ios_package_coverage_threshold() {
       exit 2
     end
 
-    report = JSON.parse(File.read(report_path))
-    totals = report.fetch("data").fetch(0).fetch("totals").fetch("lines")
-    percent = totals.fetch("percent").to_f
-    covered = totals.fetch("covered", "?")
-    count = totals.fetch("count", "?")
-    puts format("iOS package coverage: %.2f%% (%s/%s), minimum %.2f%%", percent, covered, count, minimum)
+	    report = JSON.parse(File.read(report_path))
+	    files = report.fetch("data").fetch(0).fetch("files", [])
+	    source_files = files.reject do |file|
+	      filename = file.fetch("filename", "").tr("\\", "/")
+	      filename.match?(%r{(?:^|/)Tests/}) ||
+	        filename.match?(%r{(?:^|/)\.build/}) ||
+	        filename.match?(%r{(?:^|/)MavioNetworkPackageTests\.derived/})
+	    end
+
+	    if source_files.empty?
+	      warn "error: iOS package coverage report contained no non-test source files"
+	      exit 2
+	    end
+
+	    covered = 0
+	    count = 0
+	    source_files.each do |file|
+	      lines = file.fetch("summary").fetch("lines")
+	      covered += lines.fetch("covered").to_i
+	      count += lines.fetch("count").to_i
+	    end
+
+	    if count <= 0
+	      warn "error: iOS package coverage report contained no executable non-test source lines"
+	      exit 2
+	    end
+
+	    percent = (covered.to_f / count.to_f) * 100.0
+	    puts format("iOS package source coverage: %.2f%% (%d/%d), minimum %.2f%%", percent, covered, count, minimum)
 
     if percent + 0.000001 < minimum
       warn format("error: iOS package coverage %.2f%% is below minimum %.2f%%", percent, minimum)
       exit 1
     end
   ' "$report_json" "$minimum_percent"
+}
+
+enforce_ios_package_critical_coverage_threshold() {
+  local report_json="$1"
+  local minimum_percent="$2"
+  local critical_patterns="$3"
+  local repo_root="${4:-}"
+
+  ruby -rjson -rpathname -e '
+    report_path, minimum_text, pattern_text, repo_root = ARGV
+
+    minimum = Float(minimum_text)
+    if minimum < 0.0 || minimum > 100.0
+      warn "error: iOS package critical coverage minimum must be between 0 and 100, got #{minimum_text}"
+      exit 2
+    end
+
+    patterns = pattern_text.split(":").map(&:strip).reject(&:empty?)
+    if patterns.empty?
+      warn "error: at least one iOS package critical coverage pattern is required"
+      exit 2
+    end
+
+    report = JSON.parse(File.read(report_path))
+    files = report.fetch("data").fetch(0).fetch("files", [])
+
+    def coverage_file_path(file)
+      (file["filename"] || file["path"] || file["name"] || "").tr("\\", "/")
+    end
+
+    def critical_path_match?(file, pattern)
+      display_path = coverage_file_path(file)
+      normalized_pattern = pattern.tr("\\", "/")
+      display_path.match?(%r{(?:^|/)#{Regexp.escape(normalized_pattern)}})
+    end
+
+    def expected_critical_files(repo_root, pattern)
+      normalized_pattern = pattern.tr("\\", "/")
+      absolute_pattern = File.join(repo_root, normalized_pattern)
+      if File.file?(absolute_pattern)
+        return [Pathname.new(absolute_pattern).relative_path_from(Pathname.new(repo_root)).to_s.tr("\\", "/")]
+      end
+
+      Dir.glob(File.join(absolute_pattern, "**/*.swift")).map do |path|
+        Pathname.new(path).relative_path_from(Pathname.new(repo_root)).to_s.tr("\\", "/")
+      end.sort
+    end
+
+    patterns.each do |pattern|
+      if repo_root && !repo_root.empty?
+        expected_files = expected_critical_files(repo_root, pattern)
+        expected_files.each do |relative_path|
+          unless files.any? { |file| coverage_file_path(file).end_with?(relative_path) }
+            warn "error: iOS package critical coverage file #{relative_path.inspect} is missing from SwiftPM coverage output"
+            exit 2
+          end
+        end
+      end
+
+      matches = files.select { |file| critical_path_match?(file, pattern) }
+      if matches.empty?
+        warn "error: iOS package critical coverage pattern #{pattern.inspect} matched no files"
+        exit 2
+      end
+
+      matches.each do |file|
+        display_path = coverage_file_path(file)
+        lines = file.fetch("summary").fetch("lines")
+        covered = lines.fetch("covered").to_i
+        executable = lines.fetch("count").to_i
+        if executable <= 0
+          warn "error: iOS package critical coverage file #{display_path.inspect} has no executable lines"
+          exit 2
+        end
+
+        percent = (covered.to_f / executable.to_f) * 100.0
+        puts format("iOS package critical coverage for %s: %.2f%% (%d/%d), minimum %.2f%%", display_path, percent, covered, executable, minimum)
+        if percent + 0.000001 < minimum
+          warn format("error: iOS package critical coverage for %s %.2f%% is below minimum %.2f%%", display_path, percent, minimum)
+          exit 1
+        end
+      end
+    end
+  ' "$report_json" "$minimum_percent" "$critical_patterns" "$repo_root"
 }
 
 phase_ios_package_coverage() {
@@ -359,7 +653,89 @@ phase_ios_package_coverage() {
   coverage_summary_json="$IOS_PACKAGE_ARTIFACT_DIR/package-coverage-summary.json"
   cp "$coverage_report_json" "$coverage_summary_json"
   enforce_ios_package_coverage_threshold "$coverage_summary_json" "$IOS_PACKAGE_COVERAGE_MIN_PERCENT"
+  enforce_ios_package_critical_coverage_threshold \
+    "$coverage_summary_json" \
+    "$IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT" \
+    "$IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS" \
+    "$IOS_REPO"
   find Packages/MavioNetwork/.build -type f \( -name '*.profdata' -o -name '*.json' -o -name '*.txt' \) > "$IOS_PACKAGE_ARTIFACT_DIR/package-coverage-files.txt" || true
+}
+
+assert_ios_app_coverage_xctest_executed() {
+  local result_bundle="$1"
+
+  xcrun xcresulttool get test-results tests --path "$result_bundle" --compact |
+    ruby -rjson -e '
+      required_suites = {
+        "NetworkWiringTests" => false
+      }
+      required_tests = {
+        "NetworkWiringTests" => {
+          "testDefaultAPIClientDependenciesLetCoordinatorOwnLoginReset()" => false,
+          "testDefaultAPIClientSessionInvalidationDrivesLoginRequiredState()" => false,
+          "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequired()" => false,
+          "testAppAuthSessionCoordinatorDoesNotReturnStaleTokenWhenLoginRequired()" => false,
+          "testUserCoreTerminalSessionClearRequiresLoginUntilNewTokenStored()" => false,
+          "testUserCoreLoginRequiredResetRejectsStaleRefreshCommitGeneration()" => false,
+          "testAppAPIClientCommitAuthSessionRequiresCurrentSessionGeneration()" => false,
+          "testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterLoginRequired()" => false,
+          "testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterNewerLogin()" => false,
+          "testAppAuthSessionCoordinatorCurrentTokenContextCloseRaceDoesNotReturnToken()" => false,
+          "testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceDoesNotReturnStaleTokenWhenLoginRequired()" => false,
+          "testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceRefreshesExpiredReplacementToken()" => false,
+          "testSetLoginVCEmitsLoginRequiredNotification()" => false,
+          "testUserCoreLoginRequiredStateIsDurableAndClearedByTokenUpdate()" => false,
+          "testAppSessionViewStateMarksLoginRequiredWhenNotificationArrives()" => false,
+          "testAppSessionViewStateReadsDurableLoginRequiredStateForLateObservers()" => false,
+          "testAppSessionViewStateDoesNotShowNetworkWiringBeforeDurableLoginStateLoads()" => false,
+          "testAppSessionViewStateClearsLoginRequiredWhenTokenIsStored()" => false,
+          "testAppSessionViewStateRemovesObserverFromInjectedNotificationCenter()" => false,
+          "testContentViewBindsLoginRequiredStateToRenderedBranchContent()" => false,
+          "testContentViewBodyUsesSessionStateToSelectRenderedBranch()" => false,
+          "testContentViewBranchMappingUsesSessionDisplayState()" => false,
+          "testFactoryProducedRefreshClientFailureDoesNotClearNewerLoginGeneration()" => false,
+          "testAppAuthSessionCoordinatorSkipsStaleLoginResetWhenNewTokenArrivesAfterClear()" => false,
+          "testAppAuthSessionCoordinatorRequiresLoginWhenProtectedCurrentTokenIsMissing()" => false,
+          "testAppAuthSessionCoordinatorMissingProtectedTokenReportsLoginRequiredOnce()" => false,
+          "testAppAuthSessionCoordinatorMissingProtectedTokenDoesNotClearNewerLogin()" => false,
+          "testAppAuthSessionCoordinatorCancellationBeforeMissingProtectedTokenReportDoesNotRequireLogin()" => false,
+          "testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureWhileLoginRequiredDoesNotReemitInvalidation()" => false,
+          "testAppAuthSessionCoordinatorOverlappingFailureMarksLoginRequiredForLatestClearedGeneration()" => false,
+          "testAppAuthSessionCoordinatorOverlappingRefreshFailureClearHonorsLaterBoundGeneration()" => false,
+          "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration()" => false,
+          "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureDoesNotLoseInvalidationDuringGenerationCapture()" => false,
+          "testAppAuthSessionCoordinatorCloseThenRefreshFailureEmitsNoSessionInvalidationSignal()" => false,
+          "testAppAuthSessionCoordinatorCloseBeforeSessionInvalidationHookEmitsNoSignal()" => false,
+          "testAppAuthSessionCoordinatorCloseAfterInvalidationDecisionEmitsNoSignal()" => false,
+          "testAppAuthSessionCoordinatorCloseMakesRefreshFailureHandlingNoOp()" => false,
+          "testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearEmitOneSessionInvalidationSignal()" => false,
+          "testAppAuthSessionCoordinatorRefreshFailureThatPreservesNewerTokenEmitsNoSessionInvalidationSignal()" => false
+        }
+      }
+
+      walk = lambda do |node, current_suite|
+        next_suite = current_suite
+        if node["nodeType"] == "Test Suite" && required_suites.key?(node["name"])
+          result = node["result"].to_s
+          abort "error: iOS coverage XCTest suite #{node["name"]} did not pass: #{result}" unless result == "Passed"
+          required_suites[node["name"]] = true
+          next_suite = node["name"]
+        elsif node["nodeType"] == "Test Case" &&
+            current_suite &&
+            required_tests.fetch(current_suite, {}).key?(node["name"])
+          result = node["result"].to_s
+          abort "error: iOS coverage XCTest case #{current_suite}.#{node["name"]} did not pass: #{result}" unless result == "Passed"
+          required_tests.fetch(current_suite)[node["name"]] = true
+        end
+        Array(node["children"]).each { |child| walk.call(child, next_suite) }
+      end
+
+      Array(JSON.parse(STDIN.read)["testNodes"]).each { |node| walk.call(node, nil) }
+      missing_suites = required_suites.select { |_name, seen| !seen }.keys
+      missing_tests = required_tests.flat_map { |suite, tests| tests.select { |_name, seen| !seen }.keys.map { |test| "#{suite}.#{test}" } }
+      missing = missing_suites + missing_tests
+      abort "error: iOS coverage result bundle did not include required suite(s): #{missing.join(", ")}" unless missing.empty?
+    '
 }
 
 phase_ios_app_coverage() {
@@ -379,11 +755,14 @@ phase_ios_app_coverage() {
     -parallel-testing-enabled NO \
     CODE_SIGNING_ALLOWED=NO
 
+  assert_ios_app_coverage_xctest_executed "$IOS_APP_RESULT_BUNDLE"
+
   xcrun xccov view --report "$IOS_APP_RESULT_BUNDLE" >"$ARTIFACT_DIR/ios-xccov-report.txt" 2>"$ARTIFACT_DIR/ios-xccov-report.stderr"
 
   report_json="$ARTIFACT_DIR/ios-xccov-report.json"
   xcrun xccov view --report --json "$IOS_APP_RESULT_BUNDLE" >"$report_json"
   enforce_ios_app_coverage_threshold "$report_json" "$IOS_APP_COVERAGE_TARGET_NAME" "$IOS_APP_COVERAGE_MIN_PERCENT"
+  enforce_ios_app_critical_coverage_threshold "$report_json" "$IOS_APP_COVERAGE_TARGET_NAME" "$IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT" "$IOS_APP_CRITICAL_COVERAGE_PATTERNS" "$IOS_REPO"
 }
 
 phase_android_reports() {
@@ -397,17 +776,17 @@ phase_android_reports() {
   require_jdk17
 
   cd "$ANDROID_REPO"
+  validate_android_gradle_wrapper
   set +e
   MAVIO_NETWORK_CONTRACT_FIXTURES="$IOS_REPO/NetworkContractFixtures" \
     MAVIO_REQUIRE_EXTERNAL_CONTRACT_FIXTURES=1 \
-    ./gradlew \
+    run_android_gradle \
       --no-daemon \
       --dependency-verification strict \
       -Dmavio.networkContractFixtures="$IOS_REPO/NetworkContractFixtures" \
       -Dmavio.requireExternalContractFixtures=true \
       :mavio-network:check :mavio-network:jacocoTestReport \
-      :mavio-app-networking:test :mavio-app-networking:jacocoTestReport \
-      :mavio-app-networking:jacocoTestCoverageVerification
+      :mavio-app-networking:check :mavio-app-networking:jacocoTestReport
   gradle_status="$?"
   set -e
 
@@ -431,6 +810,8 @@ run_main() {
   printf "Phase timeout: %ss\n" "$TEST_TIMEOUT_SECONDS"
   printf "Logs: %s\n" "$LOG_DIR"
   printf "Artifacts: %s\n" "$ARTIFACT_DIR"
+
+  enforce_strict_network_evidence_preflight
 
   if [[ "${MAVIO_SKIP_IOS:-}" == "1" && "${MAVIO_SKIP_ANDROID:-}" == "1" ]]; then
     printf "error: refusing to pass with both MAVIO_SKIP_IOS=1 and MAVIO_SKIP_ANDROID=1.\n" >&2
@@ -461,9 +842,15 @@ if [[ "${1:-}" == "__run_phase" ]]; then
 elif [[ "${1:-}" == "__enforce_ios_package_coverage_threshold" ]]; then
   shift
   enforce_ios_package_coverage_threshold "$@"
+elif [[ "${1:-}" == "__enforce_ios_package_critical_coverage_threshold" ]]; then
+  shift
+  enforce_ios_package_critical_coverage_threshold "$@"
 elif [[ "${1:-}" == "__enforce_ios_app_coverage_threshold" ]]; then
   shift
   enforce_ios_app_coverage_threshold "$@"
+elif [[ "${1:-}" == "__enforce_ios_app_critical_coverage_threshold" ]]; then
+  shift
+  enforce_ios_app_critical_coverage_threshold "$@"
 else
   run_main
 fi

@@ -340,28 +340,41 @@ run_with_timeout() {
   return "$status"
 }
 
+assert_real_backend_xctest_results_json() {
+  ruby -rjson -e '
+    required_suite = "RealBackendLifecycleTests"
+    required_test = "testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle()"
+    suite_seen = false
+    test_seen = false
+
+    walk = lambda do |node, current_suite|
+      next_suite = current_suite
+      if node["nodeType"] == "Test Suite" && node["name"] == required_suite
+        result = node["result"].to_s
+        abort "error: real backend XCTest suite #{required_suite} did not pass: #{result}" unless result == "Passed"
+        suite_seen = true
+        next_suite = required_suite
+      elsif node["nodeType"] == "Test Case" && current_suite == required_suite && node["name"] == required_test
+        result = node["result"].to_s
+        abort "error: real backend XCTest case #{required_suite}.#{required_test} did not pass: #{result}" unless result == "Passed"
+        test_seen = true
+      end
+      Array(node["children"]).each { |child| walk.call(child, next_suite) }
+    end
+
+    Array(JSON.parse(STDIN.read)["testNodes"]).each { |node| walk.call(node, nil) }
+    missing = []
+    missing << required_suite unless suite_seen
+    missing << "#{required_suite}.#{required_test}" unless test_seen
+    abort "error: real backend XCTest result bundle did not include required test(s): #{missing.join(", ")}" unless missing.empty?
+  '
+}
+
 assert_real_backend_xctest_executed() {
-  local log_file="$1"
+  local result_bundle="$1"
 
-  if grep -Eiq "Executed 0 tests?|0 tests, with 0 failures" "$log_file"; then
-    printf "error: real backend XCTest reported skipped or zero executed tests.\n" >&2
-    return 1
-  fi
-
-  if grep -Eiq "RealBackendLifecycleTests.*(skip|skipped)|testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle.*(skip|skipped)" "$log_file"; then
-    printf "error: real backend lifecycle XCTest reported skipped.\n" >&2
-    return 1
-  fi
-
-  if ! grep -Eq "RealBackendLifecycleTests.*testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle|testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle.*RealBackendLifecycleTests" "$log_file"; then
-    printf "error: real backend XCTest output did not mention RealBackendLifecycleTests.\n" >&2
-    return 1
-  fi
-
-  if ! grep -Eiq "testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle.*pass|pass.*testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle|RealBackendLifecycleTests.*testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle.*pass" "$log_file"; then
-    printf "error: real backend XCTest output did not prove the lifecycle test executed successfully.\n" >&2
-    return 1
-  fi
+  xcrun xcresulttool get test-results tests --path "$result_bundle" --compact |
+    assert_real_backend_xctest_results_json
 }
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -592,6 +605,7 @@ export SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE="$SIMULATOR_VERIFICATION_C
 export SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL="$BASE_URL"
 
 xcodebuild_log="$(mktemp)"
+result_bundle="$(mktemp -d)/RealBackendLifecycle.xcresult"
 timeout_temp_files+=("$xcodebuild_log")
 set +e
 run_with_timeout "$TEST_TIMEOUT" \
@@ -601,6 +615,7 @@ run_with_timeout "$TEST_TIMEOUT" \
     -destination "id=$simulator_id" \
     -only-testing:"MavioTests/RealBackendLifecycleTests" \
     -parallel-testing-enabled NO \
+    -resultBundlePath "$result_bundle" \
     CODE_SIGNING_ALLOWED=NO >"$xcodebuild_log" 2>&1
 xcodebuild_status="$?"
 set -e
@@ -608,8 +623,10 @@ set -e
 cat "$xcodebuild_log"
 if [[ "$xcodebuild_status" -ne 0 ]]; then
   cleanup_timeout_temp_files "$xcodebuild_log"
+  rm -rf "$(dirname "$result_bundle")"
   exit "$xcodebuild_status"
 fi
 
-assert_real_backend_xctest_executed "$xcodebuild_log"
+assert_real_backend_xctest_executed "$result_bundle"
 cleanup_timeout_temp_files "$xcodebuild_log"
+rm -rf "$(dirname "$result_bundle")"
