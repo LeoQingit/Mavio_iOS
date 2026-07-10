@@ -465,6 +465,21 @@ actor AppAuthSessionCoordinator:
         await acquireSessionTransition()
         defer { releaseSessionTransition() }
         await waitForPendingRefreshFailureClear()
+        return await retireCurrentSessionAndOpenNextEpoch(recordPendingAuthSessionCommit: true).sessionGeneration
+    }
+
+    func retireSessionForSignOut() async -> RetiredSessionAuthorization {
+        await acquireSessionTransition()
+        defer { releaseSessionTransition() }
+        let retiredSession = await retireCurrentSessionAndOpenNextEpoch(
+            recordPendingAuthSessionCommit: false
+        )
+        return RetiredSessionAuthorization(token: retiredSession.token?.token)
+    }
+
+    private func retireCurrentSessionAndOpenNextEpoch(
+        recordPendingAuthSessionCommit: Bool
+    ) async -> RetiredUserSession {
         let transition = sessionEpochController.beginTransition()
         pendingAuthSessionCommit = nil
         let retiredSession = await userCore.retireSession()
@@ -476,10 +491,10 @@ actor AppAuthSessionCoordinator:
             refreshCoordinator: refreshCoordinator
         )
         scopeEpoch = transition.epoch
-        if sessionEpochController.open(transition) {
+        if sessionEpochController.open(transition), recordPendingAuthSessionCommit {
             pendingAuthSessionCommit = (retiredSession.sessionGeneration, transition.epoch)
         }
-        return retiredSession.sessionGeneration
+        return retiredSession
     }
 
     private func waitForPendingRefreshFailureClear() async {

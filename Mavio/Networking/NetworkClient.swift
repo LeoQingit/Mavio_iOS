@@ -1,5 +1,6 @@
 import Foundation
 @_spi(AuthSessionRefreshLoading) import MavioNetwork
+@_spi(SessionEpochFencing) import MavioNetwork
 
 public enum MavioAPIClient {
     private final class RefreshClientBox: @unchecked Sendable {
@@ -164,30 +165,24 @@ public enum MavioAPIClient {
     }
 
     public static func signOut() async throws {
-        try await signOut(using: shared)
-    }
-
-    static func signOut(using client: MavioNetwork.NetworkClient) async throws {
-        let sessionGeneration = await UserCore.shared.sessionGeneration()
-
-        do {
-            _ = try await client.send(appSignOutEndpoint())
-        } catch NetworkError.unauthorized {
-            // Server-side session is already invalid; still clear the matching local session.
-        }
-
-        _ = await UserCore.shared.clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(sessionGeneration)
-    }
-
-    private static func appSignOutEndpoint() -> Endpoint<EmptyResponse> {
-        Endpoint(
-            destination: .mavio(path: MavioCorePath.currentSession.mavioPath, auth: .noRefresh),
-            method: .delete,
-            cachePolicy: .noStore,
-            replayPolicy: .replaySafe,
-            transportRetryPolicy: .disabled,
-            responseDecoder: .empty
+        try await signOut(
+            using: shared,
+            coordinator: sharedDependencies.authSession as? AppAuthSessionCoordinator
         )
+    }
+
+    static func signOut(
+        using client: MavioNetwork.NetworkClient,
+        coordinator: AppAuthSessionCoordinator? = nil
+    ) async throws {
+        let authorization: RetiredSessionAuthorization
+        if let coordinator {
+            authorization = await coordinator.retireSessionForSignOut()
+        } else {
+            let retiredSession = await UserCore.shared.retireSession()
+            authorization = RetiredSessionAuthorization(token: retiredSession.token?.token)
+        }
+        try await client.sendRetiredSessionSignOut(authorization)
     }
 
     public static func beginAuthSessionCommit() async -> UInt64 {

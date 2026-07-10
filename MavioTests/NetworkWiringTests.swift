@@ -2094,6 +2094,191 @@ final class NetworkWiringTests: XCTestCase {
         await UserCore.shared.clearSession()
     }
 
+    func testAppAPIClientSignOutRetiresLocalSessionBeforeDelayedServerResponse() async throws {
+        let responseStarted = AsyncGate()
+        let releaseResponse = AsyncGate()
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(
+            token: "local-session-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue) {
+            await responseStarted.open()
+            await releaseResponse.wait()
+        }
+        let client = try makeSignOutTestClient()
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        let signOut = Task {
+            try await MavioAPIClient.signOut(using: client)
+        }
+        await responseStarted.wait()
+
+        let storedToken = await UserCore.shared.currentToken()
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertNil(storedToken)
+        XCTAssertTrue(loginRequired)
+
+        await releaseResponse.open()
+        try await signOut.value
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientSignOutSendsRetiredATokenAndPreservesNewerBLogin() async throws {
+        let responseStarted = AsyncGate()
+        let releaseResponse = AsyncGate()
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(
+            token: "a-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue) {
+            await responseStarted.open()
+            await releaseResponse.wait()
+        }
+        let (client, coordinator) = try makeSignOutTestClientAndCoordinator()
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        let signOut = Task {
+            try await MavioAPIClient.signOut(using: client, coordinator: coordinator)
+        }
+        await responseStarted.wait()
+
+        XCTAssertEqual(SignOutURLProtocol.state.authorizationHeaders, ["Bearer a-token"])
+        let bGeneration = await coordinator.beginAuthSessionCommit()
+        let didCommitB = await coordinator.commitAuthSession(
+            jwtDetail(token: "b-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: bGeneration
+        )
+        XCTAssertTrue(didCommitB)
+
+        await releaseResponse.open()
+        try await signOut.value
+
+        let storedBToken = await UserCore.shared.currentToken()?.token
+        let loginRequiredAfterBLogin = await UserCore.shared.loginRequired()
+        XCTAssertEqual(storedBToken, "b-token")
+        XCTAssertFalse(loginRequiredAfterBLogin)
+        await UserCore.shared.clearSession()
+    }
+
+    func testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken() async throws {
+        let refreshStarted = AsyncGate()
+        let releaseRefresh = AsyncGate()
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(token: "a-token", expiresAt: Date(timeIntervalSince1970: 0)))
+        let coordinator = AppAuthSessionCoordinator(userCore: UserCore.shared) {
+            await refreshStarted.open()
+            await releaseRefresh.wait()
+            return jwtDetail(token: "refreshed-a-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let refresh = Task {
+            try await coordinator.accessToken(policy: .forceRefresh)
+        }
+        await refreshStarted.wait()
+
+        _ = await coordinator.retireSessionForSignOut()
+        let tokenAfterRetirement = await UserCore.shared.currentToken()
+        let loginRequiredAfterRetirement = await UserCore.shared.loginRequired()
+        XCTAssertNil(tokenAfterRetirement)
+        XCTAssertTrue(loginRequiredAfterRetirement)
+
+        await releaseRefresh.open()
+        _ = try? await refresh.value
+        let tokenAfterRefresh = await UserCore.shared.currentToken()
+        let loginRequiredAfterRefresh = await UserCore.shared.loginRequired()
+        XCTAssertNil(tokenAfterRefresh)
+        XCTAssertTrue(loginRequiredAfterRefresh)
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientSignOutWithoutTokenSkipsServerRequest() async throws {
+        await UserCore.shared.clearSession()
+        SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        let client = try makeSignOutTestClient()
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        try await MavioAPIClient.signOut(using: client)
+
+        XCTAssertTrue(SignOutURLProtocol.state.loadedPaths.isEmpty)
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertTrue(loginRequired)
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientSignOutServerFailureDoesNotRestoreLocalSessionOrRetry() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(
+            token: "a-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.serviceUnavailable.rawValue)
+        let client = try makeSignOutTestClient()
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        do {
+            try await MavioAPIClient.signOut(using: client)
+            XCTFail("Expected sign-out server failure")
+        } catch {
+            XCTAssertTrue(error is NetworkError)
+        }
+
+        XCTAssertEqual(SignOutURLProtocol.state.loadedPaths, ["/sessions/current"])
+        let storedToken = await UserCore.shared.currentToken()
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertNil(storedToken)
+        XCTAssertTrue(loginRequired)
+        await UserCore.shared.clearSession()
+    }
+
+    func testAppAPIClientSignOutTransportFailureDoesNotRestoreLocalSession() async throws {
+        await UserCore.shared.clearSession()
+        await UserCore.shared.update(token: Token(
+            token: "a-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        SignOutURLProtocol.state.reset(
+            statusCode: HTTPStatusCode.noContent.rawValue,
+            transportErrorCode: .notConnectedToInternet
+        )
+        let client = try makeSignOutTestClient()
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        do {
+            try await MavioAPIClient.signOut(using: client)
+            XCTFail("Expected sign-out transport failure")
+        } catch {
+            XCTAssertFalse(error is CancellationError)
+        }
+
+        XCTAssertEqual(SignOutURLProtocol.state.loadedPaths, ["/sessions/current"])
+        let storedToken = await UserCore.shared.currentToken()
+        let loginRequired = await UserCore.shared.loginRequired()
+        XCTAssertNil(storedToken)
+        XCTAssertTrue(loginRequired)
+        await UserCore.shared.clearSession()
+    }
+
     func testAppAPIClientSignOutDoesNotClearNewerLogin() async throws {
         await UserCore.shared.clearSession()
         await UserCore.shared.update(token: Token(
@@ -4997,7 +5182,6 @@ private final class SignOutURLProtocol: URLProtocol {
 
     override func startLoading() {
         Task {
-            await Self.state.beforeResponse()
             guard let url = request.url else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
                 return
@@ -5006,6 +5190,11 @@ private final class SignOutURLProtocol: URLProtocol {
                 path: url.path,
                 authorizationHeader: request.value(forHTTPHeaderField: "Authorization")
             )
+            await Self.state.beforeResponse()
+            if let transportErrorCode = Self.state.transportErrorCode {
+                client?.urlProtocol(self, didFailWithError: URLError(transportErrorCode))
+                return
+            }
             let response = HTTPURLResponse(
                 url: url,
                 statusCode: Self.state.statusCode,
@@ -5025,6 +5214,7 @@ private final class SignOutURLProtocolState: @unchecked Sendable {
     private var paths: [String] = []
     private var authorizationHeaderValues: [String?] = []
     private var responseStatusCode = HTTPStatusCode.noContent.rawValue
+    private var responseTransportErrorCode: URLError.Code?
     private var beforeResponseHook: (@Sendable () async -> Void)?
 
     var loadedPaths: [String] {
@@ -5045,14 +5235,22 @@ private final class SignOutURLProtocolState: @unchecked Sendable {
         }
     }
 
+    var transportErrorCode: URLError.Code? {
+        lock.withLock {
+            responseTransportErrorCode
+        }
+    }
+
     func reset(
         statusCode: Int,
+        transportErrorCode: URLError.Code? = nil,
         beforeResponse: (@Sendable () async -> Void)? = nil
     ) {
         lock.withLock {
             paths = []
             authorizationHeaderValues = []
             responseStatusCode = statusCode
+            responseTransportErrorCode = transportErrorCode
             beforeResponseHook = beforeResponse
         }
     }
@@ -5410,6 +5608,13 @@ private func makeClient(managedSession: ManagedURLSession) -> NetworkClient {
 }
 
 private func makeSignOutTestClient() throws -> NetworkClient {
+    try makeSignOutTestClientAndCoordinator().client
+}
+
+private func makeSignOutTestClientAndCoordinator() throws -> (
+    client: NetworkClient,
+    coordinator: AppAuthSessionCoordinator
+) {
     let managedSession = URLSessionNetworkSession.makeCustomSession {
         $0.protocolClasses = [SignOutURLProtocol.self]
     }
@@ -5429,7 +5634,10 @@ private func makeSignOutTestClient() throws -> NetworkClient {
         logger: NoopNetworkLogger(),
         managedSession: managedSession
     )
-    return MavioAPIClient.makeClient(dependencies: dependencies)
+    return (
+        client: MavioAPIClient.makeClient(dependencies: dependencies),
+        coordinator: dependencies.authSession as! AppAuthSessionCoordinator
+    )
 }
 
 private func appAuthSessionFixtureCases() throws -> [AppAuthSessionFixtureCase] {
