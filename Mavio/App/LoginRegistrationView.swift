@@ -27,51 +27,67 @@ struct LoginRegistrationView: View {
         static let subtitle = "Turn long tennis videos into easy-to-review clips, automatically."
     }
 
+    var onGetStarted: () -> Void = {}
+
     var body: some View {
-        ZStack {
-            MavioUI.Colors.background
-                .ignoresSafeArea()
+        GeometryReader { geometry in
+            ZStack {
+                MavioUI.Colors.background
+                    .ignoresSafeArea()
 
-            Image(MavioUI.Assets.loginRegistrationBackground)
-                .resizable()
-                .scaledToFill()
-                .ignoresSafeArea()
-
-            VStack(alignment: .leading, spacing: 0) {
-                Spacer()
-                
-                Image(MavioUI.Assets.logo)
+                Image(MavioUI.Assets.loginRegistrationBackground)
                     .resizable()
-                    .scaledToFit()
-                    .frame(width: Metrics.logoSize, height: Metrics.logoSize)
-                    .padding(.leading, Metrics.textHorizontalPadding)
-                    .padding(.bottom, Metrics.logoBottomPadding)
-                
-                gradientTitle
-                    .padding(.horizontal, Metrics.textHorizontalPadding)
-                    .padding(.bottom, Metrics.titleBottomPadding)
-                
-                Text(Copy.subtitle)
-                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
-                    .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
-                    .multilineTextAlignment(.leading)
-                    .lineSpacing(Metrics.subtitleLineSpacing)
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, Metrics.textHorizontalPadding)
-                    .padding(.bottom, Metrics.subtitleBottomPadding)
-                
-                LoginRegistrationButton(title: "Sign up", kind: .signup)
+                    .scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+                    .ignoresSafeArea()
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer()
+
+                    Image(MavioUI.Assets.logo)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: Metrics.logoSize, height: Metrics.logoSize)
+                        .padding(.leading, Metrics.textHorizontalPadding)
+                        .padding(.bottom, Metrics.logoBottomPadding)
+
+                    gradientTitle
+                        .padding(.horizontal, Metrics.textHorizontalPadding)
+                        .padding(.bottom, Metrics.titleBottomPadding)
+
+                    Text(Copy.subtitle)
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                        .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
+                        .multilineTextAlignment(.leading)
+                        .lineSpacing(Metrics.subtitleLineSpacing)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, Metrics.textHorizontalPadding)
+                        .padding(.bottom, Metrics.subtitleBottomPadding)
+
+                    NavigationLink {
+                        SignUpView(onGetStarted: onGetStarted)
+                    } label: {
+                        MavioPrimaryButtonContent(title: "Sign up")
+                    }
+                    .buttonStyle(.plain)
                     .padding(.trailing, Metrics.buttonHorizontalPadding)
                     .padding(.leading, Metrics.buttonHorizontalPadding)
                     .padding(.bottom, Metrics.signupButtonBottomPadding)
-                
-                LoginRegistrationButton(title: "Log in", kind: .login)
+
+                    NavigationLink {
+                        LoginView()
+                    } label: {
+                        LoginRegistrationButtonContent(title: "Log in", kind: .login)
+                    }
+                    .buttonStyle(.plain)
                     .padding(.trailing, Metrics.buttonHorizontalPadding)
                     .padding(.leading, Metrics.buttonHorizontalPadding)
                     .padding(.bottom, Metrics.loginButtonBottomPadding)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         }
     }
 
@@ -102,7 +118,7 @@ struct LoginRegistrationView: View {
     }
 }
 
-private struct LoginRegistrationButton: View {
+private struct LoginRegistrationButtonContent: View {
     enum Kind {
         case login
         case signup
@@ -112,31 +128,28 @@ private struct LoginRegistrationButton: View {
     let kind: Kind
 
     var body: some View {
-        Button(action: {}) {
-            Text(title)
-                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout, weight: .semibold))
-                .foregroundStyle(textColor)
-                .frame(maxWidth: .infinity)
-                .frame(height: LoginRegistrationView.Metrics.buttonHeight)
-        }
-        .buttonStyle(.plain)
-        .background {
-            RoundedRectangle(cornerRadius: LoginRegistrationView.Metrics.buttonCornerRadius)
-                .fill(fillColor)
-        }
-        .overlay {
-            if kind == .login {
+        Text(title)
+            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout, weight: .semibold))
+            .foregroundStyle(textColor)
+            .frame(maxWidth: .infinity)
+            .frame(height: LoginRegistrationView.Metrics.buttonHeight)
+            .background {
                 RoundedRectangle(cornerRadius: LoginRegistrationView.Metrics.buttonCornerRadius)
-                    .stroke(MavioUI.Colors.inputStroke, lineWidth: 1)
+                    .fill(fillColor)
             }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: LoginRegistrationView.Metrics.buttonCornerRadius))
-        .shadow(
-            color: shadowColor,
-            radius: LoginRegistrationView.Metrics.signupShadowRadius,
-            x: 0,
-            y: LoginRegistrationView.Metrics.signupShadowYOffset
-        )
+            .overlay {
+                if kind == .login {
+                    RoundedRectangle(cornerRadius: LoginRegistrationView.Metrics.buttonCornerRadius)
+                        .stroke(MavioUI.Colors.inputStroke, lineWidth: 1)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: LoginRegistrationView.Metrics.buttonCornerRadius))
+            .shadow(
+                color: shadowColor,
+                radius: LoginRegistrationView.Metrics.signupShadowRadius,
+                x: 0,
+                y: LoginRegistrationView.Metrics.signupShadowYOffset
+            )
     }
 
     private var fillColor: Color {

@@ -50,6 +50,8 @@
 		<string>Sansation-BoldItalic.ttf</string>
 		<string>Sansation-Light.ttf</string>
 		<string>Sansation-LightItalic.ttf</string>
+		<string>Inter-VariableFont_opsz,wght.ttf</string>
+		<string>Inter-Italic-VariableFont_opsz,wght.ttf</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>

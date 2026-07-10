@@ -1,0 +1,573 @@
+import SwiftUI
+import UIKit
+
+struct MainTabView: View {
+    enum Metrics {
+        static let tabBarHeight: CGFloat = 56
+        static let tabIconSize: CGFloat = 18
+        static let tabLabelTopPadding: CGFloat = 5
+        static let tabLabelHeight: CGFloat = 12
+        static let tabBorderOpacity: Double = 0.05
+        static let tabFillOpacity: Double = 0.9
+
+        static func tabBarTotalHeight(safeAreaBottom: CGFloat) -> CGFloat {
+            tabBarHeight + safeAreaBottom
+        }
+    }
+
+    enum Copy {
+        static let home = "Home"
+        static let profile = "Profile"
+    }
+
+    private enum Tab: Hashable {
+        case home
+        case profile
+    }
+
+    @State private var selectedTab: Tab = .home
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .bottom) {
+                TabView(selection: $selectedTab) {
+                    NavigationStack {
+                        HomeView()
+                    }
+                    .tag(Tab.home)
+                    .toolbar(.hidden, for: .tabBar)
+
+                    NavigationStack {
+                        ProfileRootView()
+                    }
+                    .tag(Tab.profile)
+                    .toolbar(.hidden, for: .tabBar)
+                }
+                tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .background(MavioUI.Colors.background.ignoresSafeArea())
+        }
+    }
+
+    private func tabBar(safeAreaBottom: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            tabButton(
+                tab: .home,
+                title: Copy.home,
+                selectedIcon: MavioUI.Assets.iconTabHomeSelected,
+                unselectedIcon: MavioUI.Assets.iconTabHome
+            )
+
+            tabButton(
+                tab: .profile,
+                title: Copy.profile,
+                selectedIcon: MavioUI.Assets.iconTabProfileSelected,
+                unselectedIcon: MavioUI.Assets.iconTabProfile
+            )
+        }
+        .frame(height: Metrics.tabBarHeight, alignment: .top)
+        .padding(.bottom, safeAreaBottom)
+        .frame(maxWidth: .infinity)
+        .frame(height: Metrics.tabBarTotalHeight(safeAreaBottom: safeAreaBottom), alignment: .top)
+        .background {
+            Rectangle()
+                .fill(Color(red: 0.07, green: 0.07, blue: 0.09).opacity(Metrics.tabFillOpacity))
+        }
+        .overlay {
+            Rectangle()
+                .stroke(MavioUI.Colors.inputStroke, lineWidth: 1)
+        }
+        .ignoresSafeArea(edges: .bottom)
+    }
+
+    private func tabButton(tab: Tab, title: String, selectedIcon: String, unselectedIcon: String) -> some View {
+        let isSelected = selectedTab == tab
+
+        return Button {
+            selectedTab = tab
+        } label: {
+            VStack(spacing: 0) {
+                Image(isSelected ? selectedIcon : unselectedIcon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: Metrics.tabIconSize, height: Metrics.tabIconSize)
+
+                Text(title)
+                    .font(MavioUI.Typography.inter(10))
+                    .foregroundStyle(isSelected ? MavioUI.Colors.primary : Color.white.opacity(0.5))
+                    .frame(height: Metrics.tabLabelHeight)
+                    .padding(.top, Metrics.tabLabelTopPadding)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: Metrics.tabBarHeight, alignment: .center)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ProfileRootView: View {
+    var body: some View {
+        ProfileView()
+    }
+}
+
+struct ProfileView: View {
+    enum Metrics {
+        static let horizontalPadding: CGFloat = 24
+        static let headerTopPadding: CGFloat = 24
+        static let avatarOuterSize: CGFloat = 48
+        static let avatarInnerSize: CGFloat = 40
+        static let avatarStrokeWidth: CGFloat = 1
+        static let headerTextLeadingPadding: CGFloat = 12
+        static let headerTextVerticalSpacing: CGFloat = 4
+        static let betaIconSize: CGFloat = 12
+        static let betaIconTextSpacing: CGFloat = 4
+        static let statsTopPadding: CGFloat = 24
+        static let cardCornerRadius: CGFloat = 12
+        static let statsCardHeight: CGFloat = 84
+        static let cardSpacing: CGFloat = 12
+        static let cardFillOpacity: Double = 0.9
+        static let cardBorderOpacity: Double = 0.05
+        static let statsDividerHeight: CGFloat = 30
+        static let creditsTopContentPadding: CGFloat = 18
+        static let creditsHorizontalContentPadding: CGFloat = 16
+        static let creditsHeaderIconSpacing: CGFloat = 6
+        static let creditsInfoIconSize: CGFloat = 14
+        static let creditsSparklesIconSize: CGFloat = 16
+        static let creditsValueIconSpacing: CGFloat = 4
+        static let inviteCardTopPadding: CGFloat = 18
+        static let inviteCardHeight: CGFloat = 68
+        static let inviteCardCornerRadius: CGFloat = 12
+        static let inviteIconSize: CGFloat = 16
+        static let inviteIconTextSpacing: CGFloat = 6
+        static let inviteTopPadding: CGFloat = 13
+        static let inviteCodeTopPadding: CGFloat = 8
+        static let inviteButtonWidth: CGFloat = 72
+        static let inviteButtonHeight: CGFloat = 32
+        static let inviteButtonCornerRadius: CGFloat = 8
+        static let inviteButtonTrailingPadding: CGFloat = 16
+        static let inviteButtonIconSize: CGFloat = 12
+        static let inviteButtonIconTextSpacing: CGFloat = 6
+        static let creditsDescriptionTopPadding: CGFloat = 12
+        static let creditsDescriptionLineSpacing: CGFloat = 4
+        static let creditsBottomPadding: CGFloat = 16
+        static let settingsCardHeight: CGFloat = 116
+        static let settingsRowHeight: CGFloat = 58
+        static let settingsIconContainerSize: CGFloat = 30
+        static let settingsIconContainerCornerRadius: CGFloat = 8
+        static let settingsIconSize: CGFloat = 18
+        static let settingsIconTitleSpacing: CGFloat = 12
+        static let disclosureSize: CGFloat = 14
+        static let settingsDividerHeight: CGFloat = 1
+        static let logoutButtonHeight: CGFloat = 48
+        static let logoutButtonCornerRadius: CGFloat = 12
+        static let logoutIconSize: CGFloat = 16
+        static let logoutIconTextSpacing: CGFloat = 6
+        static let tabBarBottomPadding: CGFloat = 56
+    }
+
+    enum Copy {
+        static let avatarInitial = "V"
+        static let username = "@Volosophy"
+        static let betaMember = "Beta Member"
+        static let sessionsValue = "18"
+        static let sessionsLabel = "Sessions"
+        static let clipsValue = "642"
+        static let clipsLabel = "Clips made"
+        static let reviewValue = "11.6h"
+        static let reviewLabel = "Review saved"
+        static let creditsTitle = "Your Credits"
+        static let creditsValue = "8512"
+        static let inviteLabel = "INVITE CODE"
+        static let inviteCode = "K27P2M"
+        static let copy = "Copy"
+        static let creditsDescription = "Earn 100 credits for every friend who joins with your code."
+        static let highlightedCreditsText = "100 credits"
+        static let recordingTips = "Recording tips"
+        static let about = "About Volosophy"
+        static let version = "v0.1"
+        static let logout = "Log out"
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    header
+                        .padding(.top, Metrics.headerTopPadding)
+
+                    statsCard
+                        .padding(.top, Metrics.statsTopPadding)
+
+                    creditsCard
+                        .padding(.top, Metrics.cardSpacing)
+
+                    settingsCard
+                        .padding(.top, Metrics.cardSpacing)
+
+                    logoutButton
+                        .padding(.top, Metrics.cardSpacing)
+                        .padding(
+                            .bottom,
+                            MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: geometry.safeAreaInsets.bottom)
+                        )
+                }
+                .padding(.horizontal, Metrics.horizontalPadding)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(MavioUI.Colors.background.ignoresSafeArea())
+        }
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var header: some View {
+        HStack(spacing: Metrics.headerTextLeadingPadding) {
+            ZStack {
+                Circle()
+                    .stroke(Color(red: 216 / 255, green: 255 / 255, blue: 61 / 255).opacity(0.2), lineWidth: Metrics.avatarStrokeWidth)
+                    .frame(width: Metrics.avatarOuterSize, height: Metrics.avatarOuterSize)
+
+                Circle()
+                    .fill(Color(red: 216 / 255, green: 255 / 255, blue: 61 / 255))
+                    .frame(width: Metrics.avatarInnerSize, height: Metrics.avatarInnerSize)
+
+                Text(Copy.avatarInitial)
+                    .font(MavioUI.Typography.inter(24, weight: .semibold))
+                    .foregroundStyle(MavioUI.Colors.buttonText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+
+            VStack(alignment: .leading, spacing: Metrics.headerTextVerticalSpacing) {
+                Text(Copy.username)
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.body, weight: .medium))
+                    .foregroundStyle(MavioUI.Colors.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(height: 19)
+
+                HStack(spacing: Metrics.betaIconTextSpacing) {
+                    Image(MavioUI.Assets.iconBetaMember)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: Metrics.betaIconSize, height: Metrics.betaIconSize)
+
+                    Text(Copy.betaMember)
+                        .font(MavioUI.Typography.inter(10))
+                        .foregroundStyle(Color(red: 216 / 255, green: 255 / 255, blue: 61 / 255))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(height: 12)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var statsCard: some View {
+        HStack(spacing: 0) {
+            statColumn(value: Copy.sessionsValue, label: Copy.sessionsLabel)
+
+            statsDivider
+
+            statColumn(value: Copy.clipsValue, label: Copy.clipsLabel)
+
+            statsDivider
+
+            statColumn(value: Copy.reviewValue, label: Copy.reviewLabel)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Metrics.statsCardHeight)
+        .background(ProfileCardBackground(cornerRadius: Metrics.cardCornerRadius))
+    }
+
+    private func statColumn(value: String, label: String) -> some View {
+        VStack(spacing: 6) {
+            Text(value)
+                .font(MavioUI.Typography.sansation(20, weight: .bold))
+                .foregroundStyle(MavioUI.Colors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(height: 22)
+
+            Text(label)
+                .font(MavioUI.Typography.inter(11))
+                .foregroundStyle(MavioUI.Colors.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(height: 13)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var statsDivider: some View {
+        Rectangle()
+            .fill(Color(red: 0.13, green: 0.13, blue: 0.14))
+            .frame(width: 1, height: Metrics.statsDividerHeight)
+    }
+
+    private var creditsCard: some View {
+        VStack(spacing: 0) {
+            creditsHeader
+
+            inviteCodeCard
+                .padding(.top, Metrics.inviteCardTopPadding)
+
+            creditsDescription
+                .padding(.top, Metrics.creditsDescriptionTopPadding)
+        }
+        .padding(.top, Metrics.creditsTopContentPadding)
+        .padding(.horizontal, Metrics.creditsHorizontalContentPadding)
+        .padding(.bottom, Metrics.creditsBottomPadding)
+        .frame(maxWidth: .infinity)
+        .background(ProfileCardBackground(cornerRadius: Metrics.cardCornerRadius))
+    }
+
+    private var creditsHeader: some View {
+        HStack(spacing: 0) {
+            Text(Copy.creditsTitle)
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption, weight: .medium))
+                .foregroundStyle(MavioUI.Colors.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(height: 15)
+
+            Image(MavioUI.Assets.iconInfoMuted)
+                .resizable()
+                .scaledToFit()
+                .frame(width: Metrics.creditsInfoIconSize, height: Metrics.creditsInfoIconSize)
+                .padding(.leading, Metrics.creditsHeaderIconSpacing)
+
+            Spacer(minLength: 0)
+
+            Image(MavioUI.Assets.iconCreditsSparkles)
+                .resizable()
+                .scaledToFit()
+                .frame(width: Metrics.creditsSparklesIconSize, height: Metrics.creditsSparklesIconSize)
+
+            Text(Copy.creditsValue)
+                .font(MavioUI.Typography.sansation(24, weight: .bold))
+                .foregroundStyle(MavioUI.Colors.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(height: 27)
+                .padding(.leading, Metrics.creditsValueIconSpacing)
+
+            Image(MavioUI.Assets.iconRowDisclosure)
+                .resizable()
+                .scaledToFit()
+                .frame(width: Metrics.disclosureSize, height: Metrics.disclosureSize)
+                .padding(.leading, Metrics.creditsValueIconSpacing)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var inviteCodeCard: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: Metrics.inviteIconTextSpacing) {
+                    Image(MavioUI.Assets.iconInviteCodeGiftMuted)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: Metrics.inviteIconSize, height: Metrics.inviteIconSize)
+
+                    Text(Copy.inviteLabel)
+                        .font(MavioUI.Typography.inter(11, weight: .medium))
+                        .foregroundStyle(MavioUI.Colors.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(height: 13)
+                }
+
+                Text(Copy.inviteCode)
+                    .font(MavioUI.Typography.sansation(16, weight: .bold))
+                    .foregroundStyle(MavioUI.Colors.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(height: 18)
+                    .padding(.top, Metrics.inviteCodeTopPadding)
+            }
+            .padding(.leading, Metrics.creditsHorizontalContentPadding)
+
+            Spacer(minLength: 0)
+
+            Button {
+                UIPasteboard.general.string = Copy.inviteCode
+            } label: {
+                HStack(spacing: Metrics.inviteButtonIconTextSpacing) {
+                    Image(MavioUI.Assets.iconCopy)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: Metrics.inviteButtonIconSize, height: Metrics.inviteButtonIconSize)
+
+                    Text(Copy.copy)
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption, weight: .semibold))
+                        .foregroundStyle(MavioUI.Colors.buttonText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(height: 15)
+                }
+                .frame(width: Metrics.inviteButtonWidth, height: Metrics.inviteButtonHeight)
+                .background {
+                    RoundedRectangle(cornerRadius: Metrics.inviteButtonCornerRadius)
+                        .fill(MavioUI.Colors.primary)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: Metrics.inviteButtonCornerRadius))
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, Metrics.inviteButtonTrailingPadding)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Metrics.inviteCardHeight)
+        .background {
+            RoundedRectangle(cornerRadius: Metrics.inviteCardCornerRadius)
+                .fill(Color(red: 0.05, green: 0.05, blue: 0.06))
+        }
+    }
+
+    private var creditsDescription: some View {
+        Text(creditsDescriptionText)
+            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+            .foregroundStyle(MavioUI.Colors.textSecondary)
+            .lineSpacing(Metrics.creditsDescriptionLineSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var creditsDescriptionText: AttributedString {
+        var text = AttributedString(Copy.creditsDescription)
+        if let range = text.range(of: Copy.highlightedCreditsText) {
+            text[range].foregroundColor = MavioUI.Colors.textPrimary
+        }
+        return text
+    }
+
+    private var settingsCard: some View {
+        ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                ProfileSettingsRow(
+                    iconName: MavioUI.Assets.iconRecordingTips,
+                    title: Copy.recordingTips
+                )
+
+                ProfileSettingsRow(
+                    iconName: MavioUI.Assets.iconAboutInfo,
+                    title: Copy.about,
+                    trailingText: Copy.version
+                )
+            }
+
+            Rectangle()
+                .fill(Color(red: 0.13, green: 0.13, blue: 0.14))
+                .frame(height: Metrics.settingsDividerHeight)
+                .padding(.leading, Metrics.creditsHorizontalContentPadding + Metrics.settingsIconContainerSize + Metrics.settingsIconTitleSpacing)
+                .padding(.trailing, Metrics.creditsHorizontalContentPadding)
+                .offset(y: Metrics.settingsRowHeight)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Metrics.settingsCardHeight)
+        .background(ProfileCardBackground(cornerRadius: Metrics.cardCornerRadius))
+    }
+
+    private var logoutButton: some View {
+        Button {} label: {
+            HStack(spacing: Metrics.logoutIconTextSpacing) {
+                Image(MavioUI.Assets.iconLogout)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: Metrics.logoutIconSize, height: Metrics.logoutIconSize)
+
+                Text(Copy.logout)
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
+                    .foregroundStyle(Color(red: 0.29, green: 0.29, blue: 0.34))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(height: 16)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: Metrics.logoutButtonHeight)
+            .background {
+                RoundedRectangle(cornerRadius: Metrics.logoutButtonCornerRadius)
+                    .fill(Color(red: 0.07, green: 0.07, blue: 0.08).opacity(0.5))
+            }
+            .contentShape(RoundedRectangle(cornerRadius: Metrics.logoutButtonCornerRadius))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ProfileCardBackground: View {
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius)
+            .fill(Color(red: 0.07, green: 0.07, blue: 0.09).opacity(ProfileView.Metrics.cardFillOpacity))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .stroke(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(ProfileView.Metrics.cardBorderOpacity),
+                                Color.white.opacity(0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+            }
+    }
+}
+
+private struct ProfileSettingsRow: View {
+    let iconName: String
+    let title: String
+    var trailingText: String?
+
+    var body: some View {
+        HStack(spacing: ProfileView.Metrics.settingsIconTitleSpacing) {
+            ZStack {
+                RoundedRectangle(cornerRadius: ProfileView.Metrics.settingsIconContainerCornerRadius)
+                    .fill(Color(red: 0.09, green: 0.09, blue: 0.12))
+                    .frame(
+                        width: ProfileView.Metrics.settingsIconContainerSize,
+                        height: ProfileView.Metrics.settingsIconContainerSize
+                    )
+
+                Image(iconName)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: ProfileView.Metrics.settingsIconSize, height: ProfileView.Metrics.settingsIconSize)
+            }
+
+            Text(title)
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
+                .foregroundStyle(MavioUI.Colors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(height: 16)
+
+            Spacer(minLength: 0)
+
+            if let trailingText {
+                Text(trailingText)
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
+                    .foregroundStyle(MavioUI.Colors.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(height: 16)
+                    .padding(.trailing, 4)
+            }
+
+            Image(MavioUI.Assets.iconRowDisclosure)
+                .resizable()
+                .scaledToFit()
+                .frame(width: ProfileView.Metrics.disclosureSize, height: ProfileView.Metrics.disclosureSize)
+        }
+        .padding(.horizontal, ProfileView.Metrics.creditsHorizontalContentPadding)
+        .frame(height: ProfileView.Metrics.settingsRowHeight)
+    }
+}

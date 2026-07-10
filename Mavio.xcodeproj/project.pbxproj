@@ -30,7 +30,7 @@
 		A1000000000000000000001A /* Exceptions for "Mavio" folder in "Mavio" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				Info-Debug.plist,
+				"Info-Debug.plist",
 			);
 			target = A10000000000000000000002 /* Mavio */;
 		};

@@ -1,11 +1,43 @@
 import XCTest
 import UIKit
+import SwiftUI
 @testable import Mavio
 
 final class MavioUITests: XCTestCase {
     private let designAssetNames = [
         MavioUI.Assets.loginRegistrationBackground,
-        MavioUI.Assets.logo
+        MavioUI.Assets.logo,
+        MavioUI.Assets.iconNavBack,
+        MavioUI.Assets.iconInputUser,
+        MavioUI.Assets.iconInputEmail,
+        MavioUI.Assets.iconInputPassword,
+        MavioUI.Assets.iconPasswordHidden,
+        MavioUI.Assets.iconPasswordVisible,
+        MavioUI.Assets.logoApple,
+        MavioUI.Assets.iconGift,
+        MavioUI.Assets.iconGiftMuted,
+        MavioUI.Assets.iconClose,
+        MavioUI.Assets.iconCheck,
+        MavioUI.Assets.iconSuccessCheck,
+        MavioUI.Assets.homeDefaultHeroPreview,
+        MavioUI.Assets.iconUploadMuted,
+        MavioUI.Assets.iconCamera,
+        MavioUI.Assets.iconTabHomeSelected,
+        MavioUI.Assets.iconTabProfile,
+        MavioUI.Assets.logoVolosophyWordmark,
+        MavioUI.Assets.iconSparkles,
+        MavioUI.Assets.iconBetaMember,
+        MavioUI.Assets.iconInfoMuted,
+        MavioUI.Assets.iconCreditsSparkles,
+        MavioUI.Assets.iconInviteCodeGiftMuted,
+        MavioUI.Assets.iconRecordingTips,
+        MavioUI.Assets.iconAboutInfo,
+        MavioUI.Assets.iconTabHome,
+        MavioUI.Assets.iconTabProfileSelected,
+        MavioUI.Assets.signupSuccessBackground,
+        MavioUI.Assets.iconRowDisclosure,
+        MavioUI.Assets.iconCopy,
+        MavioUI.Assets.iconLogout
     ]
 
     private let sansationFontFiles = [
@@ -16,6 +48,15 @@ final class MavioUITests: XCTestCase {
         "Sansation-Light.ttf",
         "Sansation-LightItalic.ttf"
     ]
+
+    private let interFontFiles = [
+        "Inter-VariableFont_opsz,wght.ttf",
+        "Inter-Italic-VariableFont_opsz,wght.ttf"
+    ]
+
+    private var appFontFiles: [String] {
+        sansationFontFiles + interFontFiles
+    }
 
     func testColorTokensMatchDesignSpec() {
         XCTAssertEqual(MavioUI.Colors.primaryHex, 0xCBFF3D)
@@ -31,6 +72,10 @@ final class MavioUITests: XCTestCase {
 
     func testTypographyTokensMatchDesignSpec() {
         XCTAssertEqual(MavioUI.Typography.FontName.inter, "Inter")
+        XCTAssertEqual(MavioUI.Typography.FontName.interRegular, "Inter-Regular")
+        XCTAssertEqual(MavioUI.Typography.FontName.interMedium, "Inter-Regular_Medium")
+        XCTAssertEqual(MavioUI.Typography.FontName.interSemiBold, "Inter-Regular_SemiBold")
+        XCTAssertEqual(MavioUI.Typography.FontName.interBold, "Inter-Regular_Bold")
         XCTAssertEqual(MavioUI.Typography.FontName.sansation, "Sansation")
         XCTAssertEqual(MavioUI.Typography.Size.display, 26)
         XCTAssertEqual(MavioUI.Typography.Size.title, 24)
@@ -42,9 +87,48 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioUI.Typography.Size.captionSmall, 11)
     }
 
+    func testInterTypographyUsesPostScriptFontNames() {
+        XCTAssertEqual(MavioUI.Typography.interFontName(), "Inter-Regular")
+        XCTAssertEqual(MavioUI.Typography.interFontName(for: .regular), "Inter-Regular")
+        XCTAssertEqual(MavioUI.Typography.interFontName(for: .medium), "Inter-Regular_Medium")
+        XCTAssertEqual(MavioUI.Typography.interFontName(for: .semibold), "Inter-Regular_SemiBold")
+        XCTAssertEqual(MavioUI.Typography.interFontName(for: .bold), "Inter-Regular_Bold")
+    }
+
     func testDesignAssetsAreNamedForReuse() {
         XCTAssertEqual(MavioUI.Assets.loginRegistrationBackground, "login_registration_background")
         XCTAssertEqual(MavioUI.Assets.logo, "mavio_logo")
+        XCTAssertEqual(MavioUI.Assets.iconNavBack, "icon_nav_back")
+        XCTAssertEqual(MavioUI.Assets.iconInputUser, "icon_input_user")
+        XCTAssertEqual(MavioUI.Assets.iconInputEmail, "icon_input_email")
+        XCTAssertEqual(MavioUI.Assets.iconInputPassword, "icon_input_password")
+        XCTAssertEqual(MavioUI.Assets.iconPasswordHidden, "icon_password_hidden")
+        XCTAssertEqual(MavioUI.Assets.iconPasswordVisible, "icon_password_visible")
+        XCTAssertEqual(MavioUI.Assets.logoApple, "logo_apple")
+        XCTAssertEqual(MavioUI.Assets.iconGift, "icon_gift")
+        XCTAssertEqual(MavioUI.Assets.iconGiftMuted, "icon_gift_muted")
+        XCTAssertEqual(MavioUI.Assets.iconClose, "icon_close")
+        XCTAssertEqual(MavioUI.Assets.iconCheck, "icon_check")
+        XCTAssertEqual(MavioUI.Assets.iconSuccessCheck, "icon_success_check")
+        XCTAssertEqual(MavioUI.Assets.homeDefaultHeroPreview, "home_default_hero_preview")
+        XCTAssertEqual(MavioUI.Assets.iconUploadMuted, "icon_upload_muted")
+        XCTAssertEqual(MavioUI.Assets.iconCamera, "icon_camera")
+        XCTAssertEqual(MavioUI.Assets.iconTabHomeSelected, "icon_tab_home_selected")
+        XCTAssertEqual(MavioUI.Assets.iconTabProfile, "icon_tab_profile")
+        XCTAssertEqual(MavioUI.Assets.logoVolosophyWordmark, "logo_volosophy_wordmark")
+        XCTAssertEqual(MavioUI.Assets.iconSparkles, "icon_sparkles")
+        XCTAssertEqual(MavioUI.Assets.iconBetaMember, "icon_beta_member")
+        XCTAssertEqual(MavioUI.Assets.iconInfoMuted, "icon_info_muted")
+        XCTAssertEqual(MavioUI.Assets.iconCreditsSparkles, "icon_credits_sparkles")
+        XCTAssertEqual(MavioUI.Assets.iconInviteCodeGiftMuted, "icon_invite_code_gift_muted")
+        XCTAssertEqual(MavioUI.Assets.iconRecordingTips, "icon_recording_tips")
+        XCTAssertEqual(MavioUI.Assets.iconAboutInfo, "icon_about_info")
+        XCTAssertEqual(MavioUI.Assets.iconTabHome, "icon_tab_home")
+        XCTAssertEqual(MavioUI.Assets.iconTabProfileSelected, "icon_tab_profile_selected")
+        XCTAssertEqual(MavioUI.Assets.signupSuccessBackground, "signup_success_background")
+        XCTAssertEqual(MavioUI.Assets.iconRowDisclosure, "icon_row_disclosure")
+        XCTAssertEqual(MavioUI.Assets.iconCopy, "icon_copy")
+        XCTAssertEqual(MavioUI.Assets.iconLogout, "icon_logout")
     }
 
     func testDesignAssetsAreBundled() {
@@ -79,16 +163,335 @@ final class MavioUITests: XCTestCase {
         )
     }
 
-    func testSansationFontsAreRegisteredInInfoPlist() throws {
+    func testSignUpMetricsMatchDesignSpec() {
+        XCTAssertEqual(SignUpView.Metrics.backButtonTopPadding, 0)
+        XCTAssertEqual(SignUpView.Metrics.backButtonLeading, 32)
+        XCTAssertEqual(SignUpView.Metrics.backButtonSize, 44)
+        XCTAssertEqual(SignUpView.Metrics.backIconSize, 18)
+        XCTAssertEqual(SignUpView.Metrics.titleTopPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.titleHorizontalPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.titleHeight, 27)
+        XCTAssertEqual(SignUpView.Metrics.titleBottomPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.fieldHorizontalPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.fieldHeight, 56)
+        XCTAssertEqual(SignUpView.Metrics.fieldCornerRadius, 32)
+        XCTAssertEqual(SignUpView.Metrics.fieldSpacing, 16)
+        XCTAssertEqual(SignUpView.Metrics.fieldIconSize, 18)
+        XCTAssertEqual(SignUpView.Metrics.fieldLeadingPadding, 24)
+        XCTAssertEqual(SignUpView.Metrics.fieldIconTextSpacing, 12)
+        XCTAssertEqual(SignUpView.Metrics.passwordToggleSize, 16)
+        XCTAssertEqual(SignUpView.Metrics.passwordToggleTrailingPadding, 24)
+        XCTAssertEqual(SignUpView.Metrics.privacyTopPadding, 19)
+        XCTAssertEqual(SignUpView.Metrics.privacyHeight, 32)
+        XCTAssertEqual(SignUpView.Metrics.privacyLineSpacing, 4)
+        XCTAssertEqual(SignUpView.Metrics.createButtonTopPadding, 26)
+        XCTAssertEqual(SignUpView.Metrics.createButtonHorizontalPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.createButtonHeight, 56)
+        XCTAssertEqual(SignUpView.Metrics.createButtonCornerRadius, 30)
+        XCTAssertEqual(SignUpView.Metrics.orTopPadding, 16)
+        XCTAssertEqual(SignUpView.Metrics.orHeight, 16)
+        XCTAssertEqual(SignUpView.Metrics.appleButtonTopPadding, 16)
+        XCTAssertEqual(SignUpView.Metrics.appleButtonHorizontalPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.appleButtonHeight, 56)
+        XCTAssertEqual(SignUpView.Metrics.appleButtonCornerRadius, 32)
+        XCTAssertEqual(SignUpView.Metrics.appleIconSize, 16)
+        XCTAssertEqual(SignUpView.Metrics.appleIconTextSpacing, 12)
+    }
+
+    func testSignUpCopyMatchesDesignSpec() {
+        XCTAssertEqual(SignUpView.Copy.title, "Sign up to Volosophy")
+        XCTAssertEqual(SignUpView.Copy.usernamePlaceholder, "Username")
+        XCTAssertEqual(SignUpView.Copy.emailPlaceholder, "Email")
+        XCTAssertEqual(SignUpView.Copy.passwordPlaceholder, "Password")
+        XCTAssertEqual(
+            SignUpView.Copy.privacy,
+            "By continuing you agree to our Terms & Conditions and Privacy Policy."
+        )
+        XCTAssertEqual(SignUpView.Copy.terms, "Terms & Conditions")
+        XCTAssertEqual(SignUpView.Copy.privacyPolicy, "Privacy Policy")
+        XCTAssertEqual(SignUpView.Copy.createAccount, "Create account")
+        XCTAssertEqual(SignUpView.Copy.or, "or")
+        XCTAssertEqual(SignUpView.Copy.signUpWithApple, "Sign up with Apple")
+    }
+
+    func testLoginMetricsMatchDesignSpec() {
+        XCTAssertEqual(LoginView.Metrics.backButtonTopPadding, 0)
+        XCTAssertEqual(LoginView.Metrics.backButtonLeading, 32)
+        XCTAssertEqual(LoginView.Metrics.backButtonSize, 44)
+        XCTAssertEqual(LoginView.Metrics.backIconSize, 18)
+        XCTAssertEqual(LoginView.Metrics.titleTopPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.titleHorizontalPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.titleHeight, 27)
+        XCTAssertEqual(LoginView.Metrics.subtitleTopPadding, 8)
+        XCTAssertEqual(LoginView.Metrics.subtitleHeight, 16)
+        XCTAssertEqual(LoginView.Metrics.subtitleBottomPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.fieldHorizontalPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.fieldHeight, 56)
+        XCTAssertEqual(LoginView.Metrics.fieldCornerRadius, 32)
+        XCTAssertEqual(LoginView.Metrics.fieldSpacing, 16)
+        XCTAssertEqual(LoginView.Metrics.fieldIconSize, 18)
+        XCTAssertEqual(LoginView.Metrics.fieldLeadingPadding, 24)
+        XCTAssertEqual(LoginView.Metrics.fieldIconTextSpacing, 12)
+        XCTAssertEqual(LoginView.Metrics.passwordToggleSize, 16)
+        XCTAssertEqual(LoginView.Metrics.passwordToggleTrailingPadding, 24)
+        XCTAssertEqual(LoginView.Metrics.loginButtonTopPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.loginButtonHorizontalPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.loginButtonHeight, 56)
+        XCTAssertEqual(LoginView.Metrics.loginButtonCornerRadius, 30)
+        XCTAssertEqual(LoginView.Metrics.forgotPasswordTopPadding, 34)
+        XCTAssertEqual(LoginView.Metrics.forgotPasswordHeight, 20)
+    }
+
+    func testLoginCopyMatchesDesignSpec() {
+        XCTAssertEqual(LoginView.Copy.title, "Welcome back")
+        XCTAssertEqual(LoginView.Copy.subtitle, "Sign in to review your clipped sessions.")
+        XCTAssertEqual(LoginView.Copy.emailPlaceholder, "Email")
+        XCTAssertEqual(LoginView.Copy.passwordPlaceholder, "Password")
+        XCTAssertEqual(LoginView.Copy.login, "Log In")
+        XCTAssertEqual(LoginView.Copy.forgotPassword, "Forgot password?")
+    }
+
+    func testForgotPasswordMetricsMatchDesignSpec() {
+        XCTAssertEqual(ForgotPasswordView.Metrics.backButtonTopPadding, LoginView.Metrics.backButtonTopPadding)
+        XCTAssertEqual(ForgotPasswordView.Metrics.backButtonLeading, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.backButtonSize, 44)
+        XCTAssertEqual(ForgotPasswordView.Metrics.backIconSize, 18)
+        XCTAssertEqual(ForgotPasswordView.Metrics.titleTopPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.titleHorizontalPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.titleHeight, 27)
+        XCTAssertEqual(ForgotPasswordView.Metrics.subtitleTopPadding, 8)
+        XCTAssertEqual(ForgotPasswordView.Metrics.subtitleHeight, 16)
+        XCTAssertEqual(ForgotPasswordView.Metrics.subtitleBottomPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.fieldHorizontalPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.resetButtonTopPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.resetButtonHorizontalPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.resetButtonHeight, 56)
+        XCTAssertEqual(ForgotPasswordView.Metrics.resetButtonCornerRadius, 30)
+    }
+
+    func testForgotPasswordCopyMatchesDesignSpec() {
+        XCTAssertEqual(ForgotPasswordView.Copy.title, "Reset your password")
+        XCTAssertEqual(ForgotPasswordView.Copy.subtitle, "Enter your email and we'll send a reset link. ")
+        XCTAssertEqual(ForgotPasswordView.Copy.emailPlaceholder, "Email")
+        XCTAssertEqual(ForgotPasswordView.Copy.sendResetLink, "Send Reset Link")
+    }
+
+    func testSignUpSuccessMetricsMatchDesignSpec() {
+        XCTAssertEqual(SignUpSuccessView.Metrics.horizontalPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.successIconTopPadding, 120)
+        XCTAssertEqual(SignUpSuccessView.Metrics.successIconSize, 64)
+        XCTAssertEqual(SignUpSuccessView.Metrics.titleTopPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.titleFontSize, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.titleLineSpacing, 6)
+        XCTAssertEqual(SignUpSuccessView.Metrics.subtitleTopPadding, 16)
+        XCTAssertEqual(SignUpSuccessView.Metrics.subtitleLineSpacing, 4)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonBottomPadding, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonTopPadding, 12)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonHeight, 56)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonCornerRadius, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonIconSize, 16)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonIconTextSpacing, 12)
+        XCTAssertEqual(SignUpSuccessView.Metrics.getStartedHeight, 56)
+        XCTAssertEqual(SignUpSuccessView.Metrics.getStartedCornerRadius, 30)
+        XCTAssertEqual(SignUpSuccessView.Metrics.emailOptInBottomPadding, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.checkboxSize, 20)
+        XCTAssertEqual(SignUpSuccessView.Metrics.checkboxCornerRadius, 6)
+        XCTAssertEqual(SignUpSuccessView.Metrics.checkboxIconSize, 18)
+        XCTAssertEqual(SignUpSuccessView.Metrics.checkboxTextSpacing, 12)
+        XCTAssertEqual(SignUpSuccessView.Metrics.emailOptInLineSpacing, 4)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalCornerRadius, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalBorderWidth, 1)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalHorizontalPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalTopPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalTitleHeight, 27)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalCloseSize, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalSubtitleTopPadding, 14)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalSubtitleHeight, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalSubtitleLineSpacing, 4)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputTopPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputHeight, 56)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputCornerRadius, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputIconSize, 18)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputLeadingPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputIconTextSpacing, 12)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyTopPadding, 16)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyHeight, 56)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyBottomPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralBackdropBlurRadius, 8)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralBackdropScrimOpacity, 0.45)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalAnimationDuration, 0.2)
+        XCTAssertEqual(SignUpSuccessView.Metrics.backgroundImageAspectRatio, 330.0 / 375.0)
+    }
+
+    func testSignUpSuccessCopyMatchesDesignSpec() {
+        XCTAssertEqual(SignUpSuccessView.Copy.title, "Welcome to the club,\nVolosophy.")
+        XCTAssertEqual(
+            SignUpSuccessView.Copy.subtitle,
+            "Clip your sessions, skip the dead time, and review every rally in a fraction of the time."
+        )
+        XCTAssertEqual(
+            SignUpSuccessView.Copy.emailOptIn,
+            "Join our email list for tips, product updates and early features."
+        )
+        XCTAssertEqual(SignUpSuccessView.Copy.getStarted, "Get started")
+        XCTAssertEqual(SignUpSuccessView.Copy.enterReferralCode, "Enter referral code")
+        XCTAssertEqual(SignUpSuccessView.Copy.referralModalTitle, "Enter your code")
+        XCTAssertEqual(
+            SignUpSuccessView.Copy.referralModalSubtitle,
+            "Enter a valid referral code to unlock free weeks of Volosophy."
+        )
+        XCTAssertEqual(SignUpSuccessView.Copy.referralCodePlaceholder, "REFERRAL CODE")
+        XCTAssertEqual(SignUpSuccessView.Copy.verify, "Verify")
+    }
+
+    func testMainTabMetricsMatchDesignSpec() {
+        XCTAssertEqual(MainTabView.Metrics.tabBarHeight, 56)
+        XCTAssertEqual(MainTabView.Metrics.tabIconSize, 18)
+        XCTAssertEqual(MainTabView.Metrics.tabLabelTopPadding, 5)
+        XCTAssertEqual(MainTabView.Metrics.tabLabelHeight, 12)
+        XCTAssertEqual(MainTabView.Metrics.tabBorderOpacity, 0.05)
+        XCTAssertEqual(MainTabView.Metrics.tabFillOpacity, 0.9)
+        XCTAssertEqual(MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: 34), 90)
+    }
+
+    func testMainTabCopyMatchesDesignSpec() {
+        XCTAssertEqual(MainTabView.Copy.home, "Home")
+        XCTAssertEqual(MainTabView.Copy.profile, "Profile")
+    }
+
+    func testProfileMetricsMatchDesignSpec() {
+        XCTAssertEqual(ProfileView.Metrics.horizontalPadding, 24)
+        XCTAssertEqual(ProfileView.Metrics.headerTopPadding, 24)
+        XCTAssertEqual(ProfileView.Metrics.avatarOuterSize, 48)
+        XCTAssertEqual(ProfileView.Metrics.avatarInnerSize, 40)
+        XCTAssertEqual(ProfileView.Metrics.avatarStrokeWidth, 1)
+        XCTAssertEqual(ProfileView.Metrics.headerTextLeadingPadding, 12)
+        XCTAssertEqual(ProfileView.Metrics.betaIconSize, 12)
+        XCTAssertEqual(ProfileView.Metrics.betaIconTextSpacing, 4)
+        XCTAssertEqual(ProfileView.Metrics.statsTopPadding, 24)
+        XCTAssertEqual(ProfileView.Metrics.cardCornerRadius, 12)
+        XCTAssertEqual(ProfileView.Metrics.statsCardHeight, 84)
+        XCTAssertEqual(ProfileView.Metrics.cardSpacing, 12)
+        XCTAssertEqual(ProfileView.Metrics.statsDividerHeight, 30)
+        XCTAssertEqual(ProfileView.Metrics.creditsTopContentPadding, 18)
+        XCTAssertEqual(ProfileView.Metrics.creditsHorizontalContentPadding, 16)
+        XCTAssertEqual(ProfileView.Metrics.creditsInfoIconSize, 14)
+        XCTAssertEqual(ProfileView.Metrics.creditsSparklesIconSize, 16)
+        XCTAssertEqual(ProfileView.Metrics.inviteCardHeight, 68)
+        XCTAssertEqual(ProfileView.Metrics.inviteCardCornerRadius, 12)
+        XCTAssertEqual(ProfileView.Metrics.inviteIconSize, 16)
+        XCTAssertEqual(ProfileView.Metrics.inviteIconTextSpacing, 6)
+        XCTAssertEqual(ProfileView.Metrics.inviteTopPadding, 13)
+        XCTAssertEqual(ProfileView.Metrics.inviteCodeTopPadding, 8)
+        XCTAssertEqual(ProfileView.Metrics.inviteButtonWidth, 72)
+        XCTAssertEqual(ProfileView.Metrics.inviteButtonHeight, 32)
+        XCTAssertEqual(ProfileView.Metrics.inviteButtonIconSize, 12)
+        XCTAssertEqual(ProfileView.Metrics.inviteButtonIconTextSpacing, 6)
+        XCTAssertEqual(ProfileView.Metrics.creditsDescriptionTopPadding, 12)
+        XCTAssertEqual(ProfileView.Metrics.creditsBottomPadding, 16)
+        XCTAssertEqual(ProfileView.Metrics.settingsCardHeight, 116)
+        XCTAssertEqual(ProfileView.Metrics.settingsRowHeight, 58)
+        XCTAssertEqual(ProfileView.Metrics.settingsIconContainerSize, 30)
+        XCTAssertEqual(ProfileView.Metrics.settingsIconContainerCornerRadius, 8)
+        XCTAssertEqual(ProfileView.Metrics.settingsIconSize, 18)
+        XCTAssertEqual(ProfileView.Metrics.settingsIconTitleSpacing, 12)
+        XCTAssertEqual(ProfileView.Metrics.disclosureSize, 14)
+        XCTAssertEqual(ProfileView.Metrics.logoutButtonHeight, 48)
+        XCTAssertEqual(ProfileView.Metrics.logoutButtonCornerRadius, 12)
+        XCTAssertEqual(ProfileView.Metrics.logoutIconSize, 16)
+        XCTAssertEqual(ProfileView.Metrics.logoutIconTextSpacing, 6)
+        XCTAssertEqual(ProfileView.Metrics.tabBarBottomPadding, 56)
+    }
+
+    func testProfileCopyMatchesDesignSpec() {
+        XCTAssertEqual(ProfileView.Copy.avatarInitial, "V")
+        XCTAssertEqual(ProfileView.Copy.username, "@Volosophy")
+        XCTAssertEqual(ProfileView.Copy.betaMember, "Beta Member")
+        XCTAssertEqual(ProfileView.Copy.sessionsValue, "18")
+        XCTAssertEqual(ProfileView.Copy.sessionsLabel, "Sessions")
+        XCTAssertEqual(ProfileView.Copy.clipsValue, "642")
+        XCTAssertEqual(ProfileView.Copy.clipsLabel, "Clips made")
+        XCTAssertEqual(ProfileView.Copy.reviewValue, "11.6h")
+        XCTAssertEqual(ProfileView.Copy.reviewLabel, "Review saved")
+        XCTAssertEqual(ProfileView.Copy.creditsTitle, "Your Credits")
+        XCTAssertEqual(ProfileView.Copy.creditsValue, "8512")
+        XCTAssertEqual(ProfileView.Copy.inviteLabel, "INVITE CODE")
+        XCTAssertEqual(ProfileView.Copy.inviteCode, "K27P2M")
+        XCTAssertEqual(ProfileView.Copy.copy, "Copy")
+        XCTAssertEqual(ProfileView.Copy.creditsDescription, "Earn 100 credits for every friend who joins with your code.")
+        XCTAssertEqual(ProfileView.Copy.highlightedCreditsText, "100 credits")
+        XCTAssertEqual(ProfileView.Copy.recordingTips, "Recording tips")
+        XCTAssertEqual(ProfileView.Copy.about, "About Volosophy")
+        XCTAssertEqual(ProfileView.Copy.version, "v0.1")
+        XCTAssertEqual(ProfileView.Copy.logout, "Log out")
+    }
+
+    func testHomeMetricsMatchDesignSpec() {
+        XCTAssertEqual(HomeView.Metrics.navBarHeight, 50)
+        XCTAssertEqual(HomeView.Metrics.navHorizontalPadding, 24)
+        XCTAssertEqual(HomeView.Metrics.logoWidth, 118)
+        XCTAssertEqual(HomeView.Metrics.logoHeight, 18)
+        XCTAssertEqual(HomeView.Metrics.betaBadgeWidth, 58)
+        XCTAssertEqual(HomeView.Metrics.betaBadgeHeight, 16)
+        XCTAssertEqual(HomeView.Metrics.betaBadgeCornerRadius, 9)
+        XCTAssertEqual(HomeView.Metrics.creditFontSize, 14)
+        XCTAssertEqual(HomeView.Metrics.heroAspectRatio, 168.0 / 375.0)
+        XCTAssertEqual(HomeView.Metrics.titleFontSize, 26)
+        XCTAssertEqual(HomeView.Metrics.heroTitleTopPadding, 10)
+        XCTAssertEqual(HomeView.Metrics.taglineTopPadding, 14)
+        XCTAssertEqual(HomeView.Metrics.subtitleTopPadding, 14)
+        XCTAssertEqual(HomeView.Metrics.buttonTopPadding, 44)
+        XCTAssertEqual(HomeView.Metrics.buttonSpacing, 16)
+        XCTAssertEqual(HomeView.Metrics.horizontalPadding, 24)
+        XCTAssertEqual(HomeView.Metrics.buttonHeight, 56)
+        XCTAssertEqual(HomeView.Metrics.primaryButtonCornerRadius, 30)
+        XCTAssertEqual(HomeView.Metrics.secondaryButtonCornerRadius, 32)
+        XCTAssertEqual(HomeView.Metrics.sessionsTopPadding, 24)
+        XCTAssertEqual(HomeView.Metrics.sessionRowHeight, 70)
+        XCTAssertEqual(HomeView.Metrics.sessionThumbnailWidth, 80)
+        XCTAssertEqual(HomeView.Metrics.sessionThumbnailHeight, 58)
+        XCTAssertEqual(HomeView.Metrics.sessionDisclosureSize, 14)
+        XCTAssertEqual(HomeView.Metrics.footerTopPaddingWithSessions, 16)
+        XCTAssertEqual(HomeView.Metrics.footerTopPaddingWithoutSessions, 32)
+        XCTAssertEqual(HomeView.Metrics.footerTopPadding(hasSessions: true), 16)
+        XCTAssertEqual(HomeView.Metrics.footerTopPadding(hasSessions: false), 32)
+        XCTAssertEqual(HomeView.Metrics.footerBottomPadding, 24)
+        XCTAssertEqual(HomeView.Metrics.tabBarBottomPadding, 56)
+    }
+
+    func testHomeCopyMatchesDesignSpec() {
+        XCTAssertEqual(HomeView.Copy.beta, "Beta v1.0")
+        XCTAssertEqual(HomeView.Copy.creditCount, "82")
+        XCTAssertEqual(HomeView.Copy.title, "Skip the dead time\nReview every clip faster")
+        XCTAssertEqual(HomeView.Copy.taglinePrefix, "Volosophy Rally Clipping")
+        XCTAssertEqual(HomeView.Copy.taglineHighlight, "Free Forever")
+        XCTAssertEqual(
+            HomeView.Copy.subtitle,
+            "Upload a tennis video.\nWe will remove the empty space between each point."
+        )
+        XCTAssertEqual(HomeView.Copy.upload, "Upload a video")
+        XCTAssertEqual(HomeView.Copy.record, "Record now")
+        XCTAssertEqual(HomeView.Copy.sessionsTitle, "Your Sessions")
+        XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.contactUs))
+        XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.joinCommunity))
+    }
+
+    func testMainViewsLoadInHostingController() {
+        XCTAssertNotNil(UIHostingController(rootView: MainTabView()).view)
+        XCTAssertNotNil(UIHostingController(rootView: HomeView()).view)
+        XCTAssertNotNil(UIHostingController(rootView: ProfileView()).view)
+    }
+
+    func testAppFontsAreRegisteredInInfoPlist() throws {
         let plistURL = try XCTUnwrap(Bundle.main.url(forResource: "Info", withExtension: "plist"))
         let data = try Data(contentsOf: plistURL)
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
 
-        XCTAssertEqual(plist["UIAppFonts"] as? [String], sansationFontFiles)
+        XCTAssertEqual(plist["UIAppFonts"] as? [String], appFontFiles)
     }
 
-    func testSansationFontFilesAreBundled() {
-        for fontFile in sansationFontFiles {
+    func testAppFontFilesAreBundled() {
+        for fontFile in appFontFiles {
             XCTAssertNotNil(
                 Bundle.main.url(forResource: fontFile, withExtension: nil),
                 "\(fontFile) should be copied into the app bundle"
