@@ -37,6 +37,22 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertTrue(task.isCancelled)
     }
 
+    func testBeginTransitionInvokesInstalledNativeCancellationAction() throws {
+        let controller = SessionEpochController()
+        let lease = try controller.acquireNetworkRequestEpochLease()
+        let task = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(30))
+        }
+        lease.installCancellation {
+            task.cancel()
+        }
+        XCTAssertFalse(task.isCancelled)
+
+        _ = controller.beginTransition()
+
+        XCTAssertTrue(task.isCancelled)
+    }
+
     func testLeaseFinishIsIdempotentAndRemovesActiveRegistration() throws {
         let controller = SessionEpochController()
         let lease = try controller.acquireNetworkRequestEpochLease()
