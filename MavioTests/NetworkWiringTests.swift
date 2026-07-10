@@ -1,11 +1,65 @@
 import Foundation
-@_spi(AuthSessionRefreshLoading) @testable import MavioNetwork
+@_spi(AuthSessionRefreshLoading) @_spi(SessionEpochFencing) @testable import MavioNetwork
 import SwiftUI
 import UIKit
 import XCTest
 @testable import Mavio
 
 final class NetworkWiringTests: XCTestCase {
+    func testBeginTransitionRetiresLeaseAndClosesAdmission() throws {
+        let controller = SessionEpochController()
+        let lease = try controller.acquireNetworkRequestEpochLease()
+
+        let transition = controller.beginTransition()
+
+        XCTAssertThrowsError(try lease.checkActive()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertThrowsError(try controller.acquireNetworkRequestEpochLease()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertTrue(controller.open(transition))
+        XCTAssertEqual(try controller.acquireNetworkRequestEpochLease().epoch.rawValue, 1)
+    }
+
+    func testRetiredLeaseCancelsLateInstalledCancellationAction() throws {
+        let controller = SessionEpochController()
+        let lease = try controller.acquireNetworkRequestEpochLease()
+        let task = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(30))
+        }
+
+        _ = controller.beginTransition()
+        lease.installCancellation {
+            task.cancel()
+        }
+
+        XCTAssertTrue(task.isCancelled)
+    }
+
+    func testLeaseFinishIsIdempotentAndRemovesActiveRegistration() throws {
+        let controller = SessionEpochController()
+        let lease = try controller.acquireNetworkRequestEpochLease()
+        XCTAssertEqual(controller.activeLeaseCountForTesting, 1)
+
+        lease.finish()
+        lease.finish()
+
+        XCTAssertEqual(controller.activeLeaseCountForTesting, 0)
+    }
+
+    func testStaleTransitionCannotReopenOlderEpoch() throws {
+        let controller = SessionEpochController()
+        let firstTransition = controller.beginTransition()
+        XCTAssertTrue(controller.open(firstTransition))
+
+        let secondTransition = controller.beginTransition()
+
+        XCTAssertFalse(controller.open(firstTransition))
+        XCTAssertTrue(controller.open(secondTransition))
+        XCTAssertEqual(try controller.acquireNetworkRequestEpochLease().epoch.rawValue, 2)
+    }
+
     func testGCSCheckRangeEndpointUsesExternalDestinationAndParsesPermanentRedirectRange() throws {
         let uploadURL = URL(string: "https://storage.googleapis.com/upload/session")!
         let endpoint = try GCSEndpoints.checkUploadRange(url: uploadURL, size: 42)
