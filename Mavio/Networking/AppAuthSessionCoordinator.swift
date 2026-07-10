@@ -201,6 +201,7 @@ actor AppAuthSessionCoordinator:
     private let beforeCurrentTokenContextSnapshotForTesting: @Sendable () async -> Void
     private let beforePendingRefreshFailureWaitForTesting: @Sendable () async -> Void
     private let beforeUserCoreUpdateForTesting: @Sendable () async -> Void
+    private let afterAuthSessionCommitUserCoreUpdateForTesting: @Sendable () async -> Void
     private let beforeSetLoginVCForTesting: @Sendable () async -> Void
     private let beforeSessionInvalidationHandlerForTesting: @Sendable () async -> Void
     private let refreshTokenLoader: @Sendable () async throws -> JwtDetail
@@ -233,6 +234,7 @@ actor AppAuthSessionCoordinator:
         beforeCurrentTokenContextSnapshotForTesting: @escaping @Sendable () async -> Void = {},
         beforePendingRefreshFailureWaitForTesting: @escaping @Sendable () async -> Void = {},
         beforeUserCoreUpdateForTesting: @escaping @Sendable () async -> Void = {},
+        afterAuthSessionCommitUserCoreUpdateForTesting: @escaping @Sendable () async -> Void = {},
         beforeSetLoginVCForTesting: @escaping @Sendable () async -> Void = {},
         beforeSessionInvalidationHandlerForTesting: @escaping @Sendable () async -> Void = {},
         refreshCoordinator: MavioNetwork.TokenRefreshCoordinator = MavioNetwork.TokenRefreshCoordinator(),
@@ -252,6 +254,7 @@ actor AppAuthSessionCoordinator:
         self.beforeCurrentTokenContextSnapshotForTesting = beforeCurrentTokenContextSnapshotForTesting
         self.beforePendingRefreshFailureWaitForTesting = beforePendingRefreshFailureWaitForTesting
         self.beforeUserCoreUpdateForTesting = beforeUserCoreUpdateForTesting
+        self.afterAuthSessionCommitUserCoreUpdateForTesting = afterAuthSessionCommitUserCoreUpdateForTesting
         self.beforeSetLoginVCForTesting = beforeSetLoginVCForTesting
         self.beforeSessionInvalidationHandlerForTesting = beforeSessionInvalidationHandlerForTesting
         self.refreshTokenLoader = refreshTokenLoader
@@ -517,7 +520,11 @@ actor AppAuthSessionCoordinator:
             token: Token(token: jwt.token, expiresAt: jwt.expiresAtDate),
             expectedGeneration: expectedSessionGeneration
         )
-        if didCommit {
+        await afterAuthSessionCommitUserCoreUpdateForTesting()
+        if didCommit,
+           let currentPendingAuthSessionCommit = self.pendingAuthSessionCommit,
+           currentPendingAuthSessionCommit.generation == pendingAuthSessionCommit.generation,
+           currentPendingAuthSessionCommit.epoch == pendingAuthSessionCommit.epoch {
             self.pendingAuthSessionCommit = nil
         }
         return didCommit

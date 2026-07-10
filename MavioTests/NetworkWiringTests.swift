@@ -2022,6 +2022,53 @@ final class NetworkWiringTests: XCTestCase {
         await userCore.clearSession()
     }
 
+    func testSuspendedAuthSessionCommitDoesNotConsumeNewerPendingCommit() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let oldCommitStoredToken = AsyncGate()
+        let releaseOldCommit = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            afterAuthSessionCommitUserCoreUpdateForTesting: {
+                await oldCommitStoredToken.open()
+                await releaseOldCommit.wait()
+            }
+        ) {
+            jwtDetail(token: "unused-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let oldGeneration = await coordinator.beginAuthSessionCommit()
+        let oldCommit = Task {
+            await coordinator.commitAuthSession(
+                jwtDetail(token: "old-login-token", expiresAtUnixSeconds: 4_102_444_800),
+                expectedSessionGeneration: oldGeneration
+            )
+        }
+
+        guard await XCTAssertGateOpens(
+            oldCommitStoredToken,
+            "Timed out waiting for the old login commit to suspend after storing its token."
+        ) else {
+            await releaseOldCommit.open()
+            _ = await oldCommit.value
+            await userCore.clearSession()
+            return
+        }
+
+        let newestGeneration = await coordinator.beginAuthSessionCommit()
+        await releaseOldCommit.open()
+        let oldDidCommit = await oldCommit.value
+        let newestDidCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "newest-login-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: newestGeneration
+        )
+
+        XCTAssertTrue(oldDidCommit)
+        XCTAssertTrue(newestDidCommit)
+        let storedToken = await userCore.currentToken()?.token
+        XCTAssertEqual(storedToken, "newest-login-token")
+        await userCore.clearSession()
+    }
+
     func testAppAPIClientSignOutClearsLocalSessionAfterServerSignOut() async throws {
         await UserCore.shared.clearSession()
         await UserCore.shared.update(token: Token(
