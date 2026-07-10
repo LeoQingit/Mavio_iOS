@@ -3913,6 +3913,89 @@ final class NetworkWiringTests: XCTestCase {
         await userCore.clearSession()
     }
 
+    func testValidFailureGateRetriesAfterStaleTransitionOwnerExitsWithoutPendingCleanup() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "current", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let sessionGeneration = await userCore.sessionGeneration()
+        let staleSnapshotStarted = AsyncGate()
+        let releaseStaleSnapshot = AsyncGate()
+        let validContenderReachedArbitration = AsyncGate()
+        let clearCalls = ProtectedCounter()
+        let invalidations = ProtectedCounter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            sessionInvalidationHandler: {
+                await invalidations.increment()
+            },
+            beforeRefreshFailureClearForTesting: {
+                await clearCalls.increment()
+            },
+            beforeNewRefreshFailureGenerationCaptureForTesting: {
+                await staleSnapshotStarted.open()
+                await releaseStaleSnapshot.wait()
+            },
+            beforeRefreshFailureTransitionRetryForTesting: {
+                await validContenderReachedArbitration.open()
+            }
+        ) {
+            jwtDetail(token: "unused-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let currentLease = try coordinator.acquireNetworkRequestEpochLease()
+        let currentEpoch = currentLease.epoch.rawValue
+        currentLease.finish()
+        let staleGate = TokenRefreshFailureReportGate()
+        staleGate.bindSessionIfUnset(epoch: currentEpoch + 1, generation: sessionGeneration)
+        let validGate = TokenRefreshFailureReportGate()
+        validGate.bindSessionIfUnset(epoch: currentEpoch, generation: sessionGeneration)
+        let staleFailure = Task {
+            await coordinator.handleRefreshFailure(failureReportGate: staleGate)
+        }
+
+        guard await XCTAssertGateOpens(
+            staleSnapshotStarted,
+            "Stale failure should own the transition before snapshot and pending-clear registration"
+        ) else {
+            await releaseStaleSnapshot.open()
+            staleFailure.cancel()
+            _ = await staleFailure.result
+            await userCore.clearSession()
+            return
+        }
+
+        let validFailure = Task {
+            await coordinator.handleRefreshFailure(failureReportGate: validGate)
+        }
+        guard await XCTAssertGateOpens(
+            validContenderReachedArbitration,
+            "Valid failure should contend while the stale transition owner has no pending clear"
+        ) else {
+            await releaseStaleSnapshot.open()
+            staleFailure.cancel()
+            validFailure.cancel()
+            _ = await staleFailure.result
+            _ = await validFailure.result
+            await userCore.clearSession()
+            return
+        }
+
+        await releaseStaleSnapshot.open()
+        await staleFailure.value
+        await validFailure.value
+
+        let currentToken = await userCore.currentToken()
+        let loginRequired = await userCore.loginRequired()
+        let finalSessionGeneration = await userCore.sessionGeneration()
+        let clearCallCount = await clearCalls.value
+        let invalidationCount = await invalidations.value
+        XCTAssertNil(currentToken)
+        XCTAssertTrue(loginRequired)
+        XCTAssertEqual(finalSessionGeneration, sessionGeneration + 1)
+        XCTAssertEqual(clearCallCount, 1)
+        XCTAssertEqual(invalidationCount, 1)
+        await userCore.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorOverlappingRefreshFailureClearReportsAnySuccessfulClearToWaiters() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()

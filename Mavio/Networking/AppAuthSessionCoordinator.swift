@@ -197,6 +197,8 @@ actor AppAuthSessionCoordinator:
     private let closeOwnedResources: @Sendable () -> Void
     private let beforeRefreshFailureClearForTesting: @Sendable () async -> Void
     private let beforeExistingPendingRefreshFailureGenerationCaptureForTesting: @Sendable () async -> Void
+    private let beforeNewRefreshFailureGenerationCaptureForTesting: @Sendable () async -> Void
+    private let beforeRefreshFailureTransitionRetryForTesting: @Sendable () async -> Void
     private let beforeMissingCurrentTokenFailureReportForTesting: @Sendable () async -> Void
     private let beforeCurrentTokenContextSnapshotForTesting: @Sendable () async -> Void
     private let beforePendingRefreshFailureWaitForTesting: @Sendable () async -> Void
@@ -230,6 +232,8 @@ actor AppAuthSessionCoordinator:
         closeOwnedResources: @escaping @Sendable () -> Void = {},
         beforeRefreshFailureClearForTesting: @escaping @Sendable () async -> Void = {},
         beforeExistingPendingRefreshFailureGenerationCaptureForTesting: @escaping @Sendable () async -> Void = {},
+        beforeNewRefreshFailureGenerationCaptureForTesting: @escaping @Sendable () async -> Void = {},
+        beforeRefreshFailureTransitionRetryForTesting: @escaping @Sendable () async -> Void = {},
         beforeMissingCurrentTokenFailureReportForTesting: @escaping @Sendable () async -> Void = {},
         beforeCurrentTokenContextSnapshotForTesting: @escaping @Sendable () async -> Void = {},
         beforePendingRefreshFailureWaitForTesting: @escaping @Sendable () async -> Void = {},
@@ -250,6 +254,9 @@ actor AppAuthSessionCoordinator:
         self.beforeRefreshFailureClearForTesting = beforeRefreshFailureClearForTesting
         self.beforeExistingPendingRefreshFailureGenerationCaptureForTesting =
             beforeExistingPendingRefreshFailureGenerationCaptureForTesting
+        self.beforeNewRefreshFailureGenerationCaptureForTesting =
+            beforeNewRefreshFailureGenerationCaptureForTesting
+        self.beforeRefreshFailureTransitionRetryForTesting = beforeRefreshFailureTransitionRetryForTesting
         self.beforeMissingCurrentTokenFailureReportForTesting = beforeMissingCurrentTokenFailureReportForTesting
         self.beforeCurrentTokenContextSnapshotForTesting = beforeCurrentTokenContextSnapshotForTesting
         self.beforePendingRefreshFailureWaitForTesting = beforePendingRefreshFailureWaitForTesting
@@ -818,9 +825,11 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
         failureReportGate: TokenRefreshFailureReportGate?,
         requiredEpoch: NetworkSessionEpoch?
     ) async {
-        let ownsSessionTransition = tryAcquireSessionTransition()
-        guard ownsSessionTransition || pendingRefreshFailureClear != nil else {
-            return
+        var ownsSessionTransition = tryAcquireSessionTransition()
+        if !ownsSessionTransition, pendingRefreshFailureClear == nil {
+            await beforeRefreshFailureTransitionRetryForTesting()
+            await acquireSessionTransition()
+            ownsSessionTransition = true
         }
         let cleanup = Task {
             await self.handleRefreshFailureDuringSession(
@@ -896,6 +905,7 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
               sessionEpochController.isOpen(epoch: terminalEpoch) else {
             return false
         }
+        await beforeNewRefreshFailureGenerationCaptureForTesting()
         let snapshot = await userCore.currentTokenSnapshot()
         guard !snapshot.loginRequired || snapshot.token != nil,
               consumesFailureBindingIfValid(
