@@ -1,6 +1,6 @@
 # iOS Managed Session Collector Atomic Publication
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 
 ## What to build
@@ -9,13 +9,13 @@ Make delegate-backed iOS data and upload request setup linearizable with managed
 
 ## Acceptance criteria
 
-- [ ] A terminal result arriving before continuation publication is delivered promptly and exactly once.
-- [ ] Managed data-task and upload-task admission atomically creates and registers the suspended task with respect to session invalidation.
-- [ ] Invalidation before admission rejects task creation; invalidation after admission produces cancellation without hanging.
-- [ ] Caller cancellation, delegate completion, registration failure, and body-limit termination share one terminal arbitration path.
-- [ ] Terminal cleanup leaves no stale router mapping or retained collector/task graph.
-- [ ] Existing public API and data/upload runtime semantics remain unchanged.
-- [ ] Focused tests, the full MavioNetwork test suite, and Thread Sanitizer where supported pass.
+- [x] A terminal result arriving before continuation publication is delivered promptly and exactly once.
+- [x] Managed data-task and upload-task admission atomically creates and registers the suspended task with respect to session invalidation.
+- [x] Invalidation before admission rejects task creation; invalidation after admission produces cancellation without hanging.
+- [x] Caller cancellation, delegate completion, registration failure, and body-limit termination share one terminal arbitration path.
+- [x] Terminal cleanup leaves no stale router mapping or retained collector/task graph.
+- [x] Existing public API and data/upload runtime semantics remain unchanged.
+- [x] Focused tests, the full MavioNetwork test suite, and Thread Sanitizer where supported pass.
 
 ## Blocked by
 
