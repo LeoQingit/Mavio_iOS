@@ -85,7 +85,15 @@ IOS_NETWORK_DIRTY_PATHS = [
 IOS_APP_NETWORK_WIRING_REQUIRED_TESTS = [
   "testDefaultAPIClientDependenciesLetCoordinatorOwnLoginReset()",
   "testDefaultAPIClientSessionInvalidationDrivesLoginRequiredState()",
-  "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequired()",
+  "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequiredAndCancelsRetiredCaller()",
+  "testBeginTransitionRetiresLeaseAndClosesAdmission()",
+  "testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken()",
+  "testAppAPIClientSignOutSendsRetiredATokenAndPreservesNewerBLogin()",
+  "testRetiredRefreshScopeCommitCannotOverwriteNewLogin()",
+  "testRetiredRefreshScopeDiscardCannotRemoveCurrentEpochRefresh()",
+  "testRetiredRefreshScopeFailureCleanupCannotInvalidateNewLogin()",
+  "testCloseRetiresLeasesAndPermanentlyClosesAdmission()",
+  "testClosePreventsInFlightTransitionFromReopeningAdmission()",
   "testAppAuthSessionCoordinatorDoesNotReturnStaleTokenWhenLoginRequired()",
   "testUserCoreTerminalSessionClearRequiresLoginUntilNewTokenStored()",
   "testUserCoreLoginRequiredResetRejectsStaleRefreshCommitGeneration()",
@@ -1350,6 +1358,12 @@ def assert_ios_app_xctest_guard_behavior
   function = extract_shell_function(body, "assert_ios_app_xctest_executed")
   phase = extract_shell_function(body, "phase_ios_app_network_wiring_tests")
   test_source = script("MavioTests/NetworkWiringTests.swift")
+  missing_source_tests = IOS_APP_NETWORK_WIRING_REQUIRED_TESTS.reject do |test_name|
+    method_name = test_name.delete_suffix("()")
+    test_source.match?(/\bfunc\s+#{Regexp.escape(method_name)}\s*\(/)
+  end
+  assert(missing_source_tests.empty?,
+         "iOS app required-test manifest references missing NetworkWiringTests methods: #{missing_source_tests.join(", ")}")
 
   assert(phase.include?("-resultBundlePath"),
          "run-network-unit-tests.sh iOS app XCTest phase must write an xcresult bundle")
@@ -1393,6 +1407,50 @@ def assert_ios_app_xctest_guard_behavior
   )
 end
 
+def assert_exact_jdk17_selection_behavior
+  runner = File.join(ROOT, "Scripts/run-network-unit-tests.sh")
+
+  Dir.mktmpdir("network-jdk17-selection") do |tmpdir|
+    create_fake_jdk = lambda do |name, major|
+      home = File.join(tmpdir, name)
+      java = File.join(home, "bin/java")
+      FileUtils.mkdir_p(File.dirname(java))
+      File.write(java, <<~BASH)
+        #!/usr/bin/env bash
+        if [[ "$*" == *"-XshowSettings:properties"* ]]; then
+          printf '    java.home = #{home}\n' >&2
+        fi
+        printf 'openjdk version "#{major}.0.9"\n' >&2
+      BASH
+      FileUtils.chmod(0o755, java)
+      home
+    end
+
+    jdk21 = create_fake_jdk.call("jdk21", 21)
+    jdk17 = create_fake_jdk.call("jdk17", 17)
+    stdout, stderr, status = Open3.capture3(
+      { "JAVA_HOME" => jdk21 },
+      runner, "__find_jdk17_home", jdk21, jdk17
+    )
+    assert(status.success? && stdout == jdk17,
+           "run-network-unit-tests.sh must select exact JDK 17 over an incoming newer JDK: #{stdout}\n#{stderr}")
+
+    _stdout, _stderr, status = Open3.capture3(
+      { "JAVA_HOME" => jdk21 },
+      runner, "__find_jdk17_home", jdk21
+    )
+    assert(!status.success?,
+           "run-network-unit-tests.sh must reject candidate sets without an exact JDK 17")
+
+    stdout, stderr, status = Open3.capture3(
+      { "JAVA_HOME" => "", "PATH" => "#{File.join(jdk17, "bin")}:/usr/bin:/bin" },
+      runner, "__java_home_from_path"
+    )
+    assert(status.success? && stdout == jdk17,
+           "run-network-unit-tests.sh PATH fallback must print the concrete exact-17 java.home: #{stdout}\n#{stderr}")
+  end
+end
+
 def assert_ios_package_swift_test_guard_behavior
   body = script("Scripts/run-network-unit-tests.sh")
   filter_function = extract_shell_function(body, "ios_package_required_swift_test_filters")
@@ -1417,6 +1475,19 @@ def assert_ios_package_swift_test_guard_behavior
     "Auth401ReplayContractFixtureTests/testPipelineMatchesSharedAuth401ReplayFixtures",
     "Auth401ReplayContractFixtureTests/testCorePipelineMissingTokenRemainsInvalidRequestBeforeTransport",
     "ContractFixtureLoaderTests/testFixtureChecksumManifestMatchesSharedFixtures",
+    "SessionEpochContractFixtureTests/testRequiredRuntimeScenariosMatchSharedSessionEpochContract",
+    "NetworkPipelineTests/testEpochRetirementAfter503PreventsHTTPRetry",
+    "NetworkPipelineTests/testEpochRetirementAfterTransportFailurePreventsRetry",
+    "NetworkPipelineTests/testEpochCrossAccount401DoesNotClearReplacementSession",
+    "NetworkPipelineTests/testEpochProactiveRefreshFailureDoesNotSendRetiredFallback",
+    "NetworkPipelineTests/testEpochSameEpochRefreshUpdatesGenerationAndAllowsReplay",
+    "NetworkPipelineTests/testEpochRetirementDuringRetrySleepPreventsNextAttempt",
+    "NetworkPipelineTests/testEpochRetirementDuringNonCooperativeDecodeDiscardsResult",
+    "NetworkPipelineTests/testEpochStaleTerminalFailureGateDoesNotClearReplacementSession",
+    "NetworkRequestEpochLeaseTests/testSendSuccessAcquiresAndFinishesLease",
+    "NetworkRequestEpochLeaseTests/testRefreshSuccessFinishesLease",
+    "NetworkRequestEpochLeaseTests/testRefreshFailureFinishesLease",
+    "NetworkRequestEpochLeaseTests/testRefreshCallerCancellationFinishesLease",
     "EndpointAuthPolicyTests/testRefreshableEndpointProactiveRefreshFailureUsesCurrentTokenAndDoesNotNotify",
     "CoordinatedAuthSessionTests/testCoordinatedAuthSessionRefreshFailureNotifiesOnce",
     "TokenRefreshCoordinatorTests/testSameRefreshFlightCanReportFailureOnlyOnce",
@@ -3573,6 +3644,7 @@ assert(unit_runner.include?("assert_ios_app_xctest_executed"),
        "run-network-unit-tests.sh must fail if its app XCTest targets are skipped or not executed")
 assert_ios_app_xctest_guard_behavior
 assert_ios_package_swift_test_guard_behavior
+assert_exact_jdk17_selection_behavior
 assert(unit_runner.include?(":mavio-app-networking:check"),
        "run-network-unit-tests.sh Android phase must run mavio-app-networking check so Jacoco coverage verification is part of the unit gate")
 assert(!unit_runner.include?(":mavio-app-networking:test"),

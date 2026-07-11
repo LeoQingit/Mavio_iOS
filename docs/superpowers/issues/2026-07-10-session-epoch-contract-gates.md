@@ -1,6 +1,6 @@
 # Lock Session Epoch Semantics In Shared Contract Gates
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 
 ## Parent
@@ -14,11 +14,20 @@ Publish one byte-identical shared session-epoch fixture and make both platforms 
 
 ## Acceptance criteria
 
-- [ ] Shared cases cover retry, 401 replay, proactive fallback, same-epoch refresh, cancellation, stale delivery, transitions, lease cleanup, sign-out races, stale gates, and refresh lifecycle cleanup.
-- [ ] Fixture consumers use fixed scenario enums rather than a generic event interpreter.
-- [ ] Canonical and Android fixture copies and checksum manifests match byte-for-byte.
-- [ ] Existing iOS and Android required-test/coverage gates include the epoch behavior tests.
-- [ ] Full unit, check, mirror, and iOS TSan commands pass without skipped epoch tests.
+- [x] Shared cases cover retry, 401 replay, proactive fallback, same-epoch refresh, cancellation, stale delivery, transitions, lease cleanup, sign-out races, stale gates, and refresh lifecycle cleanup.
+- [x] Fixture consumers use fixed scenario enums rather than a generic event interpreter.
+- [x] Canonical and Android fixture copies and checksum manifests match byte-for-byte.
+- [x] Existing iOS and Android required-test/coverage gates include the epoch behavior tests.
+- [x] Full unit, check, mirror, and iOS TSan commands pass without skipped epoch tests.
+
+## Verification
+
+- iOS package: 550 tests passed normally and under Thread Sanitizer.
+- iOS app network wiring: 159 tests passed through the required-test runner.
+- Android: `:mavio-network:check` and `:mavio-app-networking:check` passed with required-test and JaCoCo verification tasks executed.
+- Cross-platform wrapper passed while its incoming `JAVA_HOME` pointed at JDK 21, proving the runner selected an exact JDK 17 runtime.
+- Canonical and Android fixture manifests and all 14 fixture files match under strict mirror validation.
+- The aggregate coverage collector still exits 1 because the pre-existing `AppNetworkEnvironmentProvider.swift` file gate counts unreachable hard-coded baseURL `preconditionFailure` branches (76% versus 80%). Epoch package coverage and both Android coverage gates pass; changing URL/baseURL defense or lowering its threshold is intentionally outside this task's accepted scope.
 
 ## Blocked by
 

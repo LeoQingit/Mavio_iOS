@@ -14,7 +14,7 @@ IOS_APP_RESULT_BUNDLE="$ARTIFACT_DIR/Mavio-Network.xcresult"
 if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
   IOS_PACKAGE_COVERAGE_MIN_PERCENT="80.0"
   IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT="$IOS_PACKAGE_COVERAGE_MIN_PERCENT"
-  IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS="Packages/MavioNetwork/Sources/MavioNetwork/Auth/:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient+EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/AuthRetryHandler.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/NetworkSession.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/URLSessionSafetyDelegates.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/UploadProgressReporter.swift"
+  IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS="Packages/MavioNetwork/Sources/MavioNetwork/Auth/:Packages/MavioNetwork/Sources/MavioNetwork/Core/RequestEpochFencing.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient+EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/AuthRetryHandler.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/NetworkSession.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/URLSessionSafetyDelegates.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/UploadProgressReporter.swift"
   IOS_APP_COVERAGE_TARGET_NAME="Mavio.app"
   IOS_APP_COVERAGE_MIN_PERCENT="80.0"
   IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT="$IOS_APP_COVERAGE_MIN_PERCENT"
@@ -22,7 +22,7 @@ if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
 else
   IOS_PACKAGE_COVERAGE_MIN_PERCENT="${MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT:-80.0}"
   IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT="${MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT:-$IOS_PACKAGE_COVERAGE_MIN_PERCENT}"
-  IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS="${MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS:-Packages/MavioNetwork/Sources/MavioNetwork/Auth/:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient+EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/AuthRetryHandler.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/NetworkSession.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/URLSessionSafetyDelegates.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/UploadProgressReporter.swift}"
+  IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS="${MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS:-Packages/MavioNetwork/Sources/MavioNetwork/Auth/:Packages/MavioNetwork/Sources/MavioNetwork/Core/RequestEpochFencing.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/NetworkClient+EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/EndpointPipeline.swift:Packages/MavioNetwork/Sources/MavioNetwork/Core/AuthRetryHandler.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/NetworkSession.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/URLSessionSafetyDelegates.swift:Packages/MavioNetwork/Sources/MavioNetwork/Session/UploadProgressReporter.swift}"
   IOS_APP_COVERAGE_TARGET_NAME="${MAVIO_IOS_APP_COVERAGE_TARGET_NAME:-Mavio.app}"
   IOS_APP_COVERAGE_MIN_PERCENT="${MAVIO_IOS_APP_COVERAGE_MIN_PERCENT:-80.0}"
   IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT="${MAVIO_IOS_APP_CRITICAL_COVERAGE_MIN_PERCENT:-$IOS_APP_COVERAGE_MIN_PERCENT}"
@@ -309,61 +309,58 @@ java_major_version() {
 }
 
 require_jdk17() {
-  local java_home java_version
-
-  if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]]; then
-    java_version="$("$JAVA_HOME/bin/java" -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')" || true
-    if [[ "$(java_major_version "$java_version")" -ge 17 ]]; then
-      return 0
-    fi
-
-    printf "error: JAVA_HOME must point to JDK 17 or newer for Android Gradle tests, got version '%s' at %s.\n" "$java_version" "$JAVA_HOME" >&2
-    return 1
-  fi
+  local java_home
 
   if java_home="$(find_jdk17_home)"; then
     export JAVA_HOME="$java_home"
     return 0
   fi
 
-  printf "error: missing compatible JDK. Install JDK 17 or newer, or export JAVA_HOME before running Android Gradle tests.\n" >&2
+  printf "error: missing JDK 17. Install JDK 17 or export an exact Java 17 JAVA_HOME before running Android Gradle tests.\n" >&2
   return 1
 }
 
 find_jdk17_home() {
-  local candidate
+  local candidate java_home
+  local -a candidates=()
 
-  if candidate="$(/usr/libexec/java_home -v 17 2>/dev/null)"; then
-    printf "%s" "$candidate"
-    return 0
+  [[ -n "${JAVA_HOME:-}" ]] && candidates+=("$JAVA_HOME")
+  java_home="$(/usr/libexec/java_home -v 17 2>/dev/null || true)"
+  [[ -n "$java_home" ]] && candidates+=("$java_home")
+  candidates+=("/opt/homebrew/opt/openjdk@17" "/usr/local/opt/openjdk@17")
+  if command -v brew >/dev/null 2>&1; then
+    java_home="$(brew --prefix openjdk@17 2>/dev/null || true)"
+    [[ -n "$java_home" ]] && candidates+=("$java_home")
   fi
 
-  for candidate in \
-    "/opt/homebrew/opt/openjdk@17" \
-    "/usr/local/opt/openjdk@17"; do
-    if [[ -x "$candidate/bin/java" ]]; then
+  for candidate in "${candidates[@]}"; do
+    if jdk_home_is_exact_17 "$candidate"; then
       printf "%s" "$candidate"
       return 0
     fi
   done
+  java_home_from_path
+}
 
-  if command -v brew >/dev/null 2>&1; then
-    candidate="$(brew --prefix openjdk@17 2>/dev/null || true)"
-    if [[ -n "$candidate" && -x "$candidate/bin/java" ]]; then
-      printf "%s" "$candidate"
-      return 0
-    fi
-  fi
+jdk_home_is_exact_17() {
+  local candidate="$1"
+  local java_version
 
-  if command -v java >/dev/null 2>&1; then
-    local java_version
-    java_version="$(java -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')" || true
-    if [[ "$(java_major_version "$java_version")" -ge 17 ]]; then
-      return 0
-    fi
-  fi
+  [[ -n "$candidate" && -x "$candidate/bin/java" ]] || return 1
+  java_version="$("$candidate/bin/java" -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')" || true
+  [[ "$(java_major_version "$java_version")" == "17" ]]
+}
 
-  return 1
+java_home_from_path() {
+  local java_bin java_home java_version
+
+  java_bin="$(command -v java 2>/dev/null || true)"
+  [[ -n "$java_bin" ]] || return 1
+  java_version="$("$java_bin" -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')" || true
+  [[ "$(java_major_version "$java_version")" == "17" ]] || return 1
+  java_home="$("$java_bin" -XshowSettings:properties -version 2>&1 | awk -F '=' '/^[[:space:]]*java.home[[:space:]]*=/ { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit }')"
+  [[ -n "$java_home" && -x "$java_home/bin/java" ]] || return 1
+  printf "%s" "$java_home"
 }
 
 copy_if_exists() {
@@ -673,7 +670,15 @@ assert_ios_app_coverage_xctest_executed() {
         "NetworkWiringTests" => {
           "testDefaultAPIClientDependenciesLetCoordinatorOwnLoginReset()" => false,
           "testDefaultAPIClientSessionInvalidationDrivesLoginRequiredState()" => false,
-          "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequired()" => false,
+          "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequiredAndCancelsRetiredCaller()" => false,
+          "testBeginTransitionRetiresLeaseAndClosesAdmission()" => false,
+          "testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken()" => false,
+          "testAppAPIClientSignOutSendsRetiredATokenAndPreservesNewerBLogin()" => false,
+          "testRetiredRefreshScopeCommitCannotOverwriteNewLogin()" => false,
+          "testRetiredRefreshScopeDiscardCannotRemoveCurrentEpochRefresh()" => false,
+          "testRetiredRefreshScopeFailureCleanupCannotInvalidateNewLogin()" => false,
+          "testCloseRetiresLeasesAndPermanentlyClosesAdmission()" => false,
+          "testClosePreventsInFlightTransitionFromReopeningAdmission()" => false,
           "testAppAuthSessionCoordinatorDoesNotReturnStaleTokenWhenLoginRequired()" => false,
           "testUserCoreTerminalSessionClearRequiresLoginUntilNewTokenStored()" => false,
           "testUserCoreLoginRequiredResetRejectsStaleRefreshCommitGeneration()" => false,
