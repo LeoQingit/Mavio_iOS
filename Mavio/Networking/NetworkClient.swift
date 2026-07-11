@@ -185,8 +185,10 @@ public enum MavioAPIClient {
         try await client.sendRetiredSessionSignOut(authorization)
     }
 
+    /// Returns `0` when cancellation or closure prevents retirement; committing that generation is a no-op.
     public static func beginAuthSessionCommit() async -> UInt64 {
-        await (sharedDependencies.authSession as! AppAuthSessionCoordinator).beginAuthSessionCommit()
+        (try? await (sharedDependencies.authSession as! AppAuthSessionCoordinator)
+            .beginAuthSessionCommit()) ?? 0
     }
 
     @discardableResult

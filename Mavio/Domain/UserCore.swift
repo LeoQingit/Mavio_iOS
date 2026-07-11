@@ -106,6 +106,15 @@ actor UserCore {
         return RetiredUserSession(token: retiredToken, sessionGeneration: sessionGenerationValue)
     }
 
+    func retireSession(
+        authorization: AppAuthSessionCommitAuthorization
+    ) -> RetiredUserSession? {
+        guard authorization.enterWriteBoundary() else {
+            return nil
+        }
+        return retireSession()
+    }
+
     func clearSessionIfSessionGeneration(_ expectedGeneration: UInt64) -> Bool {
         clearSessionIfSessionGenerationReturningCurrentGeneration(expectedGeneration) != nil
     }
@@ -142,7 +151,33 @@ actor UserCore {
     }
 
     func updateTokenIfSessionGeneration(token: Token, expectedGeneration: UInt64) -> Bool {
+        updateTokenIfSessionGenerationReturningCurrentGeneration(
+            token: token,
+            expectedGeneration: expectedGeneration
+        ) != nil
+    }
+
+    func updateTokenIfSessionGenerationReturningCurrentGeneration(
+        token: Token,
+        expectedGeneration: UInt64
+    ) -> UInt64? {
         guard sessionGenerationValue == expectedGeneration else {
+            return nil
+        }
+
+        sessionGenerationValue &+= 1
+        self.token = token
+        setLoginRequired(false)
+        return sessionGenerationValue
+    }
+
+    func updateTokenIfSessionGeneration(
+        token: Token,
+        expectedGeneration: UInt64,
+        authorization: AppAuthSessionCommitAuthorization
+    ) -> Bool {
+        guard sessionGenerationValue == expectedGeneration,
+              authorization.enterWriteBoundary() else {
             return false
         }
 
