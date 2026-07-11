@@ -27,6 +27,8 @@ Publish one byte-identical shared session-epoch fixture and make both platforms 
 - Android: `:mavio-network:check` and `:mavio-app-networking:check` passed with required-test and JaCoCo verification tasks executed.
 - Cross-platform wrapper passed while its incoming `JAVA_HOME` pointed at JDK 21, proving the runner selected an exact JDK 17 runtime.
 - Canonical and Android fixture manifests and all 14 fixture files match under strict mirror validation.
+- Independent review removed unbound numeric observation fields from `session-epoch.json`; the fixture now honestly enforces the 20-scenario registry and dual-platform required-test mapping, while the executed runtime tests own concrete count/state assertions.
+- PATH fallback now revalidates the resolved `java.home` with its own `bin/java`; a Java 17 shim that resolves to JDK 21 is rejected by both unit and coverage runners.
 - The aggregate coverage collector still exits 1 because the pre-existing `AppNetworkEnvironmentProvider.swift` file gate counts unreachable hard-coded baseURL `preconditionFailure` branches (76% versus 80%). Epoch package coverage and both Android coverage gates pass; changing URL/baseURL defense or lowering its threshold is intentionally outside this task's accepted scope.
 
 ## Blocked by

@@ -1409,6 +1409,7 @@ end
 
 def assert_exact_jdk17_selection_behavior
   runner = File.join(ROOT, "Scripts/run-network-unit-tests.sh")
+  coverage_runner = File.join(ROOT, "Scripts/run-network-coverage.sh")
 
   Dir.mktmpdir("network-jdk17-selection") do |tmpdir|
     create_fake_jdk = lambda do |name, major|
@@ -1448,6 +1449,25 @@ def assert_exact_jdk17_selection_behavior
     )
     assert(status.success? && stdout == jdk17,
            "run-network-unit-tests.sh PATH fallback must print the concrete exact-17 java.home: #{stdout}\n#{stderr}")
+
+    divergent_shim = create_fake_jdk.call("jdk17-shim", 17)
+    File.write(File.join(divergent_shim, "bin/java"), <<~BASH)
+      #!/usr/bin/env bash
+      if [[ "$*" == *"-XshowSettings:properties"* ]]; then
+        printf '    java.home = #{jdk21}\n' >&2
+      fi
+      printf 'openjdk version "17.0.9"\n' >&2
+    BASH
+    FileUtils.chmod(0o755, File.join(divergent_shim, "bin/java"))
+
+    [runner, coverage_runner].each do |script_path|
+      stdout, stderr, status = Open3.capture3(
+        { "JAVA_HOME" => "", "PATH" => "#{File.join(divergent_shim, "bin")}:/usr/bin:/bin" },
+        script_path, "__java_home_from_path"
+      )
+      assert(!status.success? && stdout.empty?,
+             "#{File.basename(script_path)} must reject a Java 17 PATH shim whose java.home resolves to a non-17 JDK: #{stdout}\n#{stderr}")
+    end
   end
 end
 

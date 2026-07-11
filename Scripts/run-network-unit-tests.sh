@@ -311,7 +311,7 @@ java_home_from_path() {
   java_version="$("$java_bin" -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')" || true
   [[ "$(java_major_version "$java_version")" == "17" ]] || return 1
   java_home="$("$java_bin" -XshowSettings:properties -version 2>&1 | awk -F '=' '/^[[:space:]]*java.home[[:space:]]*=/ { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit }')"
-  [[ -n "$java_home" && -x "$java_home/bin/java" ]] || return 1
+  jdk_home_is_exact_17 "$java_home" || return 1
   printf "%s" "$java_home"
 }
 
