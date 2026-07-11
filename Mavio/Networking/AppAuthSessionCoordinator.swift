@@ -14,11 +14,6 @@ private struct StagedLoadedSession {
     let failureReportGate: TokenRefreshFailureReportGate?
 }
 
-private struct SessionInvalidationAuthorization: Sendable {
-    let epoch: NetworkSessionEpoch
-    let sessionGeneration: UInt64
-}
-
 private final class PendingRefreshFailureClear: @unchecked Sendable {
     let sourceEpoch: NetworkSessionEpoch
     let transition: SessionEpochTransition
@@ -267,7 +262,6 @@ actor AppAuthSessionCoordinator:
     private let userCore: UserCore
     private let sessionEpochController: SessionEpochController
     private let refreshCoordinator: MavioNetwork.TokenRefreshCoordinator
-    private let sessionInvalidationHandler: @Sendable () async -> Void
     private let closeOwnedResources: @Sendable () -> Void
     private let beforeRefreshFailureClearForTesting: @Sendable () async -> Void
     private let beforeExistingPendingRefreshFailureGenerationCaptureForTesting: @Sendable () async -> Void
@@ -283,8 +277,6 @@ actor AppAuthSessionCoordinator:
     private let sessionTransitionWaiterResumedForTesting: @Sendable () -> Void
     private let beforeAuthSessionCommitUserCoreUpdateForTesting: @Sendable () async -> Void
     private let afterAuthSessionCommitUserCoreUpdateForTesting: @Sendable () async -> Void
-    private let beforeSetLoginVCForTesting: @Sendable () async -> Void
-    private let beforeSessionInvalidationHandlerForTesting: @Sendable () async -> Void
     private let refreshTokenLoader: @Sendable () async throws -> JwtDetail
     private var coordinatedSession: MavioNetwork.CoordinatedAuthSession?
     private var stagedLoadedSessions: [UInt64: StagedLoadedSession] = [:]
@@ -293,9 +285,6 @@ actor AppAuthSessionCoordinator:
     private var pendingRefreshFailureClear: PendingRefreshFailureClear?
     private var activeRefreshFailureClearCount = 0
     private var activeRefreshFailureClearDidClearSession = false
-    private var activeRefreshFailureClearSessionInvalidationGeneration: UInt64?
-    private var activeRefreshFailureClearDidAttemptSessionInvalidation = false
-    private var activeRefreshFailureClearShouldNotifySessionInvalidation = false
     private var activeCommitCount = 0
     private var authorizedCommitRefreshIDs: Set<UInt64> = []
     private var successfulAuthorizedCommitFailureGates:
@@ -312,7 +301,6 @@ actor AppAuthSessionCoordinator:
 
     init(
         userCore: UserCore = .shared,
-        sessionInvalidationHandler: @escaping @Sendable () async -> Void = {},
         closeOwnedResources: @escaping @Sendable () -> Void = {},
         beforeRefreshFailureClearForTesting: @escaping @Sendable () async -> Void = {},
         beforeExistingPendingRefreshFailureGenerationCaptureForTesting: @escaping @Sendable () async -> Void = {},
@@ -328,8 +316,6 @@ actor AppAuthSessionCoordinator:
         sessionTransitionWaiterResumedForTesting: @escaping @Sendable () -> Void = {},
         beforeAuthSessionCommitUserCoreUpdateForTesting: @escaping @Sendable () async -> Void = {},
         afterAuthSessionCommitUserCoreUpdateForTesting: @escaping @Sendable () async -> Void = {},
-        beforeSetLoginVCForTesting: @escaping @Sendable () async -> Void = {},
-        beforeSessionInvalidationHandlerForTesting: @escaping @Sendable () async -> Void = {},
         refreshCoordinator: MavioNetwork.TokenRefreshCoordinator = MavioNetwork.TokenRefreshCoordinator(),
         refreshTokenLoader: @escaping @Sendable () async throws -> JwtDetail
     ) {
@@ -338,7 +324,6 @@ actor AppAuthSessionCoordinator:
         self.userCore = userCore
         self.sessionEpochController = SessionEpochController()
         self.refreshCoordinator = refreshCoordinator
-        self.sessionInvalidationHandler = sessionInvalidationHandler
         self.closeOwnedResources = closeOwnedResources
         self.beforeRefreshFailureClearForTesting = beforeRefreshFailureClearForTesting
         self.beforeExistingPendingRefreshFailureGenerationCaptureForTesting =
@@ -357,8 +342,6 @@ actor AppAuthSessionCoordinator:
         self.sessionTransitionWaiterResumedForTesting = sessionTransitionWaiterResumedForTesting
         self.beforeAuthSessionCommitUserCoreUpdateForTesting = beforeAuthSessionCommitUserCoreUpdateForTesting
         self.afterAuthSessionCommitUserCoreUpdateForTesting = afterAuthSessionCommitUserCoreUpdateForTesting
-        self.beforeSetLoginVCForTesting = beforeSetLoginVCForTesting
-        self.beforeSessionInvalidationHandlerForTesting = beforeSessionInvalidationHandlerForTesting
         self.refreshTokenLoader = refreshTokenLoader
         self.coordinatedSession = MavioNetwork.CoordinatedAuthSession(
             callbacks: callbackTarget.makeRefreshCallbacks(scopeEpoch: NetworkSessionEpoch(rawValue: 0)),
@@ -1050,36 +1033,25 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
                 mayBeginTransition: ownsSessionTransition
             )
         }
-        let invalidationAuthorization = await cleanup.value
+        await cleanup.value
         if ownsSessionTransition {
             releaseSessionTransition()
         }
-        guard let invalidationAuthorization else {
-            return
-        }
-        if Task.isCancelled {
-            let notification = Task {
-                await self.notifySessionInvalidationIfCurrent(invalidationAuthorization)
-            }
-            await notification.value
-            return
-        }
-        await notifySessionInvalidationIfCurrent(invalidationAuthorization)
     }
 
     private func handleRefreshFailureDuringSession(
         failureReportGate: TokenRefreshFailureReportGate?,
         requiredEpoch: NetworkSessionEpoch?,
         mayBeginTransition: Bool
-    ) async -> SessionInvalidationAuthorization? {
+    ) async {
         guard !lifecycle.isClosed else {
-            return nil
+            return
         }
         let terminalEpoch = requiredEpoch ?? scopeEpoch
         if let currentPendingClear = pendingRefreshFailureClear {
             guard requiredEpoch == nil,
                   currentPendingClear.sourceEpoch == terminalEpoch else {
-                return nil
+                return
             }
             if failureReportGate == nil {
                 activeRefreshFailureClearCount += 1
@@ -1089,10 +1061,12 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
                 let snapshot = await userCore.currentTokenSnapshot()
                 guard pendingRefreshFailureClear === currentPendingClear,
                       !snapshot.loginRequired || snapshot.token != nil else {
-                    return await finishRefreshFailureParticipation(currentPendingClear)
+                    await finishRefreshFailureParticipation(currentPendingClear)
+                    return
                 }
                 currentPendingClear.addClearSessionGeneration(snapshot.sessionGeneration)
-                return await performRefreshFailureClear(currentPendingClear)
+                await performRefreshFailureClear(currentPendingClear)
+                return
             }
             await beforeExistingPendingRefreshFailureGenerationCaptureForTesting()
             let snapshot = await userCore.currentTokenSnapshot()
@@ -1103,19 +1077,20 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
                     epoch: terminalEpoch,
                     generation: snapshot.sessionGeneration
                   ) else {
-                return nil
+                return
             }
             activeRefreshFailureClearCount += 1
             refreshGeneration &+= 1
             clearStagedLoadedSessions(except: [])
             currentPendingClear.addClearSessionGeneration(snapshot.sessionGeneration)
-            return await performRefreshFailureClear(currentPendingClear)
+            await performRefreshFailureClear(currentPendingClear)
+            return
         }
 
         guard mayBeginTransition,
               terminalEpoch == scopeEpoch,
               sessionEpochController.isOpen(epoch: terminalEpoch) else {
-            return nil
+            return
         }
         await beforeNewRefreshFailureGenerationCaptureForTesting()
         let snapshot = await userCore.currentTokenSnapshot()
@@ -1126,7 +1101,7 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
                 generation: snapshot.sessionGeneration
               ),
               let sessionTransition = sessionEpochController.beginTransition(ifOpen: terminalEpoch) else {
-            return nil
+            return
         }
         let pendingClear = PendingRefreshFailureClear(
             sourceEpoch: terminalEpoch,
@@ -1138,7 +1113,7 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
         refreshGeneration &+= 1
         clearStagedLoadedSessions(except: [])
         pendingClear.addClearSessionGeneration(snapshot.sessionGeneration)
-        return await performRefreshFailureClear(pendingClear)
+        await performRefreshFailureClear(pendingClear)
     }
 
     private func consumesFailureBindingIfValid(
@@ -1157,7 +1132,7 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
 
     private func performRefreshFailureClear(
         _ pendingClear: PendingRefreshFailureClear
-    ) async -> SessionInvalidationAuthorization? {
+    ) async {
         let clearSessionGenerations = await pendingClear.waitForClearSessionGenerations()
         await beforeRefreshFailureClearForTesting()
         guard !lifecycle.isClosed else {
@@ -1165,40 +1140,33 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
             if activeRefreshFailureClearCount == 0, pendingRefreshFailureClear === pendingClear {
                 pendingRefreshFailureClear = nil
                 activeRefreshFailureClearDidClearSession = false
-                activeRefreshFailureClearSessionInvalidationGeneration = nil
-                activeRefreshFailureClearDidAttemptSessionInvalidation = false
-                activeRefreshFailureClearShouldNotifySessionInvalidation = false
                 pendingClear.complete(didClearSession: false)
             }
-            return nil
+            return
         }
         var didClearSession = false
-        var sessionInvalidationGeneration: UInt64?
         for clearSessionGeneration in clearSessionGenerations {
-            if let clearedGeneration = await userCore.clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(clearSessionGeneration) {
+            if await userCore.clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(clearSessionGeneration) != nil {
                 didClearSession = true
-                sessionInvalidationGeneration = clearedGeneration
             }
         }
         if didClearSession {
             activeRefreshFailureClearDidClearSession = true
-            activeRefreshFailureClearSessionInvalidationGeneration = sessionInvalidationGeneration
         }
-        return await finishRefreshFailureParticipation(pendingClear)
+        await finishRefreshFailureParticipation(pendingClear)
     }
 
     private func finishRefreshFailureParticipation(
         _ pendingClear: PendingRefreshFailureClear
-    ) async -> SessionInvalidationAuthorization? {
-        guard let completion = await completeRefreshFailureClearIfNeeded(pendingClear) else {
-            return nil
+    ) async {
+        guard let didClearSession = completeRefreshFailureClearIfNeeded(pendingClear) else {
+            return
         }
         rotateRefreshScopeAndOpen(pendingClear.transition)
         if pendingRefreshFailureClear === pendingClear {
             pendingRefreshFailureClear = nil
         }
-        pendingClear.complete(didClearSession: completion.didClearSession)
-        return completion.invalidationAuthorization
+        pendingClear.complete(didClearSession: didClearSession)
     }
 
     private func rotateRefreshScopeAndOpen(_ transition: SessionEpochTransition) {
@@ -1212,76 +1180,19 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
         _ = sessionEpochController.open(transition)
     }
 
-    private func notifySessionInvalidationIfCurrent(
-        _ authorization: SessionInvalidationAuthorization
-    ) async {
-        await beforeSessionInvalidationHandlerForTesting()
-        guard !lifecycle.isClosed,
-              scopeEpoch == authorization.epoch,
-              sessionEpochController.isOpen(epoch: authorization.epoch),
-              await userCore.sessionRequiresLoginIfSessionGeneration(authorization.sessionGeneration),
-              !lifecycle.isClosed,
-              scopeEpoch == authorization.epoch,
-              sessionEpochController.isOpen(epoch: authorization.epoch) else {
-            return
-        }
-        await sessionInvalidationHandler()
-    }
-
     private func completeRefreshFailureClearIfNeeded(
         _ pendingClear: PendingRefreshFailureClear
-    ) async -> (
-        didClearSession: Bool,
-        invalidationAuthorization: SessionInvalidationAuthorization?
-    )? {
+    ) -> Bool? {
         guard pendingRefreshFailureClear === pendingClear else {
             activeRefreshFailureClearCount = max(0, activeRefreshFailureClearCount - 1)
             return nil
         }
 
-        let shouldAttemptSessionInvalidation = activeRefreshFailureClearCount == 1
-            && activeRefreshFailureClearDidClearSession
-            && !activeRefreshFailureClearDidAttemptSessionInvalidation
-            && !lifecycle.isClosed
-        if shouldAttemptSessionInvalidation {
-            var shouldEmitSessionInvalidation = true
-            if shouldEmitSessionInvalidation {
-                await beforeSetLoginVCForTesting()
-                if lifecycle.isClosed {
-                    shouldEmitSessionInvalidation = false
-                }
-            }
-            if shouldEmitSessionInvalidation {
-                if let sessionInvalidationGeneration = activeRefreshFailureClearSessionInvalidationGeneration,
-                   await userCore.sessionRequiresLoginIfSessionGeneration(sessionInvalidationGeneration) {
-                    activeRefreshFailureClearDidAttemptSessionInvalidation = true
-                } else {
-                    shouldEmitSessionInvalidation = false
-                }
-            }
-            if shouldEmitSessionInvalidation {
-                activeRefreshFailureClearShouldNotifySessionInvalidation = true
-            }
-        }
-
         activeRefreshFailureClearCount = max(0, activeRefreshFailureClearCount - 1)
         if activeRefreshFailureClearCount == 0, pendingRefreshFailureClear === pendingClear {
             let clearDidMutateSession = activeRefreshFailureClearDidClearSession
-            let invalidationAuthorization: SessionInvalidationAuthorization?
-            if activeRefreshFailureClearShouldNotifySessionInvalidation,
-               let sessionGeneration = activeRefreshFailureClearSessionInvalidationGeneration {
-                invalidationAuthorization = SessionInvalidationAuthorization(
-                    epoch: pendingClear.transition.epoch,
-                    sessionGeneration: sessionGeneration
-                )
-            } else {
-                invalidationAuthorization = nil
-            }
             activeRefreshFailureClearDidClearSession = false
-            activeRefreshFailureClearSessionInvalidationGeneration = nil
-            activeRefreshFailureClearDidAttemptSessionInvalidation = false
-            activeRefreshFailureClearShouldNotifySessionInvalidation = false
-            return (clearDidMutateSession, invalidationAuthorization)
+            return clearDidMutateSession
         }
         return nil
     }
