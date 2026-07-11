@@ -1,6 +1,6 @@
 # Foundation Cancellation And Scoped Auth Close
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 
 ## What to build
@@ -9,11 +9,11 @@ Recognize Foundation-wrapped cancellation, bound completed refresh-commit author
 
 ## Acceptance criteria
 
-- [ ] Bounded, cycle-safe `NSUnderlyingErrorKey` traversal recognizes nested cancellation only.
-- [ ] Epoch-retired completed commit IDs are not retained.
-- [ ] Close-authorized commit completion can be consumed once and is then removed.
-- [ ] `CoordinatedAuthSession.close()` is publicly callable, idempotent, and scoped.
-- [ ] Closing one session backed by a shared coordinator does not close sibling scopes.
+- [x] Bounded, cycle-safe `NSUnderlyingErrorKey` traversal recognizes nested cancellation only.
+- [x] Epoch-retired completed commit IDs are not retained.
+- [x] Close-authorized commit completion can be consumed once and is then removed.
+- [x] `CoordinatedAuthSession.close()` is publicly callable, idempotent, and scoped.
+- [x] Closing one session backed by a shared coordinator does not close sibling scopes.
 
 ## Blocked by
 

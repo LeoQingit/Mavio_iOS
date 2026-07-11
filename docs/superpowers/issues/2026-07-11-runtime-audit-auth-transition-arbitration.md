@@ -1,6 +1,6 @@
 # Auth Transition And Login Commit Arbitration
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 
 ## What to build
@@ -9,11 +9,11 @@ Prevent cancelled or stale app-auth transitions from retiring, restoring, notify
 
 ## Acceptance criteria
 
-- [ ] A cancelled queued iOS auth transition never advances epoch or clears the current account.
-- [ ] Close revokes pending login commits that have not entered the UserCore atomic write boundary.
-- [ ] A newer login suppresses an older invalidation notification before dispatch.
-- [ ] A superseded iOS login commit returns `false` and cannot consume the newer pending commit.
-- [ ] Cross-platform race tests cover close, login, invalidation, and cancellation orderings.
+- [x] A cancelled queued iOS auth transition never advances epoch or clears the current account.
+- [x] Close revokes pending login commits that have not entered the UserCore atomic write boundary.
+- [x] A newer login suppresses an older invalidation notification before dispatch.
+- [x] A superseded iOS login commit returns `false` and cannot consume the newer pending commit.
+- [x] Cross-platform race tests cover close, login, invalidation, and cancellation orderings.
 
 ## Blocked by
 

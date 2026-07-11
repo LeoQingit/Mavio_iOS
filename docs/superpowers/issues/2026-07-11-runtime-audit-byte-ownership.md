@@ -1,6 +1,6 @@
 # Internal Byte Ownership Without Repeated Copies
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 
 ## What to build
@@ -9,11 +9,11 @@ Retain defensive copies at Android public mutable-byte boundaries while transfer
 
 ## Acceptance criteria
 
-- [ ] Collected Android response bytes preserve identity through the production pipeline and raw decoder.
-- [ ] Public response construction/getters remain defensively isolated from caller mutation.
-- [ ] Android `RequestBody.Data` copies at construction and no longer copies at each preparation/transport layer.
-- [ ] JSON/Form framework-owned encodings move without redundant copies.
-- [ ] iOS ordinary Data mutation is isolated; `bytesNoCopy` immutability is documented without a runtime deep copy.
+- [x] Collected Android response bytes preserve identity through the production pipeline and raw decoder.
+- [x] Public response construction/getters remain defensively isolated from caller mutation.
+- [x] Android `RequestBody.Data` copies at construction and no longer copies at each preparation/transport layer.
+- [x] JSON/Form framework-owned encodings move without redundant copies.
+- [x] iOS ordinary Data mutation is isolated; `bytesNoCopy` immutability is documented without a runtime deep copy.
 
 ## Blocked by
 
