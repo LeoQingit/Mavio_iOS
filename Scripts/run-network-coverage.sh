@@ -699,22 +699,22 @@ assert_ios_app_coverage_xctest_executed() {
           "testContentViewBodyUsesSessionStateToSelectRenderedBranch()" => false,
           "testContentViewBranchMappingUsesSessionDisplayState()" => false,
           "testFactoryProducedRefreshClientFailureDoesNotClearNewerLoginGeneration()" => false,
-          "testAppAuthSessionCoordinatorSkipsStaleLoginResetWhenNewTokenArrivesAfterClear()" => false,
+          "testAppAuthSessionCoordinatorTerminalFailurePublishesLoginRequiredAndReplacementLoginClearsIt()" => false,
           "testAppAuthSessionCoordinatorRequiresLoginWhenProtectedCurrentTokenIsMissing()" => false,
           "testAppAuthSessionCoordinatorMissingProtectedTokenReportsLoginRequiredOnce()" => false,
           "testAppAuthSessionCoordinatorMissingProtectedTokenDoesNotClearNewerLogin()" => false,
           "testAppAuthSessionCoordinatorCancellationBeforeMissingProtectedTokenReportDoesNotRequireLogin()" => false,
-          "testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureWhileLoginRequiredDoesNotReemitInvalidation()" => false,
-          "testAppAuthSessionCoordinatorOverlappingFailureMarksLoginRequiredForLatestClearedGeneration()" => false,
+          "testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureKeepsLoginRequiredGenerationStable()" => false,
+          "testAppAuthSessionCoordinatorUsesStateOnlySessionInvalidationContract()" => false,
           "testAppAuthSessionCoordinatorOverlappingRefreshFailureClearHonorsLaterBoundGeneration()" => false,
           "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration()" => false,
           "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureDoesNotLoseInvalidationDuringGenerationCapture()" => false,
-          "testAppAuthSessionCoordinatorCloseThenRefreshFailureEmitsNoSessionInvalidationSignal()" => false,
-          "testAppAuthSessionCoordinatorCloseBeforeSessionInvalidationHookEmitsNoSignal()" => false,
-          "testAppAuthSessionCoordinatorCloseAfterInvalidationDecisionEmitsNoSignal()" => false,
+          "testAppAuthSessionCoordinatorCloseThenRefreshFailurePreservesCurrentSessionState()" => false,
+          "testCloseBeforeSessionRetirementWriteBoundaryPreservesReplacementSession()" => false,
+          "testCloseBeforeAuthSessionCommitWriteBoundaryRevokesPendingCommit()" => false,
           "testAppAuthSessionCoordinatorCloseMakesRefreshFailureHandlingNoOp()" => false,
-          "testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearEmitOneSessionInvalidationSignal()" => false,
-          "testAppAuthSessionCoordinatorRefreshFailureThatPreservesNewerTokenEmitsNoSessionInvalidationSignal()" => false
+          "testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearPublishLoginRequiredState()" => false,
+          "testAppAuthSessionCoordinatorRefreshFailureThatPreservesNewerTokenKeepsLoginNotRequired()" => false
         }
       }
 
