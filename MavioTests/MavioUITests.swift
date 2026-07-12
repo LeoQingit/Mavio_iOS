@@ -376,6 +376,34 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(AnalysisProgressRing.gradientStopLocations, [0, 0.5, 1])
     }
 
+    func testAnalysisProgressRingEndpointDotVisibility() {
+        XCTAssertFalse(AnalysisProgressRing.shouldShowProgressDot(for: 0))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0.5))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0.999))
+        XCTAssertFalse(AnalysisProgressRing.shouldShowProgressDot(for: 1))
+        XCTAssertFalse(AnalysisProgressRing.shouldShowProgressDot(for: 2))
+    }
+
+    func testMiniAnalysisSpinnerTrimBoundsFillThenEraseClockwise() {
+        assertMiniSpinnerBounds(phase: 0, from: 0, to: 0)
+        assertMiniSpinnerBounds(phase: 0.25, from: 0, to: 0.5)
+        assertMiniSpinnerBounds(phase: 0.5, from: 0, to: 1)
+        assertMiniSpinnerBounds(phase: 0.75, from: 0.5, to: 1)
+        assertMiniSpinnerBounds(phase: 1, from: 1, to: 1)
+    }
+
+    private func assertMiniSpinnerBounds(
+        phase: CGFloat,
+        from expectedFrom: CGFloat,
+        to expectedTo: CGFloat,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let bounds = MiniAnalysisSpinner.trimBounds(for: phase)
+        XCTAssertEqual(bounds.from, expectedFrom, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(bounds.to, expectedTo, accuracy: 0.0001, file: file, line: line)
+    }
+
     func testMainTabCopyMatchesDesignSpec() {
         XCTAssertEqual(MainTabView.Copy.home, "Home")
         XCTAssertEqual(MainTabView.Copy.profile, "Profile")
