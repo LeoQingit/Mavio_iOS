@@ -1020,7 +1020,7 @@ Use the already confirmed values: 54-point safe-area navigation, 62-point Sessio
 
 - [ ] **Step 4: Bind only persisted real state**
 
-The ring, stage icons, hit count, clip count, spinner/file-ready state, and Alerts read from the coordinator/Session. Do not add preview constants or delayed transitions. Zero result remains on this page at 100%.
+The ring, stage icons, hit count, clip count, spinner/file-ready state, and Alerts read from the coordinator/Session. Do not add preview constants. A later confirmed visual correction requires a completed non-empty Session to remain visibly at 100% for exactly 600ms before guarded navigation to Clips; zero result remains on this page at 100%.
 
 - [ ] **Step 5: Implement navigation behavior**
 

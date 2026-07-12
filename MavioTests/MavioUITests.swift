@@ -364,6 +364,16 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MainTabView.Metrics.tabBorderOpacity, 0.05)
         XCTAssertEqual(MainTabView.Metrics.tabFillOpacity, 0.9)
         XCTAssertEqual(MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: 34), 90)
+        XCTAssertEqual(MainTabView.Metrics.analysisCompletionHold, .milliseconds(600))
+    }
+
+    func testAnalysisProgressRingMetricsMatchDesignSpec() {
+        XCTAssertEqual(AnalysisProgressRing.size, 210)
+        XCTAssertEqual(AnalysisProgressRing.lineWidth, 12)
+        XCTAssertEqual(AnalysisProgressRing.progressDotSize, 10)
+        XCTAssertEqual(AnalysisProgressRing.progressDotOrbitRadius, 105)
+        XCTAssertEqual(AnalysisProgressRing.progressCenterlineRadius(for: 180), 90)
+        XCTAssertEqual(AnalysisProgressRing.gradientStopLocations, [0, 0.5, 1])
     }
 
     func testMainTabCopyMatchesDesignSpec() {

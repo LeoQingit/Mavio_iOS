@@ -9,6 +9,7 @@ struct MainTabView: View {
         static let tabLabelHeight: CGFloat = 12
         static let tabBorderOpacity: Double = 0.05
         static let tabFillOpacity: Double = 0.9
+        static let analysisCompletionHold: Duration = .milliseconds(600)
 
         static func tabBarTotalHeight(safeAreaBottom: CGFloat) -> CGFloat {
             tabBarHeight + safeAreaBottom
@@ -87,9 +88,16 @@ struct MainTabView: View {
             #endif
         }
         .onChange(of: coordinator.completedSessionID) { _, sessionID in
-            if let sessionID {
+            guard let sessionID else { return }
+            _ = coordinator.consumeCompletedSessionID()
+            Task { @MainActor in
+                do {
+                    try await Task.sleep(for: Metrics.analysisCompletionHold)
+                } catch {
+                    return
+                }
+                guard flow.path == [.analysis(sessionID)] else { return }
                 flow.showClips(sessionID)
-                _ = coordinator.consumeCompletedSessionID()
             }
         }
         .onChange(of: scenePhase) { _, phase in
