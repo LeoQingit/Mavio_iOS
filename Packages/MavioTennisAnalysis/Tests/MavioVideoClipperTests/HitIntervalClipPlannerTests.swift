@@ -6,16 +6,16 @@ import XCTest
 final class HitIntervalClipPlannerTests: XCTestCase {
     private let timescale: CMTimeScale = 600
 
-    func testEmptyHitsKeepFullAsset() {
+    func testEmptyHitsProduceAnEmptySuccessfulPlan() {
         let plan = HitIntervalClipPlanner().makePlan(
             hits: [],
             assetDuration: time(30),
             options: .default
         )
 
-        XCTAssertEqual(plan.keepRanges.count, 1)
-        assertRange(plan.keepRanges[0], start: 0, end: 30)
-        XCTAssertTrue(plan.removedRanges.isEmpty)
+        XCTAssertTrue(plan.keepRanges.isEmpty)
+        XCTAssertEqual(plan.removedRanges.count, 1)
+        assertRange(plan.removedRanges[0], start: 0, end: 30)
     }
 
     func testShortGapBetweenExpandedHitRangesMergesIntoOneKeepRange() {

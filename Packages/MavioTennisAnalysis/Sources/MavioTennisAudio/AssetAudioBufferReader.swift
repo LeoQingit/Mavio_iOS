@@ -14,11 +14,39 @@ struct AssetAudioBufferReader {
         from url: URL,
         onBuffer: (AVAudioPCMBuffer, CMTime) throws -> Void
     ) async throws {
-        try await readBuffers(from: AVURLAsset(url: url), onBuffer: onBuffer)
+        try await readBuffers(
+            from: AVURLAsset(url: url),
+            onProcessedAudioTime: { _ in },
+            onBuffer: onBuffer
+        )
+    }
+
+    func readBuffers(
+        from url: URL,
+        onProcessedAudioTime: (CMTime) -> Void,
+        onBuffer: (AVAudioPCMBuffer, CMTime) throws -> Void
+    ) async throws {
+        try await readBuffers(
+            from: AVURLAsset(url: url),
+            onProcessedAudioTime: onProcessedAudioTime,
+            onBuffer: onBuffer
+        )
     }
 
     func readBuffers(
         from asset: AVAsset,
+        onBuffer: (AVAudioPCMBuffer, CMTime) throws -> Void
+    ) async throws {
+        try await readBuffers(
+            from: asset,
+            onProcessedAudioTime: { _ in },
+            onBuffer: onBuffer
+        )
+    }
+
+    func readBuffers(
+        from asset: AVAsset,
+        onProcessedAudioTime: (CMTime) -> Void,
         onBuffer: (AVAudioPCMBuffer, CMTime) throws -> Void
     ) async throws {
         guard let audioTrack = try await asset.loadTracks(withMediaType: .audio).first else {
@@ -51,13 +79,19 @@ struct AssetAudioBufferReader {
         }
 
         while let sampleBuffer = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
             if CMSampleBufferGetNumSamples(sampleBuffer) == 0 {
                 continue
             }
             let pcmBuffer = try makePCMBuffer(from: sampleBuffer)
-            try onBuffer(pcmBuffer, CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+            let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            try onBuffer(pcmBuffer, presentationTime)
+            onProcessedAudioTime(presentationTime)
         }
 
+        if reader.status == .cancelled || Task.isCancelled {
+            throw CancellationError()
+        }
         if reader.status == .failed {
             throw TennisAnalysisError.audioReadingFailed(reader.error?.localizedDescription ?? "Reader failed.")
         }

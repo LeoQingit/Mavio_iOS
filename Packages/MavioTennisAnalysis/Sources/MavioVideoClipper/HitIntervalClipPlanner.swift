@@ -36,11 +36,11 @@ public struct HitIntervalClipPlanner: Sendable {
         let sortedHits = hits.sorted()
 
         guard !sortedHits.isEmpty else {
-            let fullRange = CMTimeRange(start: .zero, end: clampedDuration)
-            let keepRanges = filteredKeepRanges([fullRange], options: options)
             return ClipPlan(
-                keepRanges: keepRanges,
-                removedRanges: removedRanges(from: keepRanges, assetDuration: clampedDuration)
+                keepRanges: [],
+                removedRanges: CMTimeCompare(clampedDuration, .zero) > 0
+                    ? [CMTimeRange(start: .zero, end: clampedDuration)]
+                    : []
             )
         }
 

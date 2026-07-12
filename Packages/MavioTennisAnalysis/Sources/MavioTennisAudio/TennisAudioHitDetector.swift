@@ -5,6 +5,8 @@ import Foundation
 import MavioTennisCore
 import SoundAnalysis
 
+public typealias ProcessedAudioTimeHandler = @Sendable (CMTime) -> Void
+
 public struct TennisAudioHitDetector: Sendable {
     public let options: TennisAudioHitDetectionOptions
     private let modelLoader: CoreMLSoundModelLoader
@@ -22,21 +24,37 @@ public struct TennisAudioHitDetector: Sendable {
     }
 
     public func detectReport(in url: URL) async throws -> TennisAudioDetectionReport {
+        try await detectReport(in: url, onProcessedAudioTime: { _ in })
+    }
+
+    public func detectReport(
+        in url: URL,
+        onProcessedAudioTime: @escaping ProcessedAudioTimeHandler
+    ) async throws -> TennisAudioDetectionReport {
         guard #available(macOS 12.0, iOS 15.0, *) else {
             throw TennisAnalysisError.audioReadingFailed("SoundAnalysis hit detection requires macOS 12.0 or iOS 15.0.")
         }
 
-        return try await detectReportOnSupportedPlatform(in: url)
+        return try await detectReportOnSupportedPlatform(
+            in: url,
+            onProcessedAudioTime: onProcessedAudioTime
+        )
     }
 
     @available(macOS 12.0, iOS 15.0, *)
-    private func detectReportOnSupportedPlatform(in url: URL) async throws -> TennisAudioDetectionReport {
+    private func detectReportOnSupportedPlatform(
+        in url: URL,
+        onProcessedAudioTime: @escaping ProcessedAudioTimeHandler
+    ) async throws -> TennisAudioDetectionReport {
         let model = try modelLoader.loadModel()
         let reader = AssetAudioBufferReader(targetSampleRate: options.targetSampleRate)
         var analyzer: SNAudioStreamAnalyzer?
         var observer: HitResultsObserver?
 
-        try await reader.readBuffers(from: url) { buffer, presentationTime in
+        try await reader.readBuffers(
+            from: url,
+            onProcessedAudioTime: onProcessedAudioTime
+        ) { buffer, presentationTime in
             if analyzer == nil {
                 let createdObserver = HitResultsObserver(
                     mapper: TennisAudioClassificationMapper(

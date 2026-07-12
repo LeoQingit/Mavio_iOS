@@ -21,6 +21,20 @@ public struct VideoCompositionExporter: Sendable {
         keepRanges: [CMTimeRange],
         outputURL: URL
     ) async throws -> VideoExportResult {
+        try await export(
+            sourceURL: sourceURL,
+            keepRanges: keepRanges,
+            outputURL: outputURL,
+            progress: { _ in }
+        )
+    }
+
+    public func export(
+        sourceURL: URL,
+        keepRanges: [CMTimeRange],
+        outputURL: URL,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> VideoExportResult {
         let asset = AVURLAsset(url: sourceURL)
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
@@ -65,7 +79,8 @@ public struct VideoCompositionExporter: Sendable {
             outputURL: passthroughURL,
             outputFileType: passthroughFileType,
             duration: cursor,
-            allowFailureFallback: true
+            allowFailureFallback: true,
+            progress: progress
            ) {
             return passthroughResult
         }
@@ -82,7 +97,8 @@ public struct VideoCompositionExporter: Sendable {
             outputURL: fallbackURL,
             outputFileType: fallbackFileType,
             duration: cursor,
-            allowFailureFallback: false
+            allowFailureFallback: false,
+            progress: progress
         ) else {
             throw TennisAnalysisError.exportFailed("Unable to export video.")
         }
@@ -107,7 +123,8 @@ public struct VideoCompositionExporter: Sendable {
         outputURL: URL,
         outputFileType: AVFileType,
         duration: CMTime,
-        allowFailureFallback: Bool
+        allowFailureFallback: Bool,
+        progress: @escaping @Sendable (Double) -> Void
     ) async throws -> VideoExportResult? {
         if FileManager.default.fileExists(atPath: outputURL.path) {
             try FileManager.default.removeItem(at: outputURL)
@@ -130,13 +147,33 @@ public struct VideoCompositionExporter: Sendable {
         exportSession.outputURL = outputURL
         exportSession.outputFileType = outputFileType
         exportSession.shouldOptimizeForNetworkUse = true
+        progress(0)
+        let cancellationBox = ExportSessionCancellationBox(exportSession)
 
-        await exportSession.export()
+        let progressTask = Task {
+            while !Task.isCancelled {
+                progress(Double(exportSession.progress))
+                if exportSession.status != .exporting { return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        defer { progressTask.cancel() }
+
+        try await withTaskCancellationHandler {
+            await exportSession.export()
+            try Task.checkCancellation()
+        } onCancel: {
+            cancellationBox.cancel()
+        }
 
         switch exportSession.status {
         case .completed:
+            progress(1)
             return VideoExportResult(outputURL: outputURL, duration: duration)
-        case .failed, .cancelled:
+        case .cancelled:
+            try? FileManager.default.removeItem(at: outputURL)
+            throw CancellationError()
+        case .failed:
             if allowFailureFallback {
                 try? FileManager.default.removeItem(at: outputURL)
                 return nil
@@ -190,5 +227,17 @@ public struct VideoCompositionExporter: Sendable {
         default:
             return "mov"
         }
+    }
+}
+
+private final class ExportSessionCancellationBox: @unchecked Sendable {
+    private let session: AVAssetExportSession
+
+    init(_ session: AVAssetExportSession) {
+        self.session = session
+    }
+
+    func cancel() {
+        session.cancelExport()
     }
 }
