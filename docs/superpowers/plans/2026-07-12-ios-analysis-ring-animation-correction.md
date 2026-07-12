@@ -16,7 +16,7 @@
 - Modify: `MavioTests/MavioUITests.swift`
 - Test: `MavioTests/MavioUITests.swift`
 
-- [ ] **Step 1: Add fail-first large-ring visibility assertions**
+- [x] **Step 1: Add fail-first large-ring visibility assertions**
 
 Add this test to `MavioUITests`:
 
@@ -30,7 +30,7 @@ func testAnalysisProgressRingEndpointDotVisibility() {
 }
 ```
 
-- [ ] **Step 2: Add fail-first mini-ring phase assertions**
+- [x] **Step 2: Add fail-first mini-ring phase assertions**
 
 Add this test to `MavioUITests`:
 
@@ -56,7 +56,7 @@ private func assertMiniSpinnerBounds(
 }
 ```
 
-- [ ] **Step 3: Run focused tests and verify RED**
+- [x] **Step 3: Run focused tests and verify RED**
 
 Run:
 
@@ -73,7 +73,7 @@ xcodebuild \
 
 Expected: compilation fails because `AnalysisProgressRing.shouldShowProgressDot(for:)` and `MiniAnalysisSpinner.trimBounds(for:)` do not exist and `MiniAnalysisSpinner` is private.
 
-- [ ] **Step 4: Commit the failing tests**
+- [x] **Step 4: Commit the failing tests**
 
 ```bash
 git add MavioTests/MavioUITests.swift
@@ -87,7 +87,7 @@ git commit -m "test(ios): specify analysis ring animation bounds"
 - Modify: `Mavio/Features/Analysis/AnalysisStageList.swift`
 - Test: `MavioTests/MavioUITests.swift`
 
-- [ ] **Step 1: Add the large-ring visibility helper**
+- [x] **Step 1: Add the large-ring visibility helper**
 
 Add to `AnalysisProgressRing`:
 
@@ -109,7 +109,7 @@ if Self.shouldShowProgressDot(for: clampedFraction) {
 }
 ```
 
-- [ ] **Step 2: Add deterministic mini-ring trim bounds**
+- [x] **Step 2: Add deterministic mini-ring trim bounds**
 
 Make `MiniAnalysisSpinner` internal and add:
 
@@ -131,7 +131,7 @@ struct MiniAnalysisSpinner: View {
     }
 ```
 
-- [ ] **Step 3: Render the mini ring from both trim edges**
+- [x] **Step 3: Render the mini ring from both trim edges**
 
 Inside `TimelineView(.animation)`, replace the ping-pong fraction with:
 
@@ -149,13 +149,13 @@ Replace the progress-circle trim with:
 
 Keep the existing 18pt frame, 2pt round stroke, AngularGradient, and 90-degree rotation unchanged.
 
-- [ ] **Step 4: Run focused tests and verify GREEN**
+- [x] **Step 4: Run focused tests and verify GREEN**
 
 Run the Task 1 command again.
 
 Expected: both tests pass.
 
-- [ ] **Step 5: Run the full UI contract suite**
+- [x] **Step 5: Run the full UI contract suite**
 
 Run:
 
@@ -171,7 +171,7 @@ xcodebuild \
 
 Expected: `MavioUITests` passes with zero failures.
 
-- [ ] **Step 6: Commit the implementation**
+- [x] **Step 6: Commit the implementation**
 
 ```bash
 git add \
@@ -185,7 +185,7 @@ git commit -m "fix(ios): correct analysis ring animation"
 **Files:**
 - Modify: `docs/superpowers/plans/2026-07-12-ios-analysis-ring-animation-correction.md`
 
-- [ ] **Step 1: Verify the simulator animation**
+- [x] **Step 1: Verify the simulator animation**
 
 Run the Debug app on simulator `D814271A-92D3-4097-B070-5ADC2EC25D92` with an active analysis fixture. Confirm:
 
@@ -196,7 +196,7 @@ Mini ring next 0.7s: six-o'clock trailing edge erases clockwise to an empty ring
 Cycle repeats without a counterclockwise reversal.
 ```
 
-- [ ] **Step 2: Run a Release simulator build**
+- [x] **Step 2: Run a Release simulator build**
 
 ```bash
 xcodebuild \
@@ -211,21 +211,21 @@ xcodebuild \
 
 Expected: `BUILD SUCCEEDED`.
 
-- [ ] **Step 3: Build and install the Debug app on the connected iPhone**
+- [x] **Step 3: Build and install the Debug app on the connected iPhone**
 
-Use Xcode's selected Team `NM33B9QJJP` and run destination `Leo's iPhone`. Install the resulting `Mavio.app`, then launch it with:
+Use Xcode's selected Team `869BNUC264` and run destination `Leo's iPhone`. Install the resulting `Mavio.app`, then launch it with:
 
 ```bash
 xcrun devicectl device process launch \
   --device C3CDA859-E415-5B40-990D-FBA95F0747B1 \
   --terminate-existing \
   --environment-variables '{"MAVIO_DEBUG_SHOW_MAIN":"1","MAVIO_DEBUG_USER_ID":"codex-device-test"}' \
-  com.mavio.green
+  ai.volosophy
 ```
 
 Expected: launch succeeds and the temporary Debug user reaches the main UI.
 
-- [ ] **Step 4: Complete the plan checklist and commit documentation**
+- [x] **Step 4: Complete the plan checklist and commit documentation**
 
 Mark completed checklist items in this plan, then run:
 
