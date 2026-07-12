@@ -8,12 +8,12 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 | --- | --- | --- |
 | Primary Clips review | `d10dcd80-9f2c-46b4-aada-9f65039122ae` | Semantic and visual review in progress |
 | Full original-video overlay | `699b18b2-c756-40d4-bc10-f09d3e97a943` | Semantic and visual confirmation complete |
-| No clips selected | `7347437e-7cab-4411-8497-9691cb3f4fbb` | State semantics confirmed; detailed review pending |
-| Some clips selected | `e88c864f-60aa-4ff9-9d23-4021bb2dde85` | State semantics confirmed; detailed review pending |
-| All clips selected | `975ec2db-5238-4cfe-8fef-2061c0bea885` | State semantics confirmed; detailed review pending |
+| No clips selected | `7347437e-7cab-4411-8497-9691cb3f4fbb` | Semantic and visual confirmation complete |
+| Some clips selected | `e88c864f-60aa-4ff9-9d23-4021bb2dde85` | Semantic and visual confirmation complete |
+| All clips selected | `975ec2db-5238-4cfe-8fef-2061c0bea885` | Semantic and visual confirmation complete |
 | Saved to Photos confirmation | `ee386088-25dc-4ec5-a1c7-55572fd414c8` | Semantic and visual review pending |
-| Single-clip playback overlay | `280a0820-cb11-4115-8681-009cfdd46458` | Semantic and visual review pending |
-| Playback-speed menu | `e7b1e024-2604-4f37-8e51-8d408711d637` | Semantic and visual review pending |
+| Single-clip playback overlay | `280a0820-cb11-4115-8681-009cfdd46458` | Semantic and visual confirmation complete |
+| Playback-speed menu | `e7b1e024-2604-4f37-8e51-8d408711d637` | Semantic and visual confirmation complete |
 
 ## Binding Rules
 
@@ -118,7 +118,7 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - At row-removal animation start, statistics, source track, replacement-player content/metadata, and new selected-row styling update immediately without crossfade. Only removed-row opacity/height and following-row positions animate. Final deletion switches to the empty-video state immediately at the same point.
 - Persistence failure performs no row animation or data update, preserves the original player paused at its pre-delete position, and presents a system Alert titled `Unable to Delete Clip` with message `The clip couldn't be deleted. Please try again.`, actions `Cancel` and `Try Again`. Retry targets the same clip.
 - The All clips section background begins exactly 12pt below the main player card's visible bottom. The gap shows only the page background with no divider, and the section remains part of the same ScrollView.
-- The All clips header spans the full screen at a fixed 56pt height with `rgba(18, 18, 24, 1)`, no corner radius, shadow, or blur, and is not inset as a card. It has a 1pt `rgba(255, 255, 255, 0.05)` bottom divider.
+- The All clips header spans the full screen at a fixed 56pt height with `rgba(18, 18, 24, 1)`, 12pt top-leading and top-trailing radii, square bottom corners, no shadow or blur, and is not inset as a card. It has a 1pt `rgba(255, 255, 255, 0.05)` bottom divider.
 - `All clips` begins 24pt from the screen leading edge, is vertically centered in the 56pt header, and uses Inter Medium 14pt with an exact 17pt line height, white, zero letter spacing, one fixed-size line.
 - The normal-mode Select button is fixed at 83 x 30pt, ends 24pt from the screen trailing edge, is vertically centered in the 56pt header, uses a 15pt corner radius, and never resizes to its copy.
 - The All clips bottom divider spans the complete screen width, is drawn as a 1pt line inside the 56pt header's bottom edge, adds no height, and has no horizontal inset.
@@ -164,9 +164,9 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - Entering multi-select mode preserves the ScrollView's current content offset; it does not scroll the selection summary, All clips header, or any row into a different position.
 - Tapping `Cancel` discards the complete temporary selection set and returns to normal mode with the exact clip ID, playback position, playback rate, and in-player control visibility recorded on entry.
 - Returning through `Cancel` always leaves that restored clip paused, even when it was playing before multi-select entry. Playback resumes only through a subsequent explicit play action.
-- In multi-select mode, every complete 72pt clip row is one selection toggle, including its selector, ordinal, thumbnail, copy, timestamp, and duration regions.
-- Tapping any part of a selection-mode row only adds or removes that clip from the temporary selection set. It never changes the normal-mode current clip, seeks, or starts video playback.
-- The play-shaped overlay rendered on a selection-mode row thumbnail is a noninteractive visual marker, not an independent preview or playback button.
+- In multi-select mode, every complete 72pt clip row except its complete thumbnail frame is one selection toggle, including its selector, ordinal, copy, timestamp, duration, and non-thumbnail background regions.
+- Tapping any non-play-control part of a selection-mode row only adds or removes that clip from the temporary selection set. It never changes the normal-mode current clip, seeks, or starts video playback.
+- The complete 62 x 46pt thumbnail is an independent playback control. Its event is consumed before the row toggle, opens the separately confirmed full-screen single-clip player, and never changes the temporary selection set.
 - While at least one remaining Session clip is unselected, the selection header command reads `Select all`. Tapping it immediately places every remaining clip in the temporary selection set.
 - When every remaining Session clip is selected, that same command reads `Deselect all`. Tapping it immediately clears the complete temporary selection set.
 - `Select all` and `Deselect all` do not start playback, seek, change the normal-mode current clip, or alter the ScrollView content offset.
@@ -219,6 +219,92 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - If the recorded clip was deleted, normal mode selects the first surviving clip after its former source-time position, or the last surviving clip before it when no successor exists. That replacement starts at its clip start, paused at 1x with controls visible. No surviving clip enters the empty state.
 - Each `Retry Failed` bulk-delete attempt targets only the clip records still failed from the preceding attempt. Newly successful rows are immediately removed and excluded from every later retry.
 - Repeated partial-delete feedback reports the cumulative deleted count against the original selected count. Eventual deletion of the complete target set shows no Alert or toast and follows the confirmed `0 selected` or Session-empty transition.
+- The upper selection-summary card begins at exactly the normal main-video region's top, uses 24pt responsive horizontal screen margins, and has width `screenWidth - 48pt`.
+- Its 375pt-canvas baseline is 327 x 177pt. Responsive height is `round(cardWidth * 177 / 327)`, and the complete outer shape uses a 12pt corner radius.
+- The upper summary card has a 1pt inside `rgba(255, 255, 255, 0.05)` outer border, no shadow, blur, or gradient, and clips all layers to its 12pt outer radius.
+- Its fixed 32pt top count bar uses `rgba(18, 18, 24, 1)` and an inside 1pt `rgba(255, 255, 255, 0.05)` bottom divider. The remaining content region uses `rgba(8, 8, 10, 1)`.
+- The count bar begins with a 12 x 12pt untinted local Lanhu status asset 12pt from the card leading edge, followed by a 6pt gap and `<N> selected`. The icon and copy are vertically centered in the 32pt bar.
+- Count copy uses Inter Regular 12pt with an exact 16pt line height, `rgba(114, 114, 133, 1)`, zero letter spacing, one line, and no font scaling.
+- The count bar and the content beneath it together form the complete 177pt selection-mode video region. In the `0 selected` state, both belong to the non-selected video-region presentation rather than being separate content outside that region.
+- The remaining 145pt empty content region centers one noninteractive vertical group both horizontally and vertically. It uses the untinted local Lanhu empty-video asset in a 30 x 30pt frame, followed by an 8pt vertical gap and `Tap clips below to select`.
+- Empty-state copy uses Inter Regular 12pt with an exact 14pt line height, `rgba(114, 114, 133, 1)`, zero letter spacing, one fixed-size line, and no font scaling. The empty group has no button behavior or additional background.
+- In a nonempty selection, the content region below the fixed 32pt count bar is not fixed at 145pt. Its height is `round(cardWidth * 177 / 327) - 32pt`, so the complete video region preserves its confirmed responsive aspect ratio.
+- The selected-preview strip keeps 12pt top, bottom, leading, and trailing content insets and an 8pt gap between adjacent preview cards. Trailing inset belongs to the horizontal scroll content and remains visible after scrolling to the end.
+- Preview-card height is the dynamic content-region height minus 24pt. Width is then `round(previewHeight * 92 / 121)`, preserving the fixed 92:121 card ratio; 92 x 121pt is only the 375pt-canvas baseline.
+- Selected preview cards deliberately do not load real video frames. Each uses the design's generic local video/clapper asset together with the clip's stable ordinal and absolute source-time range; real thumbnails remain exclusive to list rows.
+- Every selected preview card uses solid `rgba(18, 18, 24, 1)`, a 4pt radius, and no border, shadow, blur, or gradient. Its content clips to that radius, and pressing or scrolling never changes the card's color or opacity.
+- The preview card's top-leading copy is the clip's stable original ordinal with a minimum of two digits, such as `02`, and no `Clip` prefix. Its frame begins 8pt from the card top and leading edges.
+- Preview ordinal typography is Inter Semi Bold 14pt with an exact 17pt line height, `rgba(114, 114, 133, 1)`, zero letter spacing, and one line. Typography and insets do not scale with the responsive card.
+- The preview's bottom-leading copy is the absolute source range `<start>-<end>` without spaces, using the shared floored `m:ss` / `h:mm:ss` formatter. Its frame begins 8pt from the card leading edge and ends 8pt above the bottom edge.
+- Preview-range typography is Inter Regular 11pt with an exact 14pt line height, `rgba(114, 114, 133, 1)`, zero letter spacing, and one line. It never wraps or truncates; overflow scales uniformly down to a minimum 75% factor.
+- The centered generic-video asset has a 52 x 52pt 375pt-canvas baseline and responsive size `round(previewHeight * 52 / 121)`. It remains exactly centered, untinted, and noninteractive and never uses an SF Symbol.
+- Adding or removing a selected clip does not automatically scroll the horizontal preview strip. The current offset and former leading visible card are preserved where possible and only clamped when content becomes shorter than the legal range.
+- The first transition from zero to a nonempty selection and `Select all` both present the strip at its leading offset. Clearing the complete selection resets its stored horizontal offset to zero.
+- Preview insertion and removal use `.easeInOut(duration: 0.20)`: insertion expands width from zero to target while opacity changes from 0 to 1; removal reverses both before unmounting. Adjacent cards and gaps shift in the same layout transaction.
+- Preview transitions have no scale, vertical translation, spring, or overshoot. Select-all and deselect-all apply every affected card change in one shared animation transaction.
+- Transitioning between zero and one selected item crossfades the centered empty group and horizontal preview strip with `.easeInOut(duration: 0.20)`. Both retain fixed geometry with no translation, scale, or height change.
+- The two content layers may overlap during that fade, but only the destination layer participates in hit testing throughout the transition.
+- The 12 x 12pt count status icon remains fixed while old and new `<N> selected` strings crossfade at one leading anchor with `.easeInOut(duration: 0.20)`. Count changes have no numeric roll, translation, scale, spring, icon movement, or bar relayout.
+- The selection action/information region is not a separate card and has no gap above it. It is the exposed bottom 56pt of a background layer that starts at the upper video region's top and has total height `dynamicVideoRegionHeight + 56pt`.
+- That background uses the same responsive `screenWidth - 48pt` width and 24pt margins and clips to a complete 12pt radius. The upper 177:327 video region overlays it at the same top and keeps its own complete 12pt radius. The combined card's bottom is 12pt above the multi-select toolbar.
+- The selection information background uses solid `rgba(18, 18, 24, 1)` with no additional border, shadow, blur, or gradient and clips to its confirmed complete 12pt radius.
+- The selection footer's text block begins 16pt from the card leading edge and 12pt below the exposed 56pt region's top. Its title uses `Select clips` at zero or `<N> selected` when nonempty in Inter Medium 13pt/16pt, white.
+- A 4pt gap precedes `Tap clips below` at zero or `<aggregateDuration> total` when nonempty in Inter Regular 11pt/14pt and `rgba(114, 114, 133, 1)`. Both lines use zero letter spacing, no scaling or wrapping, and tail truncation only when required.
+- Selection-footer actions are ordered download, stitch, delete. Each untinted local asset and its complete hit target are exactly 24 x 24pt, with no inner downscaling or outer hit expansion.
+- The delete frame ends 16pt before the card trailing edge, adjacent 24pt action frames have fixed 16pt gaps, and all three share the exposed 56pt region's vertical center. Buttons have no visible background.
+- Lanhu exposes six distinct 24 x 24pt bulk-action PNGs: enabled and disabled variants for download, stitch, and delete. Each state uses its dedicated untinted asset rather than runtime color substitution.
+- Disabled PNGs already encode approximately 0.3 maximum alpha and enabled PNGs encode full alpha; no additional opacity multiplier is applied. State changes crossfade the two assets with `.easeInOut(duration: 0.20)`, including the one-selected state where only stitch remains disabled. Pressing produces no additional color, opacity, or size change.
+- Selection-footer title and subtitle changes crossfade within fixed frames using `.easeInOut(duration: 0.20)`, concurrent with action-state asset changes. Empty-to-nonempty, count, and aggregate-duration changes have no numeric roll, translation, scale, or width animation.
+- The multi-select toolbar reuses the normal All clips header's full-width 56pt outer geometry 12pt below the selection card, including `rgba(18, 18, 24, 1)`, 12pt top-leading and top-trailing radii, square bottom corners, and its inside 1pt `rgba(255, 255, 255, 0.05)` bottom divider.
+- Both normal and multi-select headers have no shadow, blur, or gradient and remain non-sticky members of the same vertical ScrollView.
+- `Select all` / `Deselect all` begins 24pt from the screen leading edge and is vertically centered in the 56pt toolbar. It uses Inter Medium 14pt with an exact 18pt line height, `rgba(216, 255, 61, 0.80)`, zero letter spacing, one line, no scaling, and one shared leading anchor for both strings.
+- `Select all` uses an exact transparent 64 x 22pt hit target; `Deselect all` uses an exact transparent 80 x 22pt hit target. Both begin 24pt from the screen leading edge and are vertically centered in the toolbar.
+- Each visual label shares that 24pt leading anchor, renders at intrinsic width without clipping or scaling, and is laid out independently from its state-specific hit frame.
+- `Select all` and `Deselect all` crossfade at that shared leading anchor with `.easeInOut(duration: 0.20)` and no translation or scale. At animation start, the transparent hit target immediately adopts the destination width without animating and only the destination command remains interactive.
+- The multi-select `Cancel` label ends 24pt before the screen trailing edge and uses Inter Regular 12pt/15pt in `rgba(114, 114, 133, 1)`. An 8pt gap separates it from a 9 x 9pt local `icon_close` rendered as a template in `rgba(90, 90, 104, 1)`.
+- The icon-and-label group is vertically centered in the 56pt toolbar, has no visible background, and never uses an SF Symbol.
+- `Cancel` uses a fixed transparent 64 x 22pt hit target ending 24pt before the screen trailing edge and vertically centered in the toolbar. The visual group remains trailing-aligned, placing excess transparent width before the icon, and pressing causes no visible change.
+- Normal `All clips`/`Select` content and multi-select command content crossfade with `.easeInOut(duration: 0.20)` while the shared 56pt background, top radii, and bottom divider remain fixed. There is no translation, scale, or toolbar-height animation.
+- At transition start, source controls become noninteractive and destination controls become interactive, preventing duplicate entry or exit commands.
+- Normal-player and multi-select-summary cards share identical top, responsive width, video-region ratio, fixed 56pt footer height, and total height. Their video-region and footer contents crossfade in place with `.easeInOut(duration: 0.20)` while the outer layers and all content below remain geometrically fixed.
+- The card-mode transition has no scale, translation, spring, or layout-height change, and video remains paused throughout.
+- Multi-select rows retain the normal 24pt screen margins, responsive width, fixed 72pt height, 8pt radius, and 8pt inter-row spacing. Their first additional element is an 18 x 18pt selector 12pt from the row leading edge and vertically centered.
+- An 8pt gap follows the selector, then the existing fixed original-maximum ordinal column with shorter values trailing-aligned, followed by another 8pt gap and the unchanged 62 x 46pt thumbnail. Title, timestamp, and trailing duration retain normal-row vertical rules.
+- Multi-select rows use two valid untinted 18 x 18pt Lanhu PNGs: a green outline circle when unselected and a green filled circle with dark check when selected. A separate 1 x 1 transparent wrapper export is invalid and ignored.
+- Selector state changes crossfade with `.easeInOut(duration: 0.20)` and no scale, rotation, translation, or runtime tint.
+- An unselected multi-select row uses `rgba(18, 18, 24, 1)` without a border. A selected row uses `rgba(126, 126, 126, 0.15)` and a 1pt inside `rgba(216, 255, 61, 0.60)` border.
+- Both states retain the fixed 8pt radius and have no shadow, blur, or gradient. Background and border crossfade with `.easeInOut(duration: 0.20)` without geometry changes.
+- Multi-select row ordinal, title, absolute range, and trailing duration always retain their normal unselected typography and `rgba(114, 114, 133, 1)` color, even when selected. Selection never animates or recolors text.
+- Every multi-select thumbnail retains its confirmed 62 x 46pt Aspect Fill, 8pt radius, and no dimming overlay. A 14 x 14pt untinted local `icon_clip_play` is centered over it.
+- The complete thumbnail frame is the transparent playback hit target; the 14pt icon has no separate hit frame. Thumbnail taps never propagate to row selection, and pressing causes no visual color, opacity, scale, or background change.
+- A missing or corrupt thumbnail remains a solid black 62 x 46pt rounded playback control with the centered 14pt play asset. It remains playable from the persisted original while background thumbnail regeneration continues.
+- Thumbnail-regeneration failure leaves the black control playable. Missing original media routes through the single-clip overlay's reused playback-failure Alert.
+- Entering multi-select mode uses one `.easeInOut(duration: 0.20)` row transition: selectors and centered thumbnail play assets fade in without scaling; ordinal columns, thumbnails, and middle copy move horizontally to their multi-select positions; trailing durations stay fixed.
+- The former normal current-row fill, border, ordinal, and title colors concurrently transition to the unselected multi-select style because each new selection set starts empty. Exiting reverses the complete transition. Row height and vertical list positions never change.
+- The horizontal selected-preview strip and vertical Clips ScrollView use native iOS directional gesture arbitration without a custom distance threshold. A resolved gesture moves exactly one axis; vertical scrolling preserves preview offset and horizontal scrolling preserves page offset.
+- `Watch original` remains enabled in multi-select mode. Its Full Video overlay preserves the complete temporary selection and both scroll offsets and restores that exact multi-select state when closed.
+- In multi-select mode, the top navigation back button and interactive-pop gesture retain the globally confirmed direct-to-Home behavior rather than acting as selection `Cancel`. They discard the temporary set, persist the recorded normal clip and exact position in a paused state, clear the Upload/Clips path, and never reanalyze or delete the Session.
+
+### Full-Screen Single Clip
+
+- Tapping a multi-select row's thumbnail play control presents a full-screen single-clip overlay above the current multi-select page rather than changing the temporary selection set or navigating away.
+- The overlay follows the confirmed Watch Original full-screen presentation, dismissal, background blur/scrim layering, player geometry, close button, playback controls, gestures, lifecycle, audio, and error behavior except where this section explicitly replaces them.
+- Its leading title is dynamic `Clip <stable ordinal> • <shot copy>` using the same singular/plural rule as the source row, rather than fixed `Full Video`.
+- Trailing metadata removes both the separator and `Original footage` and shows only the selected clip's duration. It floors to whole seconds and uses the compact no-space formatter already confirmed for row durations: `9s`, `1m16s`, `1h2m3s`, zero units omitted, and `0s` at zero.
+- Its trailing edge remains exactly aligned with the former Watch Original metadata trailing edge.
+- Its progress strip uses the normal non-selection Clips player semantics: a dark unplayed base, white played fill, and progress relative to the selected clip's exact bounded range. It does not show Full Video active/dead-time segments.
+- The single-clip overlay title begins 8pt after the player leading edge and uses Inter Medium 15pt/18pt in white. Its compact duration ends 8pt before the player trailing edge and uses Inter Regular 13pt/16pt in `rgba(114, 114, 133, 1)`.
+- Both are vertically centered in a fixed 18pt row with at least 8pt between them. Duration remains complete; the dynamic title tail-truncates when necessary.
+- Opening a row clip starts from its exact bounded source start at fixed 1x. Autoplay begins only after both player readiness and the shared 0.20-second presentation complete.
+- Closing restores the same multi-select selection set, vertical offset, and preview-strip horizontal offset. It neither starts underlying playback nor changes the normal-mode current clip.
+- The single-clip player's leading and trailing bottom labels remain fixed absolute source-start and source-end timestamps in the shared floored `m:ss` / `h:mm:ss` colon formatter. Playback and scrubbing alter only played fill and thumb position.
+- Reaching the bounded clip end pauses, seeks exactly back to clip start, remains paused with controls visible, and makes the next explicit play begin from that start.
+- Except for explicitly replaced title metadata and clip-range progress semantics, the overlay reuses Full Video's 8pt background blur, 0.45 black scrim, non-dismissing background, 0.20-second ease-in-out presentation/dismissal, visible system regions, and below-player close button.
+- It also reuses the 24pt player margins, responsive 327:177 rounded container, full-screen-center anchor, 12pt clipping, Aspect Fit content, black letterbox, 16pt title gap, and 20pt player-to-44pt-close-button gap.
+- Its in-player controls fully reuse Full Video's play/pause dimensions, bottom gradient, typography, fixed track geometry, three-circle thumb, hit targets, scrub behavior, video-tap visibility toggle, 0.20-second control fade, and no-auto-hide rule.
+- The only track replacement is the normal Clips bounded-progress model: `rgba(29, 29, 29, 0.40)` unplayed base, white played fill, and relative mapping from exact clip start through clip end.
+- Multi-select row containers reuse normal-row states exactly. Unselected uses solid `rgba(18, 18, 24, 1)` with no border; selected uses `rgba(126, 126, 126, 0.10)` with a 1pt inside `rgba(216, 255, 61, 0.60)` border.
+- Both states retain the fixed 8pt radius with no shadow, blur, or gradient. Background and border crossfade with `.easeInOut(duration: 0.20)` without changing geometry.
 
 ### Watch Original
 
