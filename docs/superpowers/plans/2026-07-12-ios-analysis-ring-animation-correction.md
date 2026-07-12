@@ -180,12 +180,12 @@ git add \
 git commit -m "fix(ios): correct analysis ring animation"
 ```
 
-### Task 3: Visual and Device Verification
+### Task 3: Contract and Device Verification
 
 **Files:**
 - Modify: `docs/superpowers/plans/2026-07-12-ios-analysis-ring-animation-correction.md`
 
-- [x] **Step 1: Verify the simulator animation**
+- [x] **Step 1: Verify the simulator behavior**
 
 Run the Debug app on simulator `D814271A-92D3-4097-B070-5ADC2EC25D92` with an active analysis fixture. Confirm:
 
@@ -195,6 +195,11 @@ Mini ring first 0.7s: six-o'clock leading edge fills clockwise to a closed ring.
 Mini ring next 0.7s: six-o'clock trailing edge erases clockwise to an empty ring.
 Cycle repeats without a counterclockwise reversal.
 ```
+
+Execution note: the user explicitly stopped further recording and frame-by-frame
+verification on 2026-07-12. The retained acceptance evidence is the deterministic
+trim-bound XCTest coverage and the 100% simulator check; the temporary active
+analysis fixture was restored before completion.
 
 - [x] **Step 2: Run a Release simulator build**
 
@@ -224,6 +229,11 @@ xcrun devicectl device process launch \
 ```
 
 Expected: launch succeeds and the temporary Debug user reaches the main UI.
+
+Final verification launched `ai.volosophy` with `codex-device-test`; iPhone
+Mirroring showed the Home tab directly, behind the system local-network
+permission prompt. The final `MavioUITests` run passed 27 tests with zero
+failures.
 
 - [x] **Step 4: Complete the plan checklist and commit documentation**
 
