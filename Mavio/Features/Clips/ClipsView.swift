@@ -131,32 +131,32 @@ struct ClipsView: View {
         VStack(spacing: 0) {
             navigationBar(model)
 
+            summary(model)
+                .padding(.top, 12)
+
+            if let session = model.session {
+                ClipsDistributionTrack(
+                    ranges: session.keepRanges,
+                    duration: session.originalDuration.cmTime
+                )
+                .padding(.horizontal, 24)
+                .padding(.top, 9)
+
+                legend(session)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 12)
+
+                player(model, width: geometry.size.width - 48)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 12)
+                    .zIndex(model.isSpeedMenuVisible ? 10 : 0)
+            }
+
+            AllClipsToolbar(model: model)
+                .padding(.top, 12)
+
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
-                    summary(model)
-                        .padding(.top, 12)
-
-                    if let session = model.session {
-                        ClipsDistributionTrack(
-                            ranges: session.keepRanges,
-                            duration: session.originalDuration.cmTime
-                        )
-                        .padding(.horizontal, 24)
-                        .padding(.top, 9)
-
-                        legend(session)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 12)
-
-                        player(model, width: geometry.size.width - 48)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 12)
-                            .zIndex(model.isSpeedMenuVisible ? 10 : 0)
-                    }
-
-                    AllClipsToolbar(model: model)
-                        .padding(.top, 12)
-
                     clipRows(model)
                         .padding(.horizontal, 24)
                         .padding(.top, 8)

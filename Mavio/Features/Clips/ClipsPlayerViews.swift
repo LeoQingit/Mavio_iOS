@@ -198,7 +198,6 @@ struct ClipPlaybackTrack: View {
                 }
                 .frame(width: 22, height: 22)
                 .contentShape(Rectangle())
-                .offset(x: CGFloat(progress) * geometry.size.width - 11)
                 .overlay(
                     ClipScrubGestureTarget(
                         progress: progress,
@@ -208,6 +207,7 @@ struct ClipPlaybackTrack: View {
                         onFinish: controller.endScrubbing
                     )
                 )
+                .offset(x: CGFloat(progress) * geometry.size.width - 11)
             }
             .frame(height: 22)
             .contentShape(Rectangle())
@@ -280,21 +280,21 @@ private struct ClipScrubGestureTarget: UIViewRepresentable {
         }
 
         @objc func handle(_ recognizer: UILongPressGestureRecognizer) {
-            let location = recognizer.location(in: recognizer.view)
+            let locationX = recognizer.location(in: recognizer.view?.window).x
             switch recognizer.state {
             case .began:
-                let fraction = interaction.begin(progress: parent.progress, locationX: location.x)
+                let fraction = interaction.begin(progress: parent.progress, locationX: locationX)
                 parent.onBegin()
                 parent.onChange(fraction)
             case .changed:
                 if let fraction = interaction.update(
-                    locationX: location.x,
+                    locationX: locationX,
                     trackWidth: parent.trackWidth
                 ) {
                     parent.onChange(fraction)
                 }
             case .ended:
-                finish(locationX: location.x)
+                finish(locationX: locationX)
             case .cancelled, .failed:
                 finish(locationX: nil)
             default:

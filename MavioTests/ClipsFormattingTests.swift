@@ -61,5 +61,9 @@ final class ClipsFormattingTests: XCTestCase {
 
         XCTAssertEqual(interaction.finish(locationX: nil, trackWidth: 200), 0.75)
         XCTAssertNil(interaction.finish(locationX: nil, trackWidth: 200))
+
+        XCTAssertEqual(interaction.begin(progress: 0.75, locationX: 110), 0.75)
+        XCTAssertEqual(interaction.update(locationX: 150, trackWidth: 200), 0.95)
+        XCTAssertEqual(interaction.finish(locationX: 150, trackWidth: 200), 0.95)
     }
 }
