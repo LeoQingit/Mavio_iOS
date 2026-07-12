@@ -6,12 +6,12 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 
 | State | Lanhu design ID | Status |
 | --- | --- | --- |
-| Primary Clips review | `d10dcd80-9f2c-46b4-aada-9f65039122ae` | Semantic and visual review in progress |
+| Primary Clips review | `d10dcd80-9f2c-46b4-aada-9f65039122ae` | Confirmation complete except deferred shared toast/HUD visuals |
 | Full original-video overlay | `699b18b2-c756-40d4-bc10-f09d3e97a943` | Semantic and visual confirmation complete |
 | No clips selected | `7347437e-7cab-4411-8497-9691cb3f4fbb` | Semantic and visual confirmation complete |
 | Some clips selected | `e88c864f-60aa-4ff9-9d23-4021bb2dde85` | Semantic and visual confirmation complete |
 | All clips selected | `975ec2db-5238-4cfe-8fef-2061c0bea885` | Semantic and visual confirmation complete |
-| Saved to Photos confirmation | `ee386088-25dc-4ec5-a1c7-55572fd414c8` | Semantic and visual review pending |
+| Saved to Photos confirmation | `ee386088-25dc-4ec5-a1c7-55572fd414c8` | Visual design deferred to shared toast/HUD pass |
 | Single-clip playback overlay | `280a0820-cb11-4115-8681-009cfdd46458` | Semantic and visual confirmation complete |
 | Playback-speed menu | `e7b1e024-2604-4f37-8e51-8d408711d637` | Semantic and visual confirmation complete |
 
@@ -24,6 +24,13 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - An unconfirmed row blocks Clips UI implementation.
 
 ## Confirmed Semantics
+
+### Shared Feedback Boundary
+
+- This Clips batch does not define the visual design of `Saved to Photos`, other non-actionable outcome toasts, or blocking progress HUDs. Those components will be handled together in a later shared feedback-system pass.
+- Non-actionable final outcomes use the future shared toast semantics with outcome-specific copy only. No one-off Clips toast style is implemented from the standalone Lanhu `Saved to Photos` image in this batch.
+- Outcomes requiring a user decision or recovery action retain their already confirmed system Alerts, including `Try Again`, `Retry Failed`, and `Open Settings` paths.
+- Active export/stitch progress retains the already confirmed blocking HUD semantics and cancellation behavior; only that HUD's visual parameters are deferred.
 
 ### Primary Clips Page
 
@@ -131,7 +138,7 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - The currently selected normal row uses `rgba(126, 126, 126, 0.10)`, an 8pt corner radius, and a 1pt inside `rgba(216, 255, 61, 0.60)` border with no shadow, blur, or gradient. The border does not change the fixed 72pt frame.
 - When current clip changes, old and new row fill/border colors crossfade to their target styles with `.easeInOut(duration: 0.20)`. Only color and border opacity animate; geometry, corner radius, and content opacity remain fixed, and video switching/playback does not wait for completion.
 - Row ordinals use Inter Regular 14pt with an exact 17pt line height, zero letter spacing, one fixed-size line. Unselected color is `rgba(114, 114, 133, 1)` and selected color is `rgba(203, 255, 61, 1)`, transitioning with the same 0.20-second row selection animation.
-- All rows share one ordinal-column width equal to the maximum rendered width of the Session's formatted ordinal strings. The column begins 12pt from each row's leading edge, shorter ordinals are trailing-aligned so final digits line up, the thumbnail begins 8pt after the column, and every ordinal is vertically centered in its row. Column lifetime requires separate confirmation.
+- All rows share one ordinal-column width equal to the maximum rendered width of the Session's formatted ordinal strings. The column begins 12pt from each row's leading edge, shorter ordinals are trailing-aligned so final digits line up, the thumbnail begins 8pt after the column, and every ordinal is vertically centered in its row.
 - Ordinal-column width is measured from the Session's original maximum ordinal and fixed for the page. It does not shrink after deletion, and reopening uses that persisted original maximum rather than only remaining clips, preventing thumbnail/text horizontal shifts.
 - Each thumbnail is fixed at 62 x 46pt, begins 8pt after the ordinal column, is vertically centered in the 72pt row, and uses Aspect Fill clipped to an 8pt radius with no border, shadow, or overlay.
 - Row title is `Clip <stable ordinal> • <shot copy>` with one space around the bullet and confirmed singular/plural rules. It begins 8pt after the thumbnail and uses Inter Medium 12pt with an exact 15pt line height, one fixed-size line, `rgba(114, 114, 133, 1)` unselected and white selected.
@@ -150,13 +157,20 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - Missing or corrupt row thumbnails retain the 62 x 46pt rounded area as solid black while regeneration runs in the background using the approved midpoint rule. No spinner, icon, or copy is shown. Success replaces the image immediately without fade; failure leaves black but never blocks row selection or playback.
 - During clip switching, selection styling and information update immediately while the player temporarily displays the target clip's full thumbnail using Aspect Fit over black. No old frame, spinner, or loading copy appears. Exact seek completion replaces the thumbnail with AVPlayer pixels without crossfade and then starts playback.
 - The complete player card uses one 12pt outer corner radius and unified clip. Video and footer have no gap: only the video's top and footer's bottom retain the outer rounding, while their shared internal edge remains square with no double radius or seam.
+- Deleting the final clip keeps the normal player card at its exact position and preserves its responsive video-region height plus the exposed 56pt information background, so all following content remains vertically fixed.
+- The video region becomes solid black and removes play/pause, endpoint labels, progress strip, thumb, and bottom gradient. The 56pt information background remains but removes clip copy, duration, shots, speed, download, and delete content. The page never navigates back to Upload or Home automatically.
+- Empty-player content uses untinted local `icon_clip_empty_video` at 30 x 30pt, an 8pt gap, and `No clips available` in Inter Regular 12pt/14pt with `rgba(114, 114, 133, 1)`. The noninteractive group is exactly centered in the black video region with no additional background or animation.
+- With no remaining clips, the confirmed All clips header remains 12pt below the empty player card with its top radii and bottom divider, but its normal `Select` button is hidden. No rows, secondary empty copy, or multi-select entry are shown.
+- Empty-state summary shows `0:00` and `-100% review time`; its distribution track contains only the confirmed dead-time base, with `Active play: 0m` and dead time rounded from original duration. `Watch original` stays enabled against the retained source.
+- On final persisted deletion, player and summary data switch to the empty state immediately while the last row runs its confirmed 0.20-second fade/collapse. The normal `Select` capsule concurrently fades from opacity 1 to 0, then unmounts and disables hit testing.
+- The All clips title and complete 56pt header remain geometrically fixed throughout that transition.
 
 ### Multi-Select Mode
 
 - The three referenced selection designs are three states of one Clips multi-select mode, not separate pages or navigation destinations: no clips selected, some clips selected, and all clips selected.
 - Multi-select mode replaces the normal single-clip playback presentation with a selection-summary presentation and adds selection controls to the list rows. The normal player and selection summary are not shown concurrently.
 - The no-selection design is the empty selection-summary state. The partial-selection design shows selected-clip previews and aggregate selection information. The all-selection design uses that same selected-content structure while reflecting that every remaining clip is selected.
-- `Select all` and `Deselect all` are state-dependent commands within the same selection mode. `Cancel` exits that mode; its exact restoration behavior remains to be confirmed separately.
+- `Select all` and `Deselect all` are state-dependent commands within the same selection mode. `Cancel` exits that mode using the fully confirmed restoration behavior below.
 - Tapping the normal-mode `Select` button immediately pauses the current clip and records the current clip ID, exact playback position, playback rate, and in-player control visibility for possible restoration when selection mode exits.
 - Every new entry into multi-select mode starts with an empty temporary selection set. The clip that was selected or playing in normal mode is not implicitly selected.
 - Entering multi-select mode replaces the normal main player with the selection-summary card and permits no video playback while that mode remains active.
@@ -352,7 +366,7 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - The progress track begins exactly 8pt after the current-time label's reserved frame and ends exactly 8pt before the total-duration label. Both time labels remain fully visible.
 - The progress-track origin, trailing edge, and width are resolved once when the full-original overlay is presented and remain fixed for that presentation. Changes in the current-time string must never resize or shift the track in real time.
 - When the overlay is presented, the app measures every formatted timestamp possible from 00:00 through the video's floored total duration using the confirmed Inter Regular 11pt style. The maximum measured width becomes the current-time label's fixed-width frame for that presentation. Current text is leading-aligned within that frame, and neither playback nor scrubbing triggers another layout measurement.
-- The progress track has a fixed 14pt visual-layout height and shares the same vertical center line as the play/pause visual and both time labels, with no additional vertical offset. This visual height does not define the track's interactive hit target, which requires separate confirmation.
+- The progress track has a fixed 14pt visual-layout height and shares the same vertical center line as the play/pause visual and both time labels, with no additional vertical offset. Its separately sized interactive region is fully confirmed below.
 - Active-range and dead-time segment strips all use a fixed 8pt height, are vertically centered within the 14pt progress-track visual container, and vary only in horizontal origin and width.
 - Active-range segments use #FFFFFF at 100% opacity. Dead-time segments use `rgba(29, 29, 29, 0.40)`. These colors express active-versus-dead-time semantics only and do not change before or after the playback thumb.
 - Active-range and dead-time ranges continuously cover the track according to their actual source-time intervals. Adjacent ranges meet directly with no fixed spacing, and no artificial gap may alter the proportional time mapping.
@@ -414,7 +428,8 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 
 ## Open Semantic Decisions
 
-- Remaining component and state semantics listed in Source Designs.
+- No Clips-specific semantic or visual decision remains open for this implementation batch.
+- Shared toast and blocking-HUD visuals remain intentionally deferred to the separate feedback-system pass approved by the user.
 
 ## Superseded Decisions
 
@@ -422,4 +437,4 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 
 ## Visual Parameter Gate
 
-The confirmed full-original-overlay parameters above are approved. Each remaining state will receive an explicit table covering canvas/safe area, hierarchy, dimensions, coordinates, spacing, typography, colors, borders, radii, shadows, blur, opacity, clipping, scrolling, animation, assets, and dynamic-content rules.
+All Clips-specific states in this batch have approved hierarchy, dimensions, spacing, typography, colors, effects, clipping, scrolling, animation, asset, and dynamic-content rules. The only visual exception is the explicitly deferred shared toast/HUD system.
