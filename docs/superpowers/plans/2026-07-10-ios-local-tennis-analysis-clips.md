@@ -29,6 +29,9 @@
 - Use Lanhu values and existing Mavio tokens exactly. Do not replace provided icons with SF Symbols or hand-drawn approximations.
 - Do not begin Clips UI implementation until the user has explicitly confirmed a complete parameter table. Screenshot scaling, proportional conversion, interpolation, visual estimation, and deriving one value from another are prohibited.
 - The custom tab bar remains unchanged on root tabs and is hidden for picker, Upload, Clips, and playback overlays.
+- Photos access requests `.readWrite` because the approved workflow needs full-library selection plus export.
+- Batch download and deletion allow partial success. Batch progress advances by completed-item count and does not expose per-item fractional progress.
+- The Clips shared toast and blocking-HUD visuals are deferred to the separately approved feedback-system pass. Keep operation state and actionable system Alerts, but do not invent those visuals in this batch.
 
 ## Target File Structure
 
@@ -1188,7 +1191,7 @@ Render the disabled Clips/Summary segmented control, Your clips duration and rev
 
 - [ ] **Step 5: Implement selection mode**
 
-Replace playback content with the selected-summary design, show selected thumbnails, keep row taps selection-only, and expose download/stitch/delete actions. Disable all actions at zero selection and stitch below two selections.
+Replace playback content with the selected-summary design, show selected thumbnails, and expose download/stitch/delete actions. The full 62 x 46 thumbnail is an independent playback target that opens the single-clip overlay; every other row region toggles selection. Disable all actions at zero selection and stitch below two selections.
 
 - [ ] **Step 6: Implement the empty effective-clips state**
 
@@ -1243,11 +1246,11 @@ actor ClipExportCoordinator {
 
 - [ ] **Step 1: Write failing export coordinator tests**
 
-Cover one file per downloaded clip, aggregate progress `(completed + current) / total`, cache reuse, chronological stitch ordering independent of selection order, stitch rejection below two, one Photos save for stitch, temporary stitched-file deletion after save, cancellation cleanup, permission failure, and selection retention after failure.
+Cover one file per downloaded clip, discrete batch progress `completed / total` after each item reaches a terminal state, cache reuse, chronological stitch ordering independent of selection order, stitch rejection below two, one Photos save for stitch, temporary stitched-file deletion after save, cancellation cleanup, permission failure, partial download success, and selection retention after failure.
 
 - [ ] **Step 2: Write failing deletion transaction tests**
 
-Assert deletion removes only effective clip records, their thumbnails, and cached exports; preserves source and hit records; recalculates active/dead/review/timeline values; and never calls the analyzer.
+Assert deletion processes source-ordered clips sequentially, allows partial success, removes only successfully deleted effective clip records plus their thumbnails and cached exports, preserves source and hit records, recalculates active/dead/review/timeline values after each success, and never calls the analyzer.
 
 - [ ] **Step 3: Run tests to verify RED**
 
@@ -1260,15 +1263,15 @@ xcodebuild test -project Mavio.xcodeproj -scheme Mavio \
 
 - [ ] **Step 4: Implement Photos save and permissions**
 
-Request `.addOnly` authorization, then use `PHPhotoLibrary.performChanges` with `PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL:)`. Treat denied/restricted access as an actual export error shown by the existing system Alert.
+Request `.readWrite` authorization, then use `PHPhotoLibrary.performChanges` with `PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL:)`. Treat denied/restricted access as an actual export error shown by the existing system Alert.
 
 - [ ] **Step 5: Implement download, stitch, and completion feedback**
 
-For a normal review download, pass only `selectedClipID`. For a multi-select download, call `TennisClipExporter` once per selected source range and cache successful files. For stitch, sort ranges by source start and call the exporter once. Preflight temporary capacity against source byte count. Feed real progress into `BlockingProgressHUD`; Cancel cancels the active task and exporter. After the full Photos transaction succeeds, dismiss the HUD and show one `Saved to Photos` toast. Do not show the toast for partial failure or user cancellation; on failure preserve the current multi-selection and present the approved system Alert.
+For a normal review download, pass only `selectedClipID`. For a multi-select download, call `TennisClipExporter` once per selected source range, cache successful files, continue after individual failures, and advance batch progress only when each item reaches a terminal state. For stitch, sort ranges by source start and call the exporter once. Preflight temporary capacity against source byte count. Cancel cancels the active task and exporter. Keep the operation state needed by the future shared HUD/toast system, but do not render unconfirmed feedback visuals in this batch. Preserve the current multi-selection after failure and use the approved system Alert only for actionable errors.
 
-- [ ] **Step 6: Implement atomic deletion and derived metrics**
+- [ ] **Step 6: Implement partial sequential deletion and derived metrics**
 
-Build a new Session value, save it atomically, then remove orphaned thumbnail/cache files. If persistence fails, leave the old in-memory Session and files visible. Recompute active ranges from remaining clips; dead ranges are their complement in original duration.
+Delete selected clips sequentially in source order. For each clip, build and atomically persist the next Session value before removing that clip's orphaned thumbnail/cache files; continue with later clips when one clip fails. Keep failed clips selected and visible. After every successful removal, recompute active ranges from remaining clips; dead ranges are their complement in original duration.
 
 - [ ] **Step 7: Verify and commit**
 
