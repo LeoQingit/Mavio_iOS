@@ -14,6 +14,11 @@ struct AnalysisProgressRing: View {
         max(diameter / 2, 0)
     }
 
+    static func shouldShowProgressDot(for fraction: Double) -> Bool {
+        let clampedFraction = min(max(fraction, 0), 1)
+        return clampedFraction > 0 && clampedFraction < 1
+    }
+
     private static let gradientLime = Color(
         red: 216 / 255,
         green: 255 / 255,
@@ -54,7 +59,7 @@ struct AnalysisProgressRing: View {
                     )
                     .rotationEffect(.degrees(90))
 
-                if clampedFraction > 0 {
+                if Self.shouldShowProgressDot(for: fraction) {
                     Circle()
                         .fill(.white)
                         .frame(width: Self.progressDotSize, height: Self.progressDotSize)

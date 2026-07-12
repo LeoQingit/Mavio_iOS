@@ -393,7 +393,7 @@ final class MavioUITests: XCTestCase {
     }
 
     private func assertMiniSpinnerBounds(
-        phase: CGFloat,
+        phase: Double,
         from expectedFrom: CGFloat,
         to expectedTo: CGFloat,
         file: StaticString = #filePath,

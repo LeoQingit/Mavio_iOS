@@ -87,19 +87,34 @@ struct AnalysisStageList: View {
     }
 }
 
-private struct MiniAnalysisSpinner: View {
+struct MiniAnalysisSpinner: View {
+    static let cycleDuration: TimeInterval = 1.4
+
+    struct TrimBounds {
+        let from: CGFloat
+        let to: CGFloat
+    }
+
+    static func trimBounds(for cyclePhase: Double) -> TrimBounds {
+        let phase = min(max(cyclePhase, 0), 1)
+        if phase <= 0.5 {
+            return TrimBounds(from: 0, to: CGFloat(phase * 2))
+        }
+        return TrimBounds(from: CGFloat((phase - 0.5) * 2), to: 1)
+    }
+
     var body: some View {
         TimelineView(.animation) { timeline in
-            let phase = timeline.date.timeIntervalSinceReferenceDate
-                .truncatingRemainder(dividingBy: 1.4) / 1.4
-            let fraction = phase <= 0.5 ? phase * 2 : (1 - phase) * 2
+            let cyclePhase = timeline.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: Self.cycleDuration) / Self.cycleDuration
+            let trim = Self.trimBounds(for: cyclePhase)
 
             ZStack {
                 Circle()
                     .stroke(Color(red: 0.09, green: 0.09, blue: 0.14), lineWidth: 2)
 
                 Circle()
-                    .trim(from: 0, to: max(fraction, 0.02))
+                    .trim(from: trim.from, to: trim.to)
                     .stroke(
                         AngularGradient(
                             stops: [
