@@ -25,6 +25,7 @@ enum ClipsMetrics {
     static let playerRadius: CGFloat = 12
     static let rowHeight: CGFloat = 72
     static let rowRadius: CGFloat = 8
+    static let speedMenuSize = CGSize(width: 72, height: 89)
 
     static func videoHeight(width: CGFloat) -> CGFloat {
         (width * playerRatio).rounded()
@@ -47,6 +48,54 @@ enum ClipsMetrics {
             maximum = max(maximum, text.size(withAttributes: [.font: font]).width)
         }
         return ceil(maximum)
+    }
+
+    static func speedMenuFrame(buttonFrame: CGRect) -> CGRect {
+        CGRect(
+            x: buttonFrame.maxX - speedMenuSize.width,
+            y: buttonFrame.maxY - 2,
+            width: speedMenuSize.width,
+            height: speedMenuSize.height
+        )
+    }
+}
+
+enum ClipScrubTranslation {
+    static func fraction(start: Double, translationX: CGFloat, trackWidth: CGFloat) -> Double {
+        let width = max(trackWidth, 1)
+        return min(max(start + Double(translationX / width), 0), 1)
+    }
+}
+
+struct ClipScrubInteraction {
+    private var startProgress: Double?
+    private var startX: CGFloat = 0
+    private var lastFraction: Double = 0
+
+    mutating func begin(progress: Double, locationX: CGFloat) -> Double {
+        startProgress = progress
+        startX = locationX
+        lastFraction = progress
+        return progress
+    }
+
+    mutating func update(locationX: CGFloat, trackWidth: CGFloat) -> Double? {
+        guard let startProgress else { return nil }
+        lastFraction = ClipScrubTranslation.fraction(
+            start: startProgress,
+            translationX: locationX - startX,
+            trackWidth: trackWidth
+        )
+        return lastFraction
+    }
+
+    mutating func finish(locationX: CGFloat?, trackWidth: CGFloat) -> Double? {
+        guard startProgress != nil else { return nil }
+        if let locationX {
+            _ = update(locationX: locationX, trackWidth: trackWidth)
+        }
+        startProgress = nil
+        return lastFraction
     }
 }
 
@@ -131,8 +180,6 @@ struct ClipPlaybackTrack: View {
     let controller: ClipPlaybackController
     let style: ClipTrackStyle
 
-    @State private var dragStartProgress: Double?
-
     var body: some View {
         GeometryReader { geometry in
             let progress = min(max(controller.progress, 0), 1)
@@ -152,23 +199,14 @@ struct ClipPlaybackTrack: View {
                 .frame(width: 22, height: 22)
                 .contentShape(Rectangle())
                 .offset(x: CGFloat(progress) * geometry.size.width - 11)
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            if dragStartProgress == nil {
-                                dragStartProgress = controller.progress
-                                controller.beginScrubbing()
-                            }
-                            let fraction = (dragStartProgress ?? 0)
-                                + Double(value.translation.width / max(geometry.size.width, 1))
-                            controller.updateScrubbing(fraction: fraction)
-                        }
-                        .onEnded { value in
-                            let fraction = (dragStartProgress ?? controller.progress)
-                                + Double(value.translation.width / max(geometry.size.width, 1))
-                            dragStartProgress = nil
-                            controller.endScrubbing(fraction: fraction)
-                        }
+                .overlay(
+                    ClipScrubGestureTarget(
+                        progress: progress,
+                        trackWidth: geometry.size.width,
+                        onBegin: controller.beginScrubbing,
+                        onChange: controller.updateScrubbing,
+                        onFinish: controller.endScrubbing
+                    )
                 )
             }
             .frame(height: 22)
@@ -200,6 +238,76 @@ struct ClipPlaybackTrack: View {
                         .offset(x: min(x, max(width - displayWidth, 0)))
                 }
             }
+        }
+    }
+}
+
+private struct ClipScrubGestureTarget: UIViewRepresentable {
+    let progress: Double
+    let trackWidth: CGFloat
+    let onBegin: () -> Void
+    let onChange: (Double) -> Void
+    let onFinish: (Double) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let recognizer = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handle(_:))
+        )
+        recognizer.minimumPressDuration = 0
+        recognizer.allowableMovement = .greatestFiniteMagnitude
+        recognizer.cancelsTouchesInView = true
+        view.addGestureRecognizer(recognizer)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject {
+        var parent: ClipScrubGestureTarget
+        private var interaction = ClipScrubInteraction()
+
+        init(parent: ClipScrubGestureTarget) {
+            self.parent = parent
+        }
+
+        @objc func handle(_ recognizer: UILongPressGestureRecognizer) {
+            let location = recognizer.location(in: recognizer.view)
+            switch recognizer.state {
+            case .began:
+                let fraction = interaction.begin(progress: parent.progress, locationX: location.x)
+                parent.onBegin()
+                parent.onChange(fraction)
+            case .changed:
+                if let fraction = interaction.update(
+                    locationX: location.x,
+                    trackWidth: parent.trackWidth
+                ) {
+                    parent.onChange(fraction)
+                }
+            case .ended:
+                finish(locationX: location.x)
+            case .cancelled, .failed:
+                finish(locationX: nil)
+            default:
+                break
+            }
+        }
+
+        private func finish(locationX: CGFloat?) {
+            guard let fraction = interaction.finish(
+                locationX: locationX,
+                trackWidth: parent.trackWidth
+            ) else { return }
+            parent.onFinish(fraction)
         }
     }
 }
@@ -294,6 +402,41 @@ struct LocalClipThumbnail: View {
     }
 }
 
+struct SpeedControlAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+struct PlaybackSpeedMenu: View {
+    let model: ClipsFeatureModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach([0.5, 0.75, 1.0], id: \.self) { rate in
+                Button { model.setPlaybackRate(Float(rate)) } label: {
+                    Text(playbackRateText(Float(rate)))
+                        .font(MavioUI.Typography.inter(12))
+                        .foregroundStyle(ClipsPalette.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .buttonStyle(.plain)
+                .frame(height: 27)
+            }
+        }
+        .padding(.vertical, 4)
+        .frame(width: ClipsMetrics.speedMenuSize.width, height: ClipsMetrics.speedMenuSize.height)
+        .background(ClipsPalette.menu)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color.white.opacity(0.05), lineWidth: 1)
+        }
+    }
+}
+
 struct MainClipPlayerCard: View {
     let model: ClipsFeatureModel
     let width: CGFloat
@@ -310,7 +453,6 @@ struct MainClipPlayerCard: View {
                 video(clip)
                 information(clip)
                     .offset(y: videoHeight)
-                speedMenu
             } else {
                 emptyVideo
             }
@@ -382,6 +524,7 @@ struct MainClipPlayerCard: View {
                 }
                 .buttonStyle(.plain)
                 .frame(width: 44, height: 44)
+                .anchorPreference(key: SpeedControlAnchorKey.self, value: .bounds) { $0 }
 
                 Spacer().frame(width: 18)
 
@@ -408,34 +551,6 @@ struct MainClipPlayerCard: View {
         .frame(width: width, height: ClipsMetrics.playerFooterHeight)
     }
 
-    private var speedMenu: some View {
-        VStack(spacing: 0) {
-            ForEach([0.5, 0.75, 1.0], id: \.self) { rate in
-                Button { model.setPlaybackRate(Float(rate)) } label: {
-                    Text(rateText(Float(rate)))
-                        .font(MavioUI.Typography.inter(12))
-                        .foregroundStyle(ClipsPalette.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .buttonStyle(.plain)
-                .frame(height: 27)
-            }
-        }
-        .padding(.vertical, 4)
-        .frame(width: 72, height: 89)
-        .background(ClipsPalette.menu)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.white.opacity(0.05), lineWidth: 1)
-        }
-        .opacity(model.isSpeedMenuVisible ? 1 : 0)
-        .allowsHitTesting(model.isSpeedMenuVisible)
-        .animation(.easeInOut(duration: 0.2), value: model.isSpeedMenuVisible)
-        .offset(x: width / 2 - 98 - 36, y: videoHeight + 48)
-        .zIndex(3)
-    }
-
     private var emptyVideo: some View {
         VStack(spacing: 8) {
             Image(MavioUI.Assets.iconClipEmptyVideo)
@@ -453,8 +568,12 @@ struct MainClipPlayerCard: View {
     }
 
     private func rateText(_ rate: Float) -> String {
-        rate == 1 ? "1x" : String(format: "%gx", rate)
+        playbackRateText(rate)
     }
+}
+
+private func playbackRateText(_ rate: Float) -> String {
+    rate == 1 ? "1x" : String(format: "%gx", rate)
 }
 
 struct SelectionSummaryCard: View {

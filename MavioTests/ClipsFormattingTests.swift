@@ -1,4 +1,5 @@
 import CoreMedia
+import CoreGraphics
 import XCTest
 @testable import Mavio
 
@@ -28,5 +29,37 @@ final class ClipsFormattingTests: XCTestCase {
             ),
             76
         )
+    }
+
+    func testSpeedMenuAlignsToButtonTrailingEdgeAndOverlapsByTwoPoints() {
+        let button = CGRect(x: 240, y: 400, width: 44, height: 44)
+
+        let menu = ClipsMetrics.speedMenuFrame(buttonFrame: button)
+
+        XCTAssertEqual(menu, CGRect(x: 212, y: 442, width: 72, height: 89))
+    }
+
+    func testScrubTranslationUsesFixedTrackWidthAndClampsToEndpoints() {
+        XCTAssertEqual(
+            ClipScrubTranslation.fraction(start: 0.25, translationX: 50, trackWidth: 200),
+            0.5
+        )
+        XCTAssertEqual(
+            ClipScrubTranslation.fraction(start: 0.1, translationX: -100, trackWidth: 200),
+            0
+        )
+        XCTAssertEqual(
+            ClipScrubTranslation.fraction(start: 0.9, translationX: 100, trackWidth: 200),
+            1
+        )
+    }
+
+    func testCancelledScrubFinishesAtLastValidFractionAndResetsState() {
+        var interaction = ClipScrubInteraction()
+        XCTAssertEqual(interaction.begin(progress: 0.25, locationX: 10), 0.25)
+        XCTAssertEqual(interaction.update(locationX: 110, trackWidth: 200), 0.75)
+
+        XCTAssertEqual(interaction.finish(locationX: nil, trackWidth: 200), 0.75)
+        XCTAssertNil(interaction.finish(locationX: nil, trackWidth: 200))
     }
 }

@@ -57,6 +57,9 @@ struct ClipsView: View {
         GeometryReader { geometry in
             ZStack {
                 page(model, geometry: geometry)
+                    .overlayPreferenceValue(SpeedControlAnchorKey.self) { anchor in
+                        speedMenuOverlay(model, anchor: anchor)
+                    }
                     .blur(radius: model.overlayRequest == nil ? 0 : 8)
                     .animation(.easeInOut(duration: 0.2), value: model.overlayRequest?.id)
 
@@ -90,6 +93,37 @@ struct ClipsView: View {
         .task { await model.start() }
         .alert(item: alertBinding(model)) { alert in
             alertView(alert, model: model)
+        }
+    }
+
+    private func speedMenuOverlay(
+        _ model: ClipsFeatureModel,
+        anchor: Anchor<CGRect>?
+    ) -> some View {
+        GeometryReader { proxy in
+            if let anchor {
+                let buttonFrame = proxy[anchor]
+                let menuFrame = ClipsMetrics.speedMenuFrame(buttonFrame: buttonFrame)
+
+                ZStack(alignment: .topLeading) {
+                    SpeedMenuDismissRecognizer(
+                        isEnabled: model.isSpeedMenuVisible,
+                        excludedFrames: [buttonFrame, menuFrame]
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            model.isSpeedMenuVisible = false
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if model.isSpeedMenuVisible {
+                        PlaybackSpeedMenu(model: model)
+                            .position(x: menuFrame.midX, y: menuFrame.midY)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: model.isSpeedMenuVisible)
+            }
         }
     }
 
@@ -356,6 +390,96 @@ struct ClipsView: View {
     private func requestOrientation(_ mask: UIInterfaceOrientationMask) {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+    }
+}
+
+private struct SpeedMenuDismissRecognizer: UIViewRepresentable {
+    let isEnabled: Bool
+    let excludedFrames: [CGRect]
+    let onDismiss: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.coordinator = context.coordinator
+        context.coordinator.hostView = view
+        return view
+    }
+
+    func updateUIView(_ view: HostView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.attach(to: view.window)
+    }
+
+    static func dismantleUIView(_ view: HostView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class HostView: UIView {
+        weak var coordinator: Coordinator?
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            false
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            coordinator?.attach(to: window)
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: SpeedMenuDismissRecognizer
+        weak var hostView: UIView?
+        private weak var installedWindow: UIWindow?
+        private lazy var recognizer: UITapGestureRecognizer = {
+            let recognizer = UITapGestureRecognizer(target: self, action: #selector(didTap))
+            recognizer.cancelsTouchesInView = true
+            recognizer.delegate = self
+            return recognizer
+        }()
+
+        init(parent: SpeedMenuDismissRecognizer) {
+            self.parent = parent
+        }
+
+        func attach(to window: UIWindow?) {
+            guard installedWindow !== window else { return }
+            installedWindow?.removeGestureRecognizer(recognizer)
+            installedWindow = window
+            window?.addGestureRecognizer(recognizer)
+        }
+
+        func detach() {
+            installedWindow?.removeGestureRecognizer(recognizer)
+            installedWindow = nil
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldReceive touch: UITouch
+        ) -> Bool {
+            guard parent.isEnabled, let window = installedWindow, let hostView else { return false }
+            let location = touch.location(in: window)
+            let excluded = parent.excludedFrames.map { hostView.convert($0, to: window) }
+            return !excluded.contains { frame in
+                frame.contains(location)
+            }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            parent.isEnabled && !(otherGestureRecognizer is UIPanGestureRecognizer)
+        }
+
+        @objc private func didTap() {
+            parent.onDismiss()
+        }
     }
 }
 

@@ -75,9 +75,14 @@ final class AnalysisSessionCoordinator {
             let loaded = try await store.list(ownerUserID: identity.userID)
             var paths: [UUID: AnalysisSessionPaths] = [:]
             for session in loaded {
-                paths[session.id] = try await store.paths(
+                let sessionPaths = try await store.paths(
                     id: session.id,
                     ownerUserID: identity.userID
+                )
+                paths[session.id] = sessionPaths
+                try? StagedDerivedMediaDeletion.recover(
+                    session: session,
+                    paths: sessionPaths
                 )
             }
             guard await userCore.currentIdentity() == identity else { return }
@@ -348,7 +353,9 @@ final class AnalysisSessionCoordinator {
     }
 
     func deleteClip(sessionID: UUID, clipID: UUID) async throws -> AnalysisSession {
-        guard var session = session(id: sessionID),
+        guard let identity = await userCore.currentIdentity(),
+              var session = session(id: sessionID),
+              session.ownerUserID == identity.userID,
               let paths = pathsBySessionID[sessionID],
               let removed = session.clips.first(where: { $0.id == clipID }) else {
             throw AnalysisSessionStoreError.missingSession
@@ -370,13 +377,27 @@ final class AnalysisSessionCoordinator {
         session.removedRanges = Self.complement(of: ranges, duration: original)
             .map(PersistedMediaTimeRange.init)
 
-        try await saveSession(session)
-        try? FileManager.default.removeItem(
-            at: paths.thumbnails.appendingPathComponent(removed.thumbnailFileName)
+        let thumbnailURL = paths.thumbnails.appendingPathComponent(removed.thumbnailFileName)
+        let cachedExportURL = removed.cachedExportFileName.map(paths.exports.appendingPathComponent)
+        let staged = try StagedDerivedMediaDeletion.stage(
+            thumbnailURL: thumbnailURL,
+            cachedExportURL: cachedExportURL,
+            sessionDirectory: paths.directory
         )
-        if let cached = removed.cachedExportFileName {
-            try? FileManager.default.removeItem(at: paths.exports.appendingPathComponent(cached))
+        do {
+            guard await userCore.currentIdentity() == identity else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+            try await store.save(session, expectedOwnerUserID: identity.userID)
+        } catch {
+            try staged?.rollback()
+            throw error
         }
+        let identityIsCurrent = await userCore.currentIdentity() == identity
+        if identityIsCurrent {
+            replace(session)
+        }
+        try? staged?.commit()
         return session
     }
 
@@ -415,5 +436,131 @@ final class AnalysisSessionCoordinator {
             result.append(CMTimeRange(start: cursor, end: duration))
         }
         return result
+    }
+}
+
+private struct StagedDerivedMediaDeletion {
+    private struct Move {
+        let original: URL
+        let staged: URL
+    }
+
+    private static let directoryPrefix = ".clip-deletion-"
+    private let directory: URL
+    private let moves: [Move]
+
+    static func stage(
+        thumbnailURL: URL,
+        cachedExportURL: URL?,
+        sessionDirectory: URL,
+        fileManager: FileManager = .default
+    ) throws -> StagedDerivedMediaDeletion? {
+        let candidates = [
+            (thumbnailURL, "thumbnails"),
+            cachedExportURL.map { ($0, "exports") }
+        ].compactMap { $0 }
+        .filter { fileManager.fileExists(atPath: $0.0.path) }
+        guard !candidates.isEmpty else { return nil }
+
+        let directory = sessionDirectory.appendingPathComponent(
+            directoryPrefix + UUID().uuidString.lowercased(),
+            isDirectory: true
+        )
+        var moves: [Move] = []
+        do {
+            for (original, category) in candidates {
+                let categoryDirectory = directory.appendingPathComponent(category, isDirectory: true)
+                try fileManager.createDirectory(
+                    at: categoryDirectory,
+                    withIntermediateDirectories: true
+                )
+                let staged = categoryDirectory.appendingPathComponent(original.lastPathComponent)
+                try fileManager.moveItem(at: original, to: staged)
+                moves.append(Move(original: original, staged: staged))
+            }
+            return StagedDerivedMediaDeletion(directory: directory, moves: moves)
+        } catch {
+            try? rollback(moves: moves, directory: directory, fileManager: fileManager)
+            throw error
+        }
+    }
+
+    func rollback(fileManager: FileManager = .default) throws {
+        try Self.rollback(moves: moves, directory: directory, fileManager: fileManager)
+    }
+
+    func commit(fileManager: FileManager = .default) throws {
+        if fileManager.fileExists(atPath: directory.path) {
+            try fileManager.removeItem(at: directory)
+        }
+    }
+
+    static func recover(
+        session: AnalysisSession,
+        paths: AnalysisSessionPaths,
+        fileManager: FileManager = .default
+    ) throws {
+        let directories = try fileManager.contentsOfDirectory(
+            at: paths.directory,
+            includingPropertiesForKeys: nil,
+            options: []
+        )
+        .filter { $0.lastPathComponent.hasPrefix(directoryPrefix) }
+
+        let referencedThumbnails = Set(session.clips.map(\.thumbnailFileName))
+        let referencedExports = Set(session.clips.compactMap(\.cachedExportFileName))
+        for directory in directories {
+            try recover(
+                stagedDirectory: directory.appendingPathComponent("thumbnails", isDirectory: true),
+                originalDirectory: paths.thumbnails,
+                referencedNames: referencedThumbnails,
+                fileManager: fileManager
+            )
+            try recover(
+                stagedDirectory: directory.appendingPathComponent("exports", isDirectory: true),
+                originalDirectory: paths.exports,
+                referencedNames: referencedExports,
+                fileManager: fileManager
+            )
+            try? fileManager.removeItem(at: directory)
+        }
+    }
+
+    private static func rollback(
+        moves: [Move],
+        directory: URL,
+        fileManager: FileManager
+    ) throws {
+        for move in moves.reversed() where fileManager.fileExists(atPath: move.staged.path) {
+            if fileManager.fileExists(atPath: move.original.path) {
+                try fileManager.removeItem(at: move.staged)
+            } else {
+                try fileManager.moveItem(at: move.staged, to: move.original)
+            }
+        }
+        if fileManager.fileExists(atPath: directory.path) {
+            try fileManager.removeItem(at: directory)
+        }
+    }
+
+    private static func recover(
+        stagedDirectory: URL,
+        originalDirectory: URL,
+        referencedNames: Set<String>,
+        fileManager: FileManager
+    ) throws {
+        guard fileManager.fileExists(atPath: stagedDirectory.path) else { return }
+        for staged in try fileManager.contentsOfDirectory(
+            at: stagedDirectory,
+            includingPropertiesForKeys: nil
+        ) {
+            let original = originalDirectory.appendingPathComponent(staged.lastPathComponent)
+            if referencedNames.contains(staged.lastPathComponent),
+               !fileManager.fileExists(atPath: original.path) {
+                try fileManager.moveItem(at: staged, to: original)
+            } else {
+                try fileManager.removeItem(at: staged)
+            }
+        }
     }
 }
