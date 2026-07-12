@@ -8,6 +8,11 @@ public struct User: Codable, Equatable, Sendable {
     }
 }
 
+struct UserSessionIdentity: Equatable, Sendable {
+    let userID: String
+    let generation: UInt64
+}
+
 public struct Token: Codable, Equatable, Sendable {
     public let token: String
     public let expiresAt: Date?
@@ -40,11 +45,21 @@ actor UserCore {
     private var token: Token?
     private var user: User?
     private var sessionGenerationValue: UInt64 = 0
+    private var userSessionGenerationValue: UInt64 = 0
 
-    private init() {}
+    init() {}
 
     public func currentToken() -> Token? {
         token
+    }
+
+    func currentUser() -> User? {
+        user
+    }
+
+    func currentIdentity() -> UserSessionIdentity? {
+        guard let user else { return nil }
+        return UserSessionIdentity(userID: user.id, generation: userSessionGenerationValue)
     }
 
     public func isTokenNearlyExpired() -> Bool {
@@ -57,11 +72,15 @@ actor UserCore {
     }
 
     public func update(user: User?) {
+        if self.user?.id != user?.id {
+            userSessionGenerationValue &+= 1
+        }
         self.user = user
     }
 
     public func clearSession() {
         sessionGenerationValue &+= 1
+        userSessionGenerationValue &+= 1
         token = nil
         user = nil
     }

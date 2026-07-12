@@ -33,6 +33,10 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Mavio needs access to select tennis videos for on-device analysis.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Mavio saves the clips you export to your photo library.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

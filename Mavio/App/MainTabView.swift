@@ -26,13 +26,34 @@ struct MainTabView: View {
     }
 
     @State private var selectedTab: Tab = .home
+    @State private var coordinator = AnalysisSessionCoordinator()
+    @State private var flow = HomeAnalysisFlow()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 TabView(selection: $selectedTab) {
-                    NavigationStack {
-                        HomeView()
+                    NavigationStack(path: $flow.path) {
+                        HomeView(coordinator: coordinator, flow: flow)
+                            .navigationDestination(for: HomeRoute.self) { route in
+                                switch route {
+                                case .videoPicker:
+                                    VideoPickerView(coordinator: coordinator, flow: flow)
+                                case .analysis(let id):
+                                    UploadAnalysisView(
+                                        sessionID: id,
+                                        coordinator: coordinator,
+                                        flow: flow
+                                    )
+                                case .clips(let id):
+                                    ClipsView(
+                                        sessionID: id,
+                                        coordinator: coordinator,
+                                        flow: flow
+                                    )
+                                }
+                            }
                     }
                     .tag(Tab.home)
                     .toolbar(.hidden, for: .tabBar)
@@ -43,10 +64,45 @@ struct MainTabView: View {
                     .tag(Tab.profile)
                     .toolbar(.hidden, for: .tabBar)
                 }
-                tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
+                if flow.path.isEmpty {
+                    tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
+                }
             }
             .ignoresSafeArea(.container, edges: .bottom)
             .background(MavioUI.Colors.background.ignoresSafeArea())
+        }
+        .task {
+            #if DEBUG
+            if let user = DebugUserBootstrap.user() {
+                await UserCore.shared.update(user: user)
+            }
+            #endif
+            await coordinator.reload()
+            #if DEBUG
+            if let rawID = ProcessInfo.processInfo.environment["MAVIO_DEBUG_CLIPS_SESSION_ID"],
+               let sessionID = UUID(uuidString: rawID),
+               coordinator.session(id: sessionID) != nil {
+                flow.showClips(sessionID)
+            }
+            #endif
+        }
+        .onChange(of: coordinator.completedSessionID) { _, sessionID in
+            if let sessionID {
+                flow.showClips(sessionID)
+                _ = coordinator.consumeCompletedSessionID()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                coordinator.pauseForBackground()
+            case .active:
+                for session in coordinator.sessions where session.state == .analyzing {
+                    coordinator.resumeAnalysis(sessionID: session.id)
+                }
+            default:
+                break
+            }
         }
     }
 

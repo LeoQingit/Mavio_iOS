@@ -64,7 +64,12 @@ struct HomeView: View {
         static let joinCommunity = "join our community"
     }
 
-    private let sessions: [HomeSession] = HomeSession.mockSessions
+    let coordinator: AnalysisSessionCoordinator
+    let flow: HomeAnalysisFlow
+
+    private var sessions: [AnalysisSession] {
+        coordinator.sessions
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -94,7 +99,11 @@ struct HomeView: View {
                             .padding(.horizontal, Metrics.horizontalPadding)
                             .padding(.top, Metrics.subtitleTopPadding)
 
-                        PrimaryIconButton(title: Copy.upload, iconName: MavioUI.Assets.iconUploadMuted) {}
+                        PrimaryIconButton(
+                            title: Copy.upload,
+                            iconName: MavioUI.Assets.iconUploadMuted,
+                            action: flow.showPicker
+                        )
                             .frame(height: Metrics.buttonHeight)
                             .padding(.horizontal, Metrics.horizontalPadding)
                             .padding(.top, Metrics.buttonTopPadding)
@@ -220,7 +229,11 @@ struct HomeView: View {
 
             VStack(spacing: 0) {
                 ForEach(sessions) { session in
-                    SessionRow(session: session)
+                    SessionRow(
+                        session: session,
+                        thumbnailURL: thumbnailURL(for: session),
+                        action: { open(session) }
+                    )
                 }
             }
             .background(Color(red: 0.07, green: 0.07, blue: 0.09))
@@ -251,78 +264,91 @@ struct HomeView: View {
 
         return text
     }
-}
 
-private struct HomeSession: Identifiable {
-    let id = UUID()
-    let title: String
-    let duration: String
-    let shots: String
-    let clips: String
+    private func thumbnailURL(for session: AnalysisSession) -> URL? {
+        guard let fileName = session.cardThumbnailFileName,
+              let paths = coordinator.pathsBySessionID[session.id] else {
+            return nil
+        }
+        return paths.thumbnails.appendingPathComponent(fileName)
+    }
 
-    static let mockSessions = [
-        HomeSession(
-            title: "Morning Rally Practice",
-            duration: "42 min",
-            shots: "186 shots",
-            clips: "24 clips"
-        ),
-        HomeSession(
-            title: "Serve + Return Review",
-            duration: "28 min",
-            shots: "94 shots",
-            clips: "15 clips"
-        ),
-        HomeSession(
-            title: "Match Play Set 2",
-            duration: "56 min",
-            shots: "231 shots",
-            clips: "31 clips"
-        )
-    ]
+    private func open(_ session: AnalysisSession) {
+        if session.state == .completed, !session.clips.isEmpty {
+            flow.showClips(session.id)
+        } else {
+            flow.showAnalysis(session.id)
+        }
+    }
 }
 
 private struct SessionRow: View {
-    let session: HomeSession
+    let session: AnalysisSession
+    let thumbnailURL: URL?
+    let action: () -> Void
 
     var body: some View {
-        HStack(spacing: HomeView.Metrics.sessionRowPadding) {
-            RoundedRectangle(cornerRadius: HomeView.Metrics.sessionThumbnailCornerRadius)
-                .fill(MavioUI.Colors.cardBackground)
-                .frame(
-                    width: HomeView.Metrics.sessionThumbnailWidth,
-                    height: HomeView.Metrics.sessionThumbnailHeight
-                )
+        Button(action: action) {
+            HStack(spacing: HomeView.Metrics.sessionRowPadding) {
+                thumbnail
+                    .frame(
+                        width: HomeView.Metrics.sessionThumbnailWidth,
+                        height: HomeView.Metrics.sessionThumbnailHeight
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: HomeView.Metrics.sessionThumbnailCornerRadius))
 
-            VStack(alignment: .leading, spacing: HomeView.Metrics.sessionTextSpacing) {
-                Text(session.title)
-                    .font(MavioUI.Typography.inter(13, weight: .medium))
-                    .foregroundStyle(MavioUI.Colors.textPrimary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: HomeView.Metrics.sessionTextSpacing) {
+                    Text(session.title)
+                        .font(MavioUI.Typography.inter(13, weight: .medium))
+                        .foregroundStyle(MavioUI.Colors.textPrimary)
+                        .lineLimit(1)
 
-                HStack(spacing: 6) {
-                    Text(session.duration)
-                    divider
-                    Text(session.shots)
-                    divider
-                    Text(session.clips)
+                    HStack(spacing: 6) {
+                        Text(durationCopy)
+                        divider
+                        Text("\(session.ballHitCount) shots")
+                        divider
+                        Text("\(session.clipCount) clips")
+                    }
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.captionSmall))
+                    .foregroundStyle(MavioUI.Colors.textSecondary)
                 }
-                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.captionSmall))
-                .foregroundStyle(MavioUI.Colors.textSecondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            Image(MavioUI.Assets.iconRowDisclosure)
-                .resizable()
-                .scaledToFit()
-                .frame(
-                    width: HomeView.Metrics.sessionDisclosureSize,
-                    height: HomeView.Metrics.sessionDisclosureSize
-                )
-                .padding(.trailing, HomeView.Metrics.sessionDisclosureInset)
+                Image(MavioUI.Assets.iconRowDisclosure)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(
+                        width: HomeView.Metrics.sessionDisclosureSize,
+                        height: HomeView.Metrics.sessionDisclosureSize
+                    )
+                    .padding(.trailing, HomeView.Metrics.sessionDisclosureInset)
+            }
+            .padding(HomeView.Metrics.sessionRowPadding)
+            .frame(height: HomeView.Metrics.sessionRowHeight)
         }
-        .padding(HomeView.Metrics.sessionRowPadding)
-        .frame(height: HomeView.Metrics.sessionRowHeight)
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var thumbnail: some View {
+        if let thumbnailURL {
+            AsyncImage(url: thumbnailURL) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                MavioUI.Colors.cardBackground
+            }
+        } else {
+            MavioUI.Colors.cardBackground
+        }
+    }
+
+    private var durationCopy: String {
+        let seconds = max(Int(session.originalDuration.cmTime.seconds.rounded(.down)), 0)
+        if seconds >= 3_600 {
+            return String(format: "%dh%02dm", seconds / 3_600, (seconds % 3_600) / 60)
+        }
+        return "\(seconds / 60) min"
     }
 
     private var divider: some View {

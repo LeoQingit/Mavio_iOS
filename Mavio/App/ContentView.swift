@@ -6,7 +6,16 @@ struct ContentView: View {
         case main
     }
 
-    @State private var appPhase: AppPhase = .auth
+    @State private var appPhase: AppPhase
+
+    init() {
+        #if DEBUG
+        let startsInMain = ProcessInfo.processInfo.environment["MAVIO_DEBUG_SHOW_MAIN"] == "1"
+        _appPhase = State(initialValue: startsInMain ? .main : .auth)
+        #else
+        _appPhase = State(initialValue: .auth)
+        #endif
+    }
 
     var body: some View {
         switch appPhase {

@@ -37,7 +37,19 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.signupSuccessBackground,
         MavioUI.Assets.iconRowDisclosure,
         MavioUI.Assets.iconCopy,
-        MavioUI.Assets.iconLogout
+        MavioUI.Assets.iconLogout,
+        MavioUI.Assets.iconClipPlay,
+        MavioUI.Assets.iconWatchOriginal,
+        MavioUI.Assets.iconClipEmptyVideo,
+        MavioUI.Assets.iconClipDownload,
+        MavioUI.Assets.iconClipDownloadDisabled,
+        MavioUI.Assets.iconClipStitch,
+        MavioUI.Assets.iconClipStitchDisabled,
+        MavioUI.Assets.iconClipDelete,
+        MavioUI.Assets.iconClipDeleteDisabled,
+        MavioUI.Assets.iconClipSelect,
+        MavioUI.Assets.iconClipSelected,
+        MavioUI.Assets.iconPlaybackSpeedSelected
     ]
 
     private let sansationFontFiles = [
@@ -476,9 +488,15 @@ final class MavioUITests: XCTestCase {
         XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.joinCommunity))
     }
 
+    @MainActor
     func testMainViewsLoadInHostingController() {
         XCTAssertNotNil(UIHostingController(rootView: MainTabView()).view)
-        XCTAssertNotNil(UIHostingController(rootView: HomeView()).view)
+        XCTAssertNotNil(UIHostingController(
+            rootView: HomeView(
+                coordinator: AnalysisSessionCoordinator(),
+                flow: HomeAnalysisFlow()
+            )
+        ).view)
         XCTAssertNotNil(UIHostingController(rootView: ProfileView()).view)
     }
 

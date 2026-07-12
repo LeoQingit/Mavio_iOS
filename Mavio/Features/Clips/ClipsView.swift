@@ -1,0 +1,401 @@
+import SwiftUI
+import UIKit
+
+struct ClipsView: View {
+    let sessionID: UUID
+    let coordinator: AnalysisSessionCoordinator
+    let flow: HomeAnalysisFlow
+
+    @State private var model: ClipsFeatureModel?
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(
+        sessionID: UUID,
+        coordinator: AnalysisSessionCoordinator,
+        flow: HomeAnalysisFlow
+    ) {
+        self.sessionID = sessionID
+        self.coordinator = coordinator
+        self.flow = flow
+        if let paths = coordinator.pathsBySessionID[sessionID] {
+            _model = State(initialValue: ClipsFeatureModel(
+                sessionID: sessionID,
+                coordinator: coordinator,
+                paths: paths
+            ))
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let model {
+                clipsExperience(model)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ClipsPalette.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .statusBarHidden(false)
+        .background(NavigationPopGestureGate(isEnabled: !(model?.isInteractionLocked ?? false)))
+        .onAppear { requestOrientation(.portrait) }
+        .onDisappear {
+            requestOrientation(.allButUpsideDown)
+            guard let model else { return }
+            Task {
+                await model.persistAndPause()
+                model.stop()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                model?.mainPlayer.pause(showControls: true)
+            }
+        }
+    }
+
+    private func clipsExperience(_ model: ClipsFeatureModel) -> some View {
+        GeometryReader { geometry in
+            ZStack {
+                page(model, geometry: geometry)
+                    .blur(radius: model.overlayRequest == nil ? 0 : 8)
+                    .animation(.easeInOut(duration: 0.2), value: model.overlayRequest?.id)
+
+                if let request = model.overlayRequest, let session = model.session {
+                    Color.black.opacity(0.45)
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+
+                    FullScreenPlaybackView(
+                        request: request,
+                        session: session,
+                        sourceURL: model.originalVideoURL,
+                        onDismiss: model.dismissOverlay,
+                        onFailure: model.handlePlaybackFailure
+                    )
+                    .transition(.opacity)
+                }
+
+                if model.isExporting {
+                    operationProgress(model)
+                        .transition(.opacity)
+                } else if model.isInteractionLocked {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: model.overlayRequest?.id)
+        }
+        .task { await model.start() }
+        .alert(item: alertBinding(model)) { alert in
+            alertView(alert, model: model)
+        }
+    }
+
+    private func page(_ model: ClipsFeatureModel, geometry: GeometryProxy) -> some View {
+        VStack(spacing: 0) {
+            navigationBar(model)
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    summary(model)
+                        .padding(.top, 12)
+
+                    if let session = model.session {
+                        ClipsDistributionTrack(
+                            ranges: session.keepRanges,
+                            duration: session.originalDuration.cmTime
+                        )
+                        .padding(.horizontal, 24)
+                        .padding(.top, 9)
+
+                        legend(session)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 12)
+
+                        player(model, width: geometry.size.width - 48)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 12)
+                            .zIndex(model.isSpeedMenuVisible ? 10 : 0)
+                    }
+
+                    AllClipsToolbar(model: model)
+                        .padding(.top, 12)
+
+                    clipRows(model)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 8)
+                        .padding(.bottom, geometry.safeAreaInsets.bottom + 24)
+                }
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { _ in
+                        if model.isSpeedMenuVisible {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                model.isSpeedMenuVisible = false
+                            }
+                        }
+                    }
+            )
+        }
+        .allowsHitTesting(!model.isInteractionLocked && model.overlayRequest == nil)
+    }
+
+    private func navigationBar(_ model: ClipsFeatureModel) -> some View {
+        ZStack {
+            ClipsSegmentedControl(selectedIndex: 0)
+
+            HStack {
+                Button {
+                    Task {
+                        await model.persistAndPause()
+                        flow.showHome()
+                    }
+                } label: {
+                    Image(MavioUI.Assets.iconNavBack)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 20, height: 20)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 12)
+                Spacer()
+            }
+        }
+        .frame(height: 54)
+    }
+
+    private func summary(_ model: ClipsFeatureModel) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Your clips")
+                    .font(MavioUI.Typography.inter(14, weight: .medium))
+                    .foregroundStyle(Color.white)
+                    .frame(height: 17)
+
+                HStack(spacing: 0) {
+                    let session = model.session
+                    Text(ClipsFormatting.timestamp(session?.activeDuration.cmTime ?? .zero))
+                    ClipsTimeDivider()
+                    Text("-\(reviewReduction(session))% review time")
+                }
+                .font(MavioUI.Typography.inter(11))
+                .foregroundStyle(ClipsPalette.secondary)
+                .frame(height: 14)
+            }
+            .frame(height: 39)
+
+            Spacer()
+
+            Button(action: model.presentOriginal) {
+                HStack(spacing: 4) {
+                    Image(MavioUI.Assets.iconWatchOriginal)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 16, height: 16)
+                    Text("Watch original")
+                        .font(MavioUI.Typography.inter(12))
+                        .foregroundStyle(Color.white)
+                        .frame(height: 16)
+                }
+                .frame(width: 125, height: 34)
+                .background(ClipsPalette.segmented)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 24)
+    }
+
+    private func legend(_ session: AnalysisSession) -> some View {
+        HStack(spacing: 16) {
+            legendItem(
+                color: Color(red: 180 / 255, green: 211 / 255, blue: 56 / 255),
+                text: "Active play: \(ClipsFormatting.roundedMinutes(session.activeDuration.cmTime))m"
+            )
+            legendItem(
+                color: Color(red: 70 / 255, green: 70 / 255, blue: 70 / 255),
+                text: "Dead time: \(ClipsFormatting.roundedMinutes(session.deadDuration.cmTime))m"
+            )
+            Spacer(minLength: 0)
+        }
+        .frame(height: 14)
+    }
+
+    private func legendItem(color: Color, text: String) -> some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(color)
+                .frame(width: 8, height: 8)
+            Text(text)
+                .font(MavioUI.Typography.inter(11))
+                .foregroundStyle(ClipsPalette.secondary)
+                .frame(height: 14)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private func player(_ model: ClipsFeatureModel, width: CGFloat) -> some View {
+        Group {
+            if model.isMultiSelect {
+                SelectionSummaryCard(model: model, width: width)
+                    .transition(.opacity)
+            } else {
+                MainClipPlayerCard(model: model, width: width)
+                    .transition(.opacity)
+            }
+        }
+        .frame(height: ClipsMetrics.videoHeight(width: width) + 56)
+        .animation(.easeInOut(duration: 0.2), value: model.isMultiSelect)
+    }
+
+    private func clipRows(_ model: ClipsFeatureModel) -> some View {
+        let maximum = model.session?.maximumClipOrdinal ?? 0
+        let width = ClipsMetrics.ordinalWidth(maximum: maximum)
+        return VStack(spacing: 8) {
+            ForEach(model.sourceOrderedClips) { clip in
+                ClipRowView(clip: clip, model: model, ordinalWidth: width)
+            }
+        }
+    }
+
+    private func operationProgress(_ model: ClipsFeatureModel) -> some View {
+        VStack(spacing: 18) {
+            ProgressView(value: model.operationProgress)
+                .tint(MavioUI.Colors.primary)
+                .frame(width: 210)
+            Text("\(Int((model.operationProgress * 100).rounded()))%")
+                .font(MavioUI.Typography.sansation(24, weight: .bold))
+                .foregroundStyle(Color.white)
+            Button("Cancel", action: model.cancelOperation)
+                .font(MavioUI.Typography.inter(14))
+                .foregroundStyle(ClipsPalette.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.6))
+        .ignoresSafeArea()
+    }
+
+    private func reviewReduction(_ session: AnalysisSession?) -> Int {
+        guard let session else { return 0 }
+        if session.clips.isEmpty, session.originalDuration.cmTime.seconds > 0 { return 100 }
+        return ClipsFormatting.reviewReduction(
+            original: session.originalDuration.cmTime,
+            active: session.activeDuration.cmTime
+        )
+    }
+
+    private func alertBinding(_ model: ClipsFeatureModel) -> Binding<ClipsAlertKind?> {
+        Binding(get: { model.alert }, set: { model.alert = $0 })
+    }
+
+    private func alertView(_ alert: ClipsAlertKind, model: ClipsFeatureModel) -> Alert {
+        switch alert {
+        case .photosPermission:
+            Alert(
+                title: Text("Photos Access Required"),
+                message: Text("Allow photo library access in Settings to save clips."),
+                primaryButton: .default(Text("Open Settings"), action: model.openSettings),
+                secondaryButton: .cancel(Text("Cancel"))
+            )
+        case .unableToPlay:
+            Alert(
+                title: Text("Unable to Play Video"),
+                message: Text("The original video is unavailable."),
+                dismissButton: .default(Text("OK"))
+            )
+        case .unableToSaveSingle:
+            Alert(
+                title: Text("Unable to Save Video"),
+                message: Text("The clip couldn't be saved to Photos. Please try again."),
+                primaryButton: .default(Text("Try Again"), action: model.retryLastSave),
+                secondaryButton: .cancel(Text("Cancel"))
+            )
+        case .unableToDeleteSingle:
+            Alert(
+                title: Text("Unable to Delete Clip"),
+                message: Text("The clip couldn't be deleted. Please try again."),
+                primaryButton: .default(Text("Try Again"), action: model.retrySingleDelete),
+                secondaryButton: .cancel(Text("Cancel"))
+            )
+        case .partialDownload(let saved, let total):
+            Alert(
+                title: Text("Some Clips Weren't Saved"),
+                message: Text("\(saved) of \(total) clips were saved to Photos."),
+                primaryButton: .default(Text("Retry Failed"), action: model.retryFailedBulkDownload),
+                secondaryButton: .cancel(Text("Done"))
+            )
+        case .unableToSaveBulk:
+            Alert(
+                title: Text("Unable to Save Clips"),
+                message: Text("None of the selected clips could be saved to Photos. Please try again."),
+                primaryButton: .default(Text("Try Again"), action: model.retryAllBulkDownload),
+                secondaryButton: .cancel(Text("Cancel"))
+            )
+        case .partialDelete(let deleted, let total):
+            Alert(
+                title: Text("Some Clips Weren't Deleted"),
+                message: Text("\(deleted) of \(total) clips were deleted."),
+                primaryButton: .default(Text("Retry Failed"), action: model.retryFailedBulkDelete),
+                secondaryButton: .cancel(Text("Done"))
+            )
+        case .unableToDeleteBulk:
+            Alert(
+                title: Text("Unable to Delete Clips"),
+                message: Text("None of the selected clips could be deleted. Please try again."),
+                primaryButton: .default(Text("Try Again"), action: model.retryAllBulkDelete),
+                secondaryButton: .cancel(Text("Cancel"))
+            )
+        }
+    }
+
+    private func requestOrientation(_ mask: UIInterfaceOrientationMask) {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+    }
+}
+
+private struct NavigationPopGestureGate: UIViewControllerRepresentable {
+    let isEnabled: Bool
+
+    func makeUIViewController(context: Context) -> Controller {
+        Controller(isEnabled: isEnabled)
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.isEnabled = isEnabled
+        controller.apply()
+    }
+
+    final class Controller: UIViewController {
+        var isEnabled: Bool
+
+        init(isEnabled: Bool) {
+            self.isEnabled = isEnabled
+            super.init(nibName: nil, bundle: nil)
+            view.isHidden = true
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            apply()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+        }
+
+        func apply() {
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = isEnabled
+        }
+    }
+}

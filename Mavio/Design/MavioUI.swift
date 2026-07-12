@@ -48,6 +48,18 @@ enum MavioUI {
         static let iconRowDisclosure = "icon_row_disclosure"
         static let iconCopy = "icon_copy"
         static let iconLogout = "icon_logout"
+        static let iconClipPlay = "icon_clip_play"
+        static let iconWatchOriginal = "icon_watch_original"
+        static let iconClipEmptyVideo = "icon_clip_empty_video"
+        static let iconClipDownload = "icon_clip_download"
+        static let iconClipDownloadDisabled = "icon_clip_download_disabled"
+        static let iconClipStitch = "icon_clip_stitch"
+        static let iconClipStitchDisabled = "icon_clip_stitch_disabled"
+        static let iconClipDelete = "icon_clip_delete"
+        static let iconClipDeleteDisabled = "icon_clip_delete_disabled"
+        static let iconClipSelect = "icon_clip_select"
+        static let iconClipSelected = "icon_clip_selected"
+        static let iconPlaybackSpeedSelected = "icon_playback_speed_selected"
     }
 
     enum Colors {

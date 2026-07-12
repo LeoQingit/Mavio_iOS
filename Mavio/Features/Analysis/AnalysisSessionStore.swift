@@ -1,0 +1,188 @@
+import CryptoKit
+import Foundation
+
+enum AnalysisSessionStoreError: Error, Equatable {
+    case ownerMismatch
+    case missingSession
+}
+
+struct AnalysisSessionPaths: Sendable {
+    let directory: URL
+    let manifest: URL
+    let source: URL
+    let thumbnails: URL
+    let exports: URL
+    let checkpoint: URL
+}
+
+actor AnalysisSessionStore {
+    private let rootURL: URL
+    private let fileManager: FileManager
+
+    init(rootURL: URL? = nil, fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+        if let rootURL {
+            self.rootURL = rootURL
+        } else {
+            let applicationSupport = fileManager.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask
+            )[0]
+            self.rootURL = applicationSupport
+                .appendingPathComponent("Mavio", isDirectory: true)
+                .appendingPathComponent("AnalysisSessions", isDirectory: true)
+        }
+    }
+
+    func create(_ session: AnalysisSession, sourceURL: URL) throws -> AnalysisSessionPaths {
+        let paths = try makePaths(
+            id: session.id,
+            ownerUserID: session.ownerUserID,
+            sourceFileName: session.sourceFileName,
+            createDirectories: true
+        )
+        guard !fileManager.fileExists(atPath: paths.manifest.path) else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+
+        do {
+            if fileManager.fileExists(atPath: paths.source.path) {
+                try fileManager.removeItem(at: paths.source)
+            }
+            try fileManager.copyItem(at: sourceURL, to: paths.source)
+            try applyStoragePolicy(to: paths.source)
+            try write(session, to: paths.manifest)
+            return paths
+        } catch {
+            try? fileManager.removeItem(at: paths.directory)
+            throw error
+        }
+    }
+
+    func load(id: UUID, ownerUserID: String) throws -> AnalysisSession {
+        let directory = sessionDirectory(id: id, ownerUserID: ownerUserID)
+        let manifest = directory.appendingPathComponent("analysis.json")
+        guard fileManager.fileExists(atPath: manifest.path) else {
+            throw AnalysisSessionStoreError.missingSession
+        }
+        let session = try JSONDecoder().decode(AnalysisSession.self, from: Data(contentsOf: manifest))
+        guard session.ownerUserID == ownerUserID, session.id == id else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        return session
+    }
+
+    func list(ownerUserID: String) throws -> [AnalysisSession] {
+        let sessionsURL = userDirectory(ownerUserID: ownerUserID)
+            .appendingPathComponent("sessions", isDirectory: true)
+        guard fileManager.fileExists(atPath: sessionsURL.path) else { return [] }
+
+        return try fileManager.contentsOfDirectory(
+            at: sessionsURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+        .compactMap { directory in
+            let manifest = directory.appendingPathComponent("analysis.json")
+            guard let data = try? Data(contentsOf: manifest),
+                  let session = try? JSONDecoder().decode(AnalysisSession.self, from: data),
+                  session.ownerUserID == ownerUserID else {
+                return nil
+            }
+            return session
+        }
+        .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func save(_ session: AnalysisSession, expectedOwnerUserID: String) throws {
+        guard session.ownerUserID == expectedOwnerUserID else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let existing = try load(id: session.id, ownerUserID: expectedOwnerUserID)
+        guard existing.ownerUserID == session.ownerUserID else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+
+        let manifest = sessionDirectory(id: session.id, ownerUserID: expectedOwnerUserID)
+            .appendingPathComponent("analysis.json")
+        try write(session, to: manifest)
+    }
+
+    func delete(id: UUID, ownerUserID: String) throws {
+        _ = try load(id: id, ownerUserID: ownerUserID)
+        try fileManager.removeItem(at: sessionDirectory(id: id, ownerUserID: ownerUserID))
+    }
+
+    func deleteAll(ownerUserID: String) throws {
+        let directory = userDirectory(ownerUserID: ownerUserID)
+        if fileManager.fileExists(atPath: directory.path) {
+            try fileManager.removeItem(at: directory)
+        }
+    }
+
+    func paths(id: UUID, ownerUserID: String) throws -> AnalysisSessionPaths {
+        let session = try load(id: id, ownerUserID: ownerUserID)
+        return try makePaths(
+            id: id,
+            ownerUserID: ownerUserID,
+            sourceFileName: session.sourceFileName,
+            createDirectories: false
+        )
+    }
+
+    private func makePaths(
+        id: UUID,
+        ownerUserID: String,
+        sourceFileName: String,
+        createDirectories: Bool
+    ) throws -> AnalysisSessionPaths {
+        let directory = sessionDirectory(id: id, ownerUserID: ownerUserID)
+        let thumbnails = directory.appendingPathComponent("thumbnails", isDirectory: true)
+        let exports = directory.appendingPathComponent("exports", isDirectory: true)
+        if createDirectories {
+            try fileManager.createDirectory(at: thumbnails, withIntermediateDirectories: true)
+            try fileManager.createDirectory(at: exports, withIntermediateDirectories: true)
+            try applyStoragePolicy(to: directory)
+        }
+
+        return AnalysisSessionPaths(
+            directory: directory,
+            manifest: directory.appendingPathComponent("analysis.json"),
+            source: directory.appendingPathComponent(sourceFileName),
+            thumbnails: thumbnails,
+            exports: exports,
+            checkpoint: directory.appendingPathComponent("checkpoint.json")
+        )
+    }
+
+    private func userDirectory(ownerUserID: String) -> URL {
+        let digest = SHA256.hash(data: Data(ownerUserID.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return rootURL.appendingPathComponent(digest, isDirectory: true)
+    }
+
+    private func sessionDirectory(id: UUID, ownerUserID: String) -> URL {
+        userDirectory(ownerUserID: ownerUserID)
+            .appendingPathComponent("sessions", isDirectory: true)
+            .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
+    }
+
+    private func write(_ session: AnalysisSession, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(session).write(to: url, options: .atomic)
+        try applyStoragePolicy(to: url)
+    }
+
+    private func applyStoragePolicy(to url: URL) throws {
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableURL = url
+        try mutableURL.setResourceValues(values)
+        try fileManager.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: url.path
+        )
+    }
+}

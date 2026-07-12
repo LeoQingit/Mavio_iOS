@@ -1,0 +1,141 @@
+import CoreMedia
+import XCTest
+@testable import Mavio
+
+final class AnalysisSessionStoreTests: XCTestCase {
+    func testPersistedMediaTimeRoundTripsExactly() {
+        let time = CMTime(value: 1001, timescale: 30_000)
+        XCTAssertEqual(PersistedMediaTime(time).cmTime, time)
+    }
+
+    func testUsersCannotLoadEachOthersSessions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let source = root.appendingPathComponent("source.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([0, 1, 2]).write(to: source)
+        let session = makeSession(owner: "user-a")
+
+        _ = try await store.create(session, sourceURL: source)
+        let loaded = try await store.load(id: session.id, ownerUserID: "user-a")
+
+        XCTAssertEqual(loaded, session)
+        do {
+            _ = try await store.load(id: session.id, ownerUserID: "user-b")
+            XCTFail("Cross-user load should fail")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .missingSession)
+        }
+    }
+
+    func testDebugBootstrapRequiresAnExplicitNonEmptyID() {
+        #if DEBUG
+        XCTAssertNil(DebugUserBootstrap.user(environment: [:]))
+        XCTAssertNil(DebugUserBootstrap.user(environment: ["MAVIO_DEBUG_USER_ID": "  "]))
+        XCTAssertEqual(
+            DebugUserBootstrap.user(environment: ["MAVIO_DEBUG_USER_ID": " user-1 "]),
+            User(id: "user-1")
+        )
+        #endif
+    }
+
+    func testUserIdentitySurvivesTokenRefreshButChangesAcrossLogout() async throws {
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let initialIdentity = await userCore.currentIdentity()
+        let initial = try XCTUnwrap(initialIdentity)
+
+        await userCore.update(token: Token(token: "refreshed"))
+        let refreshed = await userCore.currentIdentity()
+        XCTAssertEqual(refreshed, initial)
+
+        await userCore.clearSession()
+        await userCore.update(user: User(id: "user-a"))
+        let relogged = await userCore.currentIdentity()
+        XCTAssertNotEqual(relogged, initial)
+    }
+
+    func testFailedCreateRemovesPartialSessionDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let session = makeSession(owner: "user-a")
+
+        do {
+            _ = try await store.create(
+                session,
+                sourceURL: root.appendingPathComponent("missing-source.mov")
+            )
+            XCTFail("Creating from a missing source should fail")
+        } catch {
+            let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+            let names = enumerator?.compactMap { ($0 as? URL)?.lastPathComponent } ?? []
+            XCTAssertFalse(names.contains(session.id.uuidString.lowercased()))
+        }
+    }
+
+    func testLegacySessionWithoutPlaybackFieldsStillDecodes() throws {
+        var session = makeSession(owner: "legacy-user")
+        session.clips = [
+            AnalysisSessionClip(
+                id: UUID(),
+                displayOrder: 7,
+                sourceRange: PersistedMediaTimeRange(
+                    CMTimeRange(start: .zero, duration: CMTime(seconds: 1, preferredTimescale: 600))
+                ),
+                memberHitIDs: [],
+                thumbnailFileName: "clip.png",
+                cachedExportFileName: nil
+            )
+        ]
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any]
+        )
+        object.removeValue(forKey: "selectedClipID")
+        object.removeValue(forKey: "selectedPlaybackPosition")
+        object.removeValue(forKey: "originalMaximumClipOrdinal")
+
+        let decoded = try JSONDecoder().decode(
+            AnalysisSession.self,
+            from: JSONSerialization.data(withJSONObject: object)
+        )
+
+        XCTAssertNil(decoded.selectedClipID)
+        XCTAssertNil(decoded.selectedPlaybackPosition)
+        XCTAssertNil(decoded.originalMaximumClipOrdinal)
+        XCTAssertEqual(decoded.maximumClipOrdinal, 7)
+    }
+
+    private func makeSession(owner: String) -> AnalysisSession {
+        AnalysisSession(
+            id: UUID(),
+            ownerUserID: owner,
+            title: "Morning Session",
+            createdAt: Date(timeIntervalSince1970: 1_000),
+            sourceFileName: "source.mov",
+            cardThumbnailFileName: nil,
+            sourceByteCount: 3,
+            sourceModificationDate: Date(timeIntervalSince1970: 1_000),
+            originalDuration: PersistedMediaTime(CMTime(seconds: 10, preferredTimescale: 600)),
+            analysisOptionsVersion: 1,
+            state: .preparing,
+            stageName: "Preparing video",
+            stageFraction: 0,
+            overallFraction: 0,
+            detectedHitCount: 0,
+            detectedClipCount: 0,
+            hits: [],
+            clips: [],
+            keepRanges: [],
+            removedRanges: [],
+            activeDuration: PersistedMediaTime(.zero),
+            deadDuration: PersistedMediaTime(.zero),
+            reviewReductionFraction: 0,
+            errorMessage: nil,
+            selectedClipID: nil,
+            selectedPlaybackPosition: nil,
+            originalMaximumClipOrdinal: 0
+        )
+    }
+}
