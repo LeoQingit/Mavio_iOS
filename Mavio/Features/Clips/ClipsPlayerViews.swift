@@ -135,6 +135,9 @@ struct ClipsSegmentedControl: View {
         }
         .frame(width: 198, height: 36)
         .clipShape(Capsule())
+        .anchorPreference(key: ClipsOverlayAnchorKey.self, value: .bounds) {
+            ClipsOverlayAnchors(segmentedControl: $0)
+        }
     }
 
     private func segmentButton(index: Int) -> some View {
@@ -421,11 +424,18 @@ struct LocalClipThumbnail: View {
     }
 }
 
-struct SpeedControlAnchorKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>?
+struct ClipsOverlayAnchors {
+    var speedControl: Anchor<CGRect>?
+    var segmentedControl: Anchor<CGRect>?
+}
 
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
+struct ClipsOverlayAnchorKey: PreferenceKey {
+    static var defaultValue = ClipsOverlayAnchors()
+
+    static func reduce(value: inout ClipsOverlayAnchors, nextValue: () -> ClipsOverlayAnchors) {
+        let next = nextValue()
+        value.speedControl = next.speedControl ?? value.speedControl
+        value.segmentedControl = next.segmentedControl ?? value.segmentedControl
     }
 }
 
@@ -543,7 +553,9 @@ struct MainClipPlayerCard: View {
                 }
                 .buttonStyle(.plain)
                 .frame(width: 44, height: 44)
-                .anchorPreference(key: SpeedControlAnchorKey.self, value: .bounds) { $0 }
+                .anchorPreference(key: ClipsOverlayAnchorKey.self, value: .bounds) {
+                    ClipsOverlayAnchors(speedControl: $0)
+                }
 
                 Spacer().frame(width: 18)
 

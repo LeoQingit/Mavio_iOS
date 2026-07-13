@@ -84,4 +84,54 @@ final class ClipsSummaryPresentationTests: XCTestCase {
         XCTAssertEqual(quarter.width, -57.5, accuracy: 0.0001)
         XCTAssertEqual(quarter.height, 0, accuracy: 0.0001)
     }
+
+    func testSectionSelectionRejectsRepeatedLockedAndOverlayBlockedChanges() {
+        XCTAssertNil(ClipsSectionSelectionPolicy.decision(
+            current: .clips,
+            target: .clips,
+            isInteractionLocked: false,
+            hasBlockingOverlay: false
+        ))
+        XCTAssertNil(ClipsSectionSelectionPolicy.decision(
+            current: .clips,
+            target: .summary,
+            isInteractionLocked: true,
+            hasBlockingOverlay: false
+        ))
+        XCTAssertNil(ClipsSectionSelectionPolicy.decision(
+            current: .clips,
+            target: .summary,
+            isInteractionLocked: false,
+            hasBlockingOverlay: true
+        ))
+    }
+
+    func testSectionSelectionPausesOnlyWhenEnteringSummary() {
+        XCTAssertEqual(
+            ClipsSectionSelectionPolicy.decision(
+                current: .clips,
+                target: .summary,
+                isInteractionLocked: false,
+                hasBlockingOverlay: false
+            ),
+            ClipsSectionSelectionDecision(
+                section: .summary,
+                pausesPlayback: true,
+                dismissesSpeedMenu: true
+            )
+        )
+        XCTAssertEqual(
+            ClipsSectionSelectionPolicy.decision(
+                current: .summary,
+                target: .clips,
+                isInteractionLocked: false,
+                hasBlockingOverlay: false
+            ),
+            ClipsSectionSelectionDecision(
+                section: .clips,
+                pausesPlayback: false,
+                dismissesSpeedMenu: false
+            )
+        )
+    }
 }

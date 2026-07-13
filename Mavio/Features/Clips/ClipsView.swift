@@ -1,9 +1,35 @@
 import SwiftUI
 import UIKit
 
-private enum ClipsSection: Int {
+enum ClipsSection: Int {
     case clips
     case summary
+}
+
+struct ClipsSectionSelectionDecision: Equatable {
+    let section: ClipsSection
+    let pausesPlayback: Bool
+    let dismissesSpeedMenu: Bool
+}
+
+enum ClipsSectionSelectionPolicy {
+    static func decision(
+        current: ClipsSection,
+        target: ClipsSection,
+        isInteractionLocked: Bool,
+        hasBlockingOverlay: Bool
+    ) -> ClipsSectionSelectionDecision? {
+        guard target != current,
+              !isInteractionLocked,
+              !hasBlockingOverlay else { return nil }
+
+        let entersSummary = target == .summary
+        return ClipsSectionSelectionDecision(
+            section: target,
+            pausesPlayback: entersSummary,
+            dismissesSpeedMenu: entersSummary
+        )
+    }
 }
 
 struct ClipsView: View {
@@ -63,8 +89,8 @@ struct ClipsView: View {
         GeometryReader { geometry in
             ZStack {
                 page(model, geometry: geometry)
-                    .overlayPreferenceValue(SpeedControlAnchorKey.self) { anchor in
-                        speedMenuOverlay(model, anchor: anchor)
+                    .overlayPreferenceValue(ClipsOverlayAnchorKey.self) { anchors in
+                        speedMenuOverlay(model, anchors: anchors)
                     }
                     .blur(radius: model.overlayRequest == nil ? 0 : 8)
                     .animation(.easeInOut(duration: 0.2), value: model.overlayRequest?.id)
@@ -104,17 +130,19 @@ struct ClipsView: View {
 
     private func speedMenuOverlay(
         _ model: ClipsFeatureModel,
-        anchor: Anchor<CGRect>?
+        anchors: ClipsOverlayAnchors
     ) -> some View {
         GeometryReader { proxy in
-            if let anchor {
+            if let anchor = anchors.speedControl {
                 let buttonFrame = proxy[anchor]
                 let menuFrame = ClipsMetrics.speedMenuFrame(buttonFrame: buttonFrame)
+                let segmentedFrame = anchors.segmentedControl.map { proxy[$0] }
+                let excludedFrames = [buttonFrame, menuFrame] + [segmentedFrame].compactMap { $0 }
 
                 ZStack(alignment: .topLeading) {
                     SpeedMenuDismissRecognizer(
                         isEnabled: model.isSpeedMenuVisible,
-                        excludedFrames: [buttonFrame, menuFrame]
+                        excludedFrames: excludedFrames
                     ) {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             model.isSpeedMenuVisible = false
@@ -237,17 +265,22 @@ struct ClipsView: View {
     }
 
     private func select(_ section: ClipsSection, model: ClipsFeatureModel) {
-        guard section != selectedSection,
-              !model.isInteractionLocked,
-              model.overlayRequest == nil else { return }
+        guard let decision = ClipsSectionSelectionPolicy.decision(
+            current: selectedSection,
+            target: section,
+            isInteractionLocked: model.isInteractionLocked,
+            hasBlockingOverlay: model.overlayRequest != nil
+        ) else { return }
 
-        if section == .summary {
+        if decision.pausesPlayback {
             model.mainPlayer.pause(showControls: true)
+        }
+        if decision.dismissesSpeedMenu {
             model.isSpeedMenuVisible = false
         }
 
         withAnimation(.easeInOut(duration: 0.2)) {
-            selectedSection = section
+            selectedSection = decision.section
         }
     }
 
