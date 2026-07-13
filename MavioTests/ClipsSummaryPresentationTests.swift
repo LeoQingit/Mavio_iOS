@@ -63,4 +63,14 @@ final class ClipsSummaryPresentationTests: XCTestCase {
             273
         )
     }
+
+    func testSummaryRatioRingUsesConfirmedOuterGeometryAndDotEndpoints() {
+        XCTAssertEqual(SummaryRatioRingGeometry.outerDiameter, 132)
+        XCTAssertEqual(SummaryRatioRingGeometry.lineWidth, 17)
+        XCTAssertEqual(SummaryRatioRingGeometry.centerlineDiameter, 115)
+        XCTAssertEqual(SummaryRatioRingGeometry.dotDiameter, 15)
+        XCTAssertFalse(SummaryRatioRingGeometry.showsDot(fraction: 0))
+        XCTAssertTrue(SummaryRatioRingGeometry.showsDot(fraction: 0.5))
+        XCTAssertFalse(SummaryRatioRingGeometry.showsDot(fraction: 1))
+    }
 }
