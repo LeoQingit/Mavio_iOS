@@ -69,8 +69,19 @@ final class ClipsSummaryPresentationTests: XCTestCase {
         XCTAssertEqual(SummaryRatioRingGeometry.lineWidth, 17)
         XCTAssertEqual(SummaryRatioRingGeometry.centerlineDiameter, 115)
         XCTAssertEqual(SummaryRatioRingGeometry.dotDiameter, 15)
+        XCTAssertEqual(SummaryRatioRingGeometry.strokeInset, 8.5)
+        XCTAssertEqual(SummaryRatioRingGeometry.dotCenterRadius, 57.5)
+        XCTAssertEqual(SummaryRatioRingGeometry.startRotationDegrees, 90)
         XCTAssertFalse(SummaryRatioRingGeometry.showsDot(fraction: 0))
         XCTAssertTrue(SummaryRatioRingGeometry.showsDot(fraction: 0.5))
         XCTAssertFalse(SummaryRatioRingGeometry.showsDot(fraction: 1))
+
+        let start = SummaryRatioRingGeometry.dotOffset(fraction: 0)
+        XCTAssertEqual(start.width, 0, accuracy: 0.0001)
+        XCTAssertEqual(start.height, 57.5, accuracy: 0.0001)
+
+        let quarter = SummaryRatioRingGeometry.dotOffset(fraction: 0.25)
+        XCTAssertEqual(quarter.width, -57.5, accuracy: 0.0001)
+        XCTAssertEqual(quarter.height, 0, accuracy: 0.0001)
     }
 }

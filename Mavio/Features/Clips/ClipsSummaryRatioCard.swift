@@ -8,10 +8,20 @@ struct SummaryRatioRingGeometry {
     static let dotDiameter: CGFloat = 15
     static let strokeInset: CGFloat = 8.5
     static let dotCenterRadius: CGFloat = 57.5
+    static let startRotationDegrees: Double = 90
 
     static func showsDot(fraction: Double) -> Bool {
         let clamped = min(max(fraction, 0), 1)
         return clamped > 0 && clamped < 1
+    }
+
+    static func dotOffset(fraction: Double) -> CGSize {
+        let clamped = min(max(fraction, 0), 1)
+        let angle = (.pi / 2) + (2 * .pi * clamped)
+        return CGSize(
+            width: dotCenterRadius * cos(angle),
+            height: dotCenterRadius * sin(angle)
+        )
     }
 }
 
@@ -170,14 +180,6 @@ private struct SummaryRatioRing: View {
         min(max(fraction, 0), 1)
     }
 
-    private var dotOffset: CGSize {
-        let angle = (.pi / 2) + (2 * .pi * clampedFraction)
-        return CGSize(
-            width: SummaryRatioRingGeometry.dotCenterRadius * cos(angle),
-            height: SummaryRatioRingGeometry.dotCenterRadius * sin(angle)
-        )
-    }
-
     var body: some View {
         ZStack {
             Circle()
@@ -200,7 +202,7 @@ private struct SummaryRatioRing: View {
                     ),
                     style: StrokeStyle(lineWidth: SummaryRatioRingGeometry.lineWidth, lineCap: .round)
                 )
-                .rotationEffect(.degrees(90))
+                .rotationEffect(.degrees(SummaryRatioRingGeometry.startRotationDegrees))
 
             if SummaryRatioRingGeometry.showsDot(fraction: fraction) {
                 Circle()
@@ -209,7 +211,7 @@ private struct SummaryRatioRing: View {
                         width: SummaryRatioRingGeometry.dotDiameter,
                         height: SummaryRatioRingGeometry.dotDiameter
                     )
-                    .offset(dotOffset)
+                    .offset(SummaryRatioRingGeometry.dotOffset(fraction: fraction))
             }
 
             VStack(spacing: 0) {
