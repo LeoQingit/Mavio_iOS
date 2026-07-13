@@ -1,0 +1,66 @@
+import CoreGraphics
+import XCTest
+@testable import Mavio
+
+final class ClipsSummaryPresentationTests: XCTestCase {
+    func testFormattingUsesConfirmedDurationAndCopyRules() {
+        XCTAssertEqual(ClipsSummaryFormatting.clock(0), "0:00")
+        XCTAssertEqual(ClipsSummaryFormatting.clock(65.99), "1:05")
+        XCTAssertEqual(ClipsSummaryFormatting.clock(3_665.99), "1:01:05")
+        XCTAssertEqual(ClipsSummaryFormatting.compact(0), "0m 0s")
+        XCTAssertEqual(ClipsSummaryFormatting.compact(991), "16m 31s")
+        XCTAssertEqual(ClipsSummaryFormatting.compact(3_691), "1h 1m 31s")
+        XCTAssertEqual(ClipsSummaryFormatting.roundedMinutes(991), "17m")
+        XCTAssertEqual(ClipsSummaryFormatting.roundedMinutes(3_624), "60m")
+        XCTAssertEqual(ClipsSummaryFormatting.axis(30), "30 sec")
+        XCTAssertEqual(ClipsSummaryFormatting.axis(1_799), "29 min")
+        XCTAssertEqual(ClipsSummaryFormatting.axis(4_500), "1h 15m")
+    }
+
+    func testFormattingUsesConfirmedPluralization() {
+        XCTAssertEqual(ClipsSummaryFormatting.foundShots(1), "1 shot found")
+        XCTAssertEqual(ClipsSummaryFormatting.foundShots(2), "2 shots found")
+        XCTAssertEqual(ClipsSummaryFormatting.activeSegments(1), "1 active segment")
+        XCTAssertEqual(ClipsSummaryFormatting.longestClip(shots: 2, seconds: 39), "2 shots • 0:39")
+        XCTAssertEqual(ClipsSummaryFormatting.peakRange(bucketIndex: 60), "min 60-61")
+        XCTAssertEqual(ClipsSummaryFormatting.peakShots(1), "1 shot")
+        XCTAssertEqual(ClipsSummaryFormatting.peakShots(2), "2 shots")
+    }
+
+    func testTimelineLayoutPreservesFiveToSixBarGapRatioAndWidth() {
+        let layout = ClipsSummaryTimelineLayout.make(bucketCount: 35, availableWidth: 303)
+
+        XCTAssertEqual(layout.barWidth / layout.gap, 5.0 / 6.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            layout.barWidth * 35 + layout.gap * 34,
+            303,
+            accuracy: 0.0001
+        )
+        XCTAssertLessThan(
+            ClipsSummaryTimelineLayout.make(bucketCount: 600, availableWidth: 303).barWidth,
+            1
+        )
+    }
+
+    func testTimelineHeightScalesToTheConfirmedMaximum() {
+        XCTAssertEqual(ClipsSummaryTimelineLayout.height(count: 0, maximum: 10), 0)
+        XCTAssertEqual(ClipsSummaryTimelineLayout.height(count: 10, maximum: 10), 128)
+        XCTAssertEqual(ClipsSummaryTimelineLayout.height(count: 5, maximum: 10), 64)
+    }
+
+    func testProgressLabelLeadingClampsAtBothTrackEdgesAndCentersAtHalfFill() {
+        XCTAssertEqual(
+            ClipsSummaryProgressLabelLayout.leading(fillX: 0, labelWidth: 30, trackWidth: 303),
+            0
+        )
+        XCTAssertEqual(
+            ClipsSummaryProgressLabelLayout.leading(fillX: 151.5, labelWidth: 30, trackWidth: 303),
+            136.5,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            ClipsSummaryProgressLabelLayout.leading(fillX: 303, labelWidth: 30, trackWidth: 303),
+            273
+        )
+    }
+}
