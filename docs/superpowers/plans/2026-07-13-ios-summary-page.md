@@ -32,7 +32,7 @@
 - Consumes: existing `AnalysisSession`, `AnalysisSessionClip`, `AnalysisSessionHit`, `PersistedMediaTime`, and `PersistedMediaTimeRange`.
 - Produces test requirements for `ClipsSummarySnapshot.make(session:)`, `ClipsSummarySnapshot.Peak`, and the raw numeric fields implemented in Task 2.
 
-- [ ] **Step 1: Add a deterministic Session fixture builder**
+- [x] **Step 1: Add a deterministic Session fixture builder**
 
 Create `MavioTests/ClipsSummarySnapshotTests.swift` with imports and helpers that construct completed Sessions without filesystem or coordinator dependencies:
 
@@ -116,7 +116,7 @@ final class ClipsSummarySnapshotTests: XCTestCase {
 }
 ```
 
-- [ ] **Step 2: Add aggregate, overlap, and de-duplication tests**
+- [x] **Step 2: Add aggregate, overlap, and de-duplication tests**
 
 Add tests proving that only unique hit IDs referenced by remaining clips count, overlapping source ranges are unioned, and displayed percentages complement exactly:
 
@@ -147,7 +147,7 @@ func testSnapshotUsesRemainingUniqueHitsAndUnionedClipDuration() {
 
 Add a rounding-boundary test with 28.5% active time and assert the displayed pair is `29` and `71`, never `29` and `72`.
 
-- [ ] **Step 3: Add longest-clip and empty-state tests**
+- [x] **Step 3: Add longest-clip and empty-state tests**
 
 Add one test with equal-duration clips whose array order differs from `displayOrder`; assert the lower order wins and its unique valid hit count is used. Add one positive-duration zero-clip test asserting:
 
@@ -163,7 +163,7 @@ XCTAssertNil(snapshot.peak)
 
 Add a zero-duration test asserting both percentages are zero, durations are finite zeroes, and the minute bucket array is empty.
 
-- [ ] **Step 4: Add minute-bucket boundary and peak tests**
+- [x] **Step 4: Add minute-bucket boundary and peak tests**
 
 Use a 130-second source and hits whose midpoints are `0.5`, `59.9`, `60.0`, `119.9`, and `120.0`. Assert three buckets with counts `[2, 2, 1]`, proving exact boundaries enter the following bucket and the final partial minute is retained.
 
@@ -173,7 +173,7 @@ Add a tie test with bucket counts `[2, 2, 0]` and assert:
 XCTAssertEqual(snapshot.peak, .init(bucketIndex: 0, shotCount: 2))
 ```
 
-- [ ] **Step 5: Run focused tests and verify RED**
+- [x] **Step 5: Run focused tests and verify RED**
 
 Run:
 
@@ -190,7 +190,7 @@ xcodebuild \
 
 Expected: compilation fails because `ClipsSummarySnapshot` does not exist.
 
-- [ ] **Step 6: Commit the failing projection tests**
+- [x] **Step 6: Commit the failing projection tests**
 
 ```bash
 git add MavioTests/ClipsSummarySnapshotTests.swift
@@ -207,7 +207,7 @@ git commit -m "test(ios): specify summary aggregation"
 - Consumes: one immutable `AnalysisSession` value.
 - Produces: `ClipsSummarySnapshot.make(session:) -> ClipsSummarySnapshot` with raw, display-neutral aggregate values and `Peak?`.
 
-- [ ] **Step 1: Define the projection contract**
+- [x] **Step 1: Define the projection contract**
 
 Create `Mavio/Features/Clips/ClipsSummarySnapshot.swift`:
 
@@ -277,13 +277,13 @@ struct ClipsSummarySnapshot: Equatable {
 
 Keep helper methods private static methods on `ClipsSummarySnapshot`; do not add state to `AnalysisSession`.
 
-- [ ] **Step 2: Implement deterministic interval union**
+- [x] **Step 2: Implement deterministic interval union**
 
 Implement `unionDuration(_:limitedTo:)` by clamping every finite range to `0...original`, sorting by start then end, and merging when `next.start <= current.end`. Ignore invalid, empty, negative, and non-finite ranges. Sum merged durations only once.
 
 Use `CMTimeGetSeconds` only at the projection boundary and perform the pure union in `Double` seconds so malformed times cannot propagate NaN into the UI.
 
-- [ ] **Step 3: Implement longest-clip selection and minute buckets**
+- [x] **Step 3: Implement longest-clip selection and minute buckets**
 
 Implement longest selection with this exact comparator:
 
@@ -300,13 +300,13 @@ private static func longestClip(in clips: [AnalysisSessionClip]) -> AnalysisSess
 
 For minute buckets, allocate `Int(ceil(originalSeconds / 60))` entries. Compute each hit midpoint as `start + duration / 2`; ignore non-finite or negative midpoints and values beyond the source end. Use `Int(floor(midpoint / 60))`, clamped to the last bucket so a midpoint exactly at a positive source end remains representable.
 
-- [ ] **Step 4: Run projection tests and verify GREEN**
+- [x] **Step 4: Run projection tests and verify GREEN**
 
 Run the Task 1 focused command.
 
 Expected: `ClipsSummarySnapshotTests` passes with zero failures.
 
-- [ ] **Step 5: Commit the projection**
+- [x] **Step 5: Commit the projection**
 
 ```bash
 git add Mavio/Features/Clips/ClipsSummarySnapshot.swift
@@ -324,7 +324,7 @@ git commit -m "feat(ios): derive summary metrics from remaining clips"
 - Consumes: raw seconds, counts, percentages, available chart width, and bucket counts.
 - Produces: `ClipsSummaryFormatting`, `ClipsSummaryTimelineLayout`, and `ClipsSummaryProgressLabelLayout` pure APIs used by Tasks 5 and 6.
 
-- [ ] **Step 1: Write fail-first formatter tests**
+- [x] **Step 1: Write fail-first formatter tests**
 
 Create `MavioTests/ClipsSummaryPresentationTests.swift` and assert:
 
@@ -347,7 +347,7 @@ XCTAssertEqual(ClipsSummaryFormatting.longestClip(shots: 2, seconds: 39), "2 sho
 XCTAssertEqual(ClipsSummaryFormatting.peakRange(bucketIndex: 60), "min 60-61")
 ```
 
-- [ ] **Step 2: Write fail-first chart and label layout tests**
+- [x] **Step 2: Write fail-first chart and label layout tests**
 
 Assert the `5:6` ratio and exact width conservation:
 
@@ -370,7 +370,7 @@ XCTAssertEqual(ClipsSummaryTimelineLayout.height(count: 5, maximum: 10), 64)
 
 Assert progress-label clamping for 0%, 50%, and 100% using a 303pt track and a 30pt label.
 
-- [ ] **Step 3: Run focused presentation tests and verify RED**
+- [x] **Step 3: Run focused presentation tests and verify RED**
 
 Run:
 
@@ -387,14 +387,14 @@ xcodebuild \
 
 Expected: compilation fails because all three presentation types are missing.
 
-- [ ] **Step 4: Commit the failing presentation tests**
+- [x] **Step 4: Commit the failing presentation tests**
 
 ```bash
 git add MavioTests/ClipsSummaryPresentationTests.swift
 git commit -m "test(ios): specify summary formatting and chart layout"
 ```
 
-- [ ] **Step 5: Implement exact presentation helpers**
+- [x] **Step 5: Implement exact presentation helpers**
 
 Create `Mavio/Features/Clips/ClipsSummaryPresentation.swift` with these internal APIs:
 
@@ -437,13 +437,13 @@ enum ClipsSummaryProgressLabelLayout {
 
 Use floored whole seconds for `clock`, `compact`, and `axis`; use nearest-minute rounding only for `roundedMinutes`. Preserve all confirmed spaces and single/plural copy exactly.
 
-- [ ] **Step 6: Run focused projection and presentation tests**
+- [x] **Step 6: Run focused projection and presentation tests**
 
 Run both `ClipsSummarySnapshotTests` and `ClipsSummaryPresentationTests` in one `xcodebuild test` invocation.
 
 Expected: both suites pass with zero failures.
 
-- [ ] **Step 7: Commit the presentation implementation**
+- [x] **Step 7: Commit the presentation implementation**
 
 ```bash
 git add Mavio/Features/Clips/ClipsSummaryPresentation.swift
@@ -467,15 +467,15 @@ git commit -m "feat(ios): add summary presentation helpers"
 - Consumes: `/Users/leoqin/Downloads/Frame_slices/` and `/Users/leoqin/Downloads/Frame_slices-2/`.
 - Produces: `MavioUI.Assets.iconSummaryReviewClips` and `MavioUI.Assets.iconSummaryPeakIntensity`.
 
-- [ ] **Step 1: Copy supplied files without image processing**
+- [x] **Step 1: Copy supplied files without image processing**
 
 Map the 18pt set to `icon_summary_review_clips` and the 14pt set to `icon_summary_peak_intensity`. Preserve bytes while renaming each scale file.
 
-- [ ] **Step 2: Add complete asset-catalog manifests**
+- [x] **Step 2: Add complete asset-catalog manifests**
 
 Each `Contents.json` must declare `universal` 1x/2x/3x files and Xcode version 1 metadata, matching existing asset sets.
 
-- [ ] **Step 3: Register semantic asset constants**
+- [x] **Step 3: Register semantic asset constants**
 
 Add inside `MavioUI.Assets`:
 
@@ -484,7 +484,7 @@ static let iconSummaryReviewClips = "icon_summary_review_clips"
 static let iconSummaryPeakIntensity = "icon_summary_peak_intensity"
 ```
 
-- [ ] **Step 4: Verify dimensions and catalog discovery**
+- [x] **Step 4: Verify dimensions and catalog discovery**
 
 Run:
 
@@ -496,7 +496,7 @@ sips -g pixelWidth -g pixelHeight \
 
 Expected: Review files are 18x18, 36x36, and 54x54; peak files are 14x14, 28x28, and 42x42.
 
-- [ ] **Step 5: Commit assets and constants**
+- [x] **Step 5: Commit assets and constants**
 
 ```bash
 git add \
@@ -518,7 +518,7 @@ git commit -m "feat(ios): add summary page icons"
 - Consumes: `ClipsSummarySnapshot`, presentation helpers, Mavio typography/colors, and both Summary assets.
 - Produces: `ClipsSummaryView(session:reviewClips:)`, a self-contained vertical ScrollView that never owns playback or persistence.
 
-- [ ] **Step 1: Add fail-first ring-geometry assertions**
+- [x] **Step 1: Add fail-first ring-geometry assertions**
 
 Add these assertions to `ClipsSummaryPresentationTests` before creating the
 ring implementation:
@@ -543,7 +543,7 @@ git add MavioTests/ClipsSummaryPresentationTests.swift
 git commit -m "test(ios): specify summary ring geometry"
 ```
 
-- [ ] **Step 2: Add shared Summary metrics and card surface**
+- [x] **Step 2: Add shared Summary metrics and card surface**
 
 In `ClipsSummaryView.swift`, define internal `ClipsSummaryMetrics` constants copied exactly from the approved spec and a reusable `SummaryCardSurface` that layers:
 
@@ -564,7 +564,7 @@ RoundedRectangle(cornerRadius: 11)
 
 Clip the complete surface at 12pt. Do not use `.stroke`, because the confirmed border is a full 1pt gradient layer with an inset fill.
 
-- [ ] **Step 3: Implement the heading and statistic grid**
+- [x] **Step 3: Implement the heading and statistic grid**
 
 Define:
 
@@ -590,7 +590,7 @@ struct ClipsSummaryView: View {
 
 Apply the exact 24pt screen insets, 16pt heading gaps, 13pt responsive column gap, 102pt card heights, 12pt row gaps, typography, copy, 0.7 minimum scale, and tail truncation from the spec. Use `GeometryReader` only to compute equal column width; it must not create a screen-height dependency.
 
-- [ ] **Step 4: Implement the ratio ring and legend**
+- [x] **Step 4: Implement the ratio ring and legend**
 
 In `ClipsSummaryRatioCard.swift`, create `SummaryRatioRingGeometry` with the
 tested `outerDiameter`, `lineWidth`, `centerlineDiameter`, `dotDiameter`, and
@@ -602,7 +602,7 @@ changes.
 
 Center the dynamic percentage group and place the fixed right legend using the exact offsets, swatches, formatting, scaling, and truncation rules from the spec.
 
-- [ ] **Step 5: Implement review reduction, progress, and button**
+- [x] **Step 5: Implement review reduction, progress, and button**
 
 Still in `ClipsSummaryRatioCard.swift`:
 
@@ -613,13 +613,13 @@ Still in `ClipsSummaryRatioCard.swift`:
 - render the 56pt local-icon button with responsive 12pt card insets, 12pt radius, 1pt solid white-5% border, inset `rgba(18,18,24,0.90)` fill, 18pt icon, 8pt gap, and 15pt/20pt title;
 - call only `reviewClips` on activation.
 
-- [ ] **Step 6: Implement the minute chart and peak row**
+- [x] **Step 6: Implement the minute chart and peak row**
 
 In `ClipsSummaryTimelineCard.swift`, render the 233pt fixed card. Use an internal chart `GeometryReader` whose width is card width minus 24pt. Obtain bar width/gap from `ClipsSummaryTimelineLayout`, anchor every bar to the shared baseline at card y=201pt, and use exact normal/peak colors and 2pt radii.
 
 Hide the complete peak row when `snapshot.peak == nil`. Otherwise render dynamic range, count, 18pt badge, supplied 14pt icon, 5/3/5pt badge insets, and confirmed fonts. Render fixed left/center/right axis anchors without allowing text width to affect chart width.
 
-- [ ] **Step 7: Run Summary unit tests and a compile build**
+- [x] **Step 7: Run Summary unit tests and a compile build**
 
 Run the two focused suites, then:
 
@@ -635,7 +635,7 @@ xcodebuild \
 
 Expected: all focused tests pass and the app build reports `BUILD SUCCEEDED`.
 
-- [ ] **Step 8: Commit the Summary UI**
+- [x] **Step 8: Commit the Summary UI**
 
 ```bash
 git add \
@@ -657,7 +657,7 @@ git commit -m "feat(ios): build summary page content"
 - Consumes: `ClipsSummaryView(session:reviewClips:)` and existing `ClipsFeatureModel` playback state.
 - Produces: interactive `ClipsSegmentedControl(selectedIndex:onSelect:)`, internal `ClipsSection`, fixed shared navigation/divider, and state-preserving crossfade content.
 
-- [ ] **Step 1: Make the segmented control explicitly interactive**
+- [x] **Step 1: Make the segmented control explicitly interactive**
 
 Change its signature to:
 
@@ -669,7 +669,7 @@ struct ClipsSegmentedControl: View {
 
 Keep the current 198x36 outer capsule, 96x32 selection block, x offsets 2/100, label centers, fonts, and `.easeInOut(duration: 0.2)` movement unchanged. Add two plain transparent 99x36 buttons over the leading and trailing halves; each invokes `onSelect(0)` or `onSelect(1)`. Do not add drag gestures or press effects.
 
-- [ ] **Step 2: Lift navigation above both child pages**
+- [x] **Step 2: Lift navigation above both child pages**
 
 Add:
 
@@ -707,7 +707,7 @@ VStack(spacing: 0) {
 
 Remove the navigation bar from the Clips child content only; preserve every existing Clips content/list geometry below it.
 
-- [ ] **Step 3: Centralize section selection side effects**
+- [x] **Step 3: Centralize section selection side effects**
 
 Add:
 
@@ -728,7 +728,7 @@ private func select(_ section: ClipsSection, model: ClipsFeatureModel) {
 
 Pass `selectedSection.rawValue` and `select` into the segmented control. Repeated taps return before animation. Keep both child views mounted so their ScrollViews preserve offsets. Do not add a `TabView`, paging `ScrollView`, `DragGesture`, or `.id(selectedSection)`.
 
-- [ ] **Step 4: Run full Clips/Summary tests**
+- [x] **Step 4: Run full Clips/Summary tests**
 
 Run:
 
@@ -747,7 +747,7 @@ xcodebuild \
 
 Expected: all selected suites pass with zero failures.
 
-- [ ] **Step 5: Commit page switching**
+- [x] **Step 5: Commit page switching**
 
 ```bash
 git add \
@@ -766,7 +766,7 @@ git commit -m "feat(ios): enable clips summary switching"
 - Consumes: completed implementation from Tasks 1-6.
 - Produces: test/build evidence, simulator screenshots, physical-device acceptance build, and completed plan checklist.
 
-- [ ] **Step 1: Run the complete iOS unit suite**
+- [x] **Step 1: Run the complete iOS unit suite**
 
 ```bash
 xcodebuild \
@@ -780,7 +780,7 @@ xcodebuild \
 
 Expected: `TEST SUCCEEDED` with zero failures.
 
-- [ ] **Step 2: Run a Release simulator build**
+- [x] **Step 2: Run a Release simulator build**
 
 ```bash
 xcodebuild \
@@ -795,7 +795,7 @@ xcodebuild \
 
 Expected: `BUILD SUCCEEDED`.
 
-- [ ] **Step 3: Verify 375pt and responsive portrait layouts**
+- [x] **Step 3: Verify 375pt and responsive portrait layouts**
 
 Launch with the existing explicit Debug user and a completed real local Session. Capture simulator screenshots at a 375pt-wide device and at one narrower or wider portrait device. Verify against the spec property-by-property:
 
@@ -810,7 +810,7 @@ No overlap, unexpected wrapping, or remote image URL
 12pt final-card safe-area spacing
 ```
 
-- [ ] **Step 4: Verify switching and state retention**
+- [x] **Step 4: Verify switching and state retention**
 
 Manually verify:
 
@@ -822,7 +822,7 @@ Swipe horizontally: no page switch occurs.
 Return to Summary: former Summary vertical offset is retained.
 ```
 
-- [ ] **Step 5: Verify live deletion projection**
+- [x] **Step 5: Verify live deletion projection**
 
 Delete one clip and compare Summary total shots, clip count, longest clip, active/dead durations, reduction, and timeline against that clip's persisted range/member IDs. Delete all remaining clips and verify the exact confirmed zero state without a new empty-state view. Confirm `Review the clips` remains enabled.
 
@@ -840,7 +840,7 @@ xcrun devicectl device process launch \
 
 Expected: the temporary Debug account opens Home directly; opening a completed Session shows Clips, and Summary matches simulator behavior.
 
-- [ ] **Step 7: Run final diff and ownership checks**
+- [x] **Step 7: Run final diff and ownership checks**
 
 ```bash
 git diff --check
@@ -851,7 +851,7 @@ rg -n "https://.*lanhu|FigmaCover|lanhu-oss" Mavio MavioTests
 
 Expected: no whitespace errors or Lanhu remote URLs; the user's pre-existing project/plist diff remains unstaged and unmodified by Summary commits.
 
-- [ ] **Step 8: Complete documentation and commit verification notes**
+- [x] **Step 8: Complete documentation and commit verification notes**
 
 Mark completed steps and record exact test, build, simulator, and device evidence in this plan. Commit only the plan:
 
@@ -860,3 +860,15 @@ git add docs/superpowers/plans/2026-07-13-ios-summary-page.md
 git commit --only docs/superpowers/plans/2026-07-13-ios-summary-page.md \
   -m "docs(ios): complete summary page plan"
 ```
+
+## Verification Evidence (2026-07-13)
+
+- Focused Summary/Clips run: `/tmp/MavioSummaryFocusedFinal/Logs/Test/Test-Mavio-2026.07.13_14-39-02-+0800.xcresult`; all 22 selected projection, presentation, formatting, selection-policy, ring-geometry, and scrub tests passed.
+- Complete suite run: `/tmp/MavioSummaryFullFinal/Logs/Test/Test-Mavio-2026.07.13_14-40-02-+0800.xcresult`; every Summary, Clips, analysis-session, UI, configuration, and storage test passed. The run failed only the two pre-existing, out-of-scope `NetworkWiringTests` refresh-cleanup timing tests. Re-running the complete suite while skipping exactly those two tests succeeded (`/tmp/MavioSummaryFullExceptKnownNetwork`).
+- Release simulator build: `/tmp/MavioSummaryReleaseFinal`; `BUILD SUCCEEDED` for both arm64 and x86_64 simulator architectures.
+- Responsive visual checks: `/tmp/mavio-summary-375-top.png` and `/tmp/mavio-summary-402-top-harness.png` confirmed fixed navigation, responsive two-column statistics, 132pt ring geometry, fixed card heights, readable single-line copy, and 24pt page insets on 375pt and 402pt portrait widths. The temporary Summary launch harness used only for screenshots was removed before the final commits.
+- Deletion checks: `/tmp/mavio-summary-one-clip-deleted-stable.png` confirmed recalculated 7 shots, 3 clips, 3m48s active, 8m12s dead, 32% active, 68% reduction, and the updated earliest peak. `/tmp/mavio-summary-zero-clips-stable2.png` confirmed the specified zero-copy state and enabled Review button. This check exposed the minimum 0% lime arc; commits `5856c51` and `9c456ad` added fail-first coverage and removed it.
+- Initial-layout regression: launching the final non-harness build on iPhone 17 Pro with the real four-clip fixture produced no `Invalid frame dimension` messages. `/tmp/mavio-summary-post-regression-launch.png` records the stable launch, and the original fixture manifest was restored afterward.
+- Switching checks: segmented selection, 0.20s crossfade, repeated-tap no-op, playback pause on entering Summary, Review return, absence of horizontal paging, and retained mounted-page state were checked during Task 6; selection-policy tests lock the side effects.
+- Ownership checks: `git diff --check` passed; no Summary commit touches `Mavio.xcodeproj/project.pbxproj` or `Mavio/Info-Debug.plist`; no Lanhu/Figma remote design URL remains in `Mavio` or `MavioTests`; the user's existing project/plist/tmp changes remain unstaged.
+- Physical-device acceptance remains open. `Leo's iPhone` (`C3CDA859-E415-5B40-990D-FBA95F0747B1`) was unavailable to `devicectl`. The arm64 device build compiled through linking and selected Team `869BNUC264`, bundle `ai.volosophy`, and the matching provisioning profile, but command-line signing stopped at `codesign` with `errSecInternalComponent` because the login-keychain private key was not accessible. No install or device launch is claimed.
