@@ -101,6 +101,7 @@ struct ClipScrubInteraction {
 
 struct ClipsSegmentedControl: View {
     let selectedIndex: Int
+    let onSelect: (Int) -> Void
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -118,15 +119,33 @@ struct ClipsSegmentedControl: View {
                 .foregroundStyle(selectedIndex == 0 ? ClipsPalette.background : ClipsPalette.secondary)
                 .frame(width: 96, height: 16)
                 .position(x: 50, y: 18)
+                .animation(.easeInOut(duration: 0.2), value: selectedIndex)
 
             Text("Summary")
                 .font(MavioUI.Typography.inter(13, weight: .semibold))
                 .foregroundStyle(selectedIndex == 1 ? ClipsPalette.background : ClipsPalette.secondary)
                 .frame(width: 96, height: 16)
                 .position(x: 148, y: 18)
+                .animation(.easeInOut(duration: 0.2), value: selectedIndex)
+
+            HStack(spacing: 0) {
+                segmentButton(index: 0)
+                segmentButton(index: 1)
+            }
         }
         .frame(width: 198, height: 36)
         .clipShape(Capsule())
+    }
+
+    private func segmentButton(index: Int) -> some View {
+        Button {
+            onSelect(index)
+        } label: {
+            Color.clear
+                .frame(width: 99, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

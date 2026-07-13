@@ -1,12 +1,18 @@
 import SwiftUI
 import UIKit
 
+private enum ClipsSection: Int {
+    case clips
+    case summary
+}
+
 struct ClipsView: View {
     let sessionID: UUID
     let coordinator: AnalysisSessionCoordinator
     let flow: HomeAnalysisFlow
 
     @State private var model: ClipsFeatureModel?
+    @State private var selectedSection = ClipsSection.clips
     @Environment(\.scenePhase) private var scenePhase
 
     init(
@@ -131,6 +137,31 @@ struct ClipsView: View {
         VStack(spacing: 0) {
             navigationBar(model)
 
+            Color.white.opacity(0.05)
+                .frame(maxWidth: .infinity)
+                .frame(height: 1)
+
+            ZStack(alignment: .top) {
+                clipsPage(model, geometry: geometry)
+                    .opacity(selectedSection == .clips ? 1 : 0)
+                    .allowsHitTesting(selectedSection == .clips)
+
+                if let session = model.session {
+                    ClipsSummaryView(session: session) {
+                        select(.clips, model: model)
+                    }
+                    .opacity(selectedSection == .summary ? 1 : 0)
+                    .allowsHitTesting(selectedSection == .summary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.easeInOut(duration: 0.2), value: selectedSection)
+        }
+        .allowsHitTesting(!model.isInteractionLocked && model.overlayRequest == nil)
+    }
+
+    private func clipsPage(_ model: ClipsFeatureModel, geometry: GeometryProxy) -> some View {
+        VStack(spacing: 0) {
             summary(model)
                 .padding(.top, 12)
 
@@ -175,12 +206,14 @@ struct ClipsView: View {
                     }
             )
         }
-        .allowsHitTesting(!model.isInteractionLocked && model.overlayRequest == nil)
     }
 
     private func navigationBar(_ model: ClipsFeatureModel) -> some View {
         ZStack {
-            ClipsSegmentedControl(selectedIndex: 0)
+            ClipsSegmentedControl(selectedIndex: selectedSection.rawValue) { index in
+                guard let section = ClipsSection(rawValue: index) else { return }
+                select(section, model: model)
+            }
 
             HStack {
                 Button {
@@ -201,6 +234,21 @@ struct ClipsView: View {
             }
         }
         .frame(height: 54)
+    }
+
+    private func select(_ section: ClipsSection, model: ClipsFeatureModel) {
+        guard section != selectedSection,
+              !model.isInteractionLocked,
+              model.overlayRequest == nil else { return }
+
+        if section == .summary {
+            model.mainPlayer.pause(showControls: true)
+            model.isSpeedMenuVisible = false
+        }
+
+        withAnimation(.easeInOut(duration: 0.2)) {
+            selectedSection = section
+        }
     }
 
     private func summary(_ model: ClipsFeatureModel) -> some View {
