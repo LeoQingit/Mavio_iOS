@@ -26,6 +26,8 @@ enum MavioUI {
         static let iconAnalysisStepCreatingClips = "icon_analysis_step_creating_clips"
         static let iconAnalysisStepGeneratingSummary = "icon_analysis_step_generating_summary"
         static let iconAnalysisStepFinalizingResults = "icon_analysis_step_finalizing_results"
+        static let iconSummaryReviewClips = "icon_summary_review_clips"
+        static let iconSummaryPeakIntensity = "icon_summary_peak_intensity"
         static let iconTabHomeSelected = "icon_tab_home_selected"
         static let iconTabProfile = "icon_tab_profile"
         static let logoVolosophyWordmark = "logo_volosophy_wordmark"
