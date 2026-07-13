@@ -27,6 +27,10 @@ enum ClipsMetrics {
     static let rowRadius: CGFloat = 8
     static let speedMenuSize = CGSize(width: 72, height: 89)
 
+    static func playerWidth(containerWidth: CGFloat) -> CGFloat {
+        max(containerWidth - horizontalPadding * 2, 0)
+    }
+
     static func videoHeight(width: CGFloat) -> CGFloat {
         (width * playerRatio).rounded()
     }

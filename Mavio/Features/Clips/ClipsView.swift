@@ -205,7 +205,7 @@ struct ClipsView: View {
                     .padding(.horizontal, 24)
                     .padding(.top, 12)
 
-                player(model, width: geometry.size.width - 48)
+                player(model, width: ClipsMetrics.playerWidth(containerWidth: geometry.size.width))
                     .padding(.horizontal, 24)
                     .padding(.top, 12)
                     .zIndex(model.isSpeedMenuVisible ? 10 : 0)

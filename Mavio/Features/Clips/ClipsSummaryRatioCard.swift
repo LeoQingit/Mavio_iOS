@@ -10,6 +10,10 @@ struct SummaryRatioRingGeometry {
     static let dotCenterRadius: CGFloat = 57.5
     static let startRotationDegrees: Double = 90
 
+    static func arcFraction(fraction: Double) -> CGFloat {
+        CGFloat(min(max(fraction, 0), 1))
+    }
+
     static func showsDot(fraction: Double) -> Bool {
         let clamped = min(max(fraction, 0), 1)
         return clamped > 0 && clamped < 1
@@ -176,10 +180,6 @@ private struct SummaryRatioRing: View {
     let fraction: Double
     let percent: Int
 
-    private var clampedFraction: Double {
-        min(max(fraction, 0), 1)
-    }
-
     var body: some View {
         ZStack {
             Circle()
@@ -188,7 +188,7 @@ private struct SummaryRatioRing: View {
 
             Circle()
                 .inset(by: SummaryRatioRingGeometry.strokeInset)
-                .trim(from: 0, to: max(CGFloat(clampedFraction), ClipsSummaryMetrics.minimumRingFraction))
+                .trim(from: 0, to: SummaryRatioRingGeometry.arcFraction(fraction: fraction))
                 .stroke(
                     AngularGradient(
                         colors: [
@@ -364,7 +364,6 @@ private extension ClipsSummaryMetrics {
     static let reviewButtonItemGap: CGFloat = 8
     static let reviewButtonTitleLineHeight: CGFloat = 20
 
-    static let minimumRingFraction: CGFloat = 0.001
     static let ringTrack = Color(red: 0.09, green: 0.09, blue: 0.14)
     static let ringGradientLime = Color(red: 216.0 / 255.0, green: 255.0 / 255.0, blue: 61.0 / 255.0)
     static let ringGradientGreen = Color(red: 30.0 / 255.0, green: 255.0 / 255.0, blue: 0)
