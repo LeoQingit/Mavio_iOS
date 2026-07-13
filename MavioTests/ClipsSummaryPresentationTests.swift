@@ -85,6 +85,13 @@ final class ClipsSummaryPresentationTests: XCTestCase {
         XCTAssertEqual(quarter.height, 0, accuracy: 0.0001)
     }
 
+    func testSummaryRatioArcIsEmptyAtZeroAndClampsToUnitRange() {
+        XCTAssertEqual(SummaryRatioRingGeometry.arcFraction(fraction: -1), 0)
+        XCTAssertEqual(SummaryRatioRingGeometry.arcFraction(fraction: 0), 0)
+        XCTAssertEqual(SummaryRatioRingGeometry.arcFraction(fraction: 0.5), 0.5)
+        XCTAssertEqual(SummaryRatioRingGeometry.arcFraction(fraction: 2), 1)
+    }
+
     func testSectionSelectionRejectsRepeatedLockedAndOverlayBlockedChanges() {
         XCTAssertNil(ClipsSectionSelectionPolicy.decision(
             current: .clips,

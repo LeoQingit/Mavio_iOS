@@ -39,6 +39,12 @@ final class ClipsFormattingTests: XCTestCase {
         XCTAssertEqual(menu, CGRect(x: 212, y: 442, width: 72, height: 89))
     }
 
+    func testPlayerWidthNeverBecomesNegativeDuringInitialLayout() {
+        XCTAssertEqual(ClipsMetrics.playerWidth(containerWidth: 0), 0)
+        XCTAssertEqual(ClipsMetrics.playerWidth(containerWidth: 47), 0)
+        XCTAssertEqual(ClipsMetrics.playerWidth(containerWidth: 375), 327)
+    }
+
     func testScrubTranslationUsesFixedTrackWidthAndClampsToEndpoints() {
         XCTAssertEqual(
             ClipScrubTranslation.fraction(start: 0.25, translationX: 50, trackWidth: 200),
