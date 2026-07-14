@@ -1,0 +1,174 @@
+import Foundation
+import XCTest
+@testable import Mavio
+
+private extension Array where Element == AnalysisSchedulerDirective {
+    var startedLease: AnalysisExecutionLease? {
+        compactMap {
+            if case .start(let lease) = $0 { return lease }
+            return nil
+        }.first
+    }
+
+    var startedSessionID: UUID? {
+        startedLease?.sessionID
+    }
+
+    var cancelledSessionID: UUID? {
+        compactMap {
+            if case .cancel(let lease) = $0 { return lease.sessionID }
+            return nil
+        }.first
+    }
+}
+
+final class AnalysisExecutionSchedulerTests: XCTestCase {
+    func testABCCompletionRestoresBThenA() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let a = UUID()
+        let b = UUID()
+        let c = UUID()
+
+        let startA = await scheduler.enter(a)
+        let leaseA = try XCTUnwrap(startA.startedLease)
+        let enterB = await scheduler.enter(b)
+        XCTAssertEqual(enterB.cancelledSessionID, a)
+        let startB = await scheduler.workerStopped(leaseA)
+        let leaseB = try XCTUnwrap(startB.startedLease)
+        let enterC = await scheduler.enter(c)
+        let repeatedEnterC = await scheduler.enter(c)
+        XCTAssertEqual(enterC.cancelledSessionID, b)
+        XCTAssertEqual(repeatedEnterC, [])
+        let startC = await scheduler.workerStopped(leaseB)
+        let leaseC = try XCTUnwrap(startC.startedLease)
+
+        let restoreB = await scheduler.completed(leaseC)
+        XCTAssertEqual(restoreB.startedSessionID, b)
+        let restoredLeaseB = try XCTUnwrap(restoreB.startedLease)
+        let restoreA = await scheduler.completed(restoredLeaseB)
+        XCTAssertEqual(restoreA.startedSessionID, a)
+    }
+
+    func testSameActiveEntryIsIdempotent() async {
+        let scheduler = AnalysisExecutionScheduler()
+        let id = UUID()
+
+        _ = await scheduler.enter(id)
+
+        let directives = await scheduler.enter(id)
+        XCTAssertEqual(directives, [])
+    }
+
+    func testVisibleFailureHoldsUntilHomeRelease() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let start = await scheduler.enter(UUID())
+        let lease = try XCTUnwrap(start.startedLease)
+
+        let failed = await scheduler.failed(lease, pageVisible: true)
+        let activeLease = await scheduler.activeLease
+        let prioritySessionID = await scheduler.prioritySessionID
+        XCTAssertEqual(failed, [])
+        XCTAssertNil(activeLease)
+        XCTAssertEqual(prioritySessionID, lease.sessionID)
+    }
+
+    func testRepeatedPriorityEntryDoesNotDuplicateRestoration() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let a = UUID()
+        let b = UUID()
+
+        let startA = await scheduler.enter(a)
+        let leaseA = try XCTUnwrap(startA.startedLease)
+        let enterB = await scheduler.enter(b)
+        let repeatedEnterB = await scheduler.enter(b)
+        let startB = await scheduler.workerStopped(leaseA)
+        let leaseB = try XCTUnwrap(startB.startedLease)
+        XCTAssertEqual(enterB.cancelledSessionID, a)
+        XCTAssertEqual(repeatedEnterB, [])
+
+        let restoreA = await scheduler.completed(leaseB)
+        XCTAssertEqual(restoreA.startedSessionID, a)
+    }
+
+    func testCompletionFromCancelledLeaseDoesNotReplacePendingPriority() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let a = UUID()
+        let b = UUID()
+
+        let startA = await scheduler.enter(a)
+        let leaseA = try XCTUnwrap(startA.startedLease)
+        _ = await scheduler.enter(b)
+
+        let completed = await scheduler.completed(leaseA)
+        let startB = await scheduler.workerStopped(leaseA)
+        XCTAssertEqual(completed, [])
+        XCTAssertEqual(startB.startedSessionID, b)
+    }
+
+    func testOffscreenFailureRemovesSessionAndRestoresPriorSession() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let a = UUID()
+        let b = UUID()
+
+        let startA = await scheduler.enter(a)
+        let leaseA = try XCTUnwrap(startA.startedLease)
+        _ = await scheduler.enter(b)
+        let startB = await scheduler.workerStopped(leaseA)
+        let leaseB = try XCTUnwrap(startB.startedLease)
+
+        let restoreA = await scheduler.failed(leaseB, pageVisible: false)
+        XCTAssertEqual(restoreA.startedSessionID, a)
+    }
+
+    func testReleasingVisibleFailureRestoresPriorSession() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let a = UUID()
+        let b = UUID()
+
+        let startA = await scheduler.enter(a)
+        let leaseA = try XCTUnwrap(startA.startedLease)
+        _ = await scheduler.enter(b)
+        let startB = await scheduler.workerStopped(leaseA)
+        let leaseB = try XCTUnwrap(startB.startedLease)
+        _ = await scheduler.failed(leaseB, pageVisible: true)
+
+        let restoreA = await scheduler.releaseFailedPriority(b)
+        XCTAssertEqual(restoreA.startedSessionID, a)
+    }
+
+    func testStaleLeaseCallbacksDoNothing() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let start = await scheduler.enter(UUID())
+        let lease = try XCTUnwrap(start.startedLease)
+        let staleLease = AnalysisExecutionLease(sessionID: lease.sessionID, token: UUID())
+
+        let stopped = await scheduler.workerStopped(staleLease)
+        let completed = await scheduler.completed(staleLease)
+        let failed = await scheduler.failed(staleLease, pageVisible: false)
+        let activeLease = await scheduler.activeLease
+        let isCurrent = await scheduler.isCurrent(lease)
+        let staleIsCurrent = await scheduler.isCurrent(staleLease)
+        XCTAssertEqual(stopped, [])
+        XCTAssertEqual(completed, [])
+        XCTAssertEqual(failed, [])
+        XCTAssertEqual(activeLease, lease)
+        XCTAssertTrue(isCurrent)
+        XCTAssertFalse(staleIsCurrent)
+    }
+
+    func testLogoutClearsStateAndCancelsOnlyCurrentLease() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let startA = await scheduler.enter(UUID())
+        let leaseA = try XCTUnwrap(startA.startedLease)
+        _ = await scheduler.enter(UUID())
+
+        let logout = await scheduler.logout()
+        let activeLease = await scheduler.activeLease
+        let prioritySessionID = await scheduler.prioritySessionID
+        let stopped = await scheduler.workerStopped(leaseA)
+        XCTAssertEqual(logout, [.cancel(leaseA)])
+        XCTAssertNil(activeLease)
+        XCTAssertNil(prioritySessionID)
+        XCTAssertEqual(stopped, [])
+    }
+}
