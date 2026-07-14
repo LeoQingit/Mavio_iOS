@@ -75,6 +75,120 @@ final class PhotoLibraryVideoServiceTests: XCTestCase {
 
         XCTAssertFalse(remainingIDs.contains(selectedID))
     }
+
+    func testDestinationTransactionSetupFailurePreservesExistingDestination() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("video.mov")
+        let original = Data("original".utf8)
+        try original.write(to: destination)
+
+        XCTAssertThrowsError(
+            try PhotoLibraryDestinationTransaction(
+                destinationURL: destination,
+                openStagingFile: { _ in throw TransferTestError.setup }
+            )
+        ) { error in
+            XCTAssertEqual(error as? TransferTestError, .setup)
+        }
+
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["video.mov"])
+    }
+
+    func testDestinationTransactionRollbackPreservesExistingDestinationAndRemovesStaging() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("video.mov")
+        let original = Data("original".utf8)
+        try original.write(to: destination)
+        let transaction = try PhotoLibraryDestinationTransaction(destinationURL: destination)
+        let stagingURL = transaction.stagingURL
+        try transaction.write(Data("replacement".utf8))
+
+        transaction.rollback()
+
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingURL.path))
+    }
+
+    func testDestinationTransactionCommitReplacesExistingDestinationAndRemovesStaging() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("video.mov")
+        let replacement = Data("replacement".utf8)
+        try Data("original".utf8).write(to: destination)
+        let transaction = try PhotoLibraryDestinationTransaction(destinationURL: destination)
+        let stagingURL = transaction.stagingURL
+        try transaction.write(replacement)
+
+        try transaction.commit()
+
+        XCTAssertEqual(try Data(contentsOf: destination), replacement)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingURL.path))
+    }
+
+    func testDestinationTransactionCommitFailurePreservesExistingDestinationAndRemovesStaging() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("video.mov")
+        let original = Data("original".utf8)
+        try original.write(to: destination)
+        let transaction = try PhotoLibraryDestinationTransaction(
+            destinationURL: destination,
+            commitStagingFile: { _, _ in throw TransferTestError.commit }
+        )
+        let stagingURL = transaction.stagingURL
+        try transaction.write(Data("replacement".utf8))
+
+        XCTAssertThrowsError(try transaction.commit()) { error in
+            XCTAssertEqual(error as? TransferTestError, .commit)
+        }
+
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingURL.path))
+    }
+
+    func testProgressDeliveryIsOrderedAndDrainedBeforeFinishReturns() async throws {
+        let recorder = ProgressRecorder()
+        let delivery = PhotoLibraryProgressDelivery { value in
+            await recorder.record(value)
+        }
+        delivery.accept(0.1)
+        delivery.accept(nil)
+        delivery.accept(0.2)
+
+        await delivery.finish()
+        let valuesAtReturn = await recorder.values
+        delivery.accept(0.3)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(valuesAtReturn, [0.1, nil, 0.2])
+        let finalValues = await recorder.values
+        XCTAssertEqual(finalValues, valuesAtReturn)
+    }
+
+    private func makeTemporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+}
+
+private enum TransferTestError: Error, Equatable {
+    case setup
+    case commit
+}
+
+private actor ProgressRecorder {
+    private(set) var values: [Double?] = []
+
+    func record(_ value: Double?) async {
+        if value == 0.1 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        values.append(value)
+    }
 }
 
 private actor FakePhotoLibraryVideoService: PhotoLibraryVideoServing {

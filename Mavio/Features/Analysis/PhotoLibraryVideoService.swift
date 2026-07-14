@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Photos
 import UIKit
@@ -218,6 +219,7 @@ actor PhotoLibraryVideoService: PhotoLibraryVideoServing {
         networkAccessAllowed: Bool,
         progress: @escaping @Sendable (Double?) async -> Void
     ) async throws {
+        try Task.checkCancellation()
         guard let asset = asset(identifier: identifier) else {
             throw PhotoLibraryVideoServiceError.assetNotFound
         }
@@ -225,17 +227,10 @@ actor PhotoLibraryVideoService: PhotoLibraryVideoServing {
             throw PhotoLibraryVideoServiceError.videoResourceNotFound
         }
 
-        let fileHandle: FileHandle
-        do {
-            try Data().write(to: destinationURL)
-            fileHandle = try FileHandle(forWritingTo: destinationURL)
-        } catch {
-            try? FileManager.default.removeItem(at: destinationURL)
-            throw error
-        }
+        try Task.checkCancellation()
+        let transaction = try PhotoLibraryDestinationTransaction(destinationURL: destinationURL)
         let state = PhotoLibraryResourceWriteState(
-            destinationURL: destinationURL,
-            fileHandle: fileHandle,
+            transaction: transaction,
             manager: resourceManager,
             progress: progress
         )
@@ -291,6 +286,143 @@ actor PhotoLibraryVideoService: PhotoLibraryVideoServing {
             }
             .first?
             .element
+    }
+}
+
+final class PhotoLibraryDestinationTransaction: @unchecked Sendable {
+    typealias OpenStagingFile = @Sendable (URL) throws -> FileHandle
+    typealias CommitStagingFile = @Sendable (URL, URL) throws -> Void
+
+    let stagingURL: URL
+
+    private let destinationURL: URL
+    private let fileManager: FileManager
+    private let commitStagingFile: CommitStagingFile
+    private var fileHandle: FileHandle?
+    private var isFinished = false
+
+    init(
+        destinationURL: URL,
+        fileManager: FileManager = .default,
+        openStagingFile: @escaping OpenStagingFile = { try FileHandle(forWritingTo: $0) },
+        commitStagingFile: @escaping CommitStagingFile = { stagingURL, destinationURL in
+            try PhotoLibraryDestinationTransaction.atomicCommit(
+                stagingURL: stagingURL,
+                destinationURL: destinationURL
+            )
+        }
+    ) throws {
+        self.destinationURL = destinationURL
+        self.fileManager = fileManager
+        self.commitStagingFile = commitStagingFile
+        stagingURL = destinationURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(
+                ".\(destinationURL.lastPathComponent).\(UUID().uuidString).staging"
+            )
+
+        guard fileManager.createFile(atPath: stagingURL.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            fileHandle = try openStagingFile(stagingURL)
+        } catch {
+            try? fileManager.removeItem(at: stagingURL)
+            throw error
+        }
+    }
+
+    deinit {
+        rollback()
+    }
+
+    func write(_ data: Data) throws {
+        guard !isFinished, let fileHandle else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try fileHandle.write(contentsOf: data)
+    }
+
+    func commit() throws {
+        guard !isFinished else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            try closeStagingFile()
+            try commitStagingFile(stagingURL, destinationURL)
+            isFinished = true
+        } catch {
+            let commitError = error
+            rollback()
+            throw commitError
+        }
+    }
+
+    func rollback() {
+        guard !isFinished else { return }
+        isFinished = true
+        try? closeStagingFile()
+        try? fileManager.removeItem(at: stagingURL)
+    }
+
+    private func closeStagingFile() throws {
+        guard let fileHandle else { return }
+        self.fileHandle = nil
+        try fileHandle.close()
+    }
+
+    private static func atomicCommit(stagingURL: URL, destinationURL: URL) throws {
+        guard Darwin.rename(stagingURL.path, destinationURL.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+}
+
+final class PhotoLibraryProgressDelivery: @unchecked Sendable {
+    private let lock = NSLock()
+    private let continuation: AsyncStream<Double?>.Continuation
+    private let deliveryTask: Task<Void, Never>
+    private var isAccepting = true
+
+    init(deliver: @escaping @Sendable (Double?) async -> Void) {
+        let pair = AsyncStream<Double?>.makeStream(bufferingPolicy: .unbounded)
+        continuation = pair.continuation
+        deliveryTask = Task {
+            for await value in pair.stream {
+                await deliver(value)
+            }
+        }
+    }
+
+    deinit {
+        stopAccepting()
+        deliveryTask.cancel()
+    }
+
+    func accept(_ value: Double?) {
+        lock.lock()
+        guard isAccepting else {
+            lock.unlock()
+            return
+        }
+        continuation.yield(value)
+        lock.unlock()
+    }
+
+    func stopAccepting() {
+        lock.lock()
+        guard isAccepting else {
+            lock.unlock()
+            return
+        }
+        isAccepting = false
+        continuation.finish()
+        lock.unlock()
+    }
+
+    func finish() async {
+        stopAccepting()
+        await deliveryTask.value
     }
 }
 
@@ -443,27 +575,24 @@ private final class PhotoKitRequestState<Value: Sendable>: @unchecked Sendable {
 }
 
 private final class PhotoLibraryResourceWriteState: @unchecked Sendable {
-    private let destinationURL: URL
-    private let fileHandle: FileHandle
+    private let transaction: PhotoLibraryDestinationTransaction
     private let manager: PHAssetResourceManager
-    private let progress: @Sendable (Double?) async -> Void
+    private let progressDelivery: PhotoLibraryProgressDelivery
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, any Error>?
     private var pendingResult: Result<Void, any Error>?
     private var requestID: PHAssetResourceDataRequestID?
-    private var isComplete = false
+    private var isTerminal = false
     private var shouldCancelRequest = false
 
     init(
-        destinationURL: URL,
-        fileHandle: FileHandle,
+        transaction: PhotoLibraryDestinationTransaction,
         manager: PHAssetResourceManager,
         progress: @escaping @Sendable (Double?) async -> Void
     ) {
-        self.destinationURL = destinationURL
-        self.fileHandle = fileHandle
+        self.transaction = transaction
         self.manager = manager
-        self.progress = progress
+        progressDelivery = PhotoLibraryProgressDelivery(deliver: progress)
     }
 
     func install(_ continuation: CheckedContinuation<Void, any Error>) {
@@ -481,7 +610,7 @@ private final class PhotoLibraryResourceWriteState: @unchecked Sendable {
     func installRequest(_ requestID: PHAssetResourceDataRequestID) {
         lock.lock()
         let shouldCancel = shouldCancelRequest
-        if !isComplete {
+        if !isTerminal {
             self.requestID = requestID
         }
         lock.unlock()
@@ -492,12 +621,12 @@ private final class PhotoLibraryResourceWriteState: @unchecked Sendable {
 
     func write(_ data: Data) {
         lock.lock()
-        guard !isComplete else {
+        guard !isTerminal else {
             lock.unlock()
             return
         }
         do {
-            try fileHandle.write(contentsOf: data)
+            try transaction.write(data)
             lock.unlock()
         } catch {
             lock.unlock()
@@ -507,12 +636,12 @@ private final class PhotoLibraryResourceWriteState: @unchecked Sendable {
 
     func reportProgress(_ value: Double) {
         lock.lock()
-        let active = !isComplete
-        lock.unlock()
-        guard active else { return }
-        Task {
-            await progress(min(max(value, 0), 1))
+        guard !isTerminal else {
+            lock.unlock()
+            return
         }
+        progressDelivery.accept(min(max(value, 0), 1))
+        lock.unlock()
     }
 
     func finish(error: (any Error)?) {
@@ -525,34 +654,47 @@ private final class PhotoLibraryResourceWriteState: @unchecked Sendable {
 
     private func complete(error: (any Error)?, cancelRequest: Bool) {
         lock.lock()
-        guard !isComplete else {
+        guard !isTerminal else {
             lock.unlock()
             return
         }
-        isComplete = true
+        isTerminal = true
         shouldCancelRequest = cancelRequest
-        var finalError = error
-        do {
-            try fileHandle.close()
-        } catch {
-            if finalError == nil { finalError = error }
-        }
-        let continuation = continuation
+        progressDelivery.stopAccepting()
         let requestID = requestID
-        self.continuation = nil
         self.requestID = nil
-        let result: Result<Void, any Error> = finalError.map(Result.failure) ?? .success(())
-        if continuation == nil {
-            pendingResult = result
-        }
         lock.unlock()
 
         if cancelRequest, let requestID {
             manager.cancelDataRequest(requestID)
         }
-        if finalError != nil {
-            try? FileManager.default.removeItem(at: destinationURL)
+
+        Task { [self] in
+            await progressDelivery.finish()
+            let result: Result<Void, any Error>
+            if let error {
+                transaction.rollback()
+                result = .failure(error)
+            } else {
+                do {
+                    try transaction.commit()
+                    result = .success(())
+                } catch {
+                    result = .failure(error)
+                }
+            }
+            resolve(result)
         }
+    }
+
+    private func resolve(_ result: Result<Void, any Error>) {
+        lock.lock()
+        let continuation = continuation
+        self.continuation = nil
+        if continuation == nil {
+            pendingResult = result
+        }
+        lock.unlock()
         continuation?.resume(with: result)
     }
 }
