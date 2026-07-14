@@ -22,21 +22,48 @@ protocol VideoValidating: Sendable {
 }
 
 struct AVFoundationVideoValidator: VideoValidating {
+    typealias VideoTrackLoader = @Sendable (URL) async throws -> Bool
+    typealias DurationLoader = @Sendable (URL) async throws -> CMTime
+
+    private let videoTrackLoader: VideoTrackLoader
+    private let durationLoader: DurationLoader
+
+    init() {
+        videoTrackLoader = { url in
+            let asset = AVURLAsset(url: url)
+            return try await !asset.loadTracks(withMediaType: .video).isEmpty
+        }
+        durationLoader = { url in
+            try await AVURLAsset(url: url).load(.duration)
+        }
+    }
+
+    init(
+        videoTrackLoader: @escaping VideoTrackLoader,
+        durationLoader: @escaping DurationLoader
+    ) {
+        self.videoTrackLoader = videoTrackLoader
+        self.durationLoader = durationLoader
+    }
+
     func validate(_ url: URL) async throws -> PreparedVideoSource {
-        let asset = AVURLAsset(url: url)
-        let tracks: [AVAssetTrack]
+        let hasVideoTrack: Bool
         do {
-            tracks = try await asset.loadTracks(withMediaType: .video)
+            hasVideoTrack = try await videoTrackLoader(url)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw VideoSourcePreparationError.noVideoTrack
         }
-        guard !tracks.isEmpty else {
+        guard hasVideoTrack else {
             throw VideoSourcePreparationError.noVideoTrack
         }
 
         let duration: CMTime
         do {
-            duration = try await asset.load(.duration)
+            duration = try await durationLoader(url)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw VideoSourcePreparationError.invalidDuration
         }
@@ -106,14 +133,22 @@ struct VideoSourcePreparationService: Sendable {
             if Self.isCapacityError(error) {
                 throw VideoSourcePreparationError.insufficientStorage
             }
-            throw VideoSourcePreparationError.assetUnavailable
+            if let sourceError = error as? PhotoLibraryVideoServiceError {
+                switch sourceError {
+                case .assetNotFound, .videoResourceNotFound:
+                    throw VideoSourcePreparationError.assetUnavailable
+                }
+            }
+            throw error
         }
 
         try Task.checkCancellation()
         await reporter.finishTransfer()
+        try Task.checkCancellation()
         let prepared = try await validator.validate(attemptURL)
         try Task.checkCancellation()
         await progress(.preparing(0.20))
+        try Task.checkCancellation()
         succeeded = true
         return PreparedVideoSource(
             temporaryURL: attemptURL,
@@ -133,7 +168,7 @@ struct VideoSourcePreparationService: Sendable {
         }
     }
 
-    private static func isCapacityError(_ error: any Error) -> Bool {
+    static func isCapacityError(_ error: any Error) -> Bool {
         let nsError = error as NSError
         if nsError.domain == NSCocoaErrorDomain,
            nsError.code == CocoaError.Code.fileWriteOutOfSpace.rawValue {

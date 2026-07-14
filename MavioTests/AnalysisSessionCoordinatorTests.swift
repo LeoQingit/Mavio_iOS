@@ -75,7 +75,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         await fixture.userCore.update(user: User(id: "user-b"))
         await gate.release()
-        try await Task.sleep(for: .milliseconds(50))
+        await fixture.coordinator.waitForThumbnailPersistence(sessionID: id)
 
         XCTAssertFalse(
             FileManager.default.fileExists(
@@ -141,6 +141,58 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(invocationCount, 0)
     }
 
+    func testInstallOutOfSpacePersistsPreparingInsufficientStorageFailure() async throws {
+        let fileManager = OutOfSpacePartialFileManager()
+        let fixture = try await makeProvisionalFixture(fileManager: fileManager)
+        let id = try await fixture.coordinator.createProvisionalSession(
+            asset: PhotoLibraryVideo(id: "asset", creationDate: nil, duration: 10),
+            thumbnailData: nil
+        )
+
+        fixture.coordinator.enterSession(id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: id))
+        let persisted = try await fixture.store.load(id: id, ownerUserID: "user-a")
+        XCTAssertEqual(visible.state, .failed)
+        XCTAssertEqual(visible.failureKind, .preparing)
+        XCTAssertEqual(visible.errorMessage, "There is not enough storage to prepare this video.")
+        XCTAssertEqual(persisted, visible)
+    }
+
+    func testCancellationDuringInstallCommitsLocalSourcePausedBeforeStopping() async throws {
+        let fileManager = BlockingPartialFileManager()
+        let runner = AnalysisStartProbe()
+        let fixture = try await makeProvisionalFixture(
+            fileManager: fileManager,
+            runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
+        )
+        let id = try await fixture.coordinator.createProvisionalSession(
+            asset: PhotoLibraryVideo(id: "asset", creationDate: nil, duration: 10),
+            thumbnailData: nil
+        )
+        fixture.coordinator.enterSession(id)
+        await fileManager.waitUntilInstallBlocked()
+        let workerToken = fixture.coordinator.analysisTaskToken(sessionID: id)
+
+        fixture.coordinator.pauseForBackground()
+        fixture.coordinator.retrySession(id)
+        XCTAssertEqual(fixture.coordinator.analysisTaskToken(sessionID: id), workerToken)
+        fileManager.releaseInstall()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: id))
+        let persisted = try await fixture.store.load(id: id, ownerUserID: "user-a")
+        let paths = try await fixture.store.paths(id: id, ownerUserID: "user-a")
+        XCTAssertEqual(visible.state, .paused)
+        XCTAssertEqual(visible.sourceAvailability, .localFile)
+        XCTAssertNil(visible.sourceAssetIdentifier)
+        XCTAssertEqual(persisted, visible)
+        XCTAssertEqual(try Data(contentsOf: paths.source), Data([1, 2, 3]))
+        let runnerInvocationCount = await runner.invocationCount
+        XCTAssertEqual(runnerInvocationCount, 0)
+    }
+
     func testIdentityChangeDuringPreparationCannotInstallSourceOrStartAnalysis() async throws {
         let source = GatedCoordinatorPhotoSource()
         let runner = AnalysisStartProbe()
@@ -158,7 +210,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         await fixture.userCore.update(user: User(id: "user-b"))
         await source.release()
-        try await Task.sleep(for: .milliseconds(100))
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: id)
 
         let persisted = try await fixture.store.load(id: id, ownerUserID: "user-a")
         XCTAssertEqual(persisted.sourceAvailability, .photoAsset)
@@ -198,8 +250,111 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             let current = fixture.coordinator.session(id: fixture.session.id)
             XCTAssertEqual(current?.phase, phase)
             XCTAssertEqual(current?.stageFraction, 1)
+            let persisted = try await fixture.store.load(
+                id: fixture.session.id,
+                ownerUserID: fixture.session.ownerUserID
+            )
+            XCTAssertEqual(persisted, current)
         }
         await probe.release()
+    }
+
+    func testCancelledAnalyzerRejectsCallbacksBeforeWorkerTermination() async throws {
+        let probe = ProgressAnalysisProbe()
+        let fixture = try await makeFixture { _, _, _, callbacks in
+            try await probe.run(callbacks: callbacks)
+        }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await probe.waitUntilStarted()
+
+        fixture.coordinator.pauseForBackground()
+        await probe.emit(stage: .finalizingResults, fraction: 1)
+        await probe.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.overallFraction, 0.20)
+        XCTAssertEqual(persisted, visible)
+    }
+
+    func testInitialStatePersistenceFailureKeepsPriorVisibleAndDurableManifest() async throws {
+        let fileManager = FailingManifestPolicyFileManager()
+        let runner = AnalysisStartProbe()
+        let fixture = try await makeFixture(fileManager: fileManager) { source, _, _, _ in
+            try await runner.run(sourceURL: source)
+        }
+        fileManager.beginFailingManifestPolicy()
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible, fixture.session)
+        XCTAssertEqual(persisted, visible)
+        let invocationCount = await runner.invocationCount
+        XCTAssertEqual(invocationCount, 0)
+    }
+
+    func testAnalyzerProgressPersistenceFailureKeepsLastDurableProgress() async throws {
+        let fileManager = FailingManifestPolicyFileManager()
+        let probe = ProgressAnalysisProbe()
+        let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, callbacks in
+            try await probe.run(callbacks: callbacks)
+        }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await probe.waitUntilStarted()
+        fileManager.beginFailingManifestPolicy()
+
+        await probe.emit(stage: .finalizingResults, fraction: 1)
+        await probe.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.state, .active)
+        XCTAssertEqual(visible.overallFraction, 0.20)
+        XCTAssertEqual(persisted, visible)
+    }
+
+    func testPreparationProgressPersistenceFailureDoesNotInstallOrStartAnalyzer() async throws {
+        let fileManager = FailingManifestPolicyFileManager()
+        let source = GatedCoordinatorPhotoSource()
+        let runner = AnalysisStartProbe()
+        let fixture = try await makeProvisionalFixture(
+            source: source,
+            fileManager: fileManager,
+            runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
+        )
+        let id = try await fixture.coordinator.createProvisionalSession(
+            asset: PhotoLibraryVideo(id: "asset", creationDate: nil, duration: 10),
+            thumbnailData: nil
+        )
+        fixture.coordinator.enterSession(id)
+        await source.waitUntilStarted()
+        fileManager.beginFailingManifestPolicy()
+
+        await source.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: id))
+        let persisted = try await fixture.store.load(id: id, ownerUserID: "user-a")
+        let paths = try await fixture.store.paths(id: id, ownerUserID: "user-a")
+        XCTAssertEqual(visible.sourceAvailability, .photoAsset)
+        XCTAssertEqual(persisted, visible)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
+        let invocationCount = await runner.invocationCount
+        XCTAssertEqual(invocationCount, 0)
     }
 
     func testStaleAnalyzerCallbackCannotCommitProgress() async throws {
@@ -212,7 +367,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.userCore.update(user: User(id: "user-b"))
 
         await probe.emit(stage: .finalizingResults, fraction: 1)
-        try await Task.sleep(for: .milliseconds(50))
+        await probe.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
 
         XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.overallFraction, 0.20)
         await probe.release()
@@ -224,7 +380,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         }
 
         fixture.coordinator.startAnalysis(sessionID: fixture.session.id)
-        try await Task.sleep(for: .milliseconds(100))
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
 
         XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.state, .active)
         let persisted = try await fixture.store.load(
@@ -234,28 +390,106 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(persisted.state, .active)
     }
 
-    func testCancelledTaskCannotClearAReplacementTask() async throws {
+    func testCancelAndImmediateRetryCannotReplaceOrOverlapWorker() async throws {
         let probe = SuspendedAnalysisProbe()
         let fixture = try await makeFixture { _, _, _, _ in
             try await probe.run()
         }
 
         fixture.coordinator.startAnalysis(sessionID: fixture.session.id)
-        try await waitUntil { await probe.invocationCount == 1 }
+        await probe.waitForInvocationCount(1)
+        let firstToken = fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id)
 
         fixture.coordinator.pauseForBackground()
         fixture.coordinator.resumeAnalysis(sessionID: fixture.session.id)
-        try await waitUntil { await probe.invocationCount == 2 }
+        XCTAssertEqual(
+            fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id),
+            firstToken
+        )
+        let countBeforeTermination = await probe.invocationCount
+        XCTAssertEqual(countBeforeTermination, 1)
 
         await probe.release(index: 0)
-        try await Task.sleep(for: .milliseconds(50))
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
         fixture.coordinator.resumeAnalysis(sessionID: fixture.session.id)
-        try await Task.sleep(for: .milliseconds(50))
+        await probe.waitForInvocationCount(2)
 
         let invocationCount = await probe.invocationCount
         XCTAssertEqual(invocationCount, 2)
+        XCTAssertNotEqual(
+            fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id),
+            firstToken
+        )
         fixture.coordinator.pauseForBackground()
         await probe.releaseAll()
+    }
+
+    func testProgressBeforeCommitDrainsThenPersistsCompletion() async throws {
+        let result = makeEmptyResult()
+        let fixture = try await makeFixture { _, _, _, callbacks in
+            callbacks.progress(
+                TennisVideoAnalysisProgress(
+                    stage: .generatingSummary,
+                    stageFraction: 0.75,
+                    detectedHitCount: 4,
+                    clipCount: 2
+                )
+            )
+            try await callbacks.commit(result)
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        try await assertCompleted(fixture)
+    }
+
+    func testLateProgressAfterCommitCannotOverwriteCompletion() async throws {
+        let result = makeEmptyResult()
+        let fixture = try await makeFixture { _, _, _, callbacks in
+            try await callbacks.commit(result)
+            callbacks.progress(
+                TennisVideoAnalysisProgress(
+                    stage: .detectingBallHits,
+                    stageFraction: 0,
+                    detectedHitCount: 99,
+                    clipCount: 99
+                )
+            )
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        try await assertCompleted(fixture)
+    }
+
+    func testReorderedAcceptedProgressCannotRegressCompletedManifest() async throws {
+        let result = makeEmptyResult()
+        let fixture = try await makeFixture { _, _, _, callbacks in
+            callbacks.progress(
+                TennisVideoAnalysisProgress(
+                    stage: .finalizingResults,
+                    stageFraction: 1,
+                    detectedHitCount: 8,
+                    clipCount: 3
+                )
+            )
+            callbacks.progress(
+                TennisVideoAnalysisProgress(
+                    stage: .detectingBallHits,
+                    stageFraction: 0.1,
+                    detectedHitCount: 1,
+                    clipCount: 0
+                )
+            )
+            try await callbacks.commit(result)
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        try await assertCompleted(fixture)
     }
 
     func testDeleteClipRemovesDerivedFilesBeforePersistingClipDeletion() async throws {
@@ -369,6 +603,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
     }
 
     private func makeFixture(
+        fileManager: FileManager = .default,
         runner: @escaping AnalysisSessionCoordinator.AnalysisRunner
     ) async throws -> (
         coordinator: AnalysisSessionCoordinator,
@@ -378,7 +613,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         userCore: UserCore
     ) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let store = AnalysisSessionStore(rootURL: root)
+        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
         let session = makeSession(owner: "user-a")
@@ -399,6 +634,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
     private func makeProvisionalFixture(
         source: any PhotoLibraryVideoServing = SuccessfulCoordinatorPhotoSource(),
         validator: any VideoValidating = CoordinatorVideoValidator(),
+        fileManager: FileManager = .default,
         thumbnailDataPreparation: @escaping AnalysisSessionCoordinator.ThumbnailDataPreparation = { $0 },
         runner: @escaping AnalysisSessionCoordinator.AnalysisRunner = { _, _, _, _ in }
     ) async throws -> (
@@ -408,7 +644,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         userCore: UserCore
     ) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let store = AnalysisSessionStore(rootURL: root)
+        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
         let coordinator = AnalysisSessionCoordinator(
@@ -436,6 +672,39 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             thumbnailFileName: "clip.png",
             cachedExportFileName: "clip.mov"
         )
+    }
+
+    private func makeEmptyResult() -> TennisVideoAnalysisResult {
+        TennisVideoAnalysisResult(
+            originalDuration: CMTime(seconds: 10, preferredTimescale: 600),
+            hits: [],
+            clips: [],
+            keepRanges: [],
+            removedRanges: [],
+            activeDuration: .zero,
+            deadDuration: CMTime(seconds: 10, preferredTimescale: 600),
+            reviewReductionFraction: 1,
+            detectionReport: .init(hits: [], lowConfidenceCandidates: [])
+        )
+    }
+
+    private func assertCompleted(
+        _ fixture: (
+            coordinator: AnalysisSessionCoordinator,
+            store: AnalysisSessionStore,
+            session: AnalysisSession,
+            root: URL,
+            userCore: UserCore
+        )
+    ) async throws {
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.state, .completed)
+        XCTAssertEqual(visible.overallFraction, 1)
+        XCTAssertEqual(persisted, visible)
     }
 
     private func makeSession(owner: String) -> AnalysisSession {
@@ -493,10 +762,12 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 private actor SuspendedAnalysisProbe {
     private(set) var invocationCount = 0
     private var continuations: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var invocationWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
 
     func run() async throws {
         let index = invocationCount
         invocationCount += 1
+        invocationWaiters.removeValue(forKey: invocationCount)?.forEach { $0.resume() }
         await withCheckedContinuation { continuation in
             continuations[index] = continuation
         }
@@ -511,6 +782,13 @@ private actor SuspendedAnalysisProbe {
         let pending = continuations.values
         continuations.removeAll()
         pending.forEach { $0.resume() }
+    }
+
+    func waitForInvocationCount(_ count: Int) async {
+        if invocationCount >= count { return }
+        await withCheckedContinuation { continuation in
+            invocationWaiters[count, default: []].append(continuation)
+        }
     }
 }
 
@@ -692,4 +970,74 @@ private actor ProgressAnalysisProbe {
         releaseWaiter?.resume()
         releaseWaiter = nil
     }
+}
+
+private final class OutOfSpacePartialFileManager: FileManager {
+    override func setAttributes(
+        _ attributes: [FileAttributeKey: Any],
+        ofItemAtPath path: String
+    ) throws {
+        if path.hasSuffix(".partial") {
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+}
+
+private final class BlockingPartialFileManager: FileManager {
+    private let installStarted: AsyncStream<Void>
+    private let installStartedContinuation: AsyncStream<Void>.Continuation
+    private let installRelease = DispatchSemaphore(value: 0)
+
+    override init() {
+        let pair = AsyncStream<Void>.makeStream()
+        installStarted = pair.stream
+        installStartedContinuation = pair.continuation
+        super.init()
+    }
+
+    override func setAttributes(
+        _ attributes: [FileAttributeKey: Any],
+        ofItemAtPath path: String
+    ) throws {
+        if path.hasSuffix(".partial") {
+            installStartedContinuation.yield()
+            installRelease.wait()
+        }
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+
+    func waitUntilInstallBlocked() async {
+        for await _ in installStarted { return }
+    }
+
+    func releaseInstall() {
+        installRelease.signal()
+    }
+}
+
+private final class FailingManifestPolicyFileManager: FileManager {
+    private let lock = NSLock()
+    private var shouldFailManifestPolicy = false
+
+    func beginFailingManifestPolicy() {
+        lock.lock()
+        shouldFailManifestPolicy = true
+        lock.unlock()
+    }
+
+    override func setAttributes(
+        _ attributes: [FileAttributeKey: Any],
+        ofItemAtPath path: String
+    ) throws {
+        lock.lock()
+        let shouldFail = shouldFailManifestPolicy && path.hasSuffix("analysis.json")
+        lock.unlock()
+        if shouldFail { throw ManifestPolicyFailure.expected }
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+}
+
+private enum ManifestPolicyFailure: Error {
+    case expected
 }

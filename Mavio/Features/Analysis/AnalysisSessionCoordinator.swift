@@ -3,6 +3,84 @@ import Foundation
 import MavioVideoClipper
 import Observation
 
+private final class AnalysisProgressInput: @unchecked Sendable {
+    private let lock = NSLock()
+    private let continuation: AsyncStream<TennisVideoAnalysisProgress>.Continuation
+    private var isOpen = true
+
+    init(continuation: AsyncStream<TennisVideoAnalysisProgress>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func enqueue(_ progress: TennisVideoAnalysisProgress) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOpen else { return }
+        continuation.yield(progress)
+    }
+
+    func close() {
+        lock.lock()
+        guard isOpen else {
+            lock.unlock()
+            return
+        }
+        isOpen = false
+        lock.unlock()
+        continuation.finish()
+    }
+}
+
+private final class OrderedAnalysisProgressPipeline: @unchecked Sendable {
+    private let input: AnalysisProgressInput
+    private let consumer: Task<Void, any Error>
+
+    init(
+        apply: @escaping @Sendable (TennisVideoAnalysisProgress) async throws -> Void
+    ) {
+        let pair = AsyncStream<TennisVideoAnalysisProgress>.makeStream()
+        let input = AnalysisProgressInput(continuation: pair.continuation)
+        self.input = input
+        consumer = Task.detached {
+            do {
+                for await progress in pair.stream {
+                    try await apply(progress)
+                }
+            } catch {
+                input.close()
+                throw error
+            }
+        }
+    }
+
+    func enqueue(_ progress: TennisVideoAnalysisProgress) {
+        input.enqueue(progress)
+    }
+
+    func closeAndDrain() async throws {
+        input.close()
+        try await consumer.value
+    }
+
+    func cancelAndDrain() async {
+        input.close()
+        consumer.cancel()
+        _ = await consumer.result
+    }
+}
+
+private actor PreparationProgressFailure {
+    private var error: (any Error)?
+
+    func record(_ error: any Error) {
+        if self.error == nil { self.error = error }
+    }
+
+    func recordedError() -> (any Error)? {
+        error
+    }
+}
+
 enum AnalysisSessionCoordinatorError: Error, LocalizedError {
     case missingUser
     case staleUser
@@ -53,6 +131,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
     @ObservationIgnored private let analysisRunner: AnalysisRunner
     @ObservationIgnored private var analysisTasks: [UUID: AnalysisTaskHandle] = [:]
+    @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
 
     init(
         store: AnalysisSessionStore = AnalysisSessionStore(),
@@ -251,9 +330,10 @@ final class AnalysisSessionCoordinator {
         sessions.insert(session, at: 0)
         pathsBySessionID[id] = paths
         let prepareThumbnail = thumbnailDataPreparation
-        Task { [weak self] in
-            guard let self else { return }
+        let thumbnailTask = Task { [weak self] in
             let preparedData = await prepareThumbnail(thumbnailData)
+            guard let self else { return }
+            defer { self.thumbnailTasks[id] = nil }
             guard let preparedData,
                   await self.userCore.currentIdentity() == identity,
                   let current = self.session(id: id),
@@ -261,6 +341,7 @@ final class AnalysisSessionCoordinator {
             let destination = paths.thumbnails.appendingPathComponent(thumbnailFileName)
             try? preparedData.write(to: destination, options: .atomic)
         }
+        thumbnailTasks[id] = thumbnailTask
         return id
     }
 
@@ -284,6 +365,20 @@ final class AnalysisSessionCoordinator {
 
     func retrySession(_ id: UUID) {
         startAnalysis(sessionID: id)
+    }
+
+    func waitForThumbnailPersistence(sessionID: UUID) async {
+        guard let task = thumbnailTasks[sessionID] else { return }
+        await task.value
+        thumbnailTasks[sessionID] = nil
+    }
+
+    func waitForAnalysisWorker(sessionID: UUID) async {
+        await analysisTasks[sessionID]?.task.value
+    }
+
+    func analysisTaskToken(sessionID: UUID) -> UUID? {
+        analysisTasks[sessionID]?.token
     }
 
     // Task 8 defines priority release. Home is the only confirmed destination for this interim API.
@@ -329,24 +424,25 @@ final class AnalysisSessionCoordinator {
             return
         }
 
-        session.state = .active
-        session.failureKind = nil
-        session.errorMessage = nil
-        if session.resolvedSourceAvailability == .localFile,
-           session.overallFraction < 0.20 {
-            session.phase = .detectingBallHits
-            session.stageName = TennisVideoAnalysisStage.detectingBallHits.title
-            session.stageFraction = 0
-            session.overallFraction = 0.20
-        }
-        guard isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
-        try? await store.save(session, expectedOwnerUserID: identity.userID)
-        guard await userCore.currentIdentity() == identity,
-              isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
-        replace(session)
-
-        var analysisStarted = false
+        var analysisStarted = session.resolvedSourceAvailability == .localFile
+        var progressPipeline: OrderedAnalysisProgressPipeline?
         do {
+            session.state = .active
+            session.failureKind = nil
+            session.errorMessage = nil
+            if session.resolvedSourceAvailability == .localFile,
+               session.overallFraction < 0.20 {
+                session.phase = .detectingBallHits
+                session.stageName = TennisVideoAnalysisStage.detectingBallHits.title
+                session.stageFraction = 0
+                session.overallFraction = 0.20
+            }
+            try await persistAndReplace(
+                session,
+                capturedIdentity: identity,
+                taskToken: taskToken
+            )
+
             if session.resolvedSourceAvailability == .photoAsset {
                 session = try await prepareSource(
                     session: session,
@@ -355,24 +451,31 @@ final class AnalysisSessionCoordinator {
                     taskToken: taskToken
                 )
             }
+            try Task.checkCancellation()
             analysisStarted = true
+            let pipeline = OrderedAnalysisProgressPipeline { [weak self] progress in
+                guard let self else {
+                    throw AnalysisSessionCoordinatorError.staleUser
+                }
+                try await self.apply(
+                    progress: progress,
+                    sessionID: sessionID,
+                    capturedIdentity: identity,
+                    taskToken: taskToken
+                )
+            }
+            progressPipeline = pipeline
             try await analysisRunner(
                 paths.source,
                 paths.checkpoint,
                 paths.thumbnails,
                 AnalysisCallbacks(
-                    progress: { [weak self] progress in
-                        Task { @MainActor in
-                            await self?.apply(
-                                progress: progress,
-                                sessionID: sessionID,
-                                capturedIdentity: identity,
-                                taskToken: taskToken
-                            )
-                        }
+                    progress: { progress in
+                        pipeline.enqueue(progress)
                     },
                     commit: { [weak self] result in
                         guard let self else { return }
+                        try await pipeline.closeAndDrain()
                         try await self.commit(
                             result: result,
                             sessionID: sessionID,
@@ -382,28 +485,29 @@ final class AnalysisSessionCoordinator {
                     }
                 )
             )
+            try await pipeline.closeAndDrain()
         } catch is CancellationError {
+            await progressPipeline?.cancelAndDrain()
             return
         } catch AnalysisSessionCoordinatorError.staleUser {
+            await progressPipeline?.cancelAndDrain()
             return
         } catch {
-            guard await userCore.currentIdentity() == identity,
-                  isCurrentTask(sessionID: sessionID, token: taskToken),
-                  var failed = self.session(id: sessionID),
-                  failed.ownerUserID == identity.userID else { return }
-            failed.state = .failed
-            if analysisStarted {
-                failed.failureKind = .analysis
-            } else {
-                failed.phase = .preparingVideo
-                failed.failureKind = .preparing
-                failed.stageName = TennisVideoAnalysisStage.preparingVideo.title
+            var workerError: any Error = error
+            if let progressPipeline {
+                do {
+                    try await progressPipeline.closeAndDrain()
+                } catch {
+                    workerError = error
+                }
             }
-            failed.errorMessage = Self.errorMessage(for: error)
-            try? await store.save(failed, expectedOwnerUserID: identity.userID)
-            guard await userCore.currentIdentity() == identity,
-                  isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
-            replace(failed)
+            await persistFailure(
+                workerError,
+                analysisStarted: analysisStarted,
+                sessionID: sessionID,
+                capturedIdentity: identity,
+                taskToken: taskToken
+            )
         }
     }
 
@@ -416,20 +520,37 @@ final class AnalysisSessionCoordinator {
         guard let assetIdentifier = session.sourceAssetIdentifier else {
             throw VideoSourcePreparationError.assetUnavailable
         }
-        let prepared = try await sourcePreparationService.prepare(
-            assetIdentifier: assetIdentifier,
-            temporaryDirectory: paths.directory,
-            progress: { [weak self] event in
-                guard let self else { return }
-                await self.apply(
-                    preparationEvent: event,
-                    sessionID: session.id,
-                    capturedIdentity: identity,
-                    taskToken: taskToken
-                )
+        let progressFailure = PreparationProgressFailure()
+        let prepared: PreparedVideoSource
+        do {
+            prepared = try await sourcePreparationService.prepare(
+                assetIdentifier: assetIdentifier,
+                temporaryDirectory: paths.directory,
+                progress: { [weak self] event in
+                    guard let self else { return }
+                    guard await progressFailure.recordedError() == nil else { return }
+                    do {
+                        try await self.apply(
+                            preparationEvent: event,
+                            sessionID: session.id,
+                            capturedIdentity: identity,
+                            taskToken: taskToken
+                        )
+                    } catch {
+                        await progressFailure.record(error)
+                    }
+                }
+            )
+        } catch {
+            if let progressError = await progressFailure.recordedError() {
+                throw progressError
             }
-        )
+            throw error
+        }
         defer { try? FileManager.default.removeItem(at: prepared.temporaryURL) }
+        if let progressError = await progressFailure.recordedError() {
+            throw progressError
+        }
 
         guard await userCore.currentIdentity() == identity,
               isCurrentTask(sessionID: session.id, token: taskToken),
@@ -440,7 +561,7 @@ final class AnalysisSessionCoordinator {
         }
 
         var installed = false
-        var persisted = false
+        var sourceCommitted = false
         do {
             try await store.installSource(
                 prepared.temporaryURL,
@@ -453,23 +574,45 @@ final class AnalysisSessionCoordinator {
                 throw AnalysisSessionCoordinatorError.staleUser
             }
 
-            let updated = Self.installing(prepared, in: current)
-            try await store.save(updated, expectedOwnerUserID: identity.userID)
-            persisted = true
-            guard await userCore.currentIdentity() == identity,
-                  isCurrentTask(sessionID: session.id, token: taskToken) else {
-                throw AnalysisSessionCoordinatorError.staleUser
+            var updated = Self.installing(
+                prepared,
+                in: current,
+                state: isTaskCancelled(sessionID: session.id, token: taskToken)
+                    ? .paused
+                    : .active
+            )
+            try await persistAndReplace(
+                updated,
+                capturedIdentity: identity,
+                taskToken: taskToken,
+                allowCancelled: true
+            )
+            if isTaskCancelled(sessionID: session.id, token: taskToken) {
+                if updated.state != .paused {
+                    updated = Self.installing(prepared, in: current, state: .paused)
+                    try await persistAndReplace(
+                        updated,
+                        capturedIdentity: identity,
+                        taskToken: taskToken,
+                        allowCancelled: true
+                    )
+                }
+                sourceCommitted = true
+                throw CancellationError()
             }
-            replace(updated)
+            sourceCommitted = true
             return updated
         } catch {
-            if persisted {
-                try? await store.save(current, expectedOwnerUserID: identity.userID)
+            let mappedError: any Error = VideoSourcePreparationService.isCapacityError(error)
+                ? VideoSourcePreparationError.insufficientStorage
+                : error
+            guard isCurrentTask(sessionID: session.id, token: taskToken) else {
+                throw mappedError
             }
-            if installed {
+            if installed && !sourceCommitted {
                 try? FileManager.default.removeItem(at: paths.source)
             }
-            throw error
+            throw mappedError
         }
     }
 
@@ -478,12 +621,17 @@ final class AnalysisSessionCoordinator {
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
         taskToken: UUID
-    ) async {
+    ) async throws {
+        guard !isTaskCancelled(sessionID: sessionID, token: taskToken) else {
+            throw CancellationError()
+        }
         guard await userCore.currentIdentity() == capturedIdentity,
               isCurrentTask(sessionID: sessionID, token: taskToken),
               var session = session(id: sessionID),
               session.ownerUserID == capturedIdentity.userID,
-              session.state == .active else { return }
+              session.state == .active else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
 
         switch preparationEvent {
         case let .downloading(fraction):
@@ -498,10 +646,11 @@ final class AnalysisSessionCoordinator {
             session.stageFraction = clamped / 0.20
             session.overallFraction = clamped
         }
-        try? await store.save(session, expectedOwnerUserID: capturedIdentity.userID)
-        guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
-        replace(session)
+        try await persistAndReplace(
+            session,
+            capturedIdentity: capturedIdentity,
+            taskToken: taskToken
+        )
     }
 
     private func apply(
@@ -509,13 +658,18 @@ final class AnalysisSessionCoordinator {
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
         taskToken: UUID
-    ) async {
-        guard progress.stage != .preparingVideo,
-              await userCore.currentIdentity() == capturedIdentity,
+    ) async throws {
+        guard progress.stage != .preparingVideo else { return }
+        guard !isTaskCancelled(sessionID: sessionID, token: taskToken) else {
+            throw CancellationError()
+        }
+        guard await userCore.currentIdentity() == capturedIdentity,
               isCurrentTask(sessionID: sessionID, token: taskToken),
               var session = session(id: sessionID),
               session.ownerUserID == capturedIdentity.userID,
-              session.state == .active else { return }
+              session.state == .active else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
         let fraction = min(max(progress.stageFraction, 0), 1)
         let mapping = Self.mapping(for: progress.stage)
         session.phase = mapping.phase
@@ -524,10 +678,11 @@ final class AnalysisSessionCoordinator {
         session.overallFraction = mapping.base + fraction * 0.20
         session.detectedHitCount = progress.detectedHitCount
         session.detectedClipCount = progress.clipCount
-        try? await store.save(session, expectedOwnerUserID: capturedIdentity.userID)
-        guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
-        replace(session)
+        try await persistAndReplace(
+            session,
+            capturedIdentity: capturedIdentity,
+            taskToken: taskToken
+        )
     }
 
     private func commit(
@@ -536,6 +691,9 @@ final class AnalysisSessionCoordinator {
         capturedIdentity: UserSessionIdentity,
         taskToken: UUID
     ) async throws {
+        guard !isTaskCancelled(sessionID: sessionID, token: taskToken) else {
+            throw CancellationError()
+        }
         guard await userCore.currentIdentity() == capturedIdentity,
               isCurrentTask(sessionID: sessionID, token: taskToken),
               var session = session(id: sessionID),
@@ -581,19 +739,93 @@ final class AnalysisSessionCoordinator {
         }
         session.originalMaximumClipOrdinal = result.clips.map(\.displayOrder).max() ?? 0
 
-        try await store.save(session, expectedOwnerUserID: capturedIdentity.userID)
-        guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: sessionID, token: taskToken) else {
-            throw AnalysisSessionCoordinatorError.staleUser
-        }
-        replace(session)
+        try await persistAndReplace(
+            session,
+            capturedIdentity: capturedIdentity,
+            taskToken: taskToken
+        )
         if !session.clips.isEmpty {
             completedSessionID = session.id
         }
     }
 
+    private func persistAndReplace(
+        _ candidate: AnalysisSession,
+        capturedIdentity: UserSessionIdentity,
+        taskToken: UUID,
+        allowCancelled: Bool = false
+    ) async throws {
+        guard await userCore.currentIdentity() == capturedIdentity,
+              isCurrentTask(sessionID: candidate.id, token: taskToken),
+              allowCancelled || !isTaskCancelled(sessionID: candidate.id, token: taskToken),
+              let previous = session(id: candidate.id),
+              previous.ownerUserID == capturedIdentity.userID,
+              candidate.ownerUserID == capturedIdentity.userID else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+
+        do {
+            try await store.save(candidate, expectedOwnerUserID: capturedIdentity.userID)
+        } catch {
+            let persistenceError = error
+            do {
+                try await store.save(previous, expectedOwnerUserID: capturedIdentity.userID)
+            } catch {
+                // A failed rollback is not published in memory; preserve the initiating error.
+            }
+            throw persistenceError
+        }
+        guard await userCore.currentIdentity() == capturedIdentity,
+              isCurrentTask(sessionID: candidate.id, token: taskToken),
+              allowCancelled || !isTaskCancelled(sessionID: candidate.id, token: taskToken) else {
+            if isCurrentTask(sessionID: candidate.id, token: taskToken) {
+                try await store.save(previous, expectedOwnerUserID: capturedIdentity.userID)
+            }
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+        replace(candidate)
+    }
+
+    private func persistFailure(
+        _ error: any Error,
+        analysisStarted: Bool,
+        sessionID: UUID,
+        capturedIdentity: UserSessionIdentity,
+        taskToken: UUID
+    ) async {
+        guard await userCore.currentIdentity() == capturedIdentity,
+              isCurrentTask(sessionID: sessionID, token: taskToken),
+              var failed = session(id: sessionID),
+              failed.ownerUserID == capturedIdentity.userID,
+              failed.state != .completed else { return }
+
+        failed.state = .failed
+        if analysisStarted {
+            failed.failureKind = .analysis
+        } else {
+            failed.phase = .preparingVideo
+            failed.failureKind = .preparing
+            failed.stageName = TennisVideoAnalysisStage.preparingVideo.title
+        }
+        failed.errorMessage = Self.errorMessage(for: error)
+        do {
+            try await persistAndReplace(
+                failed,
+                capturedIdentity: capturedIdentity,
+                taskToken: taskToken
+            )
+        } catch {
+            // The prior in-memory value remains aligned with the last known durable value.
+        }
+    }
+
     private func isCurrentTask(sessionID: UUID, token: UUID) -> Bool {
         analysisTasks[sessionID]?.token == token
+    }
+
+    private func isTaskCancelled(sessionID: UUID, token: UUID) -> Bool {
+        guard let handle = analysisTasks[sessionID], handle.token == token else { return true }
+        return handle.task.isCancelled
     }
 
     private static func mapping(
@@ -610,7 +842,8 @@ final class AnalysisSessionCoordinator {
 
     private static func installing(
         _ prepared: PreparedVideoSource,
-        in session: AnalysisSession
+        in session: AnalysisSession,
+        state: AnalysisSessionState
     ) -> AnalysisSession {
         AnalysisSession(
             id: session.id,
@@ -623,7 +856,7 @@ final class AnalysisSessionCoordinator {
             sourceModificationDate: prepared.modificationDate,
             originalDuration: PersistedMediaTime(prepared.duration),
             analysisOptionsVersion: session.analysisOptionsVersion,
-            state: session.state,
+            state: state,
             phase: .detectingBallHits,
             failureKind: nil,
             sourceAvailability: .localFile,
@@ -725,7 +958,6 @@ final class AnalysisSessionCoordinator {
 
     private func cancelAnalysisTasks() {
         analysisTasks.values.forEach { $0.task.cancel() }
-        analysisTasks.removeAll()
     }
 
     static func sessionTitle(for date: Date, calendar: Calendar = .current) -> String {

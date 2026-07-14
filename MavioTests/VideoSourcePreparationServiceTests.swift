@@ -101,11 +101,73 @@ final class VideoSourcePreparationServiceTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
     }
 
+    func testMissingVideoResourceMapsToAssetUnavailable() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = VideoSourcePreparationService(
+            source: PreparationPhotoSource(error: PhotoLibraryVideoServiceError.videoResourceNotFound),
+            validator: PreparationVideoValidator(result: .success(validatedSource()))
+        )
+
+        await assertThrows(.assetUnavailable) {
+            _ = try await service.prepare(
+                assetIdentifier: "missing-resource",
+                temporaryDirectory: root,
+                progress: { _ in }
+            )
+        }
+    }
+
+    func testUnexpectedSourceErrorIsPreservedExactly() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = VideoSourcePreparationService(
+            source: PreparationPhotoSource(error: PreparationUnexpectedError.expected),
+            validator: PreparationVideoValidator(result: .success(validatedSource()))
+        )
+
+        do {
+            _ = try await service.prepare(
+                assetIdentifier: "asset",
+                temporaryDirectory: root,
+                progress: { _ in }
+            )
+            XCTFail("Unexpected source errors must be preserved")
+        } catch let error as PreparationUnexpectedError {
+            XCTAssertEqual(error, .expected)
+        } catch {
+            XCTFail("Expected PreparationUnexpectedError, got \(error)")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
     func testOutOfSpaceMapsToInsufficientStorage() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let service = VideoSourcePreparationService(
             source: PreparationPhotoSource(error: CocoaError(.fileWriteOutOfSpace)),
+            validator: PreparationVideoValidator(result: .success(validatedSource()))
+        )
+
+        await assertThrows(.insufficientStorage) {
+            _ = try await service.prepare(
+                assetIdentifier: "asset",
+                temporaryDirectory: root,
+                progress: { _ in }
+            )
+        }
+    }
+
+    func testNestedOutOfSpaceMapsToInsufficientStorage() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let nested = NSError(
+            domain: NSCocoaErrorDomain,
+            code: CocoaError.Code.fileWriteUnknown.rawValue,
+            userInfo: [NSUnderlyingErrorKey: CocoaError(.fileWriteOutOfSpace)]
+        )
+        let service = VideoSourcePreparationService(
+            source: PreparationPhotoSource(error: nested),
             validator: PreparationVideoValidator(result: .success(validatedSource()))
         )
 
@@ -147,7 +209,73 @@ final class VideoSourcePreparationServiceTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
     }
 
-    func testNativeValidatorRejectsMissingVideoTrackAndInvalidDuration() async throws {
+    func testCancellationAfterValidatorReturnsCleansAttempt() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let validator = GatedPreparationVideoValidator(result: validatedSource())
+        let service = VideoSourcePreparationService(
+            source: PreparationPhotoSource(progressValues: [1]),
+            validator: validator
+        )
+        let task = Task {
+            try await service.prepare(
+                assetIdentifier: "asset",
+                temporaryDirectory: root,
+                progress: { _ in }
+            )
+        }
+        await validator.waitUntilStarted()
+
+        task.cancel()
+        await validator.release()
+
+        await assertCancellation(task)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
+    func testCancellationAfterFinalProgressCallbackCleansAttempt() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gate = FinalProgressGate()
+        let service = VideoSourcePreparationService(
+            source: PreparationPhotoSource(progressValues: [1]),
+            validator: PreparationVideoValidator(result: .success(validatedSource()))
+        )
+        let task = Task {
+            try await service.prepare(
+                assetIdentifier: "asset",
+                temporaryDirectory: root,
+                progress: { event in await gate.receive(event) }
+            )
+        }
+        await gate.waitUntilBlocked()
+
+        task.cancel()
+        await gate.release()
+
+        await assertCancellation(task)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
+    func testNativeValidatorPreservesTrackLoadCancellation() async {
+        let validator = AVFoundationVideoValidator(
+            videoTrackLoader: { _ in throw CancellationError() },
+            durationLoader: { _ in .zero }
+        )
+
+        await assertValidatorCancellation(validator)
+    }
+
+    func testNativeValidatorPreservesDurationLoadCancellation() async {
+        let validator = AVFoundationVideoValidator(
+            videoTrackLoader: { _ in true },
+            durationLoader: { _ in throw CancellationError() }
+        )
+
+        await assertValidatorCancellation(validator)
+    }
+
+    func testNativeValidatorRejectsMalformedInputAsMissingVideoTrack() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let empty = root.appendingPathComponent("empty.mov")
@@ -157,7 +285,7 @@ final class VideoSourcePreparationServiceTests: XCTestCase {
             _ = try await AVFoundationVideoValidator().validate(empty)
             XCTFail("An empty file must not validate as video")
         } catch let error as VideoSourcePreparationError {
-            XCTAssertTrue(error == .noVideoTrack || error == .invalidDuration)
+            XCTAssertEqual(error, .noVideoTrack)
         }
     }
 
@@ -189,6 +317,32 @@ final class VideoSourcePreparationServiceTests: XCTestCase {
             XCTFail("Expected \(expected), got \(error)")
         }
     }
+
+    private func assertCancellation(
+        _ task: Task<PreparedVideoSource, any Error>
+    ) async {
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    private func assertValidatorCancellation(_ validator: AVFoundationVideoValidator) async {
+        do {
+            _ = try await validator.validate(URL(fileURLWithPath: "/unused.mov"))
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+}
+
+private enum PreparationUnexpectedError: Error, Equatable {
+    case expected
 }
 
 private actor PreparationEventRecorder {
@@ -274,5 +428,63 @@ private struct PreparationVideoValidator: VideoValidating {
             modificationDate: value.modificationDate
         )
         return value
+    }
+}
+
+private actor GatedPreparationVideoValidator: VideoValidating {
+    private let result: PreparedVideoSource
+    private var started = false
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    init(result: PreparedVideoSource) {
+        self.result = result
+    }
+
+    func validate(_ url: URL) async throws -> PreparedVideoSource {
+        started = true
+        startWaiter?.resume()
+        startWaiter = nil
+        await withCheckedContinuation { releaseWaiter = $0 }
+        return PreparedVideoSource(
+            temporaryURL: url,
+            duration: result.duration,
+            byteCount: result.byteCount,
+            modificationDate: result.modificationDate
+        )
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+
+    func release() {
+        releaseWaiter?.resume()
+        releaseWaiter = nil
+    }
+}
+
+private actor FinalProgressGate {
+    private var blocked = false
+    private var blockedWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func receive(_ event: VideoSourcePreparationEvent) async {
+        guard event == .preparing(0.20) else { return }
+        blocked = true
+        blockedWaiter?.resume()
+        blockedWaiter = nil
+        await withCheckedContinuation { releaseWaiter = $0 }
+    }
+
+    func waitUntilBlocked() async {
+        if blocked { return }
+        await withCheckedContinuation { blockedWaiter = $0 }
+    }
+
+    func release() {
+        releaseWaiter?.resume()
+        releaseWaiter = nil
     }
 }

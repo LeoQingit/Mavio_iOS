@@ -43,7 +43,7 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
     }
 
-    func testSourceInstallLeavesNoPartialFile() async throws {
+    func testExternalSourceInstallCopiesAndLeavesInputInPlace() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -56,7 +56,24 @@ final class AnalysisSessionStoreTests: XCTestCase {
         try await store.installSource(incoming, for: session, expectedOwnerUserID: "user-a")
 
         XCTAssertEqual(try Data(contentsOf: paths.source), Data([1, 2, 3]))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path + ".partial"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: incoming.path))
+        XCTAssertTrue(try partialFiles(in: paths.directory).isEmpty)
+    }
+
+    func testOwnerDirectorySourceInstallMovesAndConsumesInput() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let session = makeSession(owner: "user-a")
+        let paths = try await store.createProvisional(session)
+        let incoming = paths.directory.appendingPathComponent("source-preparation-attempt.mov")
+        try Data([4, 5, 6]).write(to: incoming)
+
+        try await store.installSource(incoming, for: session, expectedOwnerUserID: "user-a")
+
+        XCTAssertEqual(try Data(contentsOf: paths.source), Data([4, 5, 6]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: incoming.path))
+        XCTAssertTrue(try partialFiles(in: paths.directory).isEmpty)
     }
 
     func testFailedSourceInstallRemovesPartialFile() async throws {
@@ -73,7 +90,7 @@ final class AnalysisSessionStoreTests: XCTestCase {
             try await store.installSource(incoming, for: session, expectedOwnerUserID: "user-a")
             XCTFail("Installing a source with a partial policy failure should fail")
         } catch {
-            XCTAssertFalse(fileManager.fileExists(atPath: paths.source.path + ".partial"))
+            XCTAssertTrue(try partialFiles(in: paths.directory, fileManager: fileManager).isEmpty)
             XCTAssertFalse(fileManager.fileExists(atPath: paths.source.path))
         }
     }
@@ -91,7 +108,59 @@ final class AnalysisSessionStoreTests: XCTestCase {
         try await store.installSource(incoming, for: session, expectedOwnerUserID: "user-a")
 
         XCTAssertEqual(try Data(contentsOf: paths.source), Data([1, 2, 3]))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path + ".partial"))
+        XCTAssertTrue(try partialFiles(in: paths.directory).isEmpty)
+    }
+
+    func testFailedOwnerDirectoryReplacementPreservesExistingFinalSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = PartialPolicyFailingFileManager()
+        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        let session = makeSession(owner: "user-a")
+        let paths = try await store.createProvisional(session)
+        try Data([9, 9, 9]).write(to: paths.source)
+        let incoming = paths.directory.appendingPathComponent("source-preparation-attempt.mov")
+        try Data([1, 2, 3]).write(to: incoming)
+
+        do {
+            try await store.installSource(incoming, for: session, expectedOwnerUserID: "user-a")
+            XCTFail("Installing with a partial policy failure should fail")
+        } catch {
+            XCTAssertEqual(try Data(contentsOf: paths.source), Data([9, 9, 9]))
+            XCTAssertTrue(try partialFiles(in: paths.directory, fileManager: fileManager).isEmpty)
+        }
+    }
+
+    func testErrorAfterReplacementRestoresExistingFinalSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = FileManager()
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            fileManager: fileManager,
+            sourceReplacement: { fileManager, final, partial, backupName in
+                _ = try fileManager.replaceItemAt(
+                    final,
+                    withItemAt: partial,
+                    backupItemName: backupName,
+                    options: .withoutDeletingBackupItem
+                )
+                throw PostReplacementFailure.expected
+            }
+        )
+        let session = makeSession(owner: "user-a")
+        let paths = try await store.createProvisional(session)
+        try Data([9, 9, 9]).write(to: paths.source)
+        let incoming = paths.directory.appendingPathComponent("source-preparation-attempt.mov")
+        try Data([1, 2, 3]).write(to: incoming)
+
+        do {
+            try await store.installSource(incoming, for: session, expectedOwnerUserID: "user-a")
+            XCTFail("An error after replacement should fail installation")
+        } catch {
+            XCTAssertEqual(try Data(contentsOf: paths.source), Data([9, 9, 9]))
+            XCTAssertTrue(try partialFiles(in: paths.directory, fileManager: fileManager).isEmpty)
+        }
     }
 
     func testDebugBootstrapRequiresAnExplicitNonEmptyID() {
@@ -274,6 +343,16 @@ final class AnalysisSessionStoreTests: XCTestCase {
             originalMaximumClipOrdinal: 0
         )
     }
+
+    private func partialFiles(
+        in directory: URL,
+        fileManager: FileManager = .default
+    ) throws -> [URL] {
+        try fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        ).filter { $0.lastPathComponent.hasSuffix(".partial") }
+    }
 }
 
 private final class PartialPolicyFailingFileManager: FileManager {
@@ -289,5 +368,9 @@ private final class PartialPolicyFailingFileManager: FileManager {
 }
 
 private enum PartialPolicyFailure: Error {
+    case expected
+}
+
+private enum PostReplacementFailure: Error {
     case expected
 }

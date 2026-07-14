@@ -16,11 +16,31 @@ struct AnalysisSessionPaths: Sendable {
 }
 
 actor AnalysisSessionStore {
+    typealias SourceReplacement = @Sendable (
+        FileManager,
+        URL,
+        URL,
+        String
+    ) throws -> Void
+
     private let rootURL: URL
     private let fileManager: FileManager
+    private let sourceReplacement: SourceReplacement
 
-    init(rootURL: URL? = nil, fileManager: FileManager = .default) {
+    init(
+        rootURL: URL? = nil,
+        fileManager: FileManager = .default,
+        sourceReplacement: @escaping SourceReplacement = { fileManager, final, partial, backup in
+            _ = try fileManager.replaceItemAt(
+                final,
+                withItemAt: partial,
+                backupItemName: backup,
+                options: .withoutDeletingBackupItem
+            )
+        }
+    ) {
         self.fileManager = fileManager
+        self.sourceReplacement = sourceReplacement
         if let rootURL {
             self.rootURL = rootURL
         } else {
@@ -74,22 +94,58 @@ actor AnalysisSessionStore {
             throw AnalysisSessionStoreError.ownerMismatch
         }
         let paths = try paths(id: session.id, ownerUserID: expectedOwnerUserID)
-        let partial = URL(fileURLWithPath: paths.source.path + ".partial")
-        if fileManager.fileExists(atPath: partial.path) {
-            try fileManager.removeItem(at: partial)
-        }
+        let attemptID = UUID().uuidString.lowercased()
+        let partial = paths.directory.appendingPathComponent(
+            ".source-install-\(attemptID).partial"
+        )
+        let backupName = ".source-install-\(attemptID).backup"
+        let backup = paths.directory.appendingPathComponent(backupName)
+        let standardizedInput = input.standardizedFileURL
+        let canMoveInput = standardizedInput.deletingLastPathComponent() ==
+            paths.directory.standardizedFileURL
+            && standardizedInput != paths.source.standardizedFileURL
+            && !standardizedInput.lastPathComponent.hasSuffix(".partial")
 
         do {
-            try fileManager.copyItem(at: input, to: partial)
+            if canMoveInput {
+                try fileManager.moveItem(at: input, to: partial)
+            } else {
+                try fileManager.copyItem(at: input, to: partial)
+            }
             try applyStoragePolicy(to: partial)
             if fileManager.fileExists(atPath: paths.source.path) {
-                _ = try fileManager.replaceItemAt(paths.source, withItemAt: partial)
+                try sourceReplacement(
+                    fileManager,
+                    paths.source,
+                    partial,
+                    backupName
+                )
+                try? fileManager.removeItem(at: backup)
             } else {
                 try fileManager.moveItem(at: partial, to: paths.source)
             }
         } catch {
-            try? fileManager.removeItem(at: partial)
-            throw error
+            let installationError = error
+            var rollbackError: (any Error)?
+            if fileManager.fileExists(atPath: backup.path) {
+                do {
+                    if fileManager.fileExists(atPath: paths.source.path) {
+                        try fileManager.removeItem(at: paths.source)
+                    }
+                    try fileManager.moveItem(at: backup, to: paths.source)
+                } catch {
+                    rollbackError = error
+                }
+            }
+            do {
+                if fileManager.fileExists(atPath: partial.path) {
+                    try fileManager.removeItem(at: partial)
+                }
+            } catch {
+                if rollbackError == nil { rollbackError = error }
+            }
+            if let rollbackError { throw rollbackError }
+            throw installationError
         }
     }
 
