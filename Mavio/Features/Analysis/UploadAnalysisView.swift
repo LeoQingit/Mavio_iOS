@@ -1,4 +1,6 @@
+import Photos
 import SwiftUI
+import UIKit
 
 struct UploadAnalysisView: View {
     enum Metrics {
@@ -33,7 +35,7 @@ struct UploadAnalysisView: View {
     let coordinator: AnalysisSessionCoordinator
     let flow: HomeAnalysisFlow
 
-    @State private var isFailureAlertVisible = false
+    @State private var isPermissionAlertVisible = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,7 +46,8 @@ struct UploadAnalysisView: View {
                     VStack(spacing: 0) {
                         AnalysisSessionCard(
                             session: session,
-                            thumbnailURL: thumbnailURL(for: session)
+                            thumbnailURL: thumbnailURL(for: session),
+                            onRetry: retrySession
                         )
                         .frame(height: Metrics.sessionHeight)
                         .padding(.top, Metrics.sessionTopPadding)
@@ -56,8 +59,13 @@ struct UploadAnalysisView: View {
                         .padding(.top, Metrics.progressTopPadding)
 
                         HStack(spacing: Metrics.statsSpacing) {
-                            statCard(value: session.ballHitCount, title: Copy.ballHits)
-                            statCard(value: session.clipCount, title: Copy.clips)
+                            let counts = AnalysisProgressPresentation.reliableCounts(
+                                phase: session.resolvedPhase,
+                                hits: session.ballHitCount,
+                                clips: session.clipCount
+                            )
+                            statCard(value: counts.hits, title: Copy.ballHits)
+                            statCard(value: counts.clips, title: Copy.clips)
                         }
                         .padding(.top, Metrics.statsTopPadding)
 
@@ -72,22 +80,11 @@ struct UploadAnalysisView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MavioUI.Colors.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .task {
-            if let session = coordinator.session(id: sessionID),
-               session.state == .paused || session.state == .active {
-                coordinator.resumeAnalysis(sessionID: sessionID)
-            }
-        }
-        .onChange(of: coordinator.session(id: sessionID)?.state) { _, state in
-            isFailureAlertVisible = state == .failed
-        }
-        .alert("Analysis Failed", isPresented: $isFailureAlertVisible) {
-            Button("Retry") {
-                coordinator.resumeAnalysis(sessionID: sessionID)
-            }
+        .alert("Photos Access Required", isPresented: permissionBinding) {
             Button("Cancel", role: .cancel) {}
+            Button("Open Settings") { coordinator.openSettingsForRetry(sessionID) }
         } message: {
-            Text(coordinator.session(id: sessionID)?.errorMessage ?? "Unable to analyze this video.")
+            Text("Allow photo library access in Settings to choose videos.")
         }
     }
 
@@ -142,5 +139,41 @@ struct UploadAnalysisView: View {
             return nil
         }
         return paths.thumbnails.appendingPathComponent(fileName)
+    }
+
+    private func retrySession() {
+        guard let session = coordinator.session(id: sessionID), session.state == .failed else {
+            return
+        }
+        let authorization = PhotoLibraryAuthorization(
+            PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        )
+        if AnalysisProgressPresentation.requiresPhotosPermissionForRetry(
+            sourceAvailability: session.resolvedSourceAvailability,
+            authorization: authorization
+        ) {
+            isPermissionAlertVisible = true
+            return
+        }
+        coordinator.retrySession(sessionID)
+    }
+
+    private var permissionBinding: Binding<Bool> {
+        Binding(
+            get: { isPermissionAlertVisible },
+            set: { isPermissionAlertVisible = $0 }
+        )
+    }
+}
+
+extension AnalysisSessionCoordinator {
+    func openSettingsForRetry(_ sessionID: UUID) {
+        guard let session = session(id: sessionID),
+              session.state == .failed,
+              session.resolvedSourceAvailability == .photoAsset,
+              let settingsURL = URL(string: UIApplication.openSettingsURLString) else {
+            return
+        }
+        UIApplication.shared.open(settingsURL)
     }
 }

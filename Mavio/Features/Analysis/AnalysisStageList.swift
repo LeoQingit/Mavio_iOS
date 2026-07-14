@@ -2,25 +2,30 @@ import SwiftUI
 
 struct AnalysisStageList: View {
     static let height: CGFloat = 212
+    static let warningSize: CGFloat = 18
 
     private struct StageRow: Identifiable {
         let id: Int
         let title: String
-        let packageTitle: String
         let icon: String
     }
 
     private static let rows = [
-        StageRow(id: 0, title: "Preparing video", packageTitle: "Preparing video", icon: MavioUI.Assets.iconAnalysisStepPreparing),
-        StageRow(id: 1, title: "Detecting ball hits", packageTitle: "Detecting ball hits", icon: MavioUI.Assets.iconAnalysisStepDetectingBallHits),
-        StageRow(id: 2, title: "Creating clips", packageTitle: "Creating clips", icon: MavioUI.Assets.iconAnalysisStepCreatingClips),
-        StageRow(id: 3, title: "Generating session summary", packageTitle: "Generating summary", icon: MavioUI.Assets.iconAnalysisStepGeneratingSummary),
-        StageRow(id: 4, title: "Finalizing results", packageTitle: "Finalizing results", icon: MavioUI.Assets.iconAnalysisStepFinalizingResults)
+        StageRow(id: 0, title: "Preparing video", icon: MavioUI.Assets.iconAnalysisStepPreparing),
+        StageRow(id: 1, title: "Detecting ball hits", icon: MavioUI.Assets.iconAnalysisStepDetectingBallHits),
+        StageRow(id: 2, title: "Creating clips", icon: MavioUI.Assets.iconAnalysisStepCreatingClips),
+        StageRow(id: 3, title: "Generating session summary", icon: MavioUI.Assets.iconAnalysisStepGeneratingSummary),
+        StageRow(id: 4, title: "Finalizing results", icon: MavioUI.Assets.iconAnalysisStepFinalizingResults)
     ]
 
     let session: AnalysisSession
 
     var body: some View {
+        let states = AnalysisProgressPresentation.stageStates(
+            state: session.state,
+            phase: session.resolvedPhase
+        )
+
         ZStack(alignment: .leading) {
             LinearGradient(
                 colors: [.white.opacity(0), .white, .white.opacity(0)],
@@ -33,6 +38,7 @@ struct AnalysisStageList: View {
 
             VStack(spacing: 0) {
                 ForEach(Self.rows) { row in
+                    let state = states[row.id]
                     HStack(spacing: 12) {
                         ZStack {
                             Circle()
@@ -43,16 +49,27 @@ struct AnalysisStageList: View {
                                 .resizable()
                                 .scaledToFit()
                                 .frame(width: 18, height: 18)
+                                .opacity(state == .inactive ? 0.35 : 1)
                         }
 
                         Text(row.title)
                             .font(MavioUI.Typography.inter(13))
-                            .foregroundStyle(MavioUI.Colors.textPrimary)
+                            .foregroundStyle(
+                                state == .inactive
+                                    ? MavioUI.Colors.textSecondary
+                                    : MavioUI.Colors.textPrimary
+                            )
                             .lineLimit(1)
 
                         Spacer(minLength: 4)
 
-                        stageStatus(for: row)
+                        stageStatus(for: state)
+                            .id(state)
+                            .transition(.opacity)
+                            .animation(
+                                .easeInOut(duration: AnalysisSessionCard.Metrics.transitionDuration),
+                                value: state
+                            )
                     }
                     .frame(height: Self.height / CGFloat(Self.rows.count))
                 }
@@ -67,24 +84,28 @@ struct AnalysisStageList: View {
     }
 
     @ViewBuilder
-    private func stageStatus(for row: StageRow) -> some View {
-        if session.state == .completed || row.id < currentStageIndex {
+    private func stageStatus(for state: AnalysisProgressPresentation.StageState) -> some View {
+        switch state {
+        case .completed:
             Image(MavioUI.Assets.iconAnalysisStepComplete)
                 .resizable()
                 .scaledToFit()
                 .frame(width: 18, height: 18)
-        } else if row.id == currentStageIndex && session.state == .active {
+        case .loading:
             MiniAnalysisSpinner()
-        } else {
+        case .failed:
+            Image(MavioUI.Assets.iconAnalysisWarning)
+                .resizable()
+                .scaledToFit()
+                .frame(width: Self.warningSize, height: Self.warningSize)
+                .accessibilityHidden(true)
+        case .inactive:
             Circle()
                 .stroke(MavioUI.Colors.textSecondary.opacity(0.35), lineWidth: 2)
                 .frame(width: 18, height: 18)
         }
     }
 
-    private var currentStageIndex: Int {
-        Self.rows.first(where: { $0.packageTitle == session.stageName })?.id ?? 0
-    }
 }
 
 struct MiniAnalysisSpinner: View {

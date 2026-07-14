@@ -22,6 +22,8 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.homeDefaultHeroPreview,
         MavioUI.Assets.iconUploadMuted,
         MavioUI.Assets.iconCamera,
+        MavioUI.Assets.iconRetry,
+        MavioUI.Assets.iconAnalysisWarning,
         MavioUI.Assets.iconTabHomeSelected,
         MavioUI.Assets.iconTabProfile,
         MavioUI.Assets.logoVolosophyWordmark,
@@ -127,6 +129,8 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioUI.Assets.homeDefaultHeroPreview, "home_default_hero_preview")
         XCTAssertEqual(MavioUI.Assets.iconUploadMuted, "icon_upload_muted")
         XCTAssertEqual(MavioUI.Assets.iconCamera, "icon_camera")
+        XCTAssertEqual(MavioUI.Assets.iconRetry, "icon_retry")
+        XCTAssertEqual(MavioUI.Assets.iconAnalysisWarning, "icon_analysis_warning")
         XCTAssertEqual(MavioUI.Assets.iconTabHomeSelected, "icon_tab_home_selected")
         XCTAssertEqual(MavioUI.Assets.iconTabProfile, "icon_tab_profile")
         XCTAssertEqual(MavioUI.Assets.logoVolosophyWordmark, "logo_volosophy_wordmark")
@@ -392,17 +396,28 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(AnalysisProgressRing.size, 210)
         XCTAssertEqual(AnalysisProgressRing.lineWidth, 12)
         XCTAssertEqual(AnalysisProgressRing.progressDotSize, 10)
-        XCTAssertEqual(AnalysisProgressRing.progressDotOrbitRadius, 105)
-        XCTAssertEqual(AnalysisProgressRing.progressCenterlineRadius(for: 180), 90)
+        XCTAssertEqual(AnalysisProgressRing.progressDotOrbitRadius, 99)
+        XCTAssertEqual(AnalysisProgressRing.progressCenterlineRadius(for: 180), 84)
         XCTAssertEqual(AnalysisProgressRing.gradientStopLocations, [0, 0.5, 1])
     }
 
     func testAnalysisProgressRingEndpointDotVisibility() {
-        XCTAssertFalse(AnalysisProgressRing.shouldShowProgressDot(for: 0))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0))
         XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0.5))
         XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0.999))
-        XCTAssertFalse(AnalysisProgressRing.shouldShowProgressDot(for: 1))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 1))
         XCTAssertFalse(AnalysisProgressRing.shouldShowProgressDot(for: 2))
+    }
+
+    func testAnalysisStatusVisualMetricsMatchDesignSpec() {
+        XCTAssertEqual(AnalysisSessionCard.Metrics.spinnerSize, 16)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.retryVisualSize, 16)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.retryHitSize, 22)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.retryOpacity, 0.5)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.completionSize, 18)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.transitionDuration, 0.2)
+        XCTAssertEqual(AnalysisSessionSpinner.cycleDuration, 1)
+        XCTAssertEqual(AnalysisStageList.warningSize, 18)
     }
 
     func testMiniAnalysisSpinnerTrimBoundsFillThenEraseClockwise() {

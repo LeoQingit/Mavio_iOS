@@ -11,12 +11,15 @@ struct AnalysisProgressRing: View {
     }
 
     static func progressCenterlineRadius(for diameter: CGFloat) -> CGFloat {
-        max(diameter / 2, 0)
+        max((diameter - lineWidth) / 2, 0)
     }
 
     static func shouldShowProgressDot(for fraction: Double) -> Bool {
-        let clampedFraction = min(max(fraction, 0), 1)
-        return clampedFraction > 0 && clampedFraction < 1
+        fraction >= 0 && fraction <= 1
+    }
+
+    static func shouldShowProgressArc(for fraction: Double) -> Bool {
+        min(max(fraction, 0), 1) > 0
     }
 
     private static let gradientLime = Color(
@@ -42,22 +45,24 @@ struct AnalysisProgressRing: View {
                 Circle()
                     .stroke(Color(red: 0.09, green: 0.09, blue: 0.14), lineWidth: Self.lineWidth)
 
-                Circle()
-                    .trim(from: 0, to: max(CGFloat(clampedFraction), 0.001))
-                    .stroke(
-                        AngularGradient(
-                            gradient: Gradient(stops: [
-                                .init(color: Self.gradientLime, location: Self.gradientStopLocations[0]),
-                                .init(color: Self.gradientGreen, location: Self.gradientStopLocations[1]),
-                                .init(color: Self.gradientLime, location: Self.gradientStopLocations[2])
-                            ]),
-                            center: .center,
-                            startAngle: .degrees(0),
-                            endAngle: .degrees(360)
-                        ),
-                        style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(90))
+                if Self.shouldShowProgressArc(for: fraction) {
+                    Circle()
+                        .trim(from: 0, to: CGFloat(clampedFraction))
+                        .stroke(
+                            AngularGradient(
+                                gradient: Gradient(stops: [
+                                    .init(color: Self.gradientLime, location: Self.gradientStopLocations[0]),
+                                    .init(color: Self.gradientGreen, location: Self.gradientStopLocations[1]),
+                                    .init(color: Self.gradientLime, location: Self.gradientStopLocations[2])
+                                ]),
+                                center: .center,
+                                startAngle: .degrees(0),
+                                endAngle: .degrees(360)
+                            ),
+                            style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(90))
+                }
 
                 if Self.shouldShowProgressDot(for: fraction) {
                     Circle()
@@ -68,7 +73,7 @@ struct AnalysisProgressRing: View {
 
                 VStack(spacing: 0) {
                     HStack(alignment: .lastTextBaseline, spacing: 4) {
-                        Text("\(Int((fraction * 100).rounded()))")
+                        Text("\(AnalysisProgressPresentation.percent(fraction))")
                             .font(MavioUI.Typography.sansation(48, weight: .bold))
                             .foregroundStyle(MavioUI.Colors.textPrimary)
                             .frame(height: 54)

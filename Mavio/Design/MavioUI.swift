@@ -20,6 +20,8 @@ enum MavioUI {
         static let iconUploadMuted = "icon_upload_muted"
         static let iconCamera = "icon_camera"
         static let iconAnalysisSpinner = "icon_analysis_spinner"
+        static let iconRetry = "icon_retry"
+        static let iconAnalysisWarning = "icon_analysis_warning"
         static let iconAnalysisStepPreparing = "icon_analysis_step_preparing"
         static let iconAnalysisStepComplete = "icon_analysis_step_complete"
         static let iconAnalysisStepDetectingBallHits = "icon_analysis_step_detecting_ball_hits"
