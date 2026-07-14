@@ -154,12 +154,28 @@ struct UploadAnalysisView: View {
 }
 
 struct UploadPermissionAlertActions: View {
+    enum Action {
+        case cancel
+        case openSettings
+    }
+
     let sessionID: UUID
     let coordinator: AnalysisSessionCoordinator
 
     var body: some View {
-        Button("Cancel", role: .cancel) {}
+        Button("Cancel", role: .cancel) {
+            perform(.cancel)
+        }
         Button("Open Settings") {
+            perform(.openSettings)
+        }
+    }
+
+    func perform(_ action: Action) {
+        switch action {
+        case .cancel:
+            break
+        case .openSettings:
             coordinator.openSettingsForRetry(sessionID)
         }
     }

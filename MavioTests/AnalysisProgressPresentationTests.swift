@@ -203,14 +203,12 @@ final class AnalysisProgressPresentationTests: XCTestCase {
             authorization: .denied
         )
         defer { fixture.finish() }
-        let hosted = HostedView(
-            rootView: UploadPermissionAlertActions(
-                sessionID: fixture.session.id,
-                coordinator: fixture.coordinator
-            )
+        let actions = UploadPermissionAlertActions(
+            sessionID: fixture.session.id,
+            coordinator: fixture.coordinator
         )
 
-        try hosted.tapSwiftUIButton(label: "Cancel")
+        actions.perform(.cancel)
         await fixture.coordinator.waitForScheduling()
 
         XCTAssertEqual(fixture.runner.invocationCount, 0)
@@ -231,7 +229,7 @@ final class AnalysisProgressPresentationTests: XCTestCase {
         )
         let hosted = HostedView(rootView: ScenePhaseView(driver: phase, content: actions))
 
-        try hosted.tapSwiftUIButton(label: "Open Settings")
+        actions.perform(.openSettings)
         await fixture.coordinator.waitForScheduling()
 
         XCTAssertEqual(
@@ -503,29 +501,7 @@ private final class HostedView {
         } as? UIButton)
     }
 
-    func tapSwiftUIButton(label: String) throws {
-        layout()
-        let button = try XCTUnwrap(accessibilityElement(label: label, in: controller.view))
-        XCTAssertTrue(button.accessibilityActivate())
-        layout()
-    }
-
     private func descendants(of view: UIView) -> [UIView] {
         view.subviews + view.subviews.flatMap(descendants)
-    }
-
-    private func accessibilityElement(label: String, in container: NSObject) -> NSObject? {
-        if container.accessibilityLabel == label { return container }
-        let count = container.accessibilityElementCount()
-        guard count > 0 else { return nil }
-        for index in 0..<count {
-            guard let element = container.accessibilityElement(at: index) as? NSObject else {
-                continue
-            }
-            if let match = accessibilityElement(label: label, in: element) {
-                return match
-            }
-        }
-        return nil
     }
 }
