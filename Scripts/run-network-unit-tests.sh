@@ -357,11 +357,14 @@ ios_package_required_swift_test_filters() {
 	ManagedSessionCollectorPublicationTests/testCallerCancellationAfterPublicationPreventsTaskStart
 	EndpointAuthPolicyTests/testRefreshableEndpointProactiveRefreshFailureUsesCurrentTokenAndDoesNotNotify
 	CoordinatedAuthSessionTests/testCoordinatedAuthSessionRefreshFailureNotifiesOnce
+	CoordinatedAuthSessionTests/testClosedSessionRejectsForeignSameIDCommitAuthorization
 	TokenRefreshCoordinatorTests/testSameRefreshFlightCanReportFailureOnlyOnce
 	NetworkPipelineTests/testUploadTimeoutProfileRoutesNonStandardUploadDataThroughDedicatedURLSession
 	NetworkPipelineTests/testUploadSessionInheritsParentConfigurationAndAppliesUploadTimeouts
 	NetworkPipelineTests/testUploadTimeoutProfileDedicatedSessionInvalidatesOnSuccessFailureAndCancellation
 	NetworkPipelineTests/testEndpointFailureClassifierMapsRefreshableUnauthorizedAndTerminalFailures
+	NetworkPipelineTests/testAcceptedRetryableStatusUsesEndpointBodyLimit
+	NetworkPipelineTests/testAcceptedRetryableStatusJSONUsesEndpointBodyLimit
 NetworkPipelineTests/testHTTPStatusRetryRetriesGet429UsingRetryAfterDelta
 NetworkPipelineTests/testCancellationDoesNotRetryHTTPStatusRetryAfterSleep
 NetworkPipelineTests/testNetworkClientCloseCancelsInFlightOwnedURLSessionRequest
@@ -453,6 +456,7 @@ assert_ios_app_xctest_executed() {
           "testAppAPIClientCommitAuthSessionRequiresCurrentSessionGeneration()" => false,
           "testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterLoginRequired()" => false,
           "testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterNewerLogin()" => false,
+          "testAppAdapterRejectsRetiredSameIDAuthorizationForReplacementSession()" => false,
           "testAppAuthSessionCoordinatorCurrentTokenContextCloseRaceDoesNotReturnToken()" => false,
           "testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceDoesNotReturnStaleTokenWhenLoginRequired()" => false,
           "testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceRefreshesExpiredReplacementToken()" => false,

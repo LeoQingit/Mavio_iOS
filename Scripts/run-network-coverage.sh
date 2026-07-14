@@ -685,6 +685,7 @@ assert_ios_app_coverage_xctest_executed() {
           "testAppAPIClientCommitAuthSessionRequiresCurrentSessionGeneration()" => false,
           "testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterLoginRequired()" => false,
           "testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterNewerLogin()" => false,
+          "testAppAdapterRejectsRetiredSameIDAuthorizationForReplacementSession()" => false,
           "testAppAuthSessionCoordinatorCurrentTokenContextCloseRaceDoesNotReturnToken()" => false,
           "testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceDoesNotReturnStaleTokenWhenLoginRequired()" => false,
           "testAppAuthSessionCoordinatorRefreshableCurrentTokenRaceRefreshesExpiredReplacementToken()" => false,
