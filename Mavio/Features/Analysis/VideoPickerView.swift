@@ -19,6 +19,14 @@ struct VideoPickerView: View {
         static let actionHeight: CGFloat = 56
         static let actionBottomGap: CGFloat = 12
         static let actionCornerRadius: CGFloat = 30
+
+        static func actionBottomPadding(safeAreaInset: CGFloat) -> CGFloat {
+            safeAreaInset + actionBottomGap
+        }
+
+        static func gridBottomClearance(safeAreaInset: CGFloat) -> CGFloat {
+            actionHeight + actionBottomPadding(safeAreaInset: safeAreaInset) + actionBottomGap
+        }
     }
 
     let coordinator: AnalysisSessionCoordinator
@@ -40,7 +48,10 @@ struct VideoPickerView: View {
                 if model.selectedVideo != nil {
                     uploadButton
                         .padding(.horizontal, Metrics.actionHorizontalMargin)
-                        .padding(.bottom, geometry.safeAreaInsets.bottom + Metrics.actionBottomGap)
+                        .padding(
+                            .bottom,
+                            Metrics.actionBottomPadding(safeAreaInset: geometry.safeAreaInsets.bottom)
+                        )
                         .transition(.opacity)
                 }
             }
@@ -107,12 +118,7 @@ struct VideoPickerView: View {
                     videoCell(video, side: geometry.size.width / CGFloat(Metrics.columnCount))
                 }
             }
-            .padding(
-                .bottom,
-                model.selectedVideo == nil
-                    ? 0
-                    : Metrics.actionHeight + geometry.safeAreaInsets.bottom + (Metrics.actionBottomGap * 2)
-            )
+            .padding(.bottom, Metrics.gridBottomClearance(safeAreaInset: geometry.safeAreaInsets.bottom))
         }
     }
 

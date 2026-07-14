@@ -181,6 +181,13 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(VideoPickerView.Metrics.actionCornerRadius, 30)
     }
 
+    func testAlbumGridBottomClearanceIsSelectionIndependent() {
+        XCTAssertEqual(VideoPickerView.Metrics.actionBottomPadding(safeAreaInset: 0), 12)
+        XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 0), 80)
+        XCTAssertEqual(VideoPickerView.Metrics.actionBottomPadding(safeAreaInset: 34), 46)
+        XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 34), 114)
+    }
+
     func testLoginRegistrationCopyMatchesDesignSpec() {
         XCTAssertEqual(LoginRegistrationView.Copy.title, "Skip the dead time.\nReview every clip faster.")
         XCTAssertEqual(
