@@ -50,6 +50,9 @@ This specification intentionally replaces the following older rules:
   and Upload a video.
 - The automatic analysis resume currently triggered by app activation is
   obsolete. Foregrounding, cold launch, and login must not restart work.
+- The temporary `pause.fill` allowance in the existing Clips player
+  specification is revoked. Every Clips video player must use the approved
+  local pause asset described below.
 - The blocking Clips export HUD, locked controls, partial-success system
   Alerts, and silent-success deletion rules in
   `2026-07-10-ios-clips-ui-confirmation.md` and
@@ -768,6 +771,17 @@ User-provided iOS source sets are:
   `/Users/leoqin/Downloads/Frame_slices-6/Frame.png`, `Frame@2x.png`, and
   `Frame@3x.png`; verified at 18, 36, and 54px; semantic asset name
   `icon_analysis_warning`.
+- Player pause icon:
+  `/Users/leoqin/Downloads/倍速_slices/Frame.png`, `Frame@2x.png`, and
+  `Frame@3x.png`; verified at 14, 28, and 42px; semantic asset name
+  `icon_clip_pause`.
+
+`icon_clip_pause` replaces the SF Symbol `pause.fill` in the shared
+`ClipVideoControls`. The replacement applies identically to the Clips main
+player, Full Video full-screen player, and single-clip full-screen player. In
+all three contexts, preserve the existing 14 x 14pt visual frame, 22 x 22pt
+transparent hit target, alignment, playback behavior, and press behavior. Do
+not tint, stretch, redraw, or substitute the supplied PNG asset.
 
 Album selection and cloud assets must use the full iOS scale sets from the
 referenced Lanhu designs and receive semantic English names consistent with
