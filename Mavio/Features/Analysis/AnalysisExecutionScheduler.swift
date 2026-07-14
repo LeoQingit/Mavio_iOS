@@ -15,6 +15,7 @@ actor AnalysisExecutionScheduler {
     private var active: AnalysisExecutionLease?
     private var cancelling: AnalysisExecutionLease?
     private var failedHoldingPriority: UUID?
+    private var failedRetryRequested: UUID?
 
     var activeLease: AnalysisExecutionLease? {
         active
@@ -31,6 +32,7 @@ actor AnalysisExecutionScheduler {
             guard failedHoldingPriority != sessionID else { return [] }
             stack.removeAll { $0 == failedHoldingPriority }
             self.failedHoldingPriority = nil
+            failedRetryRequested = nil
         }
 
         stack.removeAll { $0 == sessionID }
@@ -54,6 +56,7 @@ actor AnalysisExecutionScheduler {
         stack.removeAll { $0 == sessionID }
         stack.append(sessionID)
         failedHoldingPriority = sessionID
+        failedRetryRequested = nil
 
         guard let active, cancelling == nil else { return [] }
         cancelling = active
@@ -70,6 +73,9 @@ actor AnalysisExecutionScheduler {
         cancelling = nil
         if discardingSession {
             stack.removeAll { $0 == lease.sessionID }
+        }
+        if failedRetryRequested != nil {
+            return startRetriedFailedPriority()
         }
         return startHighestPriority()
     }
@@ -102,17 +108,17 @@ actor AnalysisExecutionScheduler {
         guard failedHoldingPriority == sessionID else { return [] }
 
         failedHoldingPriority = nil
+        failedRetryRequested = nil
         stack.removeAll { $0 == sessionID }
         return startHighestPriority()
     }
 
     func retryFailedPriority(_ sessionID: UUID) -> [AnalysisSchedulerDirective] {
         guard failedHoldingPriority == sessionID,
-              active == nil,
-              cancelling == nil else { return [] }
+              failedRetryRequested != sessionID else { return [] }
 
-        failedHoldingPriority = nil
-        return startHighestPriority()
+        failedRetryRequested = sessionID
+        return startRetriedFailedPriority()
     }
 
     func logout() -> [AnalysisSchedulerDirective] {
@@ -123,6 +129,7 @@ actor AnalysisExecutionScheduler {
         active = nil
         cancelling = nil
         failedHoldingPriority = nil
+        failedRetryRequested = nil
         return directives
     }
 
@@ -143,10 +150,24 @@ actor AnalysisExecutionScheduler {
 #endif
 
     private func startHighestPriority() -> [AnalysisSchedulerDirective] {
-        guard failedHoldingPriority == nil, let sessionID = stack.last else { return [] }
+        guard active == nil,
+              cancelling == nil,
+              failedHoldingPriority == nil,
+              let sessionID = stack.last else { return [] }
 
         let lease = AnalysisExecutionLease(sessionID: sessionID, token: UUID())
         active = lease
         return [.start(lease)]
+    }
+
+    private func startRetriedFailedPriority() -> [AnalysisSchedulerDirective] {
+        guard let sessionID = failedRetryRequested,
+              failedHoldingPriority == sessionID,
+              active == nil,
+              cancelling == nil else { return [] }
+
+        failedRetryRequested = nil
+        failedHoldingPriority = nil
+        return startHighestPriority()
     }
 }

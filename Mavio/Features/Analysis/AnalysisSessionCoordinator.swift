@@ -185,6 +185,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let sourcePreparationService: VideoSourcePreparationService
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
+    @ObservationIgnored private let fileManager: FileManager
     @ObservationIgnored private let analysisRunner: AnalysisRunner
     @ObservationIgnored private let scheduler: AnalysisExecutionScheduler
     @ObservationIgnored private var activeWorker: ActiveWorker?
@@ -202,6 +203,7 @@ final class AnalysisSessionCoordinator {
         ),
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
         persistencePreparation: @escaping PersistencePreparation = { _, _ in },
+        fileManager: FileManager = .default,
         scheduler: AnalysisExecutionScheduler = AnalysisExecutionScheduler(),
         analysisRunner: @escaping AnalysisRunner = { source, checkpoint, artifacts, callbacks in
             _ = try await TennisVideoAnalyzer().analyze(
@@ -218,6 +220,7 @@ final class AnalysisSessionCoordinator {
         self.sourcePreparationService = sourcePreparationService
         self.thumbnailDataPreparation = thumbnailDataPreparation
         self.persistencePreparation = persistencePreparation
+        self.fileManager = fileManager
         self.scheduler = scheduler
         self.analysisRunner = analysisRunner
     }
@@ -516,10 +519,11 @@ final class AnalysisSessionCoordinator {
         // Process-lifetime work continues while iOS permits it.
     }
 
-    func pauseForLogout() {
-        enqueueSchedulerOperation { coordinator in
+    func pauseForLogout() async {
+        let task = enqueueSchedulerOperation { coordinator in
             await coordinator.prepareForLogout()
         }
+        await task.value
     }
 
     func deleteAccountData(userID: String) async throws {
@@ -531,9 +535,10 @@ final class AnalysisSessionCoordinator {
         pathsBySessionID = pathsBySessionID.filter { remainingIDs.contains($0.key) }
     }
 
+    @discardableResult
     private func enqueueSchedulerOperation(
         _ operation: @escaping @MainActor (AnalysisSessionCoordinator) async -> Void
-    ) {
+    ) -> Task<Void, Never> {
         let previous = schedulerCommandTask
         let task = Task { @MainActor [weak self] in
             await previous?.value
@@ -541,6 +546,7 @@ final class AnalysisSessionCoordinator {
             await operation(self)
         }
         schedulerCommandTask = task
+        return task
     }
 
     private func apply(_ directives: [AnalysisSchedulerDirective]) async {
@@ -619,7 +625,7 @@ final class AnalysisSessionCoordinator {
         var commitGate: AnalysisCommitGate?
         do {
             if session.state == .failed {
-                cleanupCurrentAttemptArtifacts(sessionID: sessionID)
+                try cleanupCurrentAttemptArtifacts(sessionID: sessionID)
                 session = Self.checkpointed(session, state: .paused)
                 try await persistAndReplace(
                     session,
@@ -707,7 +713,10 @@ final class AnalysisSessionCoordinator {
             if workerError is CancellationError
                 || isWorkerCancelled(lease) {
                 await progressPipeline?.cancelAndDrain()
-                cleanupCurrentAttemptArtifacts(sessionID: sessionID)
+                guard await cleanupCurrentAttemptArtifactsUntilSuccessful(
+                    sessionID: sessionID,
+                    lease: lease
+                ) else { return .released }
                 await persistPausedCheckpointUntilDurable(
                     sessionID: sessionID,
                     capturedIdentity: identity,
@@ -1113,10 +1122,16 @@ final class AnalysisSessionCoordinator {
             )
             return
         } catch {
-            // Durable ownership, not the current UI identity, decides when this run may release.
+            // The retry below retains the lease only while all live ownership fences still match.
         }
 
         while true {
+            guard await ownsTerminalPersistence(
+                sessionID: sessionID,
+                capturedIdentity: capturedIdentity,
+                lease: lease
+            ) else { return }
+
             let durable: AnalysisSession
             do {
                 durable = try await store.load(
@@ -1130,11 +1145,12 @@ final class AnalysisSessionCoordinator {
                 continue
             }
 
-            guard durable.state == .active else { return }
-            if let currentWorker = activeWorker,
-               currentWorker.lease != lease {
-                return
-            }
+            guard await ownsTerminalPersistence(
+                sessionID: sessionID,
+                capturedIdentity: capturedIdentity,
+                lease: lease
+            ), durable.ownerUserID == capturedIdentity.userID,
+               durable.state == .active else { return }
 
             var failed = Self.retainingReliableCounts(durable)
             failed.state = .failed
@@ -1149,6 +1165,11 @@ final class AnalysisSessionCoordinator {
             }
             failed.errorMessage = Self.errorMessage(for: error)
 
+            guard await ownsTerminalPersistence(
+                sessionID: sessionID,
+                capturedIdentity: capturedIdentity,
+                lease: lease
+            ) else { return }
             do {
                 try await store.save(
                     failed,
@@ -1160,22 +1181,35 @@ final class AnalysisSessionCoordinator {
                 continue
             }
 
-            let currentIdentity = await userCore.currentIdentity()
-            if let currentWorker = activeWorker,
-               currentWorker.lease != lease {
+            guard await ownsTerminalPersistence(
+                sessionID: sessionID,
+                capturedIdentity: capturedIdentity,
+                lease: lease
+            ), session(id: sessionID) == durable else {
                 await restoreTerminalCandidate(
                     failed,
                     to: durable,
                     ownerUserID: capturedIdentity.userID
                 )
-                continue
+                return
             }
-            if currentIdentity == capturedIdentity,
-               activeWorker?.lease == lease,
-               session(id: sessionID) == durable {
-                replace(failed)
-            }
+            replace(failed)
+            return
         }
+    }
+
+    private func ownsTerminalPersistence(
+        sessionID: UUID,
+        capturedIdentity: UserSessionIdentity,
+        lease: AnalysisExecutionLease
+    ) async -> Bool {
+        guard await userCore.currentIdentity() == capturedIdentity,
+              lease.sessionID == sessionID,
+              activeWorker?.lease == lease,
+              session(id: sessionID)?.ownerUserID == capturedIdentity.userID else {
+            return false
+        }
+        return await scheduler.isCurrent(lease)
     }
 
     private func restoreTerminalCandidate(
@@ -1328,27 +1362,48 @@ final class AnalysisSessionCoordinator {
         return phase == .downloadingSource ? .download : .preparing
     }
 
-    private func cleanupCurrentAttemptArtifacts(sessionID: UUID) {
+    private func cleanupCurrentAttemptArtifactsUntilSuccessful(
+        sessionID: UUID,
+        lease: AnalysisExecutionLease
+    ) async -> Bool {
+        while activeWorker?.lease == lease {
+            do {
+                try cleanupCurrentAttemptArtifacts(sessionID: sessionID)
+                return true
+            } catch {
+                await Self.waitForTerminalizationRetry()
+            }
+        }
+        return false
+    }
+
+    private func cleanupCurrentAttemptArtifacts(sessionID: UUID) throws {
         guard let session = session(id: sessionID),
               session.resolvedPhase == .creatingClips,
               let paths = pathsBySessionID[sessionID] else { return }
 
-        let completedStage = (try? Data(contentsOf: paths.checkpoint))
-            .flatMap { try? JSONDecoder().decode(AnalysisCheckpointStage.self, from: $0) }
-            .map(\.lastCompletedStage)
+        let completedStage: TennisVideoAnalysisStage?
+        if fileManager.fileExists(atPath: paths.checkpoint.path) {
+            completedStage = try JSONDecoder().decode(
+                AnalysisCheckpointStage.self,
+                from: Data(contentsOf: paths.checkpoint)
+            ).lastCompletedStage
+        } else {
+            completedStage = nil
+        }
         guard completedStage?.rawValue ?? -1 < TennisVideoAnalysisStage.creatingClips.rawValue else {
             return
         }
 
         let retained = Set(session.clips.map(\.thumbnailFileName))
-        let entries = (try? FileManager.default.contentsOfDirectory(
+        let entries = try fileManager.contentsOfDirectory(
             at: paths.thumbnails,
             includingPropertiesForKeys: nil
-        )) ?? []
+        )
         for entry in entries where entry.lastPathComponent.hasPrefix("clip-")
             && entry.pathExtension.lowercased() == "png"
             && !retained.contains(entry.lastPathComponent) {
-            try? FileManager.default.removeItem(at: entry)
+            try fileManager.removeItem(at: entry)
         }
     }
 

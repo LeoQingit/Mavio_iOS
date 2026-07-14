@@ -59,7 +59,7 @@ struct MainTabView: View {
                     .toolbar(.hidden, for: .tabBar)
 
                     NavigationStack {
-                        ProfileRootView()
+                        ProfileRootView(coordinator: coordinator)
                     }
                     .tag(Tab.profile)
                     .toolbar(.hidden, for: .tabBar)
@@ -180,12 +180,27 @@ struct MainTabView: View {
 }
 
 private struct ProfileRootView: View {
+    let coordinator: AnalysisSessionCoordinator
+
     var body: some View {
-        ProfileView()
+        ProfileView(coordinator: coordinator)
     }
 }
 
 struct ProfileView: View {
+    private let coordinator: AnalysisSessionCoordinator
+    @State private var isLoggingOut = false
+
+    @MainActor
+    init(coordinator: AnalysisSessionCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    @MainActor
+    init() {
+        coordinator = AnalysisSessionCoordinator()
+    }
+
     enum Metrics {
         static let horizontalPadding: CGFloat = 24
         static let headerTopPadding: CGFloat = 24
@@ -545,7 +560,16 @@ struct ProfileView: View {
     }
 
     private var logoutButton: some View {
-        Button {} label: {
+        Button {
+            guard !isLoggingOut else { return }
+            isLoggingOut = true
+            Task { @MainActor in
+                await coordinator.pauseForLogout()
+                await UserCore.shared.clearSession()
+                UserCore.shared.setLoginVC()
+                isLoggingOut = false
+            }
+        } label: {
             HStack(spacing: Metrics.logoutIconTextSpacing) {
                 Image(MavioUI.Assets.iconLogout)
                     .resizable()
@@ -568,6 +592,7 @@ struct ProfileView: View {
             .contentShape(RoundedRectangle(cornerRadius: Metrics.logoutButtonCornerRadius))
         }
         .buttonStyle(.plain)
+        .disabled(isLoggingOut)
     }
 }
 

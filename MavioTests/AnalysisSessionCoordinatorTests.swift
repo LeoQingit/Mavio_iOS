@@ -30,7 +30,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(pausedA.stageFraction, 0)
         XCTAssertEqual(pausedA.overallFraction, pausedA.resolvedPhase.baseFraction)
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(b.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: b.id)
@@ -87,7 +87,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let restoredInvocations = await fixture.runner.invocationIDs
         XCTAssertEqual(restoredInvocations, [a.id, c.id, b.id])
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(b.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: b.id)
@@ -108,7 +108,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(invocations, [session.id])
         XCTAssertEqual(fixture.coordinator.analysisTaskToken(sessionID: session.id), token)
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(session.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: session.id)
@@ -137,7 +137,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let restoredInvocations = await fixture.runner.invocationIDs
         XCTAssertEqual(restoredInvocations, [a.id, b.id, a.id])
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(a.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
@@ -162,7 +162,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let invocations = await fixture.runner.invocationIDs
         XCTAssertEqual(invocations, [a.id, b.id, a.id])
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(a.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
@@ -213,7 +213,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: committedThumbnail.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: partialThumbnail.path))
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(failed.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: failed.id)
@@ -239,7 +239,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let invocations = await fixture.runner.invocationIDs
         XCTAssertEqual(invocations, [a.id, b.id, a.id])
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(a.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
@@ -263,7 +263,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let invocations = await fixture.runner.invocationIDs
         XCTAssertEqual(invocations, [a.id, b.id, a.id])
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(a.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
@@ -288,7 +288,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let invocations = await fixture.runner.invocationIDs
         XCTAssertEqual(invocations, [a.id, b.id, a.id])
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(a.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
@@ -308,7 +308,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let liveInvocations = await fixture.runner.invocationIDs
         XCTAssertEqual(liveInvocations, [session.id])
 
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(session.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: session.id)
@@ -343,7 +343,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         fixture.coordinator.enterSession(session.id)
         await fixture.runner.waitForInvocationCount(1)
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
 
         let paused = try await fixture.store.load(
@@ -375,6 +375,42 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(fixture.coordinator.session(id: session.id)?.state, .paused)
     }
 
+    func testPauseForLogoutReturnsOnlyAfterCheckpointIsDurable() async throws {
+        let persistence = PersistenceGate(targetState: .paused, blocksFirst: true)
+        let probe = ProgressAnalysisProbe()
+        let completion = CompletionProbe()
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                await persistence.observe(previous: previous, candidate: candidate)
+            }
+        ) { _, _, _, callbacks in
+            try await probe.run(callbacks: callbacks)
+        }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await probe.waitUntilStarted()
+
+        let logout = Task { @MainActor in
+            await fixture.coordinator.pauseForLogout()
+            await completion.markCompleted()
+        }
+        await persistence.waitUntilBlocked()
+
+        let completedBeforeCheckpoint = await completion.isCompleted
+        XCTAssertFalse(completedBeforeCheckpoint)
+        await persistence.release()
+        await logout.value
+
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(persisted.state, .paused)
+        let completedAfterCheckpoint = await completion.isCompleted
+        XCTAssertTrue(completedAfterCheckpoint)
+        await probe.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+    }
+
     func testNewLoginEntryWaitsForLoggedOutWorkerThenStarts() async throws {
         let fixture = try await makePriorityFixture(count: 2)
         let oldSession = fixture.sessions[0]
@@ -382,7 +418,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         fixture.coordinator.enterSession(oldSession.id)
         await fixture.runner.waitForInvocationCount(1)
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
 
         await fixture.userCore.update(user: nil)
@@ -613,7 +649,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: paths.source), Data([1, 2, 3]))
         let runnerInvocationCount = await runner.invocationCount
         XCTAssertEqual(runnerInvocationCount, 0)
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
     }
 
@@ -716,7 +752,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
         XCTAssertEqual(visible.overallFraction, 0.20)
         XCTAssertEqual(persisted, visible)
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
     }
 
@@ -749,6 +785,39 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(persisted.stageFraction, 0)
         XCTAssertEqual(persisted.overallFraction, persisted.resolvedPhase.baseFraction)
         XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+    }
+
+    func testPreemptionRetainsWorkerUntilCurrentAttemptCleanupSucceeds() async throws {
+        let fileManager = OneShotCurrentAttemptCleanupFileManager()
+        var first = makeSession(owner: "user-a")
+        first.phase = .creatingClips
+        first.stageName = TennisVideoAnalysisStage.creatingClips.title
+        first.overallFraction = AnalysisPhase.creatingClips.baseFraction
+        let second = makeSession(owner: "user-a")
+        let fixture = try await makePriorityFixture(
+            sessions: [first, second],
+            fileManager: fileManager
+        )
+        let paths = try await fixture.store.paths(id: first.id, ownerUserID: first.ownerUserID)
+        let partialThumbnail = paths.thumbnails.appendingPathComponent("clip-partial.png")
+        try Data([1]).write(to: partialThumbnail)
+
+        fixture.coordinator.enterSession(first.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(second.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(first.id, with: .failure)
+        await fileManager.waitForCleanupFailure()
+        await fixture.runner.waitForInvocationCount(2)
+
+        XCTAssertFalse(fileManager.fileExists(atPath: partialThumbnail.path))
+        let invocationsAfterCleanup = await fixture.runner.invocationIDs
+        let maximumConcurrentInvocations = await fixture.runner.maximumConcurrentInvocations
+        XCTAssertEqual(invocationsAfterCleanup, [first.id, second.id])
+        XCTAssertEqual(maximumConcurrentInvocations, 1)
+        await fixture.coordinator.pauseForLogout()
+        await fixture.runner.resolve(second.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: second.id)
     }
 
     func testInitialStatePersistenceFailureKeepsPriorVisibleAndDurableManifest() async throws {
@@ -1093,11 +1162,11 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(terminal.failureKind, .analysis)
         XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id), terminal)
         XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
     }
 
-    func testIdentityChangeDoesNotAbandonCapturedOwnersActiveManifest() async throws {
+    func testIdentityChangeFencesTerminalRetryForCapturedOwner() async throws {
         let fileManager = TerminalManifestPolicyFailingFileManager(blocksFirstFailure: true)
         let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, _ in }
         fixture.coordinator.enterSession(fixture.session.id)
@@ -1109,12 +1178,12 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
         await fixture.coordinator.reload()
 
-        let terminal = try await fixture.store.load(
+        let durable = try await fixture.store.load(
             id: fixture.session.id,
             ownerUserID: fixture.session.ownerUserID
         )
-        XCTAssertEqual(terminal.state, .failed)
-        XCTAssertEqual(terminal.failureKind, .analysis)
+        XCTAssertEqual(durable.state, .active)
+        XCTAssertNil(durable.failureKind)
         XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
         XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
     }
@@ -1151,7 +1220,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
     }
 
-    func testCandidateRestorationStillTerminalizesRestoredActiveManifest() async throws {
+    func testCandidateRestorationStopsTerminalRetryAfterIdentityChange() async throws {
         let replacement = OneShotTerminalManifestReplacementGate()
         let fixture = try await makeFixture(
             manifestReplacement: { fileManager, final, staging, backup in
@@ -1171,15 +1240,15 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
         await fixture.coordinator.reload()
 
-        let terminal = try await fixture.store.load(
+        let durable = try await fixture.store.load(
             id: fixture.session.id,
             ownerUserID: fixture.session.ownerUserID
         )
-        XCTAssertEqual(terminal.state, .failed)
-        XCTAssertEqual(terminal.failureKind, .analysis)
+        XCTAssertEqual(durable.state, .active)
+        XCTAssertNil(durable.failureKind)
         XCTAssertEqual(
-            Array(replacement.observedStates().suffix(3)),
-            [.failed, .active, .failed]
+            Array(replacement.observedStates().suffix(2)),
+            [.failed, .active]
         )
         XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
         XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
@@ -1379,7 +1448,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         try await assertCompleted(fixture)
         XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.detectedHitCount, 1)
-        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.waitForScheduling()
     }
 
@@ -1579,6 +1648,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             store: store,
             userCore: userCore,
             persistencePreparation: persistencePreparation,
+            fileManager: fileManager,
             analysisRunner: runner
         )
         await coordinator.reload()
@@ -1603,7 +1673,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
     }
 
     private func makePriorityFixture(
-        sessions: [AnalysisSession]
+        sessions: [AnalysisSession],
+        fileManager: FileManager = .default
     ) async throws -> (
         coordinator: AnalysisSessionCoordinator,
         store: AnalysisSessionStore,
@@ -1614,7 +1685,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         userCore: UserCore
     ) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let store = AnalysisSessionStore(rootURL: root)
+        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1628,6 +1699,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
+            fileManager: fileManager,
             scheduler: scheduler,
             analysisRunner: { source, _, _, callbacks in
                 try await runner.run(sourceURL: source, callbacks: callbacks)
@@ -1681,6 +1753,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
                 validator: validator
             ),
             thumbnailDataPreparation: thumbnailDataPreparation,
+            fileManager: fileManager,
             analysisRunner: runner
         )
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -2010,6 +2083,14 @@ private actor PersistenceGate {
     }
 }
 
+private actor CompletionProbe {
+    private(set) var isCompleted = false
+
+    func markCompleted() {
+        isCompleted = true
+    }
+}
+
 private actor CapturedCallbacksProbe {
     private var callbacks: AnalysisSessionCoordinator.AnalysisCallbacks?
 
@@ -2332,6 +2413,43 @@ private final class OneShotPausedManifestPolicyFileManager: FileManager {
     }
 }
 
+private final class OneShotCurrentAttemptCleanupFileManager: FileManager {
+    private let lock = NSLock()
+    private let cleanupFailures: AsyncStream<Void>
+    private let cleanupFailuresContinuation: AsyncStream<Void>.Continuation
+    private var didFail = false
+
+    override init() {
+        let pair = AsyncStream<Void>.makeStream()
+        cleanupFailures = pair.stream
+        cleanupFailuresContinuation = pair.continuation
+        super.init()
+    }
+
+    override func removeItem(at URL: URL) throws {
+        lock.lock()
+        let shouldFail = URL.lastPathComponent == "clip-partial.png" && !didFail
+        if shouldFail { didFail = true }
+        lock.unlock()
+        if shouldFail {
+            cleanupFailuresContinuation.yield()
+            throw CurrentAttemptCleanupFailure.expected
+        }
+        try super.removeItem(at: URL)
+    }
+
+    func waitForCleanupFailure() async {
+        if hasFailed { return }
+        for await _ in cleanupFailures { return }
+    }
+
+    private var hasFailed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return didFail
+    }
+}
+
 private final class FailingManifestPolicyFileManager: FileManager {
     private let lock = NSLock()
     private let manifestFailures: AsyncStream<Int>
@@ -2579,6 +2697,10 @@ private enum ManifestPolicyFailure: Error {
 }
 
 private enum TerminalManifestPolicyFailure: Error {
+    case expected
+}
+
+private enum CurrentAttemptCleanupFailure: Error {
     case expected
 }
 

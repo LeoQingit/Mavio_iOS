@@ -266,6 +266,24 @@ final class AnalysisExecutionSchedulerTests: XCTestCase {
         XCTAssertEqual(prioritySessionID, failedID)
     }
 
+    func testRetryDuringPreemptionStartsFailedSessionAfterWorkerStops() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let previousID = UUID()
+        let failedID = UUID()
+
+        let previousStart = await scheduler.enter(previousID)
+        let previousLease = try XCTUnwrap(previousStart.startedLease)
+        _ = await scheduler.enterFailedPriority(failedID)
+
+        let retry = await scheduler.retryFailedPriority(failedID)
+        let afterStop = await scheduler.workerStopped(previousLease)
+        let repeatedRetry = await scheduler.retryFailedPriority(failedID)
+
+        XCTAssertEqual(retry, [])
+        XCTAssertEqual(afterStop.startedSessionID, failedID)
+        XCTAssertEqual(repeatedRetry, [])
+    }
+
     func testRetryFailedPriorityFirstTapWins() async throws {
         let scheduler = AnalysisExecutionScheduler()
         let failedID = UUID()
