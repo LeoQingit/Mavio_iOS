@@ -53,9 +53,9 @@ final class AlbumPickerModel {
         let authorization: PhotoLibraryAuthorization
         if initialAuthorization == .notDetermined {
             guard !authorizationWasRequested else { return }
+            authorizationWasRequested = true
             let requestedAuthorization = await service.requestAuthorization()
             guard !Task.isCancelled else { return }
-            authorizationWasRequested = true
             authorization = requestedAuthorization
         } else {
             authorization = initialAuthorization
@@ -151,13 +151,13 @@ final class AlbumPickerModel {
 
     private func beginRefresh() -> Int {
         refreshGeneration &+= 1
+        invalidateCachedDataRequests()
         return refreshGeneration
     }
 
     private func applyRefresh(_ fetchedVideos: [PhotoLibraryVideo], generation: Int) {
         guard generation == refreshGeneration else { return }
 
-        invalidateCachedDataRequests()
         videos = PhotoLibraryVideo.sorted(fetchedVideos)
         let visibleIDs = Set(videos.map(\.id))
         if let selectedID, !visibleIDs.contains(selectedID) {
