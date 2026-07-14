@@ -1125,12 +1125,21 @@ actor AppAuthSessionCoordinator:
         _ authorization: TokenRefreshCommitAuthorization,
         scopeEpoch capturedEpoch: NetworkSessionEpoch
     ) -> Bool {
-        guard let refreshID = authorization.refreshID else {
+        guard let refreshID = authorization.refreshID,
+              let staged = stagedLoadedSessions[refreshID],
+              let coordinatedSession else {
             return false
         }
         guard !lifecycle.isClosed,
               isCurrentScope(capturedEpoch),
-              stagedLoadedSessions[refreshID]?.scopeEpoch == capturedEpoch else {
+              staged.scopeEpoch == capturedEpoch,
+              authorization.authorizes(
+                AuthSessionRefreshResult(
+                    accessToken: staged.token.token,
+                    refreshID: refreshID
+                ),
+                target: coordinatedSession
+              ) else {
             return false
         }
         authorizedCommitRefreshIDs.insert(refreshID)
@@ -1156,9 +1165,13 @@ actor AppAuthSessionCoordinator:
     }
 
     private func isAuthorizedRefreshCommit(_ result: AuthSessionRefreshResult) -> Bool {
-        guard let refreshID = result.refreshID,
+        guard let coordinatedSession,
+              let refreshID = result.refreshID,
               authorizedCommitRefreshIDs.contains(refreshID),
-              TokenRefreshCommitAuthorization.current?.authorizes(result) == true else {
+              TokenRefreshCommitAuthorization.current?.authorizes(
+                result,
+                target: coordinatedSession
+              ) == true else {
             return false
         }
         return true

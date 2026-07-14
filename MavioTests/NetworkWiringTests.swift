@@ -4463,6 +4463,70 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testAppAdapterRejectsRetiredSameIDAuthorizationForReplacementSession() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(
+            token: "replacement-original",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        let replacementCoordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "replacement-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let replacementScope = try appAuthSessionRefreshFlightObserver(for: replacementCoordinator)
+        let replacementResult = try await replacementScope.session.loadRefreshedSession()
+        let collidingRefreshID = try XCTUnwrap(replacementResult.refreshID)
+        let originatingCommitBegan = AsyncGate()
+        let releaseOriginatingCommit = AsyncGate()
+        let originatingCommitCount = ProtectedCounter()
+        let foreignAuthorizationAcceptedCount = ProtectedCounter()
+        let retiredResult = AuthSessionRefreshResult(
+            accessToken: "retired-refresh",
+            refreshID: collidingRefreshID
+        )
+        let retiredSession = CoordinatedAuthSession(
+            callbacks: AuthSessionRefreshCallbacks(
+                currentAccessToken: { nil },
+                isAccessTokenNearlyExpired: { true },
+                loadRefreshedSession: { retiredResult },
+                discardLoadedSession: { _ in },
+                commitRefreshedSession: { _ in
+                    guard let authorization = TokenRefreshCommitAuthorization.current else {
+                        throw CancellationError()
+                    }
+                    await originatingCommitCount.increment()
+                    if await replacementScope.session.beginAuthorizedRefreshCommit(authorization) {
+                        await foreignAuthorizationAcceptedCount.increment()
+                        await replacementScope.session.endAuthorizedRefreshCommit(authorization)
+                    }
+                },
+                handleRefreshFailure: {}
+            ),
+            refreshCoordinator: TokenRefreshCoordinator(afterBeginningCommit: {
+                await originatingCommitBegan.open()
+                await releaseOriginatingCommit.wait()
+            })
+        )
+        let originatingRefresh = Task {
+            try await retiredSession.accessToken(policy: .forceRefresh)
+        }
+
+        await originatingCommitBegan.wait()
+        retiredSession.close()
+        await releaseOriginatingCommit.open()
+
+        let originatingToken = try await originatingRefresh.value
+        let originatingCallbackCount = await originatingCommitCount.value
+        let foreignAcceptedCount = await foreignAuthorizationAcceptedCount.value
+        XCTAssertEqual(originatingToken, .refreshed(retiredResult))
+        XCTAssertEqual(originatingCallbackCount, 1)
+        XCTAssertEqual(foreignAcceptedCount, 0)
+
+        await replacementScope.session.discardLoadedSession(replacementResult)
+        replacementCoordinator.close()
+        await userCore.clearSession()
+    }
+
     func testFailedCloseAuthorizedRefreshDoesNotRetainCompletedCommitID() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
