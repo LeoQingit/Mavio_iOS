@@ -17,6 +17,10 @@ enum AnalysisSessionCoordinatorError: Error, LocalizedError {
     }
 }
 
+enum SessionLeaveDestination: Sendable {
+    case home
+}
+
 @MainActor
 @Observable
 final class AnalysisSessionCoordinator {
@@ -32,6 +36,8 @@ final class AnalysisSessionCoordinator {
         AnalysisCallbacks
     ) async throws -> Void
 
+    typealias ThumbnailDataPreparation = @Sendable (Data?) async -> Data?
+
     private struct AnalysisTaskHandle {
         let token: UUID
         let task: Task<Void, Never>
@@ -43,12 +49,19 @@ final class AnalysisSessionCoordinator {
 
     @ObservationIgnored private let store: AnalysisSessionStore
     @ObservationIgnored private let userCore: UserCore
+    @ObservationIgnored private let sourcePreparationService: VideoSourcePreparationService
+    @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
     @ObservationIgnored private let analysisRunner: AnalysisRunner
     @ObservationIgnored private var analysisTasks: [UUID: AnalysisTaskHandle] = [:]
 
     init(
         store: AnalysisSessionStore = AnalysisSessionStore(),
         userCore: UserCore = .shared,
+        sourcePreparationService: VideoSourcePreparationService = VideoSourcePreparationService(
+            source: PhotoLibraryVideoService(),
+            validator: AVFoundationVideoValidator()
+        ),
+        thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
         analysisRunner: @escaping AnalysisRunner = { source, checkpoint, artifacts, callbacks in
             _ = try await TennisVideoAnalyzer().analyze(
                 sourceURL: source,
@@ -61,6 +74,8 @@ final class AnalysisSessionCoordinator {
     ) {
         self.store = store
         self.userCore = userCore
+        self.sourcePreparationService = sourcePreparationService
+        self.thumbnailDataPreparation = thumbnailDataPreparation
         self.analysisRunner = analysisRunner
     }
 
@@ -174,18 +189,106 @@ final class AnalysisSessionCoordinator {
         }
     }
 
+    func createProvisionalSession(
+        asset: PhotoLibraryVideo,
+        thumbnailData: Data?
+    ) async throws -> UUID {
+        guard let identity = await userCore.currentIdentity() else {
+            throw AnalysisSessionCoordinatorError.missingUser
+        }
+
+        let id = UUID()
+        let date = asset.creationDate ?? Date()
+        let thumbnailFileName = "session.png"
+        let session = AnalysisSession(
+            id: id,
+            ownerUserID: identity.userID,
+            title: Self.sessionTitle(for: date),
+            createdAt: date,
+            sourceFileName: "source.mov",
+            cardThumbnailFileName: thumbnailFileName,
+            sourceByteCount: 0,
+            sourceModificationDate: date,
+            originalDuration: PersistedMediaTime(
+                CMTime(seconds: asset.duration, preferredTimescale: 600)
+            ),
+            analysisOptionsVersion: TennisVideoAnalysisOptions.currentVersion,
+            state: .paused,
+            phase: .preparingVideo,
+            failureKind: nil,
+            sourceAvailability: .photoAsset,
+            sourceAssetIdentifier: asset.id,
+            stageName: TennisVideoAnalysisStage.preparingVideo.title,
+            stageFraction: 0,
+            overallFraction: 0,
+            detectedHitCount: 0,
+            detectedClipCount: 0,
+            hits: [],
+            clips: [],
+            keepRanges: [],
+            removedRanges: [],
+            activeDuration: PersistedMediaTime(.zero),
+            deadDuration: PersistedMediaTime(.zero),
+            reviewReductionFraction: 0,
+            errorMessage: nil,
+            selectedClipID: nil,
+            selectedPlaybackPosition: nil,
+            originalMaximumClipOrdinal: 0
+        )
+
+        let paths: AnalysisSessionPaths
+        do {
+            paths = try await store.createProvisional(session)
+            guard await userCore.currentIdentity() == identity else {
+                try? await store.delete(id: id, ownerUserID: identity.userID)
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+        } catch {
+            try? await store.delete(id: id, ownerUserID: identity.userID)
+            throw error
+        }
+
+        sessions.insert(session, at: 0)
+        pathsBySessionID[id] = paths
+        let prepareThumbnail = thumbnailDataPreparation
+        Task { [weak self] in
+            guard let self else { return }
+            let preparedData = await prepareThumbnail(thumbnailData)
+            guard let preparedData,
+                  await self.userCore.currentIdentity() == identity,
+                  let current = self.session(id: id),
+                  current.ownerUserID == identity.userID else { return }
+            let destination = paths.thumbnails.appendingPathComponent(thumbnailFileName)
+            try? preparedData.write(to: destination, options: .atomic)
+        }
+        return id
+    }
+
     func startAnalysis(sessionID: UUID) {
         guard analysisTasks[sessionID] == nil else { return }
         let token = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.runAnalysis(sessionID: sessionID, taskToken: token)
+            await self.runSession(sessionID: sessionID, taskToken: token)
         }
         analysisTasks[sessionID] = AnalysisTaskHandle(token: token, task: task)
     }
 
     func resumeAnalysis(sessionID: UUID) {
         startAnalysis(sessionID: sessionID)
+    }
+
+    func enterSession(_ id: UUID) {
+        startAnalysis(sessionID: id)
+    }
+
+    func retrySession(_ id: UUID) {
+        startAnalysis(sessionID: id)
+    }
+
+    // Task 8 defines priority release. Home is the only confirmed destination for this interim API.
+    func leaveSession(_ id: UUID, destination: SessionLeaveDestination) {
+        _ = (id, destination)
     }
 
     func session(id: UUID) -> AnalysisSession? {
@@ -213,7 +316,7 @@ final class AnalysisSessionCoordinator {
         pathsBySessionID = pathsBySessionID.filter { remainingIDs.contains($0.key) }
     }
 
-    private func runAnalysis(sessionID: UUID, taskToken: UUID) async {
+    private func runSession(sessionID: UUID, taskToken: UUID) async {
         defer {
             if analysisTasks[sessionID]?.token == taskToken {
                 analysisTasks[sessionID] = nil
@@ -227,11 +330,32 @@ final class AnalysisSessionCoordinator {
         }
 
         session.state = .active
+        session.failureKind = nil
         session.errorMessage = nil
-        replace(session)
+        if session.resolvedSourceAvailability == .localFile,
+           session.overallFraction < 0.20 {
+            session.phase = .detectingBallHits
+            session.stageName = TennisVideoAnalysisStage.detectingBallHits.title
+            session.stageFraction = 0
+            session.overallFraction = 0.20
+        }
+        guard isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
         try? await store.save(session, expectedOwnerUserID: identity.userID)
+        guard await userCore.currentIdentity() == identity,
+              isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
+        replace(session)
 
+        var analysisStarted = false
         do {
+            if session.resolvedSourceAvailability == .photoAsset {
+                session = try await prepareSource(
+                    session: session,
+                    paths: paths,
+                    identity: identity,
+                    taskToken: taskToken
+                )
+            }
+            analysisStarted = true
             try await analysisRunner(
                 paths.source,
                 paths.checkpoint,
@@ -242,7 +366,8 @@ final class AnalysisSessionCoordinator {
                             await self?.apply(
                                 progress: progress,
                                 sessionID: sessionID,
-                                capturedIdentity: identity
+                                capturedIdentity: identity,
+                                taskToken: taskToken
                             )
                         }
                     },
@@ -251,7 +376,8 @@ final class AnalysisSessionCoordinator {
                         try await self.commit(
                             result: result,
                             sessionID: sessionID,
-                            capturedIdentity: identity
+                            capturedIdentity: identity,
+                            taskToken: taskToken
                         )
                     }
                 )
@@ -262,41 +388,164 @@ final class AnalysisSessionCoordinator {
             return
         } catch {
             guard await userCore.currentIdentity() == identity,
+                  isCurrentTask(sessionID: sessionID, token: taskToken),
                   var failed = self.session(id: sessionID),
                   failed.ownerUserID == identity.userID else { return }
             failed.state = .failed
-            failed.errorMessage = error.localizedDescription
-            replace(failed)
+            if analysisStarted {
+                failed.failureKind = .analysis
+            } else {
+                failed.phase = .preparingVideo
+                failed.failureKind = .preparing
+                failed.stageName = TennisVideoAnalysisStage.preparingVideo.title
+            }
+            failed.errorMessage = Self.errorMessage(for: error)
             try? await store.save(failed, expectedOwnerUserID: identity.userID)
+            guard await userCore.currentIdentity() == identity,
+                  isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
+            replace(failed)
         }
+    }
+
+    private func prepareSource(
+        session: AnalysisSession,
+        paths: AnalysisSessionPaths,
+        identity: UserSessionIdentity,
+        taskToken: UUID
+    ) async throws -> AnalysisSession {
+        guard let assetIdentifier = session.sourceAssetIdentifier else {
+            throw VideoSourcePreparationError.assetUnavailable
+        }
+        let prepared = try await sourcePreparationService.prepare(
+            assetIdentifier: assetIdentifier,
+            temporaryDirectory: paths.directory,
+            progress: { [weak self] event in
+                guard let self else { return }
+                await self.apply(
+                    preparationEvent: event,
+                    sessionID: session.id,
+                    capturedIdentity: identity,
+                    taskToken: taskToken
+                )
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: prepared.temporaryURL) }
+
+        guard await userCore.currentIdentity() == identity,
+              isCurrentTask(sessionID: session.id, token: taskToken),
+              let current = self.session(id: session.id),
+              current.ownerUserID == identity.userID,
+              current.resolvedSourceAvailability == .photoAsset else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+
+        var installed = false
+        var persisted = false
+        do {
+            try await store.installSource(
+                prepared.temporaryURL,
+                for: current,
+                expectedOwnerUserID: identity.userID
+            )
+            installed = true
+            guard await userCore.currentIdentity() == identity,
+                  isCurrentTask(sessionID: session.id, token: taskToken) else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+
+            let updated = Self.installing(prepared, in: current)
+            try await store.save(updated, expectedOwnerUserID: identity.userID)
+            persisted = true
+            guard await userCore.currentIdentity() == identity,
+                  isCurrentTask(sessionID: session.id, token: taskToken) else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+            replace(updated)
+            return updated
+        } catch {
+            if persisted {
+                try? await store.save(current, expectedOwnerUserID: identity.userID)
+            }
+            if installed {
+                try? FileManager.default.removeItem(at: paths.source)
+            }
+            throw error
+        }
+    }
+
+    private func apply(
+        preparationEvent: VideoSourcePreparationEvent,
+        sessionID: UUID,
+        capturedIdentity: UserSessionIdentity,
+        taskToken: UUID
+    ) async {
+        guard await userCore.currentIdentity() == capturedIdentity,
+              isCurrentTask(sessionID: sessionID, token: taskToken),
+              var session = session(id: sessionID),
+              session.ownerUserID == capturedIdentity.userID,
+              session.state == .active else { return }
+
+        switch preparationEvent {
+        case let .downloading(fraction):
+            session.phase = .downloadingSource
+            session.stageName = "Downloading source"
+            session.stageFraction = min(max(fraction ?? 0, 0), 1)
+            session.overallFraction = 0
+        case let .preparing(overallFraction):
+            let clamped = min(max(overallFraction, 0), 0.20)
+            session.phase = .preparingVideo
+            session.stageName = TennisVideoAnalysisStage.preparingVideo.title
+            session.stageFraction = clamped / 0.20
+            session.overallFraction = clamped
+        }
+        try? await store.save(session, expectedOwnerUserID: capturedIdentity.userID)
+        guard await userCore.currentIdentity() == capturedIdentity,
+              isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
+        replace(session)
     }
 
     private func apply(
         progress: TennisVideoAnalysisProgress,
         sessionID: UUID,
-        capturedIdentity: UserSessionIdentity
+        capturedIdentity: UserSessionIdentity,
+        taskToken: UUID
     ) async {
-        guard await userCore.currentIdentity() == capturedIdentity else { return }
-        guard var session = session(id: sessionID), session.state == .active else { return }
+        guard progress.stage != .preparingVideo,
+              await userCore.currentIdentity() == capturedIdentity,
+              isCurrentTask(sessionID: sessionID, token: taskToken),
+              var session = session(id: sessionID),
+              session.ownerUserID == capturedIdentity.userID,
+              session.state == .active else { return }
+        let fraction = min(max(progress.stageFraction, 0), 1)
+        let mapping = Self.mapping(for: progress.stage)
+        session.phase = mapping.phase
         session.stageName = progress.stage.title
-        session.stageFraction = progress.stageFraction
-        session.overallFraction = progress.overallFraction
+        session.stageFraction = fraction
+        session.overallFraction = mapping.base + fraction * 0.20
         session.detectedHitCount = progress.detectedHitCount
         session.detectedClipCount = progress.clipCount
+        try? await store.save(session, expectedOwnerUserID: capturedIdentity.userID)
+        guard await userCore.currentIdentity() == capturedIdentity,
+              isCurrentTask(sessionID: sessionID, token: taskToken) else { return }
         replace(session)
     }
 
     private func commit(
         result: TennisVideoAnalysisResult,
         sessionID: UUID,
-        capturedIdentity: UserSessionIdentity
+        capturedIdentity: UserSessionIdentity,
+        taskToken: UUID
     ) async throws {
         guard await userCore.currentIdentity() == capturedIdentity,
-              var session = session(id: sessionID) else {
+              isCurrentTask(sessionID: sessionID, token: taskToken),
+              var session = session(id: sessionID),
+              session.ownerUserID == capturedIdentity.userID else {
             throw AnalysisSessionCoordinatorError.staleUser
         }
 
         session.state = .completed
+        session.phase = .finalizingResults
+        session.failureKind = nil
         session.stageName = TennisVideoAnalysisStage.finalizingResults.title
         session.stageFraction = 1
         session.overallFraction = 1
@@ -333,9 +582,78 @@ final class AnalysisSessionCoordinator {
         session.originalMaximumClipOrdinal = result.clips.map(\.displayOrder).max() ?? 0
 
         try await store.save(session, expectedOwnerUserID: capturedIdentity.userID)
+        guard await userCore.currentIdentity() == capturedIdentity,
+              isCurrentTask(sessionID: sessionID, token: taskToken) else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
         replace(session)
         if !session.clips.isEmpty {
             completedSessionID = session.id
+        }
+    }
+
+    private func isCurrentTask(sessionID: UUID, token: UUID) -> Bool {
+        analysisTasks[sessionID]?.token == token
+    }
+
+    private static func mapping(
+        for stage: TennisVideoAnalysisStage
+    ) -> (phase: AnalysisPhase, base: Double) {
+        switch stage {
+        case .preparingVideo: (.preparingVideo, 0)
+        case .detectingBallHits: (.detectingBallHits, 0.20)
+        case .creatingClips: (.creatingClips, 0.40)
+        case .generatingSummary: (.generatingSummary, 0.60)
+        case .finalizingResults: (.finalizingResults, 0.80)
+        }
+    }
+
+    private static func installing(
+        _ prepared: PreparedVideoSource,
+        in session: AnalysisSession
+    ) -> AnalysisSession {
+        AnalysisSession(
+            id: session.id,
+            ownerUserID: session.ownerUserID,
+            title: session.title,
+            createdAt: session.createdAt,
+            sourceFileName: session.sourceFileName,
+            cardThumbnailFileName: session.cardThumbnailFileName,
+            sourceByteCount: prepared.byteCount,
+            sourceModificationDate: prepared.modificationDate,
+            originalDuration: PersistedMediaTime(prepared.duration),
+            analysisOptionsVersion: session.analysisOptionsVersion,
+            state: session.state,
+            phase: .detectingBallHits,
+            failureKind: nil,
+            sourceAvailability: .localFile,
+            sourceAssetIdentifier: nil,
+            stageName: TennisVideoAnalysisStage.detectingBallHits.title,
+            stageFraction: 0,
+            overallFraction: 0.20,
+            detectedHitCount: session.detectedHitCount,
+            detectedClipCount: session.detectedClipCount,
+            hits: session.hits,
+            clips: session.clips,
+            keepRanges: session.keepRanges,
+            removedRanges: session.removedRanges,
+            activeDuration: session.activeDuration,
+            deadDuration: session.deadDuration,
+            reviewReductionFraction: session.reviewReductionFraction,
+            errorMessage: nil,
+            selectedClipID: session.selectedClipID,
+            selectedPlaybackPosition: session.selectedPlaybackPosition,
+            originalMaximumClipOrdinal: session.originalMaximumClipOrdinal
+        )
+    }
+
+    private static func errorMessage(for error: any Error) -> String {
+        switch error as? VideoSourcePreparationError {
+        case .assetUnavailable: "The selected video is no longer available."
+        case .insufficientStorage: "There is not enough storage to prepare this video."
+        case .noVideoTrack: "The selected file does not contain a video track."
+        case .invalidDuration: "The selected video has an invalid duration."
+        case nil: error.localizedDescription
         }
     }
 
