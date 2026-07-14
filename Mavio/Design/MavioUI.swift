@@ -61,6 +61,8 @@ enum MavioUI {
         static let iconClipDeleteDisabled = "icon_clip_delete_disabled"
         static let iconClipSelect = "icon_clip_select"
         static let iconClipSelected = "icon_clip_selected"
+        static let iconAlbumSelected = "icon_album_selected"
+        static let iconAlbumCloud = "icon_album_cloud"
         static let iconPlaybackSpeedSelected = "icon_playback_speed_selected"
     }
 

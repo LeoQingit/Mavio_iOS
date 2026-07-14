@@ -49,6 +49,8 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.iconClipDeleteDisabled,
         MavioUI.Assets.iconClipSelect,
         MavioUI.Assets.iconClipSelected,
+        MavioUI.Assets.iconAlbumSelected,
+        MavioUI.Assets.iconAlbumCloud,
         MavioUI.Assets.iconPlaybackSpeedSelected
     ]
 
@@ -141,6 +143,8 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioUI.Assets.iconRowDisclosure, "icon_row_disclosure")
         XCTAssertEqual(MavioUI.Assets.iconCopy, "icon_copy")
         XCTAssertEqual(MavioUI.Assets.iconLogout, "icon_logout")
+        XCTAssertEqual(MavioUI.Assets.iconAlbumSelected, "icon_album_selected")
+        XCTAssertEqual(MavioUI.Assets.iconAlbumCloud, "icon_album_cloud")
     }
 
     func testDesignAssetsAreBundled() {
@@ -165,6 +169,16 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowYOffset, 10)
         XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowRadius, 32)
         XCTAssertEqual(LoginRegistrationView.Metrics.buttonWidth(in: 375), 327)
+    }
+
+    func testAlbumMetrics() {
+        XCTAssertEqual(VideoPickerView.Metrics.navigationHeight, 54)
+        XCTAssertEqual(VideoPickerView.Metrics.columnCount, 3)
+        XCTAssertEqual(VideoPickerView.Metrics.selectionSize, 24)
+        XCTAssertEqual(VideoPickerView.Metrics.actionHorizontalMargin, 32)
+        XCTAssertEqual(VideoPickerView.Metrics.actionHeight, 56)
+        XCTAssertEqual(VideoPickerView.Metrics.actionBottomGap, 12)
+        XCTAssertEqual(VideoPickerView.Metrics.actionCornerRadius, 30)
     }
 
     func testLoginRegistrationCopyMatchesDesignSpec() {
