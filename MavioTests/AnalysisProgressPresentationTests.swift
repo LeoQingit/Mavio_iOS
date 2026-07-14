@@ -135,96 +135,117 @@ final class AnalysisProgressPresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testActualRetryControlInvokesRetryForAllowedFailedSession() async throws {
-        let fixture = try await makeUploadFixture(sourceAvailability: .localFile)
-        defer { fixture.removeFiles() }
-        let interactions = UploadInteractionSpy(authorization: .denied)
-        let retryController = UploadAnalysisView.RetryController(interactions: interactions.value)
+    func testActualRetryControlStartsCoordinatorRetryExactlyOnceForAllowedFailedSession() async throws {
+        let fixture = try await makeUploadFixture(
+            sourceAvailability: .localFile,
+            authorization: .denied
+        )
+        defer { fixture.finish() }
         let hosted = HostedView(
             rootView: UploadAnalysisView(
                 sessionID: fixture.session.id,
                 coordinator: fixture.coordinator,
-                flow: HomeAnalysisFlow(),
-                retryController: retryController
+                flow: HomeAnalysisFlow()
             )
         )
 
         let retry = try hosted.button(label: "Retry analysis")
-        XCTAssertEqual(interactions.retrySessionIDs, [])
+        let initialInvocationCount = fixture.runner.invocationCount
+        XCTAssertEqual(initialInvocationCount, 0)
         retry.sendActions(for: .touchUpInside)
-        hosted.flush()
-        XCTAssertEqual(interactions.retrySessionIDs, [fixture.session.id])
-        XCTAssertEqual(interactions.openSettingsSessionIDs, [])
+        await fixture.runner.waitUntilStarted()
+
+        let startedInvocationCount = fixture.runner.invocationCount
+        XCTAssertEqual(startedInvocationCount, 1)
         XCTAssertNil(hosted.controller.presentedViewController)
+
+        fixture.runner.finish()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+        let finalInvocationCount = fixture.runner.invocationCount
+        XCTAssertEqual(finalInvocationCount, 1)
     }
 
     @MainActor
-    func testDeniedPhotoAssetRetryPresentsExactAlertAndCancelDoesNotRetry() async throws {
-        let fixture = try await makeUploadFixture(sourceAvailability: .photoAsset)
-        defer { fixture.removeFiles() }
-        let interactions = UploadInteractionSpy(authorization: .denied)
-        let retryController = UploadAnalysisView.RetryController(interactions: interactions.value)
+    func testDeniedPhotoAssetRetryPresentsExactAlertWithoutStartingRetry() async throws {
+        let fixture = try await makeUploadFixture(
+            sourceAvailability: .photoAsset,
+            authorization: .denied
+        )
+        defer { fixture.finish() }
         let hosted = HostedView(
             rootView: UploadAnalysisView(
                 sessionID: fixture.session.id,
                 coordinator: fixture.coordinator,
-                flow: HomeAnalysisFlow(),
-                retryController: retryController
+                flow: HomeAnalysisFlow()
             )
         )
 
         let retry = try hosted.button(label: "Retry analysis")
         retry.sendActions(for: .touchUpInside)
-        let alert = try hosted.alert()
+        let alert = try await hosted.alert()
         XCTAssertEqual(alert.title, "Photos Access Required")
         XCTAssertEqual(alert.message, "Allow photo library access in Settings to choose videos.")
         XCTAssertEqual(alert.actions.count, 2)
         XCTAssertEqual(alert.actions.first { $0.title == "Cancel" }?.style, .cancel)
         XCTAssertEqual(alert.actions.first { $0.title == "Open Settings" }?.style, .default)
-        XCTAssertEqual(interactions.retrySessionIDs, [])
 
-        let cancel = try XCTUnwrap(
-            retryController.permissionAlertActions.first { $0.id == .cancel }
+        await fixture.coordinator.waitForScheduling()
+        let invocationCount = fixture.runner.invocationCount
+        XCTAssertEqual(invocationCount, 0)
+        XCTAssertEqual(fixture.settingsOpener.openedURLs, [])
+        alert.dismiss(animated: false)
+    }
+
+    @MainActor
+    func testPermissionAlertCancelActionDoesNotRetry() async throws {
+        let fixture = try await makeUploadFixture(
+            sourceAvailability: .photoAsset,
+            authorization: .denied
         )
-        XCTAssertEqual(cancel.title, "Cancel")
-        XCTAssertEqual(cancel.role, .cancel)
-        cancel.perform()
-        hosted.flush()
-        XCTAssertEqual(interactions.retrySessionIDs, [])
-        XCTAssertEqual(interactions.openSettingsSessionIDs, [])
+        defer { fixture.finish() }
+        let hosted = HostedView(
+            rootView: UploadPermissionAlertActions(
+                sessionID: fixture.session.id,
+                coordinator: fixture.coordinator
+            )
+        )
+
+        try hosted.tapSwiftUIButton(label: "Cancel")
+        await fixture.coordinator.waitForScheduling()
+
+        XCTAssertEqual(fixture.runner.invocationCount, 0)
+        XCTAssertEqual(fixture.settingsOpener.openedURLs, [])
     }
 
     @MainActor
     func testOpenSettingsAndForegroundReturnDoNotRetry() async throws {
-        let fixture = try await makeUploadFixture(sourceAvailability: .photoAsset)
-        defer { fixture.removeFiles() }
-        let interactions = UploadInteractionSpy(authorization: .denied)
-        let retryController = UploadAnalysisView.RetryController(interactions: interactions.value)
+        let fixture = try await makeUploadFixture(
+            sourceAvailability: .photoAsset,
+            authorization: .denied
+        )
+        defer { fixture.finish() }
         let phase = ScenePhaseDriver(.background)
-        let upload = UploadAnalysisView(
+        let actions = UploadPermissionAlertActions(
             sessionID: fixture.session.id,
-            coordinator: fixture.coordinator,
-            flow: HomeAnalysisFlow(),
-            retryController: retryController
+            coordinator: fixture.coordinator
         )
-        let hosted = HostedView(rootView: ScenePhaseView(driver: phase, content: upload))
+        let hosted = HostedView(rootView: ScenePhaseView(driver: phase, content: actions))
 
-        let retry = try hosted.button(label: "Retry analysis")
-        retry.sendActions(for: .touchUpInside)
-        _ = try hosted.alert()
-        let openSettings = try XCTUnwrap(
-            retryController.permissionAlertActions.first { $0.id == .openSettings }
+        try hosted.tapSwiftUIButton(label: "Open Settings")
+        await fixture.coordinator.waitForScheduling()
+
+        XCTAssertEqual(
+            fixture.settingsOpener.openedURLs,
+            [try XCTUnwrap(URL(string: UIApplication.openSettingsURLString))]
         )
-        XCTAssertEqual(openSettings.title, "Open Settings")
-        XCTAssertNil(openSettings.role)
-        openSettings.perform()
-        hosted.flush()
-        XCTAssertEqual(interactions.openSettingsSessionIDs, [fixture.session.id])
-        XCTAssertEqual(interactions.retrySessionIDs, [])
+        let invocationCountAfterOpeningSettings = fixture.runner.invocationCount
+        XCTAssertEqual(invocationCountAfterOpeningSettings, 0)
 
         phase.value = .active
-        hosted.flush()
-        XCTAssertEqual(interactions.retrySessionIDs, [])
+        hosted.layout()
+        await fixture.coordinator.waitForScheduling()
+        let invocationCountAfterForegroundReturn = fixture.runner.invocationCount
+        XCTAssertEqual(invocationCountAfterForegroundReturn, 0)
     }
 
     @MainActor
@@ -243,7 +264,8 @@ final class AnalysisProgressPresentationTests: XCTestCase {
 
     @MainActor
     private func makeUploadFixture(
-        sourceAvailability: AnalysisSourceAvailability
+        sourceAvailability: AnalysisSourceAvailability,
+        authorization: PhotoLibraryAuthorization
     ) async throws -> UploadFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -252,13 +274,25 @@ final class AnalysisProgressPresentationTests: XCTestCase {
         _ = try await store.createProvisional(session)
         let userCore = UserCore()
         await userCore.update(user: User(id: session.ownerUserID))
+        let runner = UploadAnalysisRunnerBarrier()
+        let settingsOpener = SettingsOpenerSpy()
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
-            analysisRunner: { _, _, _, _ in }
+            analysisRunner: { _, _, _, _ in await runner.run() },
+            photoLibraryAuthorization: { authorization },
+            settingsURLOpener: settingsOpener.open
         )
         await coordinator.reload()
-        return UploadFixture(root: root, session: session, coordinator: coordinator)
+        coordinator.enterSession(session.id)
+        await coordinator.waitForScheduling()
+        return UploadFixture(
+            root: root,
+            session: session,
+            coordinator: coordinator,
+            runner: runner,
+            settingsOpener: settingsOpener
+        )
     }
 
     private func makeFailedSession(
@@ -304,28 +338,94 @@ private struct UploadFixture {
     let root: URL
     let session: AnalysisSession
     let coordinator: AnalysisSessionCoordinator
+    let runner: UploadAnalysisRunnerBarrier
+    let settingsOpener: SettingsOpenerSpy
 
-    func removeFiles() {
+    func finish() {
+        runner.finish()
         try? FileManager.default.removeItem(at: root)
     }
 }
 
-@MainActor
-private final class UploadInteractionSpy {
-    let authorization: PhotoLibraryAuthorization
-    private(set) var retrySessionIDs: [UUID] = []
-    private(set) var openSettingsSessionIDs: [UUID] = []
+private final class UploadAnalysisRunnerBarrier: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedInvocationCount = 0
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var finishWaiters: [CheckedContinuation<Void, Never>] = []
+    private var isFinished = false
 
-    init(authorization: PhotoLibraryAuthorization) {
-        self.authorization = authorization
+    var invocationCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedInvocationCount
     }
 
-    var value: UploadAnalysisView.Interactions {
-        UploadAnalysisView.Interactions(
-            authorization: { self.authorization },
-            retrySession: { self.retrySessionIDs.append($0) },
-            openSettings: { self.openSettingsSessionIDs.append($0) }
-        )
+    func run() async {
+        let waiters = recordInvocation()
+        waiters.forEach { $0.resume() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if isFinished {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    finishWaiters.append(continuation)
+                    lock.unlock()
+                }
+            }
+        } onCancel: {
+            finish()
+        }
+    }
+
+    private func recordInvocation() -> [CheckedContinuation<Void, Never>] {
+        lock.lock()
+        storedInvocationCount += 1
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        lock.unlock()
+        return waiters
+    }
+
+    func waitUntilStarted() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if storedInvocationCount > 0 || isFinished {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    startWaiters.append(continuation)
+                    lock.unlock()
+                }
+            }
+        } onCancel: {
+            finish()
+        }
+    }
+
+    func finish() {
+        lock.lock()
+        guard !isFinished else {
+            lock.unlock()
+            return
+        }
+        isFinished = true
+        let waiters = startWaiters + finishWaiters
+        startWaiters.removeAll()
+        finishWaiters.removeAll()
+        lock.unlock()
+        waiters.forEach { $0.resume() }
+    }
+}
+
+@MainActor
+private final class SettingsOpenerSpy {
+    private(set) var openedURLs: [URL] = []
+
+    func open(_ url: URL) {
+        openedURLs.append(url)
     }
 }
 
@@ -366,30 +466,66 @@ private final class HostedView {
         self.window = window
         window.rootViewController = controller
         window.makeKeyAndVisible()
-        flush()
+        layout()
     }
 
-    func flush() {
+    func layout() {
         window.setNeedsLayout()
         window.layoutIfNeeded()
         controller.view.setNeedsLayout()
         controller.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     }
 
-    func alert() throws -> UIAlertController {
-        flush()
-        return try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+    func alert() async throws -> UIAlertController {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { [self] in
+                layout()
+                continuation.resume()
+            }
+        }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        if let transitionCoordinator = alert.transitionCoordinator {
+            await withCheckedContinuation { continuation in
+                let registered = transitionCoordinator.animate(alongsideTransition: nil) { _ in
+                    continuation.resume()
+                }
+                if !registered { continuation.resume() }
+            }
+        }
+        alert.view.layoutIfNeeded()
+        return alert
     }
 
     func button(label: String) throws -> UIButton {
-        flush()
+        layout()
         return try XCTUnwrap(descendants(of: controller.view).first {
             ($0 as? UIButton)?.accessibilityLabel == label
         } as? UIButton)
     }
 
+    func tapSwiftUIButton(label: String) throws {
+        layout()
+        let button = try XCTUnwrap(accessibilityElement(label: label, in: controller.view))
+        XCTAssertTrue(button.accessibilityActivate())
+        layout()
+    }
+
     private func descendants(of view: UIView) -> [UIView] {
         view.subviews + view.subviews.flatMap(descendants)
+    }
+
+    private func accessibilityElement(label: String, in container: NSObject) -> NSObject? {
+        if container.accessibilityLabel == label { return container }
+        let count = container.accessibilityElementCount()
+        guard count > 0 else { return nil }
+        for index in 0..<count {
+            guard let element = container.accessibilityElement(at: index) as? NSObject else {
+                continue
+            }
+            if let match = accessibilityElement(label: label, in: element) {
+                return match
+            }
+        }
+        return nil
     }
 }

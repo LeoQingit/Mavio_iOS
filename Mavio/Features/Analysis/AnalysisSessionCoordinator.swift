@@ -2,6 +2,8 @@ import AVFoundation
 import Foundation
 import MavioVideoClipper
 import Observation
+import Photos
+import UIKit
 
 private final class AnalysisProgressInput: @unchecked Sendable {
     private let lock = NSLock()
@@ -163,6 +165,8 @@ final class AnalysisSessionCoordinator {
         AnalysisSession,
         AnalysisSession
     ) async -> Void
+    typealias PhotoLibraryAuthorizationLookup = @MainActor () -> PhotoLibraryAuthorization
+    typealias SettingsURLOpener = @MainActor (URL) -> Void
 
     private struct ActiveWorker {
         let lease: AnalysisExecutionLease
@@ -187,6 +191,8 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
     @ObservationIgnored private let fileManager: FileManager
     @ObservationIgnored private let analysisRunner: AnalysisRunner
+    @ObservationIgnored private let photoLibraryAuthorization: PhotoLibraryAuthorizationLookup
+    @ObservationIgnored private let settingsURLOpener: SettingsURLOpener
     @ObservationIgnored private let scheduler: AnalysisExecutionScheduler
     @ObservationIgnored private var activeWorker: ActiveWorker?
     @ObservationIgnored private var pendingStartLease: AnalysisExecutionLease?
@@ -213,7 +219,11 @@ final class AnalysisSessionCoordinator {
                 progress: callbacks.progress,
                 commitResult: callbacks.commit
             )
-        }
+        },
+        photoLibraryAuthorization: @escaping PhotoLibraryAuthorizationLookup = {
+            PhotoLibraryAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        },
+        settingsURLOpener: @escaping SettingsURLOpener = { UIApplication.shared.open($0) }
     ) {
         self.store = store
         self.userCore = userCore
@@ -223,6 +233,8 @@ final class AnalysisSessionCoordinator {
         self.fileManager = fileManager
         self.scheduler = scheduler
         self.analysisRunner = analysisRunner
+        self.photoLibraryAuthorization = photoLibraryAuthorization
+        self.settingsURLOpener = settingsURLOpener
     }
 
     func reload() async {
@@ -456,6 +468,20 @@ final class AnalysisSessionCoordinator {
             guard coordinator.session(id: id)?.state == .failed else { return }
             await coordinator.apply(await coordinator.scheduler.retryFailedPriority(id))
         }
+    }
+
+    func currentPhotoLibraryAuthorization() -> PhotoLibraryAuthorization {
+        photoLibraryAuthorization()
+    }
+
+    func openSettingsForRetry(_ sessionID: UUID) {
+        guard let session = session(id: sessionID),
+              session.state == .failed,
+              session.resolvedSourceAvailability == .photoAsset,
+              let settingsURL = URL(string: UIApplication.openSettingsURLString) else {
+            return
+        }
+        settingsURLOpener(settingsURL)
     }
 
     func waitForThumbnailPersistence(sessionID: UUID) async {
