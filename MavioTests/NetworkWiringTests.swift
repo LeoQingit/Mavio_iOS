@@ -1669,6 +1669,56 @@ final class NetworkWiringTests: XCTestCase {
         await userCore.clearSession()
     }
 
+    func testFactoryProducedClientMissingProtectedTokenReturnsInvalidRequestBeforeTransport() async throws {
+        FactoryRefreshURLProtocol.state.reset()
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let managedSession = URLSessionNetworkSession.makeCustomSession { configuration in
+            configuration.protocolClasses = [FactoryRefreshURLProtocol.self]
+        }
+        let dependencies = MavioAPIClient.Dependencies(
+            environmentProvider: StaticNetworkEnvironmentProvider(
+                environment: try NetworkEnvironment(
+                    baseURL: URL(string: "https://refresh.custom.test/api")!,
+                    isDebug: false
+                )
+            ),
+            deviceInfoProvider: StaticDeviceInfoProvider(
+                appCode: "com.mavio.test",
+                appVersion: "1.0",
+                appPlatform: "iPhone",
+                appPlatformVersion: "26.0.0"
+            ),
+            logger: NoopNetworkLogger(),
+            managedSession: managedSession
+        )
+        let client = MavioAPIClient.makeClient(dependencies: dependencies)
+        defer { client.close() }
+        let endpoint = Endpoint<Data>(
+            destination: .mavio(
+                path: try MavioPath.dynamic("/protected-resource"),
+                auth: .refreshable
+            ),
+            method: .get,
+            responseDecoder: .rawData
+        )
+
+        do {
+            _ = try await client.send(endpoint)
+            XCTFail("Expected missing-token invalidRequest")
+        } catch NetworkError.invalidRequest(let reason) {
+            XCTAssertTrue(reason.contains("current access token"))
+        } catch {
+            XCTFail("Expected invalidRequest, got \(error)")
+        }
+
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertNil(snapshot.token)
+        XCTAssertTrue(snapshot.loginRequired)
+        XCTAssertTrue(FactoryRefreshURLProtocol.state.loadedURLs.isEmpty)
+        await userCore.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorDoesNotReturnStaleTokenWhenLoginRequired() async throws {
         await UserCore.shared.clearSession()
         await UserCore.shared.update(token: Token(
@@ -2302,6 +2352,70 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertFalse(didCommit)
         XCTAssertNil(snapshot.token)
         XCTAssertTrue(snapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testCloseAfterAuthSessionCommitWriteBoundaryPreservesSuccessfulResult() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let commitStoredToken = AsyncGate()
+        let releaseCommit = AsyncGate()
+        let closeCleanupFinished = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            closeOwnedResources: {
+                Task {
+                    await closeCleanupFinished.open()
+                }
+            },
+            afterAuthSessionCommitUserCoreUpdateForTesting: {
+                await commitStoredToken.open()
+                await releaseCommit.wait()
+            }
+        ) {
+            jwtDetail(token: "unused-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let generation = try await coordinator.beginAuthSessionCommit()
+        let commit = Task {
+            await coordinator.commitAuthSession(
+                jwtDetail(token: "committed-login-token", expiresAtUnixSeconds: 4_102_444_800),
+                expectedSessionGeneration: generation
+            )
+        }
+
+        guard await XCTAssertGateOpens(
+            commitStoredToken,
+            "Timed out waiting for the login commit to suspend after storing its token."
+        ) else {
+            await releaseCommit.open()
+            coordinator.close()
+            _ = await commit.value
+            await userCore.clearSession()
+            return
+        }
+        coordinator.close()
+        guard await XCTAssertGateOpens(
+            closeCleanupFinished,
+            "Timed out waiting for coordinator close cleanup."
+        ) else {
+            await releaseCommit.open()
+            _ = await commit.value
+            await userCore.clearSession()
+            return
+        }
+
+        let suspendedSnapshot = await userCore.currentTokenSnapshot()
+        XCTAssertEqual(suspendedSnapshot.token?.token, "committed-login-token")
+        XCTAssertEqual(suspendedSnapshot.sessionGeneration, generation + 1)
+        XCTAssertFalse(suspendedSnapshot.loginRequired)
+
+        await releaseCommit.open()
+        let didCommit = await commit.value
+        let finalSnapshot = await userCore.currentTokenSnapshot()
+        XCTAssertTrue(didCommit)
+        XCTAssertEqual(finalSnapshot.token?.token, "committed-login-token")
+        XCTAssertEqual(finalSnapshot.sessionGeneration, generation + 1)
+        XCTAssertFalse(finalSnapshot.loginRequired)
         await userCore.clearSession()
     }
 
@@ -3137,6 +3251,7 @@ final class NetworkWiringTests: XCTestCase {
         }
         let gate = TokenRefreshFailureReportGate()
         gate.bindSessionIfUnset(epoch: 0, generation: await userCore.sessionGeneration())
+        XCTAssertTrue(gate.markReportedIfNeeded())
         gate.invalidateSessionBinding()
 
         await coordinator.handleRefreshFailure(failureReportGate: gate)
@@ -3416,6 +3531,49 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testMissingProtectedTokenCleanupCannotCrossCoordinatorClose() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let clearAdmitted = AsyncGate()
+        let releaseClear = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await clearAdmitted.open()
+                await releaseClear.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let tokenRequest = Task {
+            try await coordinator.currentAccessTokenContext()
+        }
+
+        guard await XCTAssertGateOpens(
+            clearAdmitted,
+            "Missing-token cleanup should be admitted before close"
+        ) else {
+            await releaseClear.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            return
+        }
+
+        coordinator.close()
+        await releaseClear.open()
+        await XCTAssertThrowsErrorAsync({
+            _ = try await tokenRequest.value
+        }) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertNil(snapshot.token)
+        XCTAssertFalse(snapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorMissingProtectedTokenReportsLoginRequiredOnce() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -3502,6 +3660,154 @@ final class NetworkWiringTests: XCTestCase {
         }
     }
 
+    func testMissingProtectedTokenNewerLoginNoOpDoesNotPublishAuthoritativeFailure() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let cleanupStarted = AsyncGate()
+        let releaseCleanup = AsyncGate()
+        let arbiter = NetworkRequestAuthoritativeFailureArbiter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await cleanupStarted.open()
+                await releaseCleanup.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let tokenRequest = Task {
+            try await NetworkRequestAuthoritativeFailureArbiter.$current.withValue(arbiter) {
+                try await coordinator.currentAccessTokenContext()
+            }
+        }
+
+        guard await XCTAssertGateOpens(
+            cleanupStarted,
+            "Missing-token cleanup should be admitted before replacing the session"
+        ) else {
+            await releaseCleanup.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            return
+        }
+
+        await userCore.update(token: Token(
+            token: "new-login",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        await releaseCleanup.open()
+        await XCTAssertThrowsErrorAsync({
+            _ = try await tokenRequest.value
+        }) { error in
+            guard case NetworkError.invalidRequest = error else {
+                return XCTFail("Expected invalidRequest, got \(error)")
+            }
+        }
+
+        XCTAssertNil(arbiter.failure)
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertEqual(snapshot.token?.token, "new-login")
+        XCTAssertFalse(snapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testMissingProtectedTokenPublicationWaitsForOverlappingClearAggregate() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let initialGeneration = await userCore.sessionGeneration()
+        let firstClearStarted = AsyncGate()
+        let releaseFirstClear = AsyncGate()
+        let secondClearStarted = AsyncGate()
+        let releaseSecondClear = AsyncGate()
+        let missingTokenCompleted = AsyncGate()
+        let clearAttempts = ProtectedCounter()
+        let arbiter = NetworkRequestAuthoritativeFailureArbiter()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await clearAttempts.increment()
+                if await clearAttempts.value == 1 {
+                    await firstClearStarted.open()
+                    await releaseFirstClear.wait()
+                } else {
+                    await secondClearStarted.open()
+                    await releaseSecondClear.wait()
+                }
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let lease = try coordinator.acquireNetworkRequestEpochLease()
+        let initialEpoch = lease.epoch.rawValue
+        lease.finish()
+        let missingTokenRequest = Task {
+            let result = await Task {
+                try await NetworkRequestAuthoritativeFailureArbiter.$current.withValue(arbiter) {
+                    try await coordinator.currentAccessTokenContext()
+                }
+            }.result
+            await missingTokenCompleted.open()
+            return result
+        }
+
+        guard await XCTAssertGateOpens(
+            firstClearStarted,
+            "Missing-token cleanup should establish the aggregate clear"
+        ) else {
+            await releaseFirstClear.open()
+            _ = await missingTokenRequest.result
+            await userCore.clearSession()
+            return
+        }
+        await userCore.update(token: Token(
+            token: "new-login",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        let replacementGeneration = await userCore.sessionGeneration()
+        XCTAssertNotEqual(replacementGeneration, initialGeneration)
+        let failureGate = TokenRefreshFailureReportGate()
+        failureGate.bindSessionIfUnset(epoch: initialEpoch, generation: replacementGeneration)
+        XCTAssertTrue(failureGate.markReportedIfNeeded())
+        let overlappingFailure = Task {
+            await coordinator.handleRefreshFailure(failureReportGate: failureGate)
+        }
+
+        guard await XCTAssertGateOpens(
+            secondClearStarted,
+            "The replacement generation should join the pending clear"
+        ) else {
+            await releaseFirstClear.open()
+            await releaseSecondClear.open()
+            _ = await overlappingFailure.result
+            _ = await missingTokenRequest.result
+            await userCore.clearSession()
+            return
+        }
+
+        await releaseFirstClear.open()
+        let completedBeforeAggregate = await missingTokenCompleted.wait(timeoutNanoseconds: 100_000_000)
+        XCTAssertFalse(
+            completedBeforeAggregate,
+            "Publication must wait for the aggregate clear outcome"
+        )
+        XCTAssertNil(arbiter.failure)
+
+        await releaseSecondClear.open()
+        await overlappingFailure.value
+        let missingTokenResult = await missingTokenRequest.value
+        guard case .failure(let error) = missingTokenResult,
+              case NetworkError.invalidRequest = error else {
+            await userCore.clearSession()
+            return XCTFail("Expected missing-token invalidRequest after aggregate completion")
+        }
+        XCTAssertNotNil(arbiter.failure)
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertNil(snapshot.token)
+        XCTAssertTrue(snapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorCancellationBeforeMissingProtectedTokenReportDoesNotRequireLogin() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
@@ -3552,6 +3858,326 @@ final class NetworkWiringTests: XCTestCase {
             await userCore.clearSession()
             throw error
         }
+    }
+
+    func testMissingProtectedTokenCancellationWhileWaitingForTransitionOwnerReturnsPromptly() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let transitionOwnerStarted = AsyncGate()
+        let releaseTransitionOwner = AsyncGate()
+        let missingTokenWaiterRegistered = AsyncGate()
+        let missingTokenCompleted = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeUserCoreUpdateForTesting: {
+                await transitionOwnerStarted.open()
+                await releaseTransitionOwner.wait()
+            },
+            sessionTransitionWaiterRegisteredForTesting: {
+                Task { await missingTokenWaiterRegistered.open() }
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let transitionOwner = Task {
+            try await coordinator.beginAuthSessionCommit()
+        }
+
+        guard await XCTAssertGateOpens(
+            transitionOwnerStarted,
+            "Auth-session transition should hold the transition permit"
+        ) else {
+            await releaseTransitionOwner.open()
+            _ = await transitionOwner.result
+            await userCore.clearSession()
+            return
+        }
+        let missingTokenRequest = Task {
+            try await coordinator.currentAccessTokenContext()
+        }
+        guard await XCTAssertGateOpens(
+            missingTokenWaiterRegistered,
+            "Missing-token cleanup should queue behind the transition owner"
+        ) else {
+            missingTokenRequest.cancel()
+            await releaseTransitionOwner.open()
+            _ = await transitionOwner.result
+            _ = await missingTokenRequest.result
+            await userCore.clearSession()
+            return
+        }
+        let completion = Task {
+            let outcome: CancellationWaitOutcome
+            do {
+                _ = try await missingTokenRequest.value
+                outcome = .completed
+            } catch is CancellationError {
+                outcome = .cancelled
+            } catch {
+                outcome = .otherError
+            }
+            await missingTokenCompleted.open()
+            return outcome
+        }
+
+        missingTokenRequest.cancel()
+        let returnedPromptly = await missingTokenCompleted.wait(timeoutNanoseconds: 200_000_000)
+        XCTAssertTrue(returnedPromptly, "Cancellation must not wait for the transition owner")
+        if returnedPromptly {
+            let outcome = await completion.value
+            XCTAssertEqual(outcome, .cancelled)
+        }
+        let snapshotBeforeOwnerRelease = await userCore.currentTokenSnapshot()
+        XCTAssertNil(snapshotBeforeOwnerRelease.token)
+        XCTAssertFalse(snapshotBeforeOwnerRelease.loginRequired)
+
+        await releaseTransitionOwner.open()
+        _ = await transitionOwner.result
+        if !returnedPromptly {
+            let outcome = await completion.value
+            XCTAssertEqual(outcome, .cancelled)
+        }
+        await userCore.clearSession()
+    }
+
+    func testCancelledMissingTokenExistingPendingClearBranchIsStateNeutralBeforeAdmission() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let firstClearStarted = AsyncGate()
+        let releaseFirstClear = AsyncGate()
+        let missingTokenAdmissionStarted = AsyncGate()
+        let releaseMissingTokenAdmission = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await firstClearStarted.open()
+                await releaseFirstClear.wait()
+            },
+            beforeExistingPendingRefreshFailureGenerationCaptureForTesting: {
+                await missingTokenAdmissionStarted.open()
+                await releaseMissingTokenAdmission.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let firstClear = Task {
+            await coordinator.handleRefreshFailure()
+        }
+
+        guard await XCTAssertGateOpens(
+            firstClearStarted,
+            "First refresh failure should establish a pending clear"
+        ) else {
+            await releaseFirstClear.open()
+            _ = await firstClear.result
+            await userCore.clearSession()
+            return
+        }
+        let stateBeforeMissingToken = try appAuthSessionCoordinatorRefreshFailureState(for: coordinator)
+        let missingTokenRequest = Task {
+            try await coordinator.currentAccessTokenContext()
+        }
+        guard await XCTAssertGateOpens(
+            missingTokenAdmissionStarted,
+            "Missing-token cleanup should pause before joining the pending clear"
+        ) else {
+            missingTokenRequest.cancel()
+            await releaseMissingTokenAdmission.open()
+            await releaseFirstClear.open()
+            _ = await missingTokenRequest.result
+            _ = await firstClear.result
+            await userCore.clearSession()
+            return
+        }
+
+        missingTokenRequest.cancel()
+        await releaseMissingTokenAdmission.open()
+        await XCTAssertThrowsErrorAsync({
+            _ = try await missingTokenRequest.value
+        }) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+
+        let stateAfterCancellation = try appAuthSessionCoordinatorRefreshFailureState(for: coordinator)
+        XCTAssertEqual(stateAfterCancellation.refreshGeneration, stateBeforeMissingToken.refreshGeneration)
+        XCTAssertEqual(stateAfterCancellation.activeParticipantCount, stateBeforeMissingToken.activeParticipantCount)
+        XCTAssertEqual(stateAfterCancellation.stagedSessionCount, stateBeforeMissingToken.stagedSessionCount)
+        let snapshotBeforeFirstClearRelease = await userCore.currentTokenSnapshot()
+        XCTAssertNil(snapshotBeforeFirstClearRelease.token)
+        XCTAssertFalse(snapshotBeforeFirstClearRelease.loginRequired)
+
+        await releaseFirstClear.open()
+        await firstClear.value
+        await userCore.clearSession()
+    }
+
+    func testAppAuthSessionCoordinatorCancellationInMissingTokenAdmissionSnapshotWindowDoesNotRequireLogin() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let snapshotStarted = AsyncGate()
+        let releaseSnapshot = AsyncGate()
+        let loginReachedUserCoreUpdate = AsyncGate()
+        let releaseLogin = AsyncGate()
+        let transitionWaiterRegistered = AsyncGate()
+        let transitionWaiterResumed = AsyncGate()
+        let tokenRequestCompleted = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeNewRefreshFailureGenerationCaptureForTesting: {
+                await snapshotStarted.open()
+                await releaseSnapshot.wait()
+            },
+            beforeUserCoreUpdateForTesting: {
+                await loginReachedUserCoreUpdate.open()
+                await releaseLogin.wait()
+            },
+            sessionTransitionWaiterRegisteredForTesting: {
+                Task { await transitionWaiterRegistered.open() }
+            },
+            sessionTransitionWaiterResumedForTesting: {
+                Task { await transitionWaiterResumed.open() }
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let tokenRequest = Task {
+            try await coordinator.currentAccessTokenContext()
+        }
+        let tokenRequestCompletion = Task {
+            let result = await tokenRequest.result
+            await tokenRequestCompleted.open()
+            return result
+        }
+
+        guard await XCTAssertGateOpens(
+            snapshotStarted,
+            "Missing-token cleanup should pause before its admission snapshot"
+        ) else {
+            await releaseSnapshot.open()
+            await releaseLogin.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            return
+        }
+
+        let transitionWaiter = Task {
+            try await coordinator.beginAuthSessionCommit()
+        }
+        guard await XCTAssertGateOpens(
+            transitionWaiterRegistered,
+            "A second transition should queue behind missing-token cleanup"
+        ) else {
+            await releaseSnapshot.open()
+            await releaseLogin.open()
+            tokenRequest.cancel()
+            transitionWaiter.cancel()
+            _ = await tokenRequestCompletion.result
+            _ = await transitionWaiter.result
+            await userCore.clearSession()
+            return
+        }
+
+        tokenRequest.cancel()
+        let returnedPromptly = await tokenRequestCompleted.wait(timeoutNanoseconds: 200_000_000)
+        XCTAssertTrue(returnedPromptly, "Cancellation must return while the snapshot hook remains blocked")
+        if returnedPromptly {
+            guard case .failure(let error) = await tokenRequestCompletion.value else {
+                await releaseSnapshot.open()
+                await releaseLogin.open()
+                transitionWaiter.cancel()
+                _ = await transitionWaiter.result
+                await userCore.clearSession()
+                return XCTFail("Expected missing-token cancellation")
+            }
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+
+        guard await XCTAssertGateOpens(
+            loginReachedUserCoreUpdate,
+            "Queued login should pause before its UserCore write"
+        ) else {
+            await releaseSnapshot.open()
+            await releaseLogin.open()
+            tokenRequest.cancel()
+            transitionWaiter.cancel()
+            _ = await tokenRequestCompletion.result
+            _ = await transitionWaiter.result
+            await userCore.clearSession()
+            return
+        }
+        let snapshotWhileBlocked = await userCore.currentTokenSnapshot()
+        XCTAssertNil(snapshotWhileBlocked.token)
+        XCTAssertFalse(snapshotWhileBlocked.loginRequired)
+
+        await releaseSnapshot.open()
+        await releaseLogin.open()
+        if !returnedPromptly {
+            guard case .failure(let error) = await tokenRequestCompletion.value else {
+                await releaseSnapshot.open()
+                await releaseLogin.open()
+                transitionWaiter.cancel()
+                _ = await transitionWaiter.result
+                await userCore.clearSession()
+                return XCTFail("Expected missing-token cancellation")
+            }
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        let waiterWasResumed = await transitionWaiterResumed.wait(timeoutNanoseconds: 200_000_000)
+        XCTAssertTrue(
+            waiterWasResumed,
+            "Cancelled cleanup must release its transition ownership"
+        )
+        _ = try await transitionWaiter.value
+        XCTAssertFalse(try appAuthSessionTransitionInProgress(for: coordinator))
+
+        let finalSnapshot = await userCore.currentTokenSnapshot()
+        XCTAssertNil(finalSnapshot.token)
+        XCTAssertTrue(finalSnapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testAppAuthSessionCoordinatorCancellationAfterMissingProtectedTokenCleanupAdmissionRequiresLogin() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let cleanupAdmitted = AsyncGate()
+        let releaseCleanup = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await cleanupAdmitted.open()
+                await releaseCleanup.wait()
+            }
+        ) {
+            jwtDetail(token: "unexpected-refresh", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let tokenRequest = Task {
+            try await coordinator.currentAccessTokenContext()
+        }
+
+        guard await XCTAssertGateOpens(
+            cleanupAdmitted,
+            "Missing-token cleanup should be admitted before cancellation"
+        ) else {
+            await releaseCleanup.open()
+            tokenRequest.cancel()
+            _ = await tokenRequest.result
+            await userCore.clearSession()
+            return
+        }
+
+        tokenRequest.cancel()
+        await releaseCleanup.open()
+        await XCTAssertThrowsErrorAsync({
+            _ = try await tokenRequest.value
+        }) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertNil(snapshot.token)
+        XCTAssertTrue(snapshot.loginRequired)
+        await userCore.clearSession()
     }
 
     func testAppAuthSessionCoordinatorRejectsStaleRefreshCommitAfterExternalSessionChange() async throws {
@@ -4276,16 +4902,19 @@ final class NetworkWiringTests: XCTestCase {
         await userCore.clearSession()
         await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
         let firstCleanupStarted = AsyncGate()
+        let secondCleanupStarted = AsyncGate()
         let releaseFirstCleanup = AsyncGate()
         let cleanupCalls = ProtectedCounter()
         let loaderCalls = ProtectedCounter()
         let coordinator = AppAuthSessionCoordinator(
             userCore: userCore,
             beforeRefreshFailureClearForTesting: {
-                await cleanupCalls.increment()
-                if await cleanupCalls.value == 1 {
+                let attempt = await cleanupCalls.incrementAndValue()
+                if attempt == 1 {
                     await firstCleanupStarted.open()
                     await releaseFirstCleanup.wait()
+                } else if attempt == 2 {
+                    await secondCleanupStarted.open()
                 }
             }
         ) {
@@ -4295,10 +4924,14 @@ final class NetworkWiringTests: XCTestCase {
         let firstFailure = Task {
             await coordinator.handleRefreshFailure()
         }
+        var secondFailure: Task<Void, Never>?
 
         do {
             await firstCleanupStarted.wait()
-            await coordinator.handleRefreshFailure()
+            secondFailure = Task {
+                await coordinator.handleRefreshFailure()
+            }
+            await secondCleanupStarted.wait()
             let cleanupCallCount = await cleanupCalls.value
             XCTAssertEqual(cleanupCallCount, 2)
 
@@ -4312,6 +4945,7 @@ final class NetworkWiringTests: XCTestCase {
 
             await releaseFirstCleanup.open()
             await firstFailure.value
+            await secondFailure?.value
 
             let result = try await loaded.value
             await XCTAssertThrowsErrorAsync({
@@ -4325,7 +4959,9 @@ final class NetworkWiringTests: XCTestCase {
         } catch {
             await releaseFirstCleanup.open()
             firstFailure.cancel()
+            secondFailure?.cancel()
             _ = await firstFailure.result
+            _ = await secondFailure?.result
             await userCore.clearSession()
             throw error
         }
@@ -4438,6 +5074,7 @@ final class NetworkWiringTests: XCTestCase {
                 _ = try await refresh.value
                 XCTFail("Expected refresh flight failure")
             } catch let error as TokenRefreshFlightError {
+                XCTAssertTrue(error.failureReportGate.markReportedIfNeeded())
                 await coordinator.handleRefreshFailure(failureReportGate: error.failureReportGate)
             } catch {
                 XCTFail("Expected TokenRefreshFlightError, got \(error)")
@@ -4460,15 +5097,18 @@ final class NetworkWiringTests: XCTestCase {
         await userCore.clearSession()
         await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
         let firstClearStarted = AsyncGate()
+        let secondClearStarted = AsyncGate()
         let releaseFirstClear = AsyncGate()
         let clearCalls = ProtectedCounter()
         let coordinator = AppAuthSessionCoordinator(
             userCore: userCore,
             beforeRefreshFailureClearForTesting: {
-                await clearCalls.increment()
-                if await clearCalls.value == 1 {
+                let attempt = await clearCalls.incrementAndValue()
+                if attempt == 1 {
                     await firstClearStarted.open()
                     await releaseFirstClear.wait()
+                } else if attempt == 2 {
+                    await secondClearStarted.open()
                 }
             }
         ) {
@@ -4477,16 +5117,22 @@ final class NetworkWiringTests: XCTestCase {
         let firstFailure = Task {
             await coordinator.handleRefreshFailure()
         }
+        var secondFailure: Task<Void, Never>?
 
         do {
             await firstClearStarted.wait()
             await userCore.update(token: Token(token: "newer-token", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
             let gate = TokenRefreshFailureReportGate()
             gate.bindSessionGenerationIfUnset(await userCore.sessionGeneration())
+            XCTAssertTrue(gate.markReportedIfNeeded())
 
-            await coordinator.handleRefreshFailure(failureReportGate: gate)
+            secondFailure = Task {
+                await coordinator.handleRefreshFailure(failureReportGate: gate)
+            }
+            await secondClearStarted.wait()
             await releaseFirstClear.open()
             await firstFailure.value
+            await secondFailure?.value
 
             let storedToken = await userCore.currentToken()
             XCTAssertNil(storedToken)
@@ -4494,7 +5140,9 @@ final class NetworkWiringTests: XCTestCase {
         } catch {
             await releaseFirstClear.open()
             firstFailure.cancel()
+            secondFailure?.cancel()
             _ = await firstFailure.result
+            _ = await secondFailure?.result
             await userCore.clearSession()
             throw error
         }
@@ -4505,15 +5153,18 @@ final class NetworkWiringTests: XCTestCase {
         await userCore.clearSession()
         await userCore.update(token: Token(token: "original", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
         let firstClearStarted = AsyncGate()
+        let secondClearStarted = AsyncGate()
         let releaseFirstClear = AsyncGate()
         let clearCalls = ProtectedCounter()
         let coordinator = AppAuthSessionCoordinator(
             userCore: userCore,
             beforeRefreshFailureClearForTesting: {
-                await clearCalls.increment()
-                if await clearCalls.value == 1 {
+                let attempt = await clearCalls.incrementAndValue()
+                if attempt == 1 {
                     await firstClearStarted.open()
                     await releaseFirstClear.wait()
+                } else if attempt == 2 {
+                    await secondClearStarted.open()
                 }
             }
         ) {
@@ -4522,14 +5173,19 @@ final class NetworkWiringTests: XCTestCase {
         let firstFailure = Task {
             await coordinator.handleRefreshFailure()
         }
+        var secondFailure: Task<Void, Never>?
 
         do {
             await firstClearStarted.wait()
             await userCore.update(token: Token(token: "newer-token", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
 
-            await coordinator.handleRefreshFailure()
+            secondFailure = Task {
+                await coordinator.handleRefreshFailure()
+            }
+            await secondClearStarted.wait()
             await releaseFirstClear.open()
             await firstFailure.value
+            await secondFailure?.value
 
             let storedToken = await userCore.currentToken()
             let loginRequired = await userCore.loginRequired()
@@ -4539,7 +5195,9 @@ final class NetworkWiringTests: XCTestCase {
         } catch {
             await releaseFirstClear.open()
             firstFailure.cancel()
+            secondFailure?.cancel()
             _ = await firstFailure.result
+            _ = await secondFailure?.result
             await userCore.clearSession()
             throw error
         }
@@ -4583,8 +5241,8 @@ final class NetworkWiringTests: XCTestCase {
             await secondGenerationCaptureStarted.wait()
 
             await releaseFirstClear.open()
-            await firstFailure.value
             await releaseSecondGenerationCapture.open()
+            await firstFailure.value
             await secondFailure.value
 
             let storedToken = await userCore.currentToken()
@@ -4650,6 +5308,7 @@ final class NetworkWiringTests: XCTestCase {
             epoch: initialEpoch + 1,
             generation: await userCore.sessionGeneration() + 1
         )
+        XCTAssertTrue(staleGate.markReportedIfNeeded())
         let staleFailure = Task {
             await coordinator.handleRefreshFailure(failureReportGate: staleGate)
         }
@@ -4720,6 +5379,8 @@ final class NetworkWiringTests: XCTestCase {
         staleGate.bindSessionIfUnset(epoch: currentEpoch + 1, generation: sessionGeneration)
         let validGate = TokenRefreshFailureReportGate()
         validGate.bindSessionIfUnset(epoch: currentEpoch, generation: sessionGeneration)
+        XCTAssertTrue(staleGate.markReportedIfNeeded())
+        XCTAssertTrue(validGate.markReportedIfNeeded())
         let staleFailure = Task {
             await coordinator.handleRefreshFailure(failureReportGate: staleGate)
         }
@@ -4774,18 +5435,25 @@ final class NetworkWiringTests: XCTestCase {
         let releaseFirstClear = AsyncGate()
         let secondClearStarted = AsyncGate()
         let releaseSecondClear = AsyncGate()
+        let firstClearFinished = AsyncGate()
         let clearCalls = ProtectedCounter()
+        let finishedClearCalls = ProtectedCounter()
         let loaderCalls = ProtectedCounter()
         let coordinator = AppAuthSessionCoordinator(
             userCore: userCore,
             beforeRefreshFailureClearForTesting: {
-                await clearCalls.increment()
-                if await clearCalls.value == 1 {
+                let attempt = await clearCalls.incrementAndValue()
+                if attempt == 1 {
                     await firstClearStarted.open()
                     await releaseFirstClear.wait()
                 } else {
                     await secondClearStarted.open()
                     await releaseSecondClear.wait()
+                }
+            },
+            afterRefreshFailureClearForTesting: {
+                if await finishedClearCalls.incrementAndValue() == 1 {
+                    await firstClearFinished.open()
                 }
             }
         ) {
@@ -4795,10 +5463,11 @@ final class NetworkWiringTests: XCTestCase {
         let firstFailure = Task {
             await coordinator.handleRefreshFailure()
         }
+        var secondFailure: Task<Void, Never>?
 
         do {
             await firstClearStarted.wait()
-            let secondFailure = Task {
+            secondFailure = Task {
                 await coordinator.handleRefreshFailure()
             }
             await secondClearStarted.wait()
@@ -4810,10 +5479,11 @@ final class NetworkWiringTests: XCTestCase {
             XCTAssertEqual(loaderCallCountWhileCleanupPending, 0)
 
             await releaseFirstClear.open()
-            await firstFailure.value
+            await firstClearFinished.wait()
             await userCore.update(token: Token(token: "newer-token", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
             await releaseSecondClear.open()
-            await secondFailure.value
+            await firstFailure.value
+            await secondFailure?.value
 
             let result = try await loaded.value
             await XCTAssertThrowsErrorAsync({
@@ -4826,7 +5496,9 @@ final class NetworkWiringTests: XCTestCase {
             await releaseFirstClear.open()
             await releaseSecondClear.open()
             firstFailure.cancel()
+            secondFailure?.cancel()
             _ = await firstFailure.result
+            _ = await secondFailure?.result
             await userCore.clearSession()
             throw error
         }
@@ -4953,6 +5625,7 @@ final class NetworkWiringTests: XCTestCase {
         let oldLease = try coordinator.acquireNetworkRequestEpochLease()
         let failureGate = TokenRefreshFailureReportGate()
         failureGate.bindSessionIfUnset(epoch: oldLease.epoch.rawValue, generation: generation)
+        XCTAssertTrue(failureGate.markReportedIfNeeded())
 
         await coordinator.handleRefreshFailure(failureReportGate: failureGate)
 
@@ -4988,6 +5661,7 @@ final class NetworkWiringTests: XCTestCase {
         let lease = try coordinator.acquireNetworkRequestEpochLease()
         let failureGate = TokenRefreshFailureReportGate()
         failureGate.bindSessionIfUnset(epoch: lease.epoch.rawValue, generation: generation)
+        XCTAssertTrue(failureGate.markReportedIfNeeded())
         let start = AsyncGate()
         let request = Task {
             await start.wait()
@@ -5057,6 +5731,7 @@ final class NetworkWiringTests: XCTestCase {
             epoch: currentLease.epoch.rawValue + 1,
             generation: generation
         )
+        XCTAssertTrue(staleGate.markReportedIfNeeded())
 
         await coordinator.handleRefreshFailure(failureReportGate: staleGate)
 
@@ -5135,20 +5810,283 @@ final class NetworkWiringTests: XCTestCase {
         await userCore.clearSession()
     }
 
+    func testAdmittedTerminalInvalidationClearsSameGenerationAfterCoordinatorClose() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "expired-token"))
+        let generation = await userCore.sessionGeneration()
+        let clearAdmitted = AsyncGate()
+        let releaseClear = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await clearAdmitted.open()
+                await releaseClear.wait()
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let lease = try coordinator.acquireNetworkRequestEpochLease()
+        let failureGate = TokenRefreshFailureReportGate()
+        failureGate.bindSessionIfUnset(epoch: lease.epoch.rawValue, generation: generation)
+        XCTAssertTrue(failureGate.markReportedIfNeeded())
+        let failure = Task {
+            await coordinator.handleRefreshFailure(failureReportGate: failureGate)
+        }
+
+        guard await XCTAssertGateOpens(
+            clearAdmitted,
+            "Terminal invalidation should be admitted before coordinator close"
+        ) else {
+            await releaseClear.open()
+            failure.cancel()
+            _ = await failure.result
+            await userCore.clearSession()
+            return
+        }
+        coordinator.close()
+        await releaseClear.open()
+        await failure.value
+
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertNil(snapshot.token)
+        XCTAssertTrue(snapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testBoundButUnclaimedFailureGateCannotGainDurableAuthorityAcrossClose() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "current-token"))
+        let generation = await userCore.sessionGeneration()
+        let clearAdmitted = AsyncGate()
+        let releaseClear = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await clearAdmitted.open()
+                await releaseClear.wait()
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let lease = try coordinator.acquireNetworkRequestEpochLease()
+        let failureGate = TokenRefreshFailureReportGate()
+        failureGate.bindSessionIfUnset(epoch: lease.epoch.rawValue, generation: generation)
+        let leaseCancelled = DispatchSemaphore(value: 0)
+        lease.installCancellation {
+            leaseCancelled.signal()
+        }
+        let failure = Task {
+            await coordinator.handleRefreshFailure(failureReportGate: failureGate)
+        }
+
+        let reachedClear = await clearAdmitted.wait(timeoutNanoseconds: 200_000_000)
+        XCTAssertEqual(leaseCancelled.wait(timeout: .now() + 0.05), .timedOut)
+        XCTAssertNoThrow(try lease.checkActive())
+        coordinator.close()
+        await releaseClear.open()
+        await failure.value
+
+        XCTAssertFalse(reachedClear, "A bound-only gate must not enter terminal cleanup")
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertEqual(snapshot.token?.token, "current-token")
+        XCTAssertFalse(snapshot.loginRequired)
+        XCTAssertTrue(failureGate.isBoundToSession(epoch: lease.epoch.rawValue, generation: generation))
+        await userCore.clearSession()
+    }
+
+    func testAdmittedTerminalInvalidationAfterCloseCannotClearReplacementGeneration() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "expired-token"))
+        let generation = await userCore.sessionGeneration()
+        let clearAdmitted = AsyncGate()
+        let releaseClear = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await clearAdmitted.open()
+                await releaseClear.wait()
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let lease = try coordinator.acquireNetworkRequestEpochLease()
+        let failureGate = TokenRefreshFailureReportGate()
+        failureGate.bindSessionIfUnset(epoch: lease.epoch.rawValue, generation: generation)
+        XCTAssertTrue(failureGate.markReportedIfNeeded())
+        let failure = Task {
+            await coordinator.handleRefreshFailure(failureReportGate: failureGate)
+        }
+
+        guard await XCTAssertGateOpens(
+            clearAdmitted,
+            "Terminal invalidation should be admitted before replacing the session"
+        ) else {
+            await releaseClear.open()
+            failure.cancel()
+            _ = await failure.result
+            await userCore.clearSession()
+            return
+        }
+        coordinator.close()
+        await userCore.update(token: Token(token: "replacement-token"))
+        await releaseClear.open()
+        await failure.value
+
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertEqual(snapshot.token?.token, "replacement-token")
+        XCTAssertFalse(snapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testAdmittedNonTerminalCleanupCannotWriteAfterCoordinatorClose() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "current-token"))
+        let clearAdmitted = AsyncGate()
+        let releaseClear = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeRefreshFailureClearForTesting: {
+                await clearAdmitted.open()
+                await releaseClear.wait()
+            }
+        ) {
+            throw NetworkError.requestFailed(NetworkWiringTestError.expectedJSONObject)
+        }
+        let cleanup = Task {
+            await coordinator.handleRefreshFailure()
+        }
+
+        guard await XCTAssertGateOpens(
+            clearAdmitted,
+            "Non-terminal cleanup should be admitted before coordinator close"
+        ) else {
+            await releaseClear.open()
+            cleanup.cancel()
+            _ = await cleanup.result
+            await userCore.clearSession()
+            return
+        }
+        coordinator.close()
+        await releaseClear.open()
+        await cleanup.value
+
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertEqual(snapshot.token?.token, "current-token")
+        XCTAssertFalse(snapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testCloseBeforeTerminalAdmissionDoesNotConsumeFailureBindingOrClearSession() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "current-token"))
+        let generation = await userCore.sessionGeneration()
+        let admissionStarted = AsyncGate()
+        let releaseAdmission = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeNewRefreshFailureGenerationCaptureForTesting: {
+                await admissionStarted.open()
+                await releaseAdmission.wait()
+            }
+        ) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let lease = try coordinator.acquireNetworkRequestEpochLease()
+        let failureGate = TokenRefreshFailureReportGate()
+        failureGate.bindSessionIfUnset(epoch: lease.epoch.rawValue, generation: generation)
+        XCTAssertTrue(failureGate.markReportedIfNeeded())
+        let failure = Task {
+            await coordinator.handleRefreshFailure(failureReportGate: failureGate)
+        }
+
+        guard await XCTAssertGateOpens(
+            admissionStarted,
+            "Terminal invalidation should pause before consuming its session binding"
+        ) else {
+            await releaseAdmission.open()
+            failure.cancel()
+            _ = await failure.result
+            await userCore.clearSession()
+            return
+        }
+        coordinator.close()
+        await releaseAdmission.open()
+        await failure.value
+
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertEqual(snapshot.token?.token, "current-token")
+        XCTAssertFalse(snapshot.loginRequired)
+        XCTAssertTrue(failureGate.isBoundToSession(epoch: lease.epoch.rawValue, generation: generation))
+        await userCore.clearSession()
+    }
+
+    func testTerminalAdmissionDoesNotHoldLifecycleLockWhileRetiringLeaseCancellationReentersClose() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "expired-token"))
+        let generation = await userCore.sessionGeneration()
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            throw NetworkError.unauthorized(nil, data: Data())
+        }
+        let lease = try coordinator.acquireNetworkRequestEpochLease()
+        let failureGate = TokenRefreshFailureReportGate()
+        failureGate.bindSessionIfUnset(epoch: lease.epoch.rawValue, generation: generation)
+        XCTAssertTrue(failureGate.markReportedIfNeeded())
+        let closeReturned = DispatchSemaphore(value: 0)
+        let cancellationObservedClose = DispatchSemaphore(value: 0)
+        lease.installCancellation {
+            DispatchQueue.global().async {
+                coordinator.close()
+                closeReturned.signal()
+            }
+            if closeReturned.wait(timeout: .now() + 0.2) == .success {
+                cancellationObservedClose.signal()
+            }
+        }
+
+        let failure = Task {
+            await coordinator.handleRefreshFailure(failureReportGate: failureGate)
+        }
+
+        XCTAssertEqual(
+            cancellationObservedClose.wait(timeout: .now() + 1),
+            .success,
+            "Lease cancellation must be able to reenter close without waiting for the lifecycle lock"
+        )
+        await failure.value
+
+        let snapshot = await userCore.currentTokenSnapshot()
+        XCTAssertEqual(snapshot.token?.token, "expired-token")
+        XCTAssertFalse(snapshot.loginRequired)
+        XCTAssertTrue(
+            failureGate.isBoundToSession(epoch: lease.epoch.rawValue, generation: generation),
+            "Reentrant close must win before terminal admission consumes the binding"
+        )
+        await userCore.clearSession()
+    }
+
     func testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearPublishLoginRequiredState() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()
         await userCore.update(token: Token(token: "expired-token", expiresAt: Date().addingTimeInterval(-3600)))
         let firstClearStarted = AsyncGate()
+        let secondClearStarted = AsyncGate()
         let releaseFirstClear = AsyncGate()
         let clearAttempts = ProtectedCounter()
         let coordinator = AppAuthSessionCoordinator(
             userCore: userCore,
             beforeRefreshFailureClearForTesting: {
-                await clearAttempts.increment()
-                if await clearAttempts.value == 1 {
+                let attempt = await clearAttempts.incrementAndValue()
+                if attempt == 1 {
                     await firstClearStarted.open()
                     await releaseFirstClear.wait()
+                } else if attempt == 2 {
+                    await secondClearStarted.open()
                 }
             }
         ) {
@@ -5169,10 +6107,25 @@ final class NetworkWiringTests: XCTestCase {
                 await userCore.clearSession()
                 return
             }
-            await coordinator.handleRefreshFailure()
+            let secondFailure = Task {
+                await coordinator.handleRefreshFailure()
+            }
+            guard await XCTAssertGateOpens(
+                secondClearStarted,
+                "Overlapping refresh failure should join the pending clear"
+            ) else {
+                await releaseFirstClear.open()
+                firstFailure.cancel()
+                secondFailure.cancel()
+                _ = await firstFailure.result
+                _ = await secondFailure.result
+                await userCore.clearSession()
+                return
+            }
 
             await releaseFirstClear.open()
             await firstFailure.value
+            await secondFailure.value
 
             let currentToken = await userCore.currentToken()
             let loginRequired = await userCore.loginRequired()
@@ -5620,6 +6573,11 @@ private actor ProtectedCounter {
 
     func increment() {
         count += 1
+    }
+
+    func incrementAndValue() -> Int {
+        count += 1
+        return count
     }
 }
 

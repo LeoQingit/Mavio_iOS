@@ -14,6 +14,95 @@ private struct StagedLoadedSession {
     let failureReportGate: TokenRefreshFailureReportGate?
 }
 
+private final class MissingTokenCleanupAdmissionGate: @unchecked Sendable {
+    private enum State: Equatable {
+        case pending
+        case admitted
+        case cancelled
+    }
+
+    private let lock = NSLock()
+    private var state = State.pending
+
+    func cancelIfPending() -> Bool {
+        lock.withLock {
+            switch state {
+            case .pending:
+                state = .cancelled
+                return true
+            case .cancelled:
+                return true
+            case .admitted:
+                return false
+            }
+        }
+    }
+
+    func admitIfActive() -> Bool {
+        lock.withLock {
+            guard state == .pending else {
+                return false
+            }
+            state = .admitted
+            return true
+        }
+    }
+}
+
+private final class RefreshFailureCleanupCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Bool?
+    private var continuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
+
+    func wait(
+        returnIfCancelled: @escaping @Sendable () -> Bool
+    ) async -> Bool {
+        let continuationID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if let result {
+                    lock.unlock()
+                    continuation.resume(returning: result)
+                    return
+                }
+                if Task.isCancelled, returnIfCancelled() {
+                    lock.unlock()
+                    continuation.resume(returning: false)
+                    return
+                }
+                continuations[continuationID] = continuation
+                lock.unlock()
+            }
+        } onCancel: {
+            if returnIfCancelled() {
+                cancelWait(continuationID)
+            }
+        }
+    }
+
+    func complete(_ result: Bool) {
+        lock.lock()
+        guard self.result == nil else {
+            lock.unlock()
+            return
+        }
+        self.result = result
+        let pendingContinuations = Array(continuations.values)
+        continuations.removeAll()
+        lock.unlock()
+
+        pendingContinuations.forEach { $0.resume(returning: result) }
+    }
+
+    private func cancelWait(_ continuationID: UUID) {
+        lock.lock()
+        let continuation = continuations.removeValue(forKey: continuationID)
+        lock.unlock()
+        continuation?.resume(returning: false)
+    }
+}
+
 private final class PendingRefreshFailureClear: @unchecked Sendable {
     let sourceEpoch: NetworkSessionEpoch
     let transition: SessionEpochTransition
@@ -21,8 +110,9 @@ private final class PendingRefreshFailureClear: @unchecked Sendable {
     private let lock = NSLock()
     private var isCompleted = false
     private var didClearSession = false
-    private var clearSessionGenerations: Set<UInt64> = []
+    private var clearSessionGenerations: [UInt64: Bool] = [:]
     private var continuations: [UUID: CheckedContinuation<Bool, Error>] = [:]
+    private var aggregateContinuations: [CheckedContinuation<Bool, Never>] = []
     private var generationContinuations: [CheckedContinuation<Set<UInt64>, Never>] = []
 
     init(
@@ -76,16 +166,39 @@ private final class PendingRefreshFailureClear: @unchecked Sendable {
         self.didClearSession = didClearSession
         let pendingContinuations = Array(continuations.values)
         continuations.removeAll()
+        let pendingAggregateContinuations = aggregateContinuations
+        aggregateContinuations.removeAll()
         lock.unlock()
 
         for continuation in pendingContinuations {
             continuation.resume(returning: didClearSession)
         }
+        for continuation in pendingAggregateContinuations {
+            continuation.resume(returning: didClearSession)
+        }
     }
 
-    func addClearSessionGeneration(_ generation: UInt64) {
+    func waitForAggregateCompletion() async -> Bool {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if isCompleted {
+                let didClearSession = didClearSession
+                lock.unlock()
+                continuation.resume(returning: didClearSession)
+                return
+            }
+            aggregateContinuations.append(continuation)
+            lock.unlock()
+        }
+    }
+
+    func addClearSessionGeneration(
+        _ generation: UInt64,
+        terminalAdmitted: Bool
+    ) {
         lock.lock()
-        clearSessionGenerations.insert(generation)
+        clearSessionGenerations[generation] =
+            (clearSessionGenerations[generation] ?? false) || terminalAdmitted
         let pendingContinuations: [CheckedContinuation<Set<UInt64>, Never>]
         if clearSessionGenerations.isEmpty {
             pendingContinuations = []
@@ -93,7 +206,7 @@ private final class PendingRefreshFailureClear: @unchecked Sendable {
             pendingContinuations = generationContinuations
             generationContinuations.removeAll()
         }
-        let generations = clearSessionGenerations
+        let generations = Set(clearSessionGenerations.keys)
         lock.unlock()
 
         for continuation in pendingContinuations {
@@ -105,13 +218,19 @@ private final class PendingRefreshFailureClear: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             lock.lock()
             if !clearSessionGenerations.isEmpty {
-                let generations = clearSessionGenerations
+                let generations = Set(clearSessionGenerations.keys)
                 lock.unlock()
                 continuation.resume(returning: generations)
                 return
             }
             generationContinuations.append(continuation)
             lock.unlock()
+        }
+    }
+
+    func sessionWrites() -> [UInt64: Bool] {
+        lock.withLock {
+            clearSessionGenerations
         }
     }
 }
@@ -173,6 +292,10 @@ final class AppAuthSessionCommitAuthorization: @unchecked Sendable {
         lifecycle.enterCommitWriteBoundary(id: id)
     }
 
+    var hasEnteredWriteBoundary: Bool {
+        lifecycle.hasEnteredCommitWriteBoundary(id: id)
+    }
+
     func revoke() {
         lifecycle.revokeCommit(id: id)
     }
@@ -209,6 +332,15 @@ private final class AppAuthSessionCoordinatorLifecycle: @unchecked Sendable {
         }
     }
 
+    func admitTerminalCleanupIfOpen(_ consumeBinding: () -> Bool) -> Bool {
+        lock.withLock {
+            guard !closed else {
+                return false
+            }
+            return consumeBinding()
+        }
+    }
+
     func makeCommitAuthorization() -> AppAuthSessionCommitAuthorization? {
         lock.withLock {
             guard !closed else {
@@ -227,6 +359,12 @@ private final class AppAuthSessionCoordinatorLifecycle: @unchecked Sendable {
             }
             commits[id] = .entered
             return true
+        }
+    }
+
+    fileprivate func hasEnteredCommitWriteBoundary(id: UUID) -> Bool {
+        lock.withLock {
+            commits[id] == .entered
         }
     }
 
@@ -264,6 +402,7 @@ actor AppAuthSessionCoordinator:
     private let refreshCoordinator: MavioNetwork.TokenRefreshCoordinator
     private let closeOwnedResources: @Sendable () -> Void
     private let beforeRefreshFailureClearForTesting: @Sendable () async -> Void
+    private let afterRefreshFailureClearForTesting: @Sendable () async -> Void
     private let beforeExistingPendingRefreshFailureGenerationCaptureForTesting: @Sendable () async -> Void
     private let beforeNewRefreshFailureGenerationCaptureForTesting: @Sendable () async -> Void
     private let beforeRefreshFailureTransitionRetryForTesting: @Sendable () async -> Void
@@ -303,6 +442,7 @@ actor AppAuthSessionCoordinator:
         userCore: UserCore = .shared,
         closeOwnedResources: @escaping @Sendable () -> Void = {},
         beforeRefreshFailureClearForTesting: @escaping @Sendable () async -> Void = {},
+        afterRefreshFailureClearForTesting: @escaping @Sendable () async -> Void = {},
         beforeExistingPendingRefreshFailureGenerationCaptureForTesting: @escaping @Sendable () async -> Void = {},
         beforeNewRefreshFailureGenerationCaptureForTesting: @escaping @Sendable () async -> Void = {},
         beforeRefreshFailureTransitionRetryForTesting: @escaping @Sendable () async -> Void = {},
@@ -326,6 +466,7 @@ actor AppAuthSessionCoordinator:
         self.refreshCoordinator = refreshCoordinator
         self.closeOwnedResources = closeOwnedResources
         self.beforeRefreshFailureClearForTesting = beforeRefreshFailureClearForTesting
+        self.afterRefreshFailureClearForTesting = afterRefreshFailureClearForTesting
         self.beforeExistingPendingRefreshFailureGenerationCaptureForTesting =
             beforeExistingPendingRefreshFailureGenerationCaptureForTesting
         self.beforeNewRefreshFailureGenerationCaptureForTesting =
@@ -365,7 +506,7 @@ actor AppAuthSessionCoordinator:
     }
 
     private func closeAfterCloseRequest() {
-        clearPendingAuthSessionCommit()
+        clearPendingAuthSessionCommitAfterCloseRequest()
         coordinatedSession?.close()
         if activeCommitCount == 0, authorizedCommitRefreshIDs.isEmpty {
             clearStagedLoadedSessions(except: [])
@@ -373,6 +514,13 @@ actor AppAuthSessionCoordinator:
         } else {
             clearStagedLoadedSessions(except: authorizedCommitRefreshIDs)
         }
+    }
+
+    private func clearPendingAuthSessionCommitAfterCloseRequest() {
+        guard pendingAuthSessionCommit?.authorization.hasEnteredWriteBoundary != true else {
+            return
+        }
+        clearPendingAuthSessionCommit()
     }
 
     private func closeOwnedResourcesIfNeeded() {
@@ -389,6 +537,13 @@ actor AppAuthSessionCoordinator:
 
     func accessTokenContext(policy: AuthTokenRefreshPolicy) async throws -> AuthSessionAccessContext {
         try ensureOpen()
+        if policy == .reuseIfValid {
+            let snapshot = await userCore.currentTokenSnapshot()
+            try ensureOpen()
+            if snapshot.token?.token.isEmpty != false {
+                return try await handleMissingCurrentTokenContext(snapshot: snapshot)
+            }
+        }
         guard let coordinatedSession else {
             throw CancellationError()
         }
@@ -424,7 +579,7 @@ actor AppAuthSessionCoordinator:
     ) async throws -> AuthSessionAccessContext {
         try ensureOpen(allowingLifecycleClose: allowingLifecycleClose)
         guard !context.accessToken.isEmpty else {
-            return try await handleMissingCurrentTokenContext(context)
+            return try await handleMissingCurrentTokenContext()
         }
         await beforeCurrentTokenContextSnapshotForTesting()
         try ensureOpen(allowingLifecycleClose: allowingLifecycleClose)
@@ -443,7 +598,7 @@ actor AppAuthSessionCoordinator:
             )
         }
         guard let currentToken = snapshot.token?.token, !currentToken.isEmpty else {
-            return try await handleMissingCurrentTokenContext(context, snapshot: snapshot)
+            return try await handleMissingCurrentTokenContext(snapshot: snapshot)
         }
         guard currentToken == context.accessToken else {
             if policy == .reuseIfValid, snapshot.token?.nearlyExpired() ?? true {
@@ -467,7 +622,6 @@ actor AppAuthSessionCoordinator:
     }
 
     private func handleMissingCurrentTokenContext(
-        _ context: AuthSessionAccessContext,
         snapshot existingSnapshot: CurrentTokenSnapshot? = nil
     ) async throws -> AuthSessionAccessContext {
         let snapshot: CurrentTokenSnapshot
@@ -485,19 +639,23 @@ actor AppAuthSessionCoordinator:
         if let token = snapshot.token?.token, !token.isEmpty {
             return currentAccessContext(token: token, sessionGeneration: snapshot.sessionGeneration)
         }
-        let failureReportGate = context.failureReportGate ?? TokenRefreshFailureReportGate()
-        failureReportGate.bindSessionIfUnset(
-            epoch: scopeEpoch.rawValue,
-            generation: snapshot.sessionGeneration
-        )
         await beforeMissingCurrentTokenFailureReportForTesting()
         try Task.checkCancellation()
         try ensureOpen()
-        await handleRefreshFailure(failureReportGate: failureReportGate)
-        try ensureOpen()
-        throw NetworkError.invalidRequest(
+        let failure = NetworkError.invalidRequest(
             reason: "Protected Mavio endpoints require a current access token."
         )
+        let cleanupCompleted = await runRefreshFailureCleanup(
+            failureReportGate: nil,
+            requiredEpoch: nil,
+            requiredSessionGeneration: snapshot.sessionGeneration
+        )
+        try ensureOpen()
+        if cleanupCompleted {
+            NetworkRequestAuthoritativeFailureArbiter.current?.publish(failure)
+        }
+        try Task.checkCancellation()
+        throw failure
     }
 
     private func bindingCurrentAccessContext(
@@ -1016,44 +1174,91 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
         )
     }
 
+    @discardableResult
     private func runRefreshFailureCleanup(
         failureReportGate: TokenRefreshFailureReportGate?,
-        requiredEpoch: NetworkSessionEpoch?
-    ) async {
+        requiredEpoch: NetworkSessionEpoch?,
+        requiredSessionGeneration: UInt64? = nil
+    ) async -> Bool {
+        let admissionGate = requiredSessionGeneration.map { _ in
+            MissingTokenCleanupAdmissionGate()
+        }
+        let completion = RefreshFailureCleanupCompletion()
+        let returnIfCancelled: @Sendable () -> Bool = {
+            admissionGate?.cancelIfPending() == true
+        }
+        if Task.isCancelled {
+            _ = returnIfCancelled()
+        }
+        let cleanup = Task {
+            let completed = await self.performRefreshFailureCleanup(
+                failureReportGate: failureReportGate,
+                requiredEpoch: requiredEpoch,
+                requiredSessionGeneration: requiredSessionGeneration,
+                admissionGate: admissionGate
+            )
+            completion.complete(completed)
+        }
+        return await withTaskCancellationHandler {
+            await completion.wait(returnIfCancelled: returnIfCancelled)
+        } onCancel: {
+            if returnIfCancelled() {
+                cleanup.cancel()
+            }
+        }
+    }
+
+    private func performRefreshFailureCleanup(
+        failureReportGate: TokenRefreshFailureReportGate?,
+        requiredEpoch: NetworkSessionEpoch?,
+        requiredSessionGeneration: UInt64?,
+        admissionGate: MissingTokenCleanupAdmissionGate?
+    ) async -> Bool {
         var ownsSessionTransition = tryAcquireSessionTransition()
         if !ownsSessionTransition, pendingRefreshFailureClear == nil {
             await beforeRefreshFailureTransitionRetryForTesting()
-            await acquireSessionTransitionIgnoringCallerCancellation()
+            if requiredSessionGeneration != nil {
+                do {
+                    try await acquireSessionTransition()
+                } catch {
+                    return false
+                }
+            } else {
+                await acquireSessionTransitionIgnoringCallerCancellation()
+            }
             ownsSessionTransition = true
         }
-        let cleanup = Task {
-            await self.handleRefreshFailureDuringSession(
-                failureReportGate: failureReportGate,
-                requiredEpoch: requiredEpoch,
-                mayBeginTransition: ownsSessionTransition
-            )
+        defer {
+            if ownsSessionTransition {
+                releaseSessionTransition()
+            }
         }
-        await cleanup.value
-        if ownsSessionTransition {
-            releaseSessionTransition()
-        }
+        return await handleRefreshFailureDuringSession(
+            failureReportGate: failureReportGate,
+            requiredEpoch: requiredEpoch,
+            requiredSessionGeneration: requiredSessionGeneration,
+            admissionGate: admissionGate,
+            mayBeginTransition: ownsSessionTransition
+        )
     }
 
     private func handleRefreshFailureDuringSession(
         failureReportGate: TokenRefreshFailureReportGate?,
         requiredEpoch: NetworkSessionEpoch?,
+        requiredSessionGeneration: UInt64?,
+        admissionGate: MissingTokenCleanupAdmissionGate?,
         mayBeginTransition: Bool
-    ) async {
+    ) async -> Bool {
         guard !lifecycle.isClosed else {
-            return
+            return false
         }
         let terminalEpoch = requiredEpoch ?? scopeEpoch
         if let currentPendingClear = pendingRefreshFailureClear {
             guard requiredEpoch == nil,
                   currentPendingClear.sourceEpoch == terminalEpoch else {
-                return
+                return false
             }
-            if failureReportGate == nil {
+            if failureReportGate == nil, requiredSessionGeneration == nil {
                 activeRefreshFailureClearCount += 1
                 refreshGeneration &+= 1
                 clearStagedLoadedSessions(except: [])
@@ -1062,46 +1267,97 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
                 guard pendingRefreshFailureClear === currentPendingClear,
                       !snapshot.loginRequired || snapshot.token != nil else {
                     await finishRefreshFailureParticipation(currentPendingClear)
-                    return
+                    return false
                 }
-                currentPendingClear.addClearSessionGeneration(snapshot.sessionGeneration)
-                await performRefreshFailureClear(currentPendingClear)
-                return
+                currentPendingClear.addClearSessionGeneration(
+                    snapshot.sessionGeneration,
+                    terminalAdmitted: false
+                )
+                return await performRefreshFailureClear(currentPendingClear)
+            }
+            if failureReportGate == nil, let requiredSessionGeneration {
+                await beforeExistingPendingRefreshFailureGenerationCaptureForTesting()
+                let snapshot = await userCore.currentTokenSnapshot()
+                guard pendingRefreshFailureClear === currentPendingClear,
+                      requiredSessionGeneration == snapshot.sessionGeneration,
+                      !snapshot.loginRequired || snapshot.token != nil,
+                      admissionGate?.admitIfActive() == true else {
+                    return false
+                }
+                activeRefreshFailureClearCount += 1
+                refreshGeneration &+= 1
+                clearStagedLoadedSessions(except: [])
+                currentPendingClear.addClearSessionGeneration(
+                    snapshot.sessionGeneration,
+                    terminalAdmitted: false
+                )
+                return await performRefreshFailureClear(currentPendingClear)
+            }
+            guard let failureReportGate else {
+                return false
             }
             await beforeExistingPendingRefreshFailureGenerationCaptureForTesting()
             let snapshot = await userCore.currentTokenSnapshot()
             guard pendingRefreshFailureClear === currentPendingClear,
                   !snapshot.loginRequired || snapshot.token != nil,
-                  consumesFailureBindingIfValid(
-                    failureReportGate,
-                    epoch: terminalEpoch,
-                    generation: snapshot.sessionGeneration
-                  ) else {
-                return
+                  lifecycle.admitTerminalCleanupIfOpen({
+                    failureReportGate.consumeClaimedSessionBindingIfMatches(
+                        epoch: terminalEpoch.rawValue,
+                        generation: snapshot.sessionGeneration
+                    )
+                  }) else {
+                return false
             }
             activeRefreshFailureClearCount += 1
             refreshGeneration &+= 1
             clearStagedLoadedSessions(except: [])
-            currentPendingClear.addClearSessionGeneration(snapshot.sessionGeneration)
-            await performRefreshFailureClear(currentPendingClear)
-            return
+            currentPendingClear.addClearSessionGeneration(
+                snapshot.sessionGeneration,
+                terminalAdmitted: true
+            )
+            return await performRefreshFailureClear(currentPendingClear)
         }
 
         guard mayBeginTransition,
               terminalEpoch == scopeEpoch,
               sessionEpochController.isOpen(epoch: terminalEpoch) else {
-            return
+            return false
         }
         await beforeNewRefreshFailureGenerationCaptureForTesting()
         let snapshot = await userCore.currentTokenSnapshot()
-        guard !snapshot.loginRequired || snapshot.token != nil,
-              consumesFailureBindingIfValid(
-                failureReportGate,
-                epoch: terminalEpoch,
+        guard requiredSessionGeneration == nil || requiredSessionGeneration == snapshot.sessionGeneration,
+              !snapshot.loginRequired || snapshot.token != nil else {
+            return false
+        }
+        let sessionTransition: SessionEpochTransition
+        let terminalAdmitted: Bool
+        if let failureReportGate {
+            guard failureReportGate.isClaimedAndBoundToSession(
+                epoch: terminalEpoch.rawValue,
                 generation: snapshot.sessionGeneration
-              ),
-              let sessionTransition = sessionEpochController.beginTransition(ifOpen: terminalEpoch) else {
-            return
+            ), let transition = sessionEpochController.beginTransition(ifOpen: terminalEpoch) else {
+                return false
+            }
+            guard lifecycle.admitTerminalCleanupIfOpen({
+                failureReportGate.consumeClaimedSessionBindingIfMatches(
+                    epoch: terminalEpoch.rawValue,
+                    generation: snapshot.sessionGeneration
+                )
+            }) else {
+                _ = sessionEpochController.open(transition)
+                return false
+            }
+            sessionTransition = transition
+            terminalAdmitted = true
+        } else {
+            guard admissionGate?.admitIfActive() ?? true else {
+                return false
+            }
+            guard let transition = sessionEpochController.beginTransition(ifOpen: terminalEpoch) else {
+                return false
+            }
+            sessionTransition = transition
+            terminalAdmitted = false
         }
         let pendingClear = PendingRefreshFailureClear(
             sourceEpoch: terminalEpoch,
@@ -1112,48 +1368,44 @@ extension AppAuthSessionCoordinator: AuthSessionRefreshFailureContextHandling {
         activeRefreshFailureClearCount += 1
         refreshGeneration &+= 1
         clearStagedLoadedSessions(except: [])
-        pendingClear.addClearSessionGeneration(snapshot.sessionGeneration)
-        await performRefreshFailureClear(pendingClear)
-    }
-
-    private func consumesFailureBindingIfValid(
-        _ failureReportGate: TokenRefreshFailureReportGate?,
-        epoch: NetworkSessionEpoch,
-        generation: UInt64
-    ) -> Bool {
-        guard let failureReportGate else {
-            return true
-        }
-        return failureReportGate.consumeSessionBindingIfMatches(
-            epoch: epoch.rawValue,
-            generation: generation
+        pendingClear.addClearSessionGeneration(
+            snapshot.sessionGeneration,
+            terminalAdmitted: terminalAdmitted
         )
+        return await performRefreshFailureClear(pendingClear)
     }
 
     private func performRefreshFailureClear(
         _ pendingClear: PendingRefreshFailureClear
-    ) async {
-        let clearSessionGenerations = await pendingClear.waitForClearSessionGenerations()
+    ) async -> Bool {
+        _ = await pendingClear.waitForClearSessionGenerations()
+        let sessionWrites = pendingClear.sessionWrites()
         await beforeRefreshFailureClearForTesting()
-        guard !lifecycle.isClosed else {
-            activeRefreshFailureClearCount = max(0, activeRefreshFailureClearCount - 1)
-            if activeRefreshFailureClearCount == 0, pendingRefreshFailureClear === pendingClear {
-                pendingRefreshFailureClear = nil
-                activeRefreshFailureClearDidClearSession = false
-                pendingClear.complete(didClearSession: false)
-            }
-            return
-        }
         var didClearSession = false
-        for clearSessionGeneration in clearSessionGenerations {
-            if await userCore.clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(clearSessionGeneration) != nil {
+        for (generation, terminalAdmitted) in sessionWrites {
+            if await userCore.clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(
+                generation,
+                terminalAdmitted: terminalAdmitted,
+                isWriteAuthorized: { [lifecycle] in !lifecycle.isClosed }
+            ) != nil {
                 didClearSession = true
             }
         }
+        await afterRefreshFailureClearForTesting()
         if didClearSession {
             activeRefreshFailureClearDidClearSession = true
         }
+        if lifecycle.isClosed {
+            if let clearDidMutateSession = completeRefreshFailureClearIfNeeded(pendingClear) {
+                if pendingRefreshFailureClear === pendingClear {
+                    pendingRefreshFailureClear = nil
+                }
+                pendingClear.complete(didClearSession: clearDidMutateSession)
+            }
+            return await pendingClear.waitForAggregateCompletion()
+        }
         await finishRefreshFailureParticipation(pendingClear)
+        return await pendingClear.waitForAggregateCompletion()
     }
 
     private func finishRefreshFailureParticipation(
