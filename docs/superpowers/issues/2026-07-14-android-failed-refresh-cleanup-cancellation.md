@@ -1,6 +1,6 @@
 # Preserve cancellation after Android failed refresh cleanup
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -15,12 +15,11 @@ After failed refresh waiter/map cleanup completes in `NonCancellable`, recheck t
 
 ## Acceptance criteria
 
-- [ ] Cancellation during failed waiter cleanup suppresses ordinary failure handling.
-- [ ] Cleanup still completes and does not roll back committed state.
-- [ ] Direct/wrapped fatal and cancellation taxonomy remains unchanged.
-- [ ] Full `TokenRefreshCoordinatorTest` and independent review pass.
+- [x] Cancellation during failed waiter cleanup suppresses ordinary failure handling.
+- [x] Cleanup still completes and does not roll back committed state.
+- [x] Direct/wrapped fatal and cancellation taxonomy remains unchanged.
+- [x] Full `TokenRefreshCoordinatorTest` and independent review pass.
 
 ## Blocked by
 
 None.
-

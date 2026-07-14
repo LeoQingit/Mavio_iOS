@@ -1,6 +1,6 @@
 # Close Android app-owned refresh work and fence store publication
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P1
 
@@ -15,15 +15,14 @@ Make Android app auth teardown own and globally drain its default refresh coordi
 
 ## Acceptance criteria
 
-- [ ] Default production app auth owns and globally closes/drains its refresh coordinator.
-- [ ] Explicitly injected shared coordinators remain borrowed.
-- [ ] Retired refresh scopes cannot outlive owned `closeAndDrain()`.
-- [ ] Close wins before login commit and terminal cleanup store mutation.
-- [ ] Already-authorized refresh commit-through-close remains valid.
-- [ ] A closed coordinator cannot substitute a newer account token during revalidation.
-- [ ] Full app/network auth suites and independent review pass.
+- [x] Default production app auth owns and globally closes/drains its refresh coordinator.
+- [x] Explicitly injected shared coordinators remain borrowed.
+- [x] Retired refresh scopes cannot outlive owned `closeAndDrain()`.
+- [x] Close wins before login commit and terminal cleanup store mutation.
+- [x] Already-authorized refresh commit-through-close remains valid.
+- [x] A closed coordinator cannot substitute a newer account token during revalidation.
+- [x] Full app/network auth suites and independent review pass.
 
 ## Blocked by
 
 None.
-
