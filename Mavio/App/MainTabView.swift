@@ -105,7 +105,7 @@ struct MainTabView: View {
             case .background:
                 coordinator.pauseForBackground()
             case .active:
-                for session in coordinator.sessions where session.state == .analyzing {
+                for session in coordinator.sessions where session.state == .active {
                     coordinator.resumeAnalysis(sessionID: session.id)
                 }
             default:

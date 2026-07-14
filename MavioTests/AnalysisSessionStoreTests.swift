@@ -107,6 +107,40 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertEqual(decoded.maximumClipOrdinal, 7)
     }
 
+    func testLegacyActiveStatesDecodePausedWithoutLosingPhase() throws {
+        for rawState in ["preparing", "analyzing"] {
+            var object = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(makeSession(owner: "legacy")))
+                    as? [String: Any]
+            )
+            object["state"] = rawState
+            object["stageName"] = "Creating clips"
+            ["phase", "failureKind", "sourceAvailability", "sourceAssetIdentifier"]
+                .forEach { object.removeValue(forKey: $0) }
+            let decoded = try JSONDecoder().decode(
+                AnalysisSession.self,
+                from: JSONSerialization.data(withJSONObject: object)
+            )
+            XCTAssertEqual(decoded.state, .paused)
+            XCTAssertEqual(decoded.resolvedPhase, .creatingClips)
+            XCTAssertEqual(decoded.resolvedSourceAvailability, .localFile)
+        }
+    }
+
+    func testLegacyCompletedSessionRetainsOutputs() throws {
+        var session = makeSession(owner: "legacy")
+        session.state = .completed
+        session.detectedHitCount = 7
+        session.detectedClipCount = 3
+        let decoded = try JSONDecoder().decode(
+            AnalysisSession.self,
+            from: JSONEncoder().encode(session)
+        )
+        XCTAssertEqual(decoded.state, .completed)
+        XCTAssertEqual(decoded.detectedHitCount, 7)
+        XCTAssertEqual(decoded.detectedClipCount, 3)
+    }
+
     private func makeSession(owner: String) -> AnalysisSession {
         AnalysisSession(
             id: UUID(),
@@ -119,7 +153,11 @@ final class AnalysisSessionStoreTests: XCTestCase {
             sourceModificationDate: Date(timeIntervalSince1970: 1_000),
             originalDuration: PersistedMediaTime(CMTime(seconds: 10, preferredTimescale: 600)),
             analysisOptionsVersion: 1,
-            state: .preparing,
+            state: .paused,
+            phase: .preparingVideo,
+            failureKind: nil,
+            sourceAvailability: .localFile,
+            sourceAssetIdentifier: nil,
             stageName: "Preparing video",
             stageFraction: 0,
             overallFraction: 0,

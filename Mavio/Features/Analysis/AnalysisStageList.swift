@@ -73,7 +73,7 @@ struct AnalysisStageList: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 18, height: 18)
-        } else if row.id == currentStageIndex && session.state == .analyzing {
+        } else if row.id == currentStageIndex && session.state == .active {
             MiniAnalysisSpinner()
         } else {
             Circle()

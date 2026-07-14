@@ -1,11 +1,55 @@
 import Foundation
 
 enum AnalysisSessionState: String, Codable, Sendable {
-    case preparing
-    case analyzing
-    case completed
-    case failed
+    case active, paused, failed, completed
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        switch try container.decode(String.self) {
+        case "active": self = .active
+        case "paused", "preparing", "analyzing": self = .paused
+        case "failed": self = .failed
+        case "completed": self = .completed
+        case let raw:
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unknown analysis session state: \(raw)"
+            )
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
+
+enum AnalysisPhase: String, Codable, CaseIterable, Sendable {
+    case downloadingSource, preparingVideo, detectingBallHits
+    case creatingClips, generatingSummary, finalizingResults
+
+    var baseFraction: Double {
+        switch self {
+        case .downloadingSource, .preparingVideo: 0
+        case .detectingBallHits: 0.20
+        case .creatingClips: 0.40
+        case .generatingSummary: 0.60
+        case .finalizingResults: 0.80
+        }
+    }
+
+    init(legacyStageName: String) {
+        let value = legacyStageName.lowercased()
+        if value.contains("detecting") { self = .detectingBallHits }
+        else if value.contains("creating") { self = .creatingClips }
+        else if value.contains("summary") { self = .generatingSummary }
+        else if value.contains("finalizing") { self = .finalizingResults }
+        else { self = .preparingVideo }
+    }
+}
+
+enum AnalysisFailureKind: String, Codable, Sendable { case download, preparing, analysis }
+enum AnalysisSourceAvailability: String, Codable, Sendable { case photoAsset, localFile }
 
 struct AnalysisSessionHit: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
@@ -35,6 +79,10 @@ struct AnalysisSession: Codable, Equatable, Identifiable, Sendable {
     let originalDuration: PersistedMediaTime
     let analysisOptionsVersion: Int
     var state: AnalysisSessionState
+    var phase: AnalysisPhase?
+    var failureKind: AnalysisFailureKind?
+    var sourceAvailability: AnalysisSourceAvailability?
+    var sourceAssetIdentifier: String?
     var stageName: String
     var stageFraction: Double
     var overallFraction: Double
@@ -52,6 +100,10 @@ struct AnalysisSession: Codable, Equatable, Identifiable, Sendable {
     var selectedPlaybackPosition: PersistedMediaTime?
     var originalMaximumClipOrdinal: Int?
 
+    var resolvedPhase: AnalysisPhase { phase ?? .init(legacyStageName: stageName) }
+    var resolvedSourceAvailability: AnalysisSourceAvailability {
+        sourceAvailability ?? (sourceAssetIdentifier == nil ? .localFile : .photoAsset)
+    }
     var ballHitCount: Int { state == .completed ? hits.count : detectedHitCount }
     var clipCount: Int { state == .completed ? clips.count : detectedClipCount }
     var maximumClipOrdinal: Int {

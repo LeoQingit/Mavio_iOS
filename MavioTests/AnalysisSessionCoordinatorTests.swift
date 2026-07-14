@@ -13,12 +13,12 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         fixture.coordinator.startAnalysis(sessionID: fixture.session.id)
         try await Task.sleep(for: .milliseconds(100))
 
-        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.state, .analyzing)
+        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.state, .active)
         let persisted = try await fixture.store.load(
             id: fixture.session.id,
             ownerUserID: fixture.session.ownerUserID
         )
-        XCTAssertEqual(persisted.state, .analyzing)
+        XCTAssertEqual(persisted.state, .active)
     }
 
     func testCancelledTaskCannotClearAReplacementTask() async throws {
@@ -208,7 +208,11 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             sourceModificationDate: Date(timeIntervalSince1970: 1_000),
             originalDuration: PersistedMediaTime(CMTime(seconds: 10, preferredTimescale: 600)),
             analysisOptionsVersion: 1,
-            state: .preparing,
+            state: .paused,
+            phase: .preparingVideo,
+            failureKind: nil,
+            sourceAvailability: .localFile,
+            sourceAssetIdentifier: nil,
             stageName: "Preparing video",
             stageFraction: 0,
             overallFraction: 0,

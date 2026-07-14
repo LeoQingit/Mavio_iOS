@@ -133,7 +133,11 @@ final class AnalysisSessionCoordinator {
             sourceModificationDate: fileValues.contentModificationDate ?? date,
             originalDuration: PersistedMediaTime(duration),
             analysisOptionsVersion: TennisVideoAnalysisOptions.currentVersion,
-            state: .preparing,
+            state: .paused,
+            phase: .preparingVideo,
+            failureKind: nil,
+            sourceAvailability: .localFile,
+            sourceAssetIdentifier: nil,
             stageName: TennisVideoAnalysisStage.preparingVideo.title,
             stageFraction: 0,
             overallFraction: 0,
@@ -222,7 +226,7 @@ final class AnalysisSessionCoordinator {
             return
         }
 
-        session.state = .analyzing
+        session.state = .active
         session.errorMessage = nil
         replace(session)
         try? await store.save(session, expectedOwnerUserID: identity.userID)
@@ -273,7 +277,7 @@ final class AnalysisSessionCoordinator {
         capturedIdentity: UserSessionIdentity
     ) async {
         guard await userCore.currentIdentity() == capturedIdentity else { return }
-        guard var session = session(id: sessionID), session.state == .analyzing else { return }
+        guard var session = session(id: sessionID), session.state == .active else { return }
         session.stageName = progress.stage.title
         session.stageFraction = progress.stageFraction
         session.overallFraction = progress.overallFraction

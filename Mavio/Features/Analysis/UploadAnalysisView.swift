@@ -74,7 +74,7 @@ struct UploadAnalysisView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task {
             if let session = coordinator.session(id: sessionID),
-               session.state == .preparing || session.state == .analyzing {
+               session.state == .paused || session.state == .active {
                 coordinator.resumeAnalysis(sessionID: sessionID)
             }
         }

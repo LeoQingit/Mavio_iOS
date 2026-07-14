@@ -61,8 +61,8 @@ struct AnalysisSessionCard: View {
 
     private var statusCopy: String {
         switch session.state {
-        case .preparing: "preparing"
-        case .analyzing: "analyzing"
+        case .active: "analyzing"
+        case .paused: "preparing"
         case .completed: "complete"
         case .failed: "paused"
         }
