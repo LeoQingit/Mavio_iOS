@@ -540,6 +540,8 @@ final class AnalysisSessionCoordinator {
             try await gate.requireCommitted()
         } catch {
             var workerError: any Error = error
+            let requiresDurableTerminalization =
+                error as? AnalysisSessionCoordinatorError == .missingAnalysisCommit
             if let commitGate {
                 do {
                     if try await commitGate.resolveClaimed() {
@@ -563,13 +565,23 @@ final class AnalysisSessionCoordinator {
                     workerError = error
                 }
             }
-            await persistFailure(
-                workerError,
-                analysisStarted: analysisStarted,
-                sessionID: sessionID,
-                capturedIdentity: identity,
-                taskToken: taskToken
-            )
+            if requiresDurableTerminalization {
+                await persistFailureUntilDurable(
+                    workerError,
+                    analysisStarted: analysisStarted,
+                    sessionID: sessionID,
+                    capturedIdentity: identity,
+                    taskToken: taskToken
+                )
+            } else {
+                try? await persistFailure(
+                    workerError,
+                    analysisStarted: analysisStarted,
+                    sessionID: sessionID,
+                    capturedIdentity: identity,
+                    taskToken: taskToken
+                )
+            }
         }
     }
 
@@ -859,13 +871,16 @@ final class AnalysisSessionCoordinator {
         analysisStarted: Bool,
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
-        taskToken: UUID
-    ) async {
+        taskToken: UUID,
+        allowCancelled: Bool = false
+    ) async throws {
         guard await userCore.currentIdentity() == capturedIdentity,
               isCurrentTask(sessionID: sessionID, token: taskToken),
               var failed = session(id: sessionID),
-              failed.ownerUserID == capturedIdentity.userID,
-              failed.state != .completed else { return }
+              failed.ownerUserID == capturedIdentity.userID else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+        guard failed.state != .completed else { return }
 
         failed.state = .failed
         if analysisStarted {
@@ -876,15 +891,53 @@ final class AnalysisSessionCoordinator {
             failed.stageName = TennisVideoAnalysisStage.preparingVideo.title
         }
         failed.errorMessage = Self.errorMessage(for: error)
-        do {
-            try await persistAndReplace(
-                failed,
-                capturedIdentity: capturedIdentity,
-                taskToken: taskToken
-            )
-        } catch {
-            // The prior in-memory value remains aligned with the last known durable value.
+        try await persistAndReplace(
+            failed,
+            capturedIdentity: capturedIdentity,
+            taskToken: taskToken,
+            allowCancelled: allowCancelled
+        )
+    }
+
+    private func persistFailureUntilDurable(
+        _ error: any Error,
+        analysisStarted: Bool,
+        sessionID: UUID,
+        capturedIdentity: UserSessionIdentity,
+        taskToken: UUID
+    ) async {
+        while true {
+            do {
+                try await persistFailure(
+                    error,
+                    analysisStarted: analysisStarted,
+                    sessionID: sessionID,
+                    capturedIdentity: capturedIdentity,
+                    taskToken: taskToken,
+                    allowCancelled: true
+                )
+                return
+            } catch AnalysisSessionCoordinatorError.staleUser {
+                return
+            } catch AnalysisSessionStoreError.staleWrite {
+                return
+            } catch AnalysisSessionPersistenceError.candidateRestored {
+                return
+            } catch {
+                guard await userCore.currentIdentity() == capturedIdentity,
+                      isCurrentTask(sessionID: sessionID, token: taskToken),
+                      let current = session(id: sessionID),
+                      current.ownerUserID == capturedIdentity.userID,
+                      current.state == .active else { return }
+                await Self.waitForTerminalizationRetry()
+            }
         }
+    }
+
+    private nonisolated static func waitForTerminalizationRetry() async {
+        await Task.detached { () -> Void in
+            try? await Task.sleep(for: .milliseconds(100))
+        }.value
     }
 
     private func isCurrentTask(sessionID: UUID, token: UUID) -> Bool {

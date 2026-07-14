@@ -303,7 +303,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(invocationCount, 0)
     }
 
-    func testAnalyzerProgressPersistenceFailureKeepsLastDurableProgress() async throws {
+    func testAnalyzerProgressPersistenceFailureStillTerminalizesMissingCommit() async throws {
         let fileManager = FailingManifestPolicyFileManager()
         let probe = ProgressAnalysisProbe()
         let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, callbacks in
@@ -314,17 +314,31 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         fileManager.beginFailingManifestPolicy()
 
         await probe.emit(stage: .finalizingResults, fraction: 1)
+        await fileManager.waitForManifestFailure(1)
         await probe.release()
-        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+        await fileManager.waitForManifestFailure(2)
 
-        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
-        let persisted = try await fixture.store.load(
+        let active = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let activePersisted = try await fixture.store.load(
             id: fixture.session.id,
             ownerUserID: fixture.session.ownerUserID
         )
-        XCTAssertEqual(visible.state, .active)
-        XCTAssertEqual(visible.overallFraction, 0.20)
-        XCTAssertEqual(persisted, visible)
+        XCTAssertEqual(active.state, .active)
+        XCTAssertEqual(active.overallFraction, 0.20)
+        XCTAssertEqual(activePersisted, active)
+        XCTAssertNotNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+
+        fileManager.allowManifestWrites()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let terminal = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let terminalPersisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(terminal.state, .failed)
+        XCTAssertEqual(terminal.failureKind, .analysis)
+        XCTAssertEqual(terminalPersisted, terminal)
     }
 
     func testPreparationProgressPersistenceFailureDoesNotInstallOrStartAnalyzer() async throws {
@@ -571,6 +585,62 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(visible.failureKind, .analysis)
         XCTAssertEqual(visible.errorMessage, "Analysis finished without committing a result.")
         XCTAssertEqual(persisted, visible)
+    }
+
+    func testMissingCommitTerminalWriteFailureRetainsWorkerWhileManifestIsActive() async throws {
+        let fileManager = TerminalManifestPolicyFailingFileManager()
+        let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, _ in }
+        fixture.coordinator.enterSession(fixture.session.id)
+
+        await fileManager.waitForTerminalAttempt(2)
+
+        let active = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(active.state, .active)
+        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id), active)
+        let terminalizationToken = fixture.coordinator.analysisTaskToken(
+            sessionID: fixture.session.id
+        )
+        XCTAssertNotNil(terminalizationToken)
+        fixture.coordinator.retrySession(fixture.session.id)
+        XCTAssertEqual(
+            fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id),
+            terminalizationToken
+        )
+
+        fileManager.allowTerminalWrites()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let terminal = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(terminal.state, .failed)
+        XCTAssertEqual(terminal.failureKind, .analysis)
+        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id), terminal)
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+    }
+
+    func testCancelledMissingCommitWorkerFinishesRetriedTerminalization() async throws {
+        let fileManager = TerminalManifestPolicyFailingFileManager()
+        let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, _ in }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fileManager.waitForTerminalAttempt(1)
+
+        fixture.coordinator.pauseForBackground()
+        fileManager.allowTerminalWrites()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let terminal = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(terminal.state, .failed)
+        XCTAssertEqual(terminal.failureKind, .analysis)
+        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id), terminal)
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
     }
 
     func testCommitArrivingAfterMissingCommitTerminalStateIsIgnored() async throws {
@@ -950,7 +1020,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
     }
 
-    private static let lateProgress = TennisVideoAnalysisProgress(
+    nonisolated private static let lateProgress = TennisVideoAnalysisProgress(
         stage: .detectingBallHits,
         stageFraction: 0,
         detectedHitCount: 99,
@@ -1339,12 +1409,41 @@ private final class BlockingPartialFileManager: FileManager {
 
 private final class FailingManifestPolicyFileManager: FileManager {
     private let lock = NSLock()
+    private let manifestFailures: AsyncStream<Int>
+    private let manifestFailuresContinuation: AsyncStream<Int>.Continuation
     private var shouldFailManifestPolicy = false
+    private var manifestFailureCount = 0
+
+    override init() {
+        let pair = AsyncStream<Int>.makeStream()
+        manifestFailures = pair.stream
+        manifestFailuresContinuation = pair.continuation
+        super.init()
+    }
 
     func beginFailingManifestPolicy() {
         lock.lock()
         shouldFailManifestPolicy = true
         lock.unlock()
+    }
+
+    func allowManifestWrites() {
+        lock.lock()
+        shouldFailManifestPolicy = false
+        lock.unlock()
+    }
+
+    func waitForManifestFailure(_ expectedCount: Int) async {
+        if hasReachedManifestFailure(expectedCount) { return }
+        for await count in manifestFailures where count >= expectedCount {
+            return
+        }
+    }
+
+    private func hasReachedManifestFailure(_ expectedCount: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return manifestFailureCount >= expectedCount
     }
 
     override func setAttributes(
@@ -1355,13 +1454,79 @@ private final class FailingManifestPolicyFileManager: FileManager {
         let shouldFail = shouldFailManifestPolicy
             && path.contains(".analysis-manifest-")
             && path.hasSuffix(".staging")
+        if shouldFail { manifestFailureCount += 1 }
+        let failureCount = manifestFailureCount
         lock.unlock()
-        if shouldFail { throw ManifestPolicyFailure.expected }
+        if shouldFail {
+            manifestFailuresContinuation.yield(failureCount)
+            throw ManifestPolicyFailure.expected
+        }
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+}
+
+private final class TerminalManifestPolicyFailingFileManager: FileManager {
+    private let lock = NSLock()
+    private let terminalAttempts: AsyncStream<Int>
+    private let terminalAttemptsContinuation: AsyncStream<Int>.Continuation
+    private var terminalAttemptCount = 0
+    private var shouldFailTerminalWrites = true
+
+    override init() {
+        let pair = AsyncStream<Int>.makeStream()
+        terminalAttempts = pair.stream
+        terminalAttemptsContinuation = pair.continuation
+        super.init()
+    }
+
+    func waitForTerminalAttempt(_ expectedCount: Int) async {
+        if hasReachedTerminalAttempt(expectedCount) { return }
+        for await count in terminalAttempts where count >= expectedCount {
+            return
+        }
+    }
+
+    private func hasReachedTerminalAttempt(_ expectedCount: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return terminalAttemptCount >= expectedCount
+    }
+
+    func allowTerminalWrites() {
+        lock.lock()
+        shouldFailTerminalWrites = false
+        lock.unlock()
+    }
+
+    override func setAttributes(
+        _ attributes: [FileAttributeKey: Any],
+        ofItemAtPath path: String
+    ) throws {
+        let url = URL(fileURLWithPath: path)
+        let isTerminalManifest = path.contains(".analysis-manifest-")
+            && path.hasSuffix(".staging")
+            && (try? JSONDecoder().decode(
+                AnalysisSession.self,
+                from: Data(contentsOf: url)
+            ).state) == .failed
+        if isTerminalManifest {
+            lock.lock()
+            terminalAttemptCount += 1
+            let count = terminalAttemptCount
+            let shouldFail = shouldFailTerminalWrites
+            lock.unlock()
+            terminalAttemptsContinuation.yield(count)
+            if shouldFail { throw TerminalManifestPolicyFailure.expected }
+        }
         try super.setAttributes(attributes, ofItemAtPath: path)
     }
 }
 
 private enum ManifestPolicyFailure: Error {
+    case expected
+}
+
+private enum TerminalManifestPolicyFailure: Error {
     case expected
 }
 
