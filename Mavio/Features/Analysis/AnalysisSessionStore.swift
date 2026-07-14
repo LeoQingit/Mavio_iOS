@@ -75,13 +75,21 @@ actor AnalysisSessionStore {
         }
         let paths = try paths(id: session.id, ownerUserID: expectedOwnerUserID)
         let partial = URL(fileURLWithPath: paths.source.path + ".partial")
-        try? fileManager.removeItem(at: partial)
-        try fileManager.copyItem(at: input, to: partial)
-        try applyStoragePolicy(to: partial)
-        if fileManager.fileExists(atPath: paths.source.path) {
-            _ = try fileManager.replaceItemAt(paths.source, withItemAt: partial)
-        } else {
-            try fileManager.moveItem(at: partial, to: paths.source)
+        if fileManager.fileExists(atPath: partial.path) {
+            try fileManager.removeItem(at: partial)
+        }
+
+        do {
+            try fileManager.copyItem(at: input, to: partial)
+            try applyStoragePolicy(to: partial)
+            if fileManager.fileExists(atPath: paths.source.path) {
+                _ = try fileManager.replaceItemAt(paths.source, withItemAt: partial)
+            } else {
+                try fileManager.moveItem(at: partial, to: paths.source)
+            }
+        } catch {
+            try? fileManager.removeItem(at: partial)
+            throw error
         }
     }
 
