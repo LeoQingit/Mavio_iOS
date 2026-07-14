@@ -45,11 +45,32 @@ actor AnalysisExecutionScheduler {
         return [.cancel(active)]
     }
 
-    func workerStopped(_ lease: AnalysisExecutionLease) -> [AnalysisSchedulerDirective] {
+    func enterFailedPriority(_ sessionID: UUID) -> [AnalysisSchedulerDirective] {
+        if failedHoldingPriority == sessionID { return [] }
+
+        if let failedHoldingPriority {
+            stack.removeAll { $0 == failedHoldingPriority }
+        }
+        stack.removeAll { $0 == sessionID }
+        stack.append(sessionID)
+        failedHoldingPriority = sessionID
+
+        guard let active, cancelling == nil else { return [] }
+        cancelling = active
+        return [.cancel(active)]
+    }
+
+    func workerStopped(
+        _ lease: AnalysisExecutionLease,
+        discardingSession: Bool = false
+    ) -> [AnalysisSchedulerDirective] {
         guard active == lease, cancelling == lease else { return [] }
 
         active = nil
         cancelling = nil
+        if discardingSession {
+            stack.removeAll { $0 == lease.sessionID }
+        }
         return startHighestPriority()
     }
 
@@ -85,6 +106,15 @@ actor AnalysisExecutionScheduler {
         return startHighestPriority()
     }
 
+    func retryFailedPriority(_ sessionID: UUID) -> [AnalysisSchedulerDirective] {
+        guard failedHoldingPriority == sessionID,
+              active == nil,
+              cancelling == nil else { return [] }
+
+        failedHoldingPriority = nil
+        return startHighestPriority()
+    }
+
     func logout() -> [AnalysisSchedulerDirective] {
         let directives = cancelling == nil
             ? active.map { [AnalysisSchedulerDirective.cancel($0)] } ?? []
@@ -99,6 +129,18 @@ actor AnalysisExecutionScheduler {
     func isCurrent(_ lease: AnalysisExecutionLease) -> Bool {
         active == lease
     }
+
+#if DEBUG
+    func replaceCurrentLeaseForTesting(
+        _ lease: AnalysisExecutionLease
+    ) -> AnalysisExecutionLease? {
+        guard active == lease else { return nil }
+        let replacement = AnalysisExecutionLease(sessionID: lease.sessionID, token: UUID())
+        active = replacement
+        if cancelling == lease { cancelling = replacement }
+        return replacement
+    }
+#endif
 
     private func startHighestPriority() -> [AnalysisSchedulerDirective] {
         guard failedHoldingPriority == nil, let sessionID = stack.last else { return [] }

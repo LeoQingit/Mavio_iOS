@@ -29,7 +29,6 @@ struct MainTabView: View {
     @State private var selectedTab: Tab = .home
     @State private var coordinator = AnalysisSessionCoordinator()
     @State private var flow = HomeAnalysisFlow()
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         GeometryReader { geometry in
@@ -100,18 +99,27 @@ struct MainTabView: View {
                 flow.showClips(sessionID)
             }
         }
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .background:
-                coordinator.pauseForBackground()
-            case .active:
-                for session in coordinator.sessions where session.state == .active {
-                    coordinator.resumeAnalysis(sessionID: session.id)
-                }
-            default:
-                break
-            }
+        .onChange(of: flow.path) { previous, current in
+            handleRouteTransition(from: previous, to: current)
         }
+    }
+
+    private func handleRouteTransition(from previous: [HomeRoute], to current: [HomeRoute]) {
+        let previousID = analysisSessionID(in: previous)
+        let currentID = analysisSessionID(in: current)
+        guard previousID != currentID else { return }
+
+        if let currentID {
+            coordinator.enterSession(currentID)
+        }
+        if let previousID {
+            coordinator.leaveSession(previousID, destination: .home)
+        }
+    }
+
+    private func analysisSessionID(in path: [HomeRoute]) -> UUID? {
+        guard let route = path.last, case .analysis(let id) = route else { return nil }
+        return id
     }
 
     private func tabBar(safeAreaBottom: CGFloat) -> some View {

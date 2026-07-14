@@ -119,6 +119,10 @@ private enum AnalysisSessionPersistenceError: Error, Equatable {
     case candidateRestored
 }
 
+private struct AnalysisCheckpointStage: Decodable {
+    let lastCompletedStage: TennisVideoAnalysisStage
+}
+
 enum AnalysisSessionCoordinatorError: Error, LocalizedError, Equatable {
     case missingUser
     case staleUser
@@ -135,7 +139,7 @@ enum AnalysisSessionCoordinatorError: Error, LocalizedError, Equatable {
     }
 }
 
-enum SessionLeaveDestination: Sendable {
+enum SessionLeaveDestination: Sendable, Equatable {
     case home
 }
 
@@ -160,9 +164,16 @@ final class AnalysisSessionCoordinator {
         AnalysisSession
     ) async -> Void
 
-    private struct AnalysisTaskHandle {
-        let token: UUID
+    private struct ActiveWorker {
+        let lease: AnalysisExecutionLease
         let task: Task<Void, Never>
+    }
+
+    private enum WorkerOutcome: Equatable {
+        case stopped
+        case completed
+        case failed
+        case released
     }
 
     private(set) var sessions: [AnalysisSession] = []
@@ -175,7 +186,11 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
     @ObservationIgnored private let analysisRunner: AnalysisRunner
-    @ObservationIgnored private var analysisTasks: [UUID: AnalysisTaskHandle] = [:]
+    @ObservationIgnored private let scheduler: AnalysisExecutionScheduler
+    @ObservationIgnored private var activeWorker: ActiveWorker?
+    @ObservationIgnored private var pendingStartLease: AnalysisExecutionLease?
+    @ObservationIgnored private var schedulerCommandTask: Task<Void, Never>?
+    @ObservationIgnored private var visibleSessionID: UUID?
     @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
 
     init(
@@ -187,6 +202,7 @@ final class AnalysisSessionCoordinator {
         ),
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
         persistencePreparation: @escaping PersistencePreparation = { _, _ in },
+        scheduler: AnalysisExecutionScheduler = AnalysisExecutionScheduler(),
         analysisRunner: @escaping AnalysisRunner = { source, checkpoint, artifacts, callbacks in
             _ = try await TennisVideoAnalyzer().analyze(
                 sourceURL: source,
@@ -202,10 +218,13 @@ final class AnalysisSessionCoordinator {
         self.sourcePreparationService = sourcePreparationService
         self.thumbnailDataPreparation = thumbnailDataPreparation
         self.persistencePreparation = persistencePreparation
+        self.scheduler = scheduler
         self.analysisRunner = analysisRunner
     }
 
     func reload() async {
+        await schedulerCommandTask?.value
+        await prepareForLogout()
         guard let identity = await userCore.currentIdentity() else {
             sessions = []
             pathsBySessionID = [:]
@@ -214,8 +233,19 @@ final class AnalysisSessionCoordinator {
 
         do {
             let loaded = try await store.list(ownerUserID: identity.userID)
+            var recovered: [AnalysisSession] = []
             var paths: [UUID: AnalysisSessionPaths] = [:]
-            for session in loaded {
+            for loadedSession in loaded {
+                var session = loadedSession
+                if session.state == .active {
+                    let interrupted = Self.checkpointed(session, state: .paused)
+                    try await store.save(
+                        interrupted,
+                        replacing: session,
+                        expectedOwnerUserID: identity.userID
+                    )
+                    session = interrupted
+                }
                 let sessionPaths = try await store.paths(
                     id: session.id,
                     ownerUserID: identity.userID
@@ -225,9 +255,10 @@ final class AnalysisSessionCoordinator {
                     session: session,
                     paths: sessionPaths
                 )
+                recovered.append(session)
             }
             guard await userCore.currentIdentity() == identity else { return }
-            sessions = loaded
+            sessions = recovered
             pathsBySessionID = paths
         } catch {
             guard await userCore.currentIdentity() == identity else { return }
@@ -393,25 +424,35 @@ final class AnalysisSessionCoordinator {
     }
 
     func startAnalysis(sessionID: UUID) {
-        guard analysisTasks[sessionID] == nil else { return }
-        let token = UUID()
-        let task = Task { [weak self] in
-            guard let self else { return }
-            await self.runSession(sessionID: sessionID, taskToken: token)
-        }
-        analysisTasks[sessionID] = AnalysisTaskHandle(token: token, task: task)
+        enterSession(sessionID)
     }
 
     func resumeAnalysis(sessionID: UUID) {
-        startAnalysis(sessionID: sessionID)
+        if session(id: sessionID)?.state == .failed {
+            retrySession(sessionID)
+        } else {
+            enterSession(sessionID)
+        }
     }
 
     func enterSession(_ id: UUID) {
-        startAnalysis(sessionID: id)
+        visibleSessionID = id
+        enqueueSchedulerOperation { coordinator in
+            guard let session = coordinator.session(id: id), session.state != .completed else {
+                return
+            }
+            let directives = session.state == .failed
+                ? await coordinator.scheduler.enterFailedPriority(id)
+                : await coordinator.scheduler.enter(id)
+            await coordinator.apply(directives)
+        }
     }
 
     func retrySession(_ id: UUID) {
-        startAnalysis(sessionID: id)
+        enqueueSchedulerOperation { coordinator in
+            guard coordinator.session(id: id)?.state == .failed else { return }
+            await coordinator.apply(await coordinator.scheduler.retryFailedPriority(id))
+        }
     }
 
     func waitForThumbnailPersistence(sessionID: UUID) async {
@@ -421,33 +462,45 @@ final class AnalysisSessionCoordinator {
     }
 
     func waitForAnalysisWorker(sessionID: UUID) async {
-        await analysisTasks[sessionID]?.task.value
+        await schedulerCommandTask?.value
+        guard let worker = activeWorker, worker.lease.sessionID == sessionID else { return }
+        await worker.task.value
     }
 
     func analysisTaskToken(sessionID: UUID) -> UUID? {
-        analysisTasks[sessionID]?.token
+        guard activeWorker?.lease.sessionID == sessionID else { return nil }
+        return activeWorker?.lease.token
+    }
+
+    func waitForScheduling() async {
+        await schedulerCommandTask?.value
     }
 
 #if DEBUG
     func replaceAnalysisWorkerForTesting(
         sessionID: UUID,
         operation: @escaping @Sendable () async -> Void
-    ) -> (token: UUID, previousTask: Task<Void, Never>) {
-        let previousTask = analysisTasks[sessionID]!.task
-        let token = UUID()
+    ) async -> (token: UUID, previousTask: Task<Void, Never>) {
+        let previous = activeWorker!
+        let lease = await scheduler.replaceCurrentLeaseForTesting(previous.lease)!
         let task = Task { [weak self] in
             await operation()
-            guard let self, self.analysisTasks[sessionID]?.token == token else { return }
-            self.analysisTasks[sessionID] = nil
+            guard let self, self.activeWorker?.lease == lease else { return }
+            self.activeWorker = nil
+            _ = await self.scheduler.logout()
         }
-        analysisTasks[sessionID] = AnalysisTaskHandle(token: token, task: task)
-        return (token, previousTask)
+        activeWorker = ActiveWorker(lease: lease, task: task)
+        return (lease.token, previous.task)
     }
 #endif
 
-    // Task 8 defines priority release. Home is the only confirmed destination for this interim API.
     func leaveSession(_ id: UUID, destination: SessionLeaveDestination) {
-        _ = (id, destination)
+        guard destination == .home else { return }
+        if visibleSessionID == id { visibleSessionID = nil }
+        guard session(id: id)?.state == .failed else { return }
+        enqueueSchedulerOperation { coordinator in
+            await coordinator.apply(await coordinator.scheduler.releaseFailedPriority(id))
+        }
     }
 
     func session(id: UUID) -> AnalysisSession? {
@@ -460,38 +513,120 @@ final class AnalysisSessionCoordinator {
     }
 
     func pauseForBackground() {
-        cancelAnalysisTasks()
+        // Process-lifetime work continues while iOS permits it.
     }
 
     func pauseForLogout() {
-        cancelAnalysisTasks()
+        enqueueSchedulerOperation { coordinator in
+            await coordinator.prepareForLogout()
+        }
     }
 
     func deleteAccountData(userID: String) async throws {
-        cancelAnalysisTasks()
+        await schedulerCommandTask?.value
+        await prepareForLogout()
         try await store.deleteAll(ownerUserID: userID)
         sessions.removeAll { $0.ownerUserID == userID }
         let remainingIDs = Set(sessions.map(\.id))
         pathsBySessionID = pathsBySessionID.filter { remainingIDs.contains($0.key) }
     }
 
-    private func runSession(sessionID: UUID, taskToken: UUID) async {
-        defer {
-            if analysisTasks[sessionID]?.token == taskToken {
-                analysisTasks[sessionID] = nil
+    private func enqueueSchedulerOperation(
+        _ operation: @escaping @MainActor (AnalysisSessionCoordinator) async -> Void
+    ) {
+        let previous = schedulerCommandTask
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            await operation(self)
+        }
+        schedulerCommandTask = task
+    }
+
+    private func apply(_ directives: [AnalysisSchedulerDirective]) async {
+        for directive in directives {
+            switch directive {
+            case .cancel(let lease):
+                if pendingStartLease == lease {
+                    pendingStartLease = nil
+                    await apply(await scheduler.workerStopped(lease))
+                    continue
+                }
+                guard activeWorker?.lease == lease else { continue }
+                activeWorker?.task.cancel()
+            case .start(let lease):
+                guard await scheduler.isCurrent(lease) else { continue }
+                guard activeWorker == nil else {
+                    pendingStartLease = lease
+                    continue
+                }
+                pendingStartLease = nil
+                startWorker(lease)
             }
         }
+    }
+
+    private func startWorker(_ lease: AnalysisExecutionLease) {
+        guard activeWorker == nil else { return }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runSession(lease: lease)
+        }
+        activeWorker = ActiveWorker(lease: lease, task: task)
+    }
+
+    private func startPendingWorkerIfPossible() async {
+        guard activeWorker == nil, let lease = pendingStartLease else { return }
+        pendingStartLease = nil
+        guard await scheduler.isCurrent(lease) else { return }
+        startWorker(lease)
+    }
+
+    private func prepareForLogout() async {
+        if let worker = activeWorker,
+           await scheduler.isCurrent(worker.lease),
+           let identity = await userCore.currentIdentity() {
+            await persistPausedCheckpointUntilDurable(
+                sessionID: worker.lease.sessionID,
+                capturedIdentity: identity,
+                lease: worker.lease
+            )
+        }
+        let directives = await scheduler.logout()
+        pendingStartLease = nil
+        await apply(directives)
+        visibleSessionID = nil
+        completedSessionID = nil
+    }
+
+    private func runSession(lease: AnalysisExecutionLease) async {
+        let outcome = await executeSession(lease: lease)
+        await finishWorker(lease: lease, outcome: outcome)
+    }
+
+    private func executeSession(lease: AnalysisExecutionLease) async -> WorkerOutcome {
+        let sessionID = lease.sessionID
         guard let identity = await userCore.currentIdentity(),
               var session = session(id: sessionID),
               let paths = pathsBySessionID[sessionID],
-              session.ownerUserID == identity.userID else {
-            return
+              session.ownerUserID == identity.userID,
+              await isCurrentWorker(lease) else {
+            return .released
         }
 
         var analysisStarted = session.resolvedSourceAvailability == .localFile
         var progressPipeline: OrderedAnalysisProgressPipeline?
         var commitGate: AnalysisCommitGate?
         do {
+            if session.state == .failed {
+                cleanupCurrentAttemptArtifacts(sessionID: sessionID)
+                session = Self.checkpointed(session, state: .paused)
+                try await persistAndReplace(
+                    session,
+                    capturedIdentity: identity,
+                    lease: lease
+                )
+            }
             session.state = .active
             session.failureKind = nil
             session.errorMessage = nil
@@ -505,7 +640,7 @@ final class AnalysisSessionCoordinator {
             try await persistAndReplace(
                 session,
                 capturedIdentity: identity,
-                taskToken: taskToken
+                lease: lease
             )
 
             if session.resolvedSourceAvailability == .photoAsset {
@@ -513,7 +648,7 @@ final class AnalysisSessionCoordinator {
                     session: session,
                     paths: paths,
                     identity: identity,
-                    taskToken: taskToken
+                    lease: lease
                 )
             }
             try Task.checkCancellation()
@@ -526,7 +661,7 @@ final class AnalysisSessionCoordinator {
                     progress: progress,
                     sessionID: sessionID,
                     capturedIdentity: identity,
-                    taskToken: taskToken
+                    lease: lease
                 )
             }
             progressPipeline = pipeline
@@ -548,32 +683,44 @@ final class AnalysisSessionCoordinator {
                                 result: result,
                                 sessionID: sessionID,
                                 capturedIdentity: identity,
-                                taskToken: taskToken
+                                lease: lease
                             )
                         }
                     }
                 )
             )
             try await gate.requireCommitted()
+            return .completed
         } catch {
             var workerError: any Error = error
-            let requiresDurableTerminalization =
-                error as? AnalysisSessionCoordinatorError == .missingAnalysisCommit
             if let commitGate {
                 do {
                     if try await commitGate.resolveClaimed() {
-                        return
+                        return self.session(id: sessionID)?.state == .completed
+                            ? .completed
+                            : .released
                     }
                 } catch {
                     workerError = error
                 }
             }
             if workerError is CancellationError
-                || workerError as? AnalysisSessionCoordinatorError == .staleUser
+                || isWorkerCancelled(lease) {
+                await progressPipeline?.cancelAndDrain()
+                cleanupCurrentAttemptArtifacts(sessionID: sessionID)
+                await persistPausedCheckpointUntilDurable(
+                    sessionID: sessionID,
+                    capturedIdentity: identity,
+                    lease: lease,
+                    allowCancelled: true
+                )
+                return .stopped
+            }
+            if workerError as? AnalysisSessionCoordinatorError == .staleUser
                 || workerError as? AnalysisSessionStoreError == .staleWrite
                 || workerError as? AnalysisSessionPersistenceError == .candidateRestored {
                 await progressPipeline?.cancelAndDrain()
-                return
+                return .released
             }
             if let progressPipeline {
                 do {
@@ -582,23 +729,50 @@ final class AnalysisSessionCoordinator {
                     workerError = error
                 }
             }
-            if requiresDurableTerminalization {
-                await persistFailureUntilDurable(
-                    workerError,
-                    analysisStarted: analysisStarted,
-                    sessionID: sessionID,
-                    capturedIdentity: identity,
-                    taskToken: taskToken
-                )
-            } else {
-                try? await persistFailure(
-                    workerError,
-                    analysisStarted: analysisStarted,
-                    sessionID: sessionID,
-                    capturedIdentity: identity,
-                    taskToken: taskToken
-                )
-            }
+            await persistFailureUntilDurable(
+                workerError,
+                analysisStarted: analysisStarted,
+                sessionID: sessionID,
+                capturedIdentity: identity,
+                lease: lease
+            )
+            return self.session(id: sessionID)?.state == .failed ? .failed : .released
+        }
+    }
+
+    private func finishWorker(
+        lease: AnalysisExecutionLease,
+        outcome: WorkerOutcome
+    ) async {
+        guard activeWorker?.lease == lease else { return }
+        activeWorker = nil
+
+        let directives: [AnalysisSchedulerDirective]
+        switch outcome {
+        case .stopped:
+            directives = await scheduler.workerStopped(lease)
+        case .completed, .released:
+            let released = await scheduler.completed(lease)
+            directives = await scheduler.isCurrent(lease)
+                ? await scheduler.workerStopped(lease, discardingSession: true)
+                : released
+        case .failed:
+            let failed = await scheduler.failed(
+                lease,
+                pageVisible: visibleSessionID == lease.sessionID
+            )
+            directives = await scheduler.isCurrent(lease)
+                ? await scheduler.workerStopped(lease)
+                : failed
+        }
+        await apply(directives)
+        await startPendingWorkerIfPossible()
+
+        if outcome == .completed,
+           visibleSessionID == lease.sessionID,
+           let completed = session(id: lease.sessionID),
+           !completed.clips.isEmpty {
+            completedSessionID = lease.sessionID
         }
     }
 
@@ -606,7 +780,7 @@ final class AnalysisSessionCoordinator {
         session: AnalysisSession,
         paths: AnalysisSessionPaths,
         identity: UserSessionIdentity,
-        taskToken: UUID
+        lease: AnalysisExecutionLease
     ) async throws -> AnalysisSession {
         guard let assetIdentifier = session.sourceAssetIdentifier else {
             throw VideoSourcePreparationError.assetUnavailable
@@ -625,7 +799,7 @@ final class AnalysisSessionCoordinator {
                             preparationEvent: event,
                             sessionID: session.id,
                             capturedIdentity: identity,
-                            taskToken: taskToken
+                            lease: lease
                         )
                     } catch {
                         await progressFailure.record(error)
@@ -644,7 +818,7 @@ final class AnalysisSessionCoordinator {
         }
 
         guard await userCore.currentIdentity() == identity,
-              isCurrentTask(sessionID: session.id, token: taskToken),
+              await isCurrentWorker(lease),
               let current = self.session(id: session.id),
               current.ownerUserID == identity.userID,
               current.resolvedSourceAvailability == .photoAsset else {
@@ -660,30 +834,30 @@ final class AnalysisSessionCoordinator {
             )
             installed = true
             guard await userCore.currentIdentity() == identity,
-                  isCurrentTask(sessionID: session.id, token: taskToken) else {
+                  await isCurrentWorker(lease) else {
                 throw AnalysisSessionCoordinatorError.staleUser
             }
 
             var updated = Self.installing(
                 prepared,
                 in: current,
-                state: isTaskCancelled(sessionID: session.id, token: taskToken)
+                state: isWorkerCancelled(lease)
                     ? .paused
                     : .active
             )
             try await persistAndReplace(
                 updated,
                 capturedIdentity: identity,
-                taskToken: taskToken,
+                lease: lease,
                 allowCancelled: true
             )
-            if isTaskCancelled(sessionID: session.id, token: taskToken) {
+            if isWorkerCancelled(lease) {
                 if updated.state != .paused {
                     updated = Self.installing(prepared, in: current, state: .paused)
                     try await persistAndReplace(
                         updated,
                         capturedIdentity: identity,
-                        taskToken: taskToken,
+                        lease: lease,
                         allowCancelled: true
                     )
                 }
@@ -699,7 +873,7 @@ final class AnalysisSessionCoordinator {
             let mappedError: any Error = VideoSourcePreparationService.isCapacityError(error)
                 ? VideoSourcePreparationError.insufficientStorage
                 : error
-            guard isCurrentTask(sessionID: session.id, token: taskToken) else {
+            guard await isCurrentWorker(lease) else {
                 throw mappedError
             }
             throw mappedError
@@ -710,13 +884,14 @@ final class AnalysisSessionCoordinator {
         preparationEvent: VideoSourcePreparationEvent,
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
-        taskToken: UUID
+        lease: AnalysisExecutionLease
     ) async throws {
-        guard !isTaskCancelled(sessionID: sessionID, token: taskToken) else {
+        guard !isWorkerCancelled(lease) else {
             throw CancellationError()
         }
         guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: sessionID, token: taskToken),
+              lease.sessionID == sessionID,
+              await isCurrentWorker(lease),
               var session = session(id: sessionID),
               session.ownerUserID == capturedIdentity.userID,
               session.state == .active else {
@@ -739,7 +914,7 @@ final class AnalysisSessionCoordinator {
         try await persistAndReplace(
             session,
             capturedIdentity: capturedIdentity,
-            taskToken: taskToken
+            lease: lease
         )
     }
 
@@ -747,14 +922,15 @@ final class AnalysisSessionCoordinator {
         progress: TennisVideoAnalysisProgress,
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
-        taskToken: UUID
+        lease: AnalysisExecutionLease
     ) async throws {
         guard progress.stage != .preparingVideo else { return }
-        guard !isTaskCancelled(sessionID: sessionID, token: taskToken) else {
+        guard !isWorkerCancelled(lease) else {
             throw CancellationError()
         }
         guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: sessionID, token: taskToken),
+              lease.sessionID == sessionID,
+              await isCurrentWorker(lease),
               var session = session(id: sessionID),
               session.ownerUserID == capturedIdentity.userID,
               session.state == .active else {
@@ -771,7 +947,7 @@ final class AnalysisSessionCoordinator {
         try await persistAndReplace(
             session,
             capturedIdentity: capturedIdentity,
-            taskToken: taskToken
+            lease: lease
         )
     }
 
@@ -779,10 +955,11 @@ final class AnalysisSessionCoordinator {
         result: TennisVideoAnalysisResult,
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
-        taskToken: UUID
+        lease: AnalysisExecutionLease
     ) async throws {
         guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: sessionID, token: taskToken),
+              lease.sessionID == sessionID,
+              await isCurrentWorker(lease),
               var session = session(id: sessionID),
               session.ownerUserID == capturedIdentity.userID,
               session.state == .active else {
@@ -830,23 +1007,21 @@ final class AnalysisSessionCoordinator {
         try await persistAndReplace(
             session,
             capturedIdentity: capturedIdentity,
-            taskToken: taskToken,
+            lease: lease,
             allowCancelled: true
         )
-        if !session.clips.isEmpty {
-            completedSessionID = session.id
-        }
     }
 
     private func persistAndReplace(
         _ candidate: AnalysisSession,
         capturedIdentity: UserSessionIdentity,
-        taskToken: UUID,
+        lease: AnalysisExecutionLease,
         allowCancelled: Bool = false
     ) async throws {
         guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: candidate.id, token: taskToken),
-              allowCancelled || !isTaskCancelled(sessionID: candidate.id, token: taskToken),
+              lease.sessionID == candidate.id,
+              await isCurrentWorker(lease),
+              allowCancelled || !isWorkerCancelled(lease),
               let previous = session(id: candidate.id),
               previous.ownerUserID == capturedIdentity.userID,
               candidate.ownerUserID == capturedIdentity.userID else {
@@ -855,8 +1030,8 @@ final class AnalysisSessionCoordinator {
 
         await persistencePreparation(previous, candidate)
         guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: candidate.id, token: taskToken),
-              allowCancelled || !isTaskCancelled(sessionID: candidate.id, token: taskToken),
+              await isCurrentWorker(lease),
+              allowCancelled || !isWorkerCancelled(lease),
               session(id: candidate.id) == previous else {
             throw AnalysisSessionCoordinatorError.staleUser
         }
@@ -866,8 +1041,8 @@ final class AnalysisSessionCoordinator {
             expectedOwnerUserID: capturedIdentity.userID
         )
         guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: candidate.id, token: taskToken),
-              allowCancelled || !isTaskCancelled(sessionID: candidate.id, token: taskToken),
+              await isCurrentWorker(lease),
+              allowCancelled || !isWorkerCancelled(lease),
               session(id: candidate.id) == previous else {
             do {
                 try await store.save(
@@ -888,30 +1063,34 @@ final class AnalysisSessionCoordinator {
         analysisStarted: Bool,
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
-        taskToken: UUID,
+        lease: AnalysisExecutionLease,
         allowCancelled: Bool = false
     ) async throws {
         guard await userCore.currentIdentity() == capturedIdentity,
-              isCurrentTask(sessionID: sessionID, token: taskToken),
+              lease.sessionID == sessionID,
+              await isCurrentWorker(lease),
               var failed = session(id: sessionID),
               failed.ownerUserID == capturedIdentity.userID else {
             throw AnalysisSessionCoordinatorError.staleUser
         }
         guard failed.state != .completed else { return }
 
+        failed = Self.retainingReliableCounts(failed)
         failed.state = .failed
-        if analysisStarted {
-            failed.failureKind = .analysis
-        } else {
+        failed.failureKind = Self.failureKind(
+            for: error,
+            analysisStarted: analysisStarted,
+            phase: failed.resolvedPhase
+        )
+        if failed.failureKind == .preparing {
             failed.phase = .preparingVideo
-            failed.failureKind = .preparing
             failed.stageName = TennisVideoAnalysisStage.preparingVideo.title
         }
         failed.errorMessage = Self.errorMessage(for: error)
         try await persistAndReplace(
             failed,
             capturedIdentity: capturedIdentity,
-            taskToken: taskToken,
+            lease: lease,
             allowCancelled: allowCancelled
         )
     }
@@ -921,7 +1100,7 @@ final class AnalysisSessionCoordinator {
         analysisStarted: Bool,
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
-        taskToken: UUID
+        lease: AnalysisExecutionLease
     ) async {
         do {
             try await persistFailure(
@@ -929,7 +1108,7 @@ final class AnalysisSessionCoordinator {
                 analysisStarted: analysisStarted,
                 sessionID: sessionID,
                 capturedIdentity: capturedIdentity,
-                taskToken: taskToken,
+                lease: lease,
                 allowCancelled: true
             )
             return
@@ -952,18 +1131,20 @@ final class AnalysisSessionCoordinator {
             }
 
             guard durable.state == .active else { return }
-            if let currentHandle = analysisTasks[sessionID],
-               currentHandle.token != taskToken {
+            if let currentWorker = activeWorker,
+               currentWorker.lease != lease {
                 return
             }
 
-            var failed = durable
+            var failed = Self.retainingReliableCounts(durable)
             failed.state = .failed
-            if analysisStarted {
-                failed.failureKind = .analysis
-            } else {
+            failed.failureKind = Self.failureKind(
+                for: error,
+                analysisStarted: analysisStarted,
+                phase: failed.resolvedPhase
+            )
+            if failed.failureKind == .preparing {
                 failed.phase = .preparingVideo
-                failed.failureKind = .preparing
                 failed.stageName = TennisVideoAnalysisStage.preparingVideo.title
             }
             failed.errorMessage = Self.errorMessage(for: error)
@@ -980,8 +1161,8 @@ final class AnalysisSessionCoordinator {
             }
 
             let currentIdentity = await userCore.currentIdentity()
-            if let currentHandle = analysisTasks[sessionID],
-               currentHandle.token != taskToken {
+            if let currentWorker = activeWorker,
+               currentWorker.lease != lease {
                 await restoreTerminalCandidate(
                     failed,
                     to: durable,
@@ -990,7 +1171,7 @@ final class AnalysisSessionCoordinator {
                 continue
             }
             if currentIdentity == capturedIdentity,
-               isCurrentTask(sessionID: sessionID, token: taskToken),
+               activeWorker?.lease == lease,
                session(id: sessionID) == durable {
                 replace(failed)
             }
@@ -1032,13 +1213,143 @@ final class AnalysisSessionCoordinator {
         }.value
     }
 
-    private func isCurrentTask(sessionID: UUID, token: UUID) -> Bool {
-        analysisTasks[sessionID]?.token == token
+    private func isCurrentWorker(_ lease: AnalysisExecutionLease) async -> Bool {
+        guard activeWorker?.lease == lease else { return false }
+        return await scheduler.isCurrent(lease)
     }
 
-    private func isTaskCancelled(sessionID: UUID, token: UUID) -> Bool {
-        guard let handle = analysisTasks[sessionID], handle.token == token else { return true }
-        return handle.task.isCancelled
+    private func isWorkerCancelled(_ lease: AnalysisExecutionLease) -> Bool {
+        guard let worker = activeWorker, worker.lease == lease else { return true }
+        return worker.task.isCancelled
+    }
+
+    private func persistPausedCheckpoint(
+        sessionID: UUID,
+        capturedIdentity: UserSessionIdentity,
+        lease: AnalysisExecutionLease,
+        allowCancelled: Bool = false
+    ) async throws {
+        guard lease.sessionID == sessionID,
+              await userCore.currentIdentity() == capturedIdentity,
+              await isCurrentWorker(lease),
+              let current = session(id: sessionID),
+              current.ownerUserID == capturedIdentity.userID,
+              current.state != .completed,
+              current.state != .failed else { return }
+        try await persistAndReplace(
+            Self.checkpointed(current, state: .paused),
+            capturedIdentity: capturedIdentity,
+            lease: lease,
+            allowCancelled: allowCancelled
+        )
+    }
+
+    private func persistPausedCheckpointUntilDurable(
+        sessionID: UUID,
+        capturedIdentity: UserSessionIdentity,
+        lease: AnalysisExecutionLease,
+        allowCancelled: Bool = false
+    ) async {
+        while true {
+            guard await userCore.currentIdentity() == capturedIdentity,
+                  await isCurrentWorker(lease),
+                  let current = session(id: sessionID),
+                  current.ownerUserID == capturedIdentity.userID else { return }
+            guard current.state == .active else { return }
+
+            do {
+                try await persistPausedCheckpoint(
+                    sessionID: sessionID,
+                    capturedIdentity: capturedIdentity,
+                    lease: lease,
+                    allowCancelled: allowCancelled
+                )
+                return
+            } catch {
+                // Keep the lease until its owner has a durable non-active checkpoint.
+            }
+
+            do {
+                let durable = try await store.load(
+                    id: sessionID,
+                    ownerUserID: capturedIdentity.userID
+                )
+                guard await userCore.currentIdentity() == capturedIdentity,
+                      await isCurrentWorker(lease) else { return }
+                if durable.state != .active { return }
+                if durable != current, session(id: sessionID) == current {
+                    replace(durable)
+                }
+            } catch AnalysisSessionStoreError.missingSession {
+                return
+            } catch {
+                // Retry transient load and write failures while this lease still owns the work.
+            }
+            await Self.waitForTerminalizationRetry()
+        }
+    }
+
+    private static func checkpointed(
+        _ session: AnalysisSession,
+        state: AnalysisSessionState
+    ) -> AnalysisSession {
+        var checkpointed = retainingReliableCounts(session)
+        let phase = session.resolvedPhase
+        checkpointed.state = state
+        checkpointed.phase = phase
+        checkpointed.failureKind = nil
+        checkpointed.stageFraction = 0
+        checkpointed.overallFraction = phase.baseFraction
+        checkpointed.errorMessage = nil
+        return checkpointed
+    }
+
+    private static func retainingReliableCounts(_ session: AnalysisSession) -> AnalysisSession {
+        var reliable = session
+        switch session.resolvedPhase {
+        case .downloadingSource, .preparingVideo, .detectingBallHits:
+            reliable.detectedHitCount = session.hits.count
+            reliable.detectedClipCount = session.clips.count
+        case .creatingClips:
+            reliable.detectedClipCount = session.clips.count
+        case .generatingSummary, .finalizingResults:
+            break
+        }
+        return reliable
+    }
+
+    private static func failureKind(
+        for error: any Error,
+        analysisStarted: Bool,
+        phase: AnalysisPhase
+    ) -> AnalysisFailureKind {
+        if analysisStarted { return .analysis }
+        if error is VideoSourcePreparationError { return .preparing }
+        return phase == .downloadingSource ? .download : .preparing
+    }
+
+    private func cleanupCurrentAttemptArtifacts(sessionID: UUID) {
+        guard let session = session(id: sessionID),
+              session.resolvedPhase == .creatingClips,
+              let paths = pathsBySessionID[sessionID] else { return }
+
+        let completedStage = (try? Data(contentsOf: paths.checkpoint))
+            .flatMap { try? JSONDecoder().decode(AnalysisCheckpointStage.self, from: $0) }
+            .map(\.lastCompletedStage)
+        guard completedStage?.rawValue ?? -1 < TennisVideoAnalysisStage.creatingClips.rawValue else {
+            return
+        }
+
+        let retained = Set(session.clips.map(\.thumbnailFileName))
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: paths.thumbnails,
+            includingPropertiesForKeys: nil
+        )) ?? []
+        for entry in entries where entry.lastPathComponent.hasPrefix("clip-")
+            && entry.pathExtension.lowercased() == "png"
+            && !retained.contains(entry.lastPathComponent) {
+            try? FileManager.default.removeItem(at: entry)
+        }
     }
 
     private static func mapping(
@@ -1183,10 +1494,6 @@ final class AnalysisSessionCoordinator {
         }
         try? staged?.commit()
         return session
-    }
-
-    private func cancelAnalysisTasks() {
-        analysisTasks.values.forEach { $0.task.cancel() }
     }
 
     static func sessionTitle(for date: Date, calendar: Calendar = .current) -> String {

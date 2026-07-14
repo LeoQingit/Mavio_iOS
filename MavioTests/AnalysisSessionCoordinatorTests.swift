@@ -6,6 +6,401 @@ import XCTest
 
 @MainActor
 final class AnalysisSessionCoordinatorTests: XCTestCase {
+    func testGlobalWorkerDoesNotOverlapDuringPreemption() async throws {
+        let fixture = try await makePriorityFixture(count: 2)
+        let a = fixture.sessions[0]
+        let b = fixture.sessions[1]
+
+        fixture.coordinator.enterSession(a.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(b.id)
+        await fixture.coordinator.waitForScheduling()
+
+        let invocationsBeforeStop = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocationsBeforeStop, [a.id])
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(2)
+
+        let invocations = await fixture.runner.invocationIDs
+        let maximumConcurrentInvocations = await fixture.runner.maximumConcurrentInvocations
+        XCTAssertEqual(invocations, [a.id, b.id])
+        XCTAssertEqual(maximumConcurrentInvocations, 1)
+        let pausedA = try await fixture.store.load(id: a.id, ownerUserID: a.ownerUserID)
+        XCTAssertEqual(pausedA.state, .paused)
+        XCTAssertEqual(pausedA.stageFraction, 0)
+        XCTAssertEqual(pausedA.overallFraction, pausedA.resolvedPhase.baseFraction)
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(b.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: b.id)
+    }
+
+    func testABCCompletionRestoresBThenAWithOneWorker() async throws {
+        let fixture = try await makePriorityFixture(count: 3)
+        let a = fixture.sessions[0]
+        let b = fixture.sessions[1]
+        let c = fixture.sessions[2]
+
+        fixture.coordinator.enterSession(a.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(b.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(2)
+        fixture.coordinator.enterSession(c.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(b.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(3)
+
+        await fixture.runner.resolve(c.id, with: .completed(makeEmptyResult()))
+        await fixture.runner.waitForInvocationCount(4)
+        await fixture.runner.resolve(b.id, with: .completed(makeEmptyResult()))
+        await fixture.runner.waitForInvocationCount(5)
+        await fixture.runner.resolve(a.id, with: .completed(makeEmptyResult()))
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
+
+        let invocations = await fixture.runner.invocationIDs
+        let maximumConcurrentInvocations = await fixture.runner.maximumConcurrentInvocations
+        XCTAssertEqual(invocations, [a.id, b.id, c.id, b.id, a.id])
+        XCTAssertEqual(maximumConcurrentInvocations, 1)
+    }
+
+    func testRapidABCPreemptionStartsLatestBeforeRestoringMiddle() async throws {
+        let fixture = try await makePriorityFixture(count: 3)
+        let a = fixture.sessions[0]
+        let b = fixture.sessions[1]
+        let c = fixture.sessions[2]
+
+        fixture.coordinator.enterSession(a.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(b.id)
+        fixture.coordinator.enterSession(c.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(2)
+
+        let latestInvocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(latestInvocations, [a.id, c.id])
+        await fixture.runner.resolve(c.id, with: .completed(makeEmptyResult()))
+        await fixture.runner.waitForInvocationCount(3)
+        let restoredInvocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(restoredInvocations, [a.id, c.id, b.id])
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(b.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: b.id)
+    }
+
+    func testSameIDEntryAndActiveHomeReturnAreIdempotent() async throws {
+        let fixture = try await makePriorityFixture(count: 1)
+        let session = fixture.sessions[0]
+
+        fixture.coordinator.enterSession(session.id)
+        fixture.coordinator.enterSession(session.id)
+        await fixture.runner.waitForInvocationCount(1)
+        let token = fixture.coordinator.analysisTaskToken(sessionID: session.id)
+        fixture.coordinator.leaveSession(session.id, destination: .home)
+        await fixture.coordinator.waitForScheduling()
+
+        let invocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocations, [session.id])
+        XCTAssertEqual(fixture.coordinator.analysisTaskToken(sessionID: session.id), token)
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(session.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: session.id)
+    }
+
+    func testVisibleFailureHoldsPriorityUntilHomeThenRestoresPrevious() async throws {
+        let fixture = try await makePriorityFixture(count: 2)
+        let a = fixture.sessions[0]
+        let b = fixture.sessions[1]
+
+        fixture.coordinator.enterSession(a.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(b.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(2)
+        await fixture.runner.resolve(b.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: b.id)
+
+        XCTAssertEqual(fixture.coordinator.session(id: b.id)?.state, .failed)
+        let heldInvocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(heldInvocations, [a.id, b.id])
+
+        fixture.coordinator.leaveSession(b.id, destination: .home)
+        await fixture.runner.waitForInvocationCount(3)
+        let restoredInvocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(restoredInvocations, [a.id, b.id, a.id])
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
+    }
+
+    func testOffscreenFailureReleasesPriorityImmediately() async throws {
+        let fixture = try await makePriorityFixture(count: 2)
+        let a = fixture.sessions[0]
+        let b = fixture.sessions[1]
+
+        fixture.coordinator.enterSession(a.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(b.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(2)
+        fixture.coordinator.leaveSession(b.id, destination: .home)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(b.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(3)
+
+        let invocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocations, [a.id, b.id, a.id])
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
+    }
+
+    func testFailedSessionWaitsForRetryAndFirstTapWins() async throws {
+        var failed = makeSession(owner: "user-a")
+        let committedClip = makeClip()
+        failed.state = .failed
+        failed.phase = .creatingClips
+        failed.failureKind = .analysis
+        failed.stageFraction = 0.75
+        failed.overallFraction = 0.55
+        failed.detectedHitCount = 7
+        failed.detectedClipCount = 3
+        failed.clips = [committedClip]
+        failed.errorMessage = "failed"
+        let fixture = try await makePriorityFixture(sessions: [failed])
+        let paths = try await fixture.store.paths(id: failed.id, ownerUserID: failed.ownerUserID)
+        let committedThumbnail = paths.thumbnails.appendingPathComponent(
+            committedClip.thumbnailFileName
+        )
+        let partialThumbnail = paths.thumbnails.appendingPathComponent("clip-partial.png")
+        try Data([1]).write(to: committedThumbnail)
+        try Data([2]).write(to: partialThumbnail)
+
+        fixture.coordinator.enterSession(failed.id)
+        await fixture.coordinator.waitForScheduling()
+        let invocationsBeforeRetry = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocationsBeforeRetry, [])
+
+        fixture.coordinator.retrySession(failed.id)
+        fixture.coordinator.retrySession(failed.id)
+        await fixture.runner.waitForInvocationCount(1)
+
+        let retryInvocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(retryInvocations, [failed.id])
+        let retryState = try await fixture.store.load(id: failed.id, ownerUserID: failed.ownerUserID)
+        XCTAssertEqual(retryState.state, .active)
+        XCTAssertEqual(retryState.phase, .creatingClips)
+        XCTAssertEqual(retryState.stageFraction, 0)
+        XCTAssertEqual(retryState.overallFraction, 0.40)
+        XCTAssertEqual(retryState.detectedHitCount, 7)
+        XCTAssertEqual(retryState.detectedClipCount, 1)
+        XCTAssertEqual(retryState.clips, [committedClip])
+        XCTAssertNil(retryState.failureKind)
+        XCTAssertNil(retryState.errorMessage)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: committedThumbnail.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partialThumbnail.path))
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(failed.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: failed.id)
+    }
+
+    func testBackgroundCompletionReleasesWithoutNavigation() async throws {
+        let fixture = try await makePriorityFixture(count: 2)
+        let a = fixture.sessions[0]
+        let b = fixture.sessions[1]
+
+        fixture.coordinator.enterSession(a.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(b.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(2)
+        fixture.coordinator.leaveSession(b.id, destination: .home)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(b.id, with: .completed(makeResultWithClip()))
+        await fixture.runner.waitForInvocationCount(3)
+
+        XCTAssertNil(fixture.coordinator.completedSessionID)
+        let invocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocations, [a.id, b.id, a.id])
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
+    }
+
+    func testVisibleNonemptyCompletionReleasesBeforeNavigatingExactSession() async throws {
+        let fixture = try await makePriorityFixture(count: 2)
+        let a = fixture.sessions[0]
+        let b = fixture.sessions[1]
+
+        fixture.coordinator.enterSession(a.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(b.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(2)
+        await fixture.runner.resolve(b.id, with: .completed(makeResultWithClip()))
+        await fixture.runner.waitForInvocationCount(3)
+
+        XCTAssertEqual(fixture.coordinator.completedSessionID, b.id)
+        let invocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocations, [a.id, b.id, a.id])
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
+    }
+
+    func testZeroClipCompletionReleasesPreviousAndStaysOnUpload() async throws {
+        let fixture = try await makePriorityFixture(count: 2)
+        let a = fixture.sessions[0]
+        let b = fixture.sessions[1]
+
+        fixture.coordinator.enterSession(a.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(b.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(2)
+        await fixture.runner.resolve(b.id, with: .completed(makeEmptyResult()))
+        await fixture.runner.waitForInvocationCount(3)
+
+        XCTAssertEqual(fixture.coordinator.session(id: b.id)?.state, .completed)
+        XCTAssertNil(fixture.coordinator.completedSessionID)
+        let invocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocations, [a.id, b.id, a.id])
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(a.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: a.id)
+    }
+
+    func testBackgroundDoesNotCancelAndColdReloadDoesNotResume() async throws {
+        let fixture = try await makePriorityFixture(count: 1)
+        let session = fixture.sessions[0]
+
+        fixture.coordinator.enterSession(session.id)
+        await fixture.runner.waitForInvocationCount(1)
+        let token = fixture.coordinator.analysisTaskToken(sessionID: session.id)
+        fixture.coordinator.pauseForBackground()
+        await fixture.coordinator.waitForScheduling()
+
+        XCTAssertEqual(fixture.coordinator.analysisTaskToken(sessionID: session.id), token)
+        let liveInvocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(liveInvocations, [session.id])
+
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(session.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: session.id)
+
+        var interrupted = try await fixture.store.load(id: session.id, ownerUserID: session.ownerUserID)
+        interrupted.state = .active
+        interrupted.stageFraction = 0.65
+        interrupted.overallFraction = 0.33
+        try await fixture.store.save(interrupted, expectedOwnerUserID: session.ownerUserID)
+        let coldRunner = ControlledPriorityAnalysisRunner()
+        let coldCoordinator = AnalysisSessionCoordinator(
+            store: fixture.store,
+            userCore: fixture.userCore,
+            analysisRunner: { source, _, _, callbacks in
+                try await coldRunner.run(sourceURL: source, callbacks: callbacks)
+            }
+        )
+
+        await coldCoordinator.reload()
+
+        let coldInvocations = await coldRunner.invocationIDs
+        XCTAssertEqual(coldInvocations, [])
+        let recovered = try await fixture.store.load(id: session.id, ownerUserID: session.ownerUserID)
+        XCTAssertEqual(recovered.state, .paused)
+        XCTAssertEqual(recovered.stageFraction, 0)
+        XCTAssertEqual(recovered.overallFraction, recovered.resolvedPhase.baseFraction)
+    }
+
+    func testLogoutDurablyPausesThenRejectsStaleCommitAndLoginDoesNotResume() async throws {
+        let fixture = try await makePriorityFixture(count: 1)
+        let session = fixture.sessions[0]
+
+        fixture.coordinator.enterSession(session.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+
+        let paused = try await fixture.store.load(
+            id: session.id,
+            ownerUserID: session.ownerUserID
+        )
+        let activeLease = await fixture.scheduler.activeLease
+        let prioritySessionID = await fixture.scheduler.prioritySessionID
+        XCTAssertEqual(paused.state, .paused)
+        XCTAssertEqual(paused.stageFraction, 0)
+        XCTAssertEqual(paused.overallFraction, paused.resolvedPhase.baseFraction)
+        XCTAssertNil(activeLease)
+        XCTAssertNil(prioritySessionID)
+        let staleCommitRejected = await fixture.runner.commitIsRejected(
+            session.id,
+            result: makeResultWithClip()
+        )
+        XCTAssertTrue(staleCommitRejected)
+
+        await fixture.runner.resolve(session.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: session.id)
+        await fixture.userCore.update(user: nil)
+        await fixture.coordinator.reload()
+        await fixture.userCore.update(user: User(id: session.ownerUserID))
+        await fixture.coordinator.reload()
+
+        let invocationIDs = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocationIDs, [session.id])
+        XCTAssertEqual(fixture.coordinator.session(id: session.id)?.state, .paused)
+    }
+
+    func testNewLoginEntryWaitsForLoggedOutWorkerThenStarts() async throws {
+        let fixture = try await makePriorityFixture(count: 2)
+        let oldSession = fixture.sessions[0]
+        let newSession = fixture.sessions[1]
+
+        fixture.coordinator.enterSession(oldSession.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+
+        await fixture.userCore.update(user: nil)
+        await fixture.coordinator.reload()
+        await fixture.userCore.update(user: User(id: oldSession.ownerUserID))
+        await fixture.coordinator.reload()
+        fixture.coordinator.enterSession(newSession.id)
+        await fixture.coordinator.waitForScheduling()
+
+        let beforeOldWorkerStops = await fixture.runner.invocationIDs
+        XCTAssertEqual(beforeOldWorkerStops, [oldSession.id])
+
+        await fixture.runner.resolve(oldSession.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: oldSession.id)
+
+        XCTAssertNotNil(fixture.coordinator.analysisTaskToken(sessionID: newSession.id))
+    }
+
     func testCreateProvisionalSessionPersistsManifestBeforeSourceExists() async throws {
         let fixture = try await makeProvisionalFixture()
         let asset = PhotoLibraryVideo(
@@ -54,11 +449,12 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
 
         await gate.release()
-        try await waitUntil {
+        await fixture.coordinator.waitForThumbnailPersistence(sessionID: id)
+        XCTAssertTrue(
             FileManager.default.fileExists(
                 atPath: paths.thumbnails.appendingPathComponent("session.png").path
             )
-        }
+        )
     }
 
     func testStaleIdentityCannotWriteDeferredThumbnail() async throws {
@@ -102,7 +498,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
 
         fixture.coordinator.enterSession(id)
-        try await waitUntil { await runner.invocationCount == 1 }
+        await runner.waitUntilStarted()
 
         let session = try await fixture.store.load(id: id, ownerUserID: "user-a")
         let paths = try await fixture.store.paths(id: id, ownerUserID: "user-a")
@@ -129,7 +525,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
 
         fixture.coordinator.enterSession(id)
-        try await waitUntil { await fixture.coordinator.session(id: id)?.state == .failed }
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: id)
 
         let persisted = try await fixture.store.load(id: id, ownerUserID: "user-a")
         XCTAssertEqual(persisted.state, .failed)
@@ -139,6 +535,26 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(persisted.sourceAssetIdentifier, "missing")
         let invocationCount = await runner.invocationCount
         XCTAssertEqual(invocationCount, 0)
+    }
+
+    func testDownloadFailurePersistsDownloadKindBeforeHoldingPriority() async throws {
+        let fixture = try await makeProvisionalFixture(source: NetworkFailingCoordinatorPhotoSource())
+        let id = try await fixture.coordinator.createProvisionalSession(
+            asset: PhotoLibraryVideo(id: "asset", creationDate: nil, duration: 10),
+            thumbnailData: nil
+        )
+
+        fixture.coordinator.enterSession(id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: id))
+        let persisted = try await fixture.store.load(id: id, ownerUserID: "user-a")
+        XCTAssertEqual(visible.state, .failed)
+        XCTAssertEqual(visible.phase, .downloadingSource)
+        XCTAssertEqual(visible.failureKind, .download)
+        XCTAssertEqual(visible.detectedHitCount, 0)
+        XCTAssertEqual(visible.detectedClipCount, 0)
+        XCTAssertEqual(persisted, visible)
     }
 
     func testInstallOutOfSpacePersistsPreparingInsufficientStorageFailure() async throws {
@@ -171,12 +587,18 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             asset: PhotoLibraryVideo(id: "asset", creationDate: nil, duration: 10),
             thumbnailData: nil
         )
+        let blocker = makeFailedBlocker()
+        try await addPersistedSession(
+            blocker,
+            coordinator: fixture.coordinator,
+            root: fixture.root
+        )
         fixture.coordinator.enterSession(id)
         await fileManager.waitUntilInstallBlocked()
         let workerToken = fixture.coordinator.analysisTaskToken(sessionID: id)
 
-        fixture.coordinator.pauseForBackground()
-        fixture.coordinator.retrySession(id)
+        fixture.coordinator.enterSession(blocker.id)
+        await fixture.coordinator.waitForScheduling()
         XCTAssertEqual(fixture.coordinator.analysisTaskToken(sessionID: id), workerToken)
         fileManager.releaseInstall()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: id)
@@ -191,6 +613,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: paths.source), Data([1, 2, 3]))
         let runnerInvocationCount = await runner.invocationCount
         XCTAssertEqual(runnerInvocationCount, 0)
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
     }
 
     func testIdentityChangeDuringPreparationCannotInstallSourceOrStartAnalysis() async throws {
@@ -222,41 +646,47 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
     func testAnalyzerProgressMapsTwentyFortySixtyEightyOneHundredAndFiltersPreparing() async throws {
         let probe = ProgressAnalysisProbe()
-        let fixture = try await makeFixture { _, _, _, callbacks in
+        let persistence = ProgressPersistenceBarrier()
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                guard candidate.state == .active,
+                      candidate.stageFraction == 1,
+                      candidate.overallFraction >= 0.40,
+                      candidate.overallFraction != previous.overallFraction else { return }
+                await persistence.observe(candidate)
+            }
+        ) { _, _, _, callbacks in
             try await probe.run(callbacks: callbacks)
         }
         fixture.coordinator.enterSession(fixture.session.id)
         await probe.waitUntilStarted()
 
         await probe.emit(stage: .preparingVideo, fraction: 1)
-        try await waitUntil {
-            await fixture.coordinator.session(id: fixture.session.id)?.overallFraction == 0.20
-        }
-        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.phase, .detectingBallHits)
-
-        for (stage, phase, expected) in [
+        for (index, value) in [
             (TennisVideoAnalysisStage.detectingBallHits, AnalysisPhase.detectingBallHits, 0.40),
             (.creatingClips, .creatingClips, 0.60),
             (.generatingSummary, .generatingSummary, 0.80),
             (.finalizingResults, .finalizingResults, 1.00)
-        ] {
+        ].enumerated() {
+            let (stage, phase, expected) = value
             await probe.emit(stage: stage, fraction: 1)
-            try await waitUntil {
-                guard let actual = await fixture.coordinator.session(
-                    id: fixture.session.id
-                )?.overallFraction else { return false }
-                return abs(actual - expected) < 0.000_001
-            }
-            let current = fixture.coordinator.session(id: fixture.session.id)
-            XCTAssertEqual(current?.phase, phase)
-            XCTAssertEqual(current?.stageFraction, 1)
-            let persisted = try await fixture.store.load(
-                id: fixture.session.id,
-                ownerUserID: fixture.session.ownerUserID
-            )
-            XCTAssertEqual(persisted, current)
+            let candidate = await persistence.waitForCandidate(at: index)
+            XCTAssertEqual(candidate.phase, phase)
+            XCTAssertEqual(candidate.stageFraction, 1)
+            XCTAssertEqual(candidate.overallFraction, expected, accuracy: 0.000_001)
+            await persistence.release(at: index)
         }
         await probe.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.phase, .finalizingResults)
+        XCTAssertEqual(visible.overallFraction, 1, accuracy: 0.000_001)
+        XCTAssertEqual(persisted, visible)
     }
 
     func testCancelledAnalyzerRejectsCallbacksBeforeWorkerTermination() async throws {
@@ -264,10 +694,17 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let fixture = try await makeFixture { _, _, _, callbacks in
             try await probe.run(callbacks: callbacks)
         }
+        let blocker = makeFailedBlocker()
+        try await addPersistedSession(
+            blocker,
+            coordinator: fixture.coordinator,
+            root: fixture.root
+        )
         fixture.coordinator.enterSession(fixture.session.id)
         await probe.waitUntilStarted()
 
-        fixture.coordinator.pauseForBackground()
+        fixture.coordinator.enterSession(blocker.id)
+        await fixture.coordinator.waitForScheduling()
         await probe.emit(stage: .finalizingResults, fraction: 1)
         await probe.release()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
@@ -279,6 +716,39 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
         XCTAssertEqual(visible.overallFraction, 0.20)
         XCTAssertEqual(persisted, visible)
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
+    }
+
+    func testPreemptionPersistsPausedCheckpointBeforeWorkerStops() async throws {
+        let fileManager = OneShotPausedManifestPolicyFileManager()
+        let probe = ProgressAnalysisProbe()
+        let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, callbacks in
+            try await probe.run(callbacks: callbacks)
+        }
+        let blocker = makeFailedBlocker()
+        try await addPersistedSession(
+            blocker,
+            coordinator: fixture.coordinator,
+            root: fixture.root
+        )
+        fixture.coordinator.enterSession(fixture.session.id)
+        await probe.waitUntilStarted()
+
+        fileManager.arm()
+        fixture.coordinator.enterSession(blocker.id)
+        await fixture.coordinator.waitForScheduling()
+        await probe.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(persisted.state, .paused)
+        XCTAssertEqual(persisted.stageFraction, 0)
+        XCTAssertEqual(persisted.overallFraction, persisted.resolvedPhase.baseFraction)
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
     }
 
     func testInitialStatePersistenceFailureKeepsPriorVisibleAndDurableManifest() async throws {
@@ -359,11 +829,20 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         fileManager.beginFailingManifestPolicy()
 
         await source.release()
+        await fileManager.waitForManifestFailure(2)
+
+        let active = try XCTUnwrap(fixture.coordinator.session(id: id))
+        XCTAssertEqual(active.state, .active)
+        XCTAssertNotNil(fixture.coordinator.analysisTaskToken(sessionID: id))
+
+        fileManager.allowManifestWrites()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: id)
 
         let visible = try XCTUnwrap(fixture.coordinator.session(id: id))
         let persisted = try await fixture.store.load(id: id, ownerUserID: "user-a")
         let paths = try await fixture.store.paths(id: id, ownerUserID: "user-a")
+        XCTAssertEqual(visible.state, .failed)
+        XCTAssertEqual(visible.failureKind, .download)
         XCTAssertEqual(visible.sourceAvailability, .photoAsset)
         XCTAssertEqual(persisted, visible)
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
@@ -402,40 +881,6 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             ownerUserID: fixture.session.ownerUserID
         )
         XCTAssertEqual(persisted.state, .active)
-    }
-
-    func testCancelAndImmediateRetryCannotReplaceOrOverlapWorker() async throws {
-        let probe = SuspendedAnalysisProbe()
-        let fixture = try await makeFixture { _, _, _, _ in
-            try await probe.run()
-        }
-
-        fixture.coordinator.startAnalysis(sessionID: fixture.session.id)
-        await probe.waitForInvocationCount(1)
-        let firstToken = fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id)
-
-        fixture.coordinator.pauseForBackground()
-        fixture.coordinator.resumeAnalysis(sessionID: fixture.session.id)
-        XCTAssertEqual(
-            fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id),
-            firstToken
-        )
-        let countBeforeTermination = await probe.invocationCount
-        XCTAssertEqual(countBeforeTermination, 1)
-
-        await probe.release(index: 0)
-        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
-        fixture.coordinator.resumeAnalysis(sessionID: fixture.session.id)
-        await probe.waitForInvocationCount(2)
-
-        let invocationCount = await probe.invocationCount
-        XCTAssertEqual(invocationCount, 2)
-        XCTAssertNotEqual(
-            fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id),
-            firstToken
-        )
-        fixture.coordinator.pauseForBackground()
-        await probe.releaseAll()
     }
 
     func testProgressBeforeCommitDrainsThenPersistsCompletion() async throws {
@@ -626,10 +1071,17 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
     func testCancelledMissingCommitWorkerFinishesRetriedTerminalization() async throws {
         let fileManager = TerminalManifestPolicyFailingFileManager()
         let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, _ in }
+        let blocker = makeFailedBlocker()
+        try await addPersistedSession(
+            blocker,
+            coordinator: fixture.coordinator,
+            root: fixture.root
+        )
         fixture.coordinator.enterSession(fixture.session.id)
         await fileManager.waitForTerminalAttempt(1)
 
-        fixture.coordinator.pauseForBackground()
+        fixture.coordinator.enterSession(blocker.id)
+        await fixture.coordinator.waitForScheduling()
         fileManager.allowTerminalWrites()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
 
@@ -641,6 +1093,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(terminal.failureKind, .analysis)
         XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id), terminal)
         XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
     }
 
     func testIdentityChangeDoesNotAbandonCapturedOwnersActiveManifest() async throws {
@@ -738,7 +1192,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         fixture.coordinator.enterSession(fixture.session.id)
         await fileManager.waitUntilTerminalCandidateBlocked()
 
-        let handoff = fixture.coordinator.replaceAnalysisWorkerForTesting(
+        let handoff = await fixture.coordinator.replaceAnalysisWorkerForTesting(
             sessionID: fixture.session.id,
             operation: { await replacementWorker.run() }
         )
@@ -802,6 +1256,62 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(persisted, visible)
     }
 
+    func testAnalysisFailureRetainsWorkerUntilFailureIsDurable() async throws {
+        let fileManager = TerminalManifestPolicyFailingFileManager()
+        let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, _ in
+            throw CoordinatorRunnerFailure.expected
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fileManager.waitForTerminalAttempt(1)
+
+        XCTAssertNotNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+        let active = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(active.state, .active)
+
+        fileManager.allowTerminalWrites()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let failed = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(failed.state, .failed)
+        XCTAssertEqual(failed.failureKind, .analysis)
+    }
+
+    func testAnalysisFailureDiscardsOnlyCurrentStagePartialCounts() async throws {
+        let fixture = try await makeFixture { _, _, _, callbacks in
+            callbacks.progress(
+                TennisVideoAnalysisProgress(
+                    stage: .creatingClips,
+                    stageFraction: 0.75,
+                    detectedHitCount: 7,
+                    clipCount: 3
+                )
+            )
+            throw CoordinatorRunnerFailure.expected
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.state, .failed)
+        XCTAssertEqual(visible.phase, .creatingClips)
+        XCTAssertEqual(visible.failureKind, .analysis)
+        XCTAssertEqual(visible.detectedHitCount, 7)
+        XCTAssertEqual(visible.detectedClipCount, 0)
+        XCTAssertEqual(persisted, visible)
+    }
+
     func testRunnerThrowWhileCommitInFlightAwaitsDurableCompletion() async throws {
         let result = makeResult(hitCount: 1)
         let persistence = PersistenceGate(targetState: .completed, blocksFirst: true)
@@ -851,17 +1361,26 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             Task { try await callbacks.commit(result) }
             try await terminal.run()
         }
+        let blocker = makeFailedBlocker()
+        try await addPersistedSession(
+            blocker,
+            coordinator: fixture.coordinator,
+            root: fixture.root
+        )
         fixture.coordinator.enterSession(fixture.session.id)
         await persistence.waitUntilBlocked()
         await terminal.waitForInvocationCount(1)
 
-        fixture.coordinator.pauseForBackground()
+        fixture.coordinator.enterSession(blocker.id)
+        await fixture.coordinator.waitForScheduling()
         await terminal.release(index: 0)
         await persistence.release()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
 
         try await assertCompleted(fixture)
         XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.detectedHitCount, 1)
+        fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForScheduling()
     }
 
     func testSaveSessionWinsRaceWithBlockedWorkerPersistence() async throws {
@@ -1067,6 +1586,77 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         return (coordinator, store, session, root, userCore)
     }
 
+    private func makePriorityFixture(
+        count: Int
+    ) async throws -> (
+        coordinator: AnalysisSessionCoordinator,
+        store: AnalysisSessionStore,
+        sessions: [AnalysisSession],
+        runner: ControlledPriorityAnalysisRunner,
+        scheduler: AnalysisExecutionScheduler,
+        root: URL,
+        userCore: UserCore
+    ) {
+        try await makePriorityFixture(
+            sessions: (0..<count).map { _ in makeSession(owner: "user-a") }
+        )
+    }
+
+    private func makePriorityFixture(
+        sessions: [AnalysisSession]
+    ) async throws -> (
+        coordinator: AnalysisSessionCoordinator,
+        store: AnalysisSessionStore,
+        sessions: [AnalysisSession],
+        runner: ControlledPriorityAnalysisRunner,
+        scheduler: AnalysisExecutionScheduler,
+        root: URL,
+        userCore: UserCore
+    ) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for (index, session) in sessions.enumerated() {
+            let source = root.appendingPathComponent("source-\(index).mov")
+            try Data([0, 1, UInt8(index)]).write(to: source)
+            _ = try await store.create(session, sourceURL: source)
+        }
+        let runner = ControlledPriorityAnalysisRunner()
+        let scheduler = AnalysisExecutionScheduler()
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            scheduler: scheduler,
+            analysisRunner: { source, _, _, callbacks in
+                try await runner.run(sourceURL: source, callbacks: callbacks)
+            }
+        )
+        await coordinator.reload()
+        addTeardownBlock {
+            await runner.releaseAll()
+            try? FileManager.default.removeItem(at: root)
+        }
+        return (coordinator, store, sessions, runner, scheduler, root, userCore)
+    }
+
+    private func addPersistedSession(
+        _ session: AnalysisSession,
+        coordinator: AnalysisSessionCoordinator,
+        root: URL
+    ) async throws {
+        let setupStore = AnalysisSessionStore(rootURL: root)
+        if session.resolvedSourceAvailability == .photoAsset {
+            _ = try await setupStore.createProvisional(session)
+        } else {
+            let source = root.appendingPathComponent("source-\(session.id.uuidString).mov")
+            try Data([3, 2, 1]).write(to: source)
+            _ = try await setupStore.create(session, sourceURL: source)
+        }
+        await coordinator.reload()
+    }
+
     private func makeProvisionalFixture(
         source: any PhotoLibraryVideoServing = SuccessfulCoordinatorPhotoSource(),
         validator: any VideoValidating = CoordinatorVideoValidator(),
@@ -1148,6 +1738,31 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
     }
 
+    private func makeResultWithClip() -> TennisVideoAnalysisResult {
+        let range = CMTimeRange(
+            start: .zero,
+            duration: CMTime(seconds: 1, preferredTimescale: 600)
+        )
+        return TennisVideoAnalysisResult(
+            originalDuration: CMTime(seconds: 10, preferredTimescale: 600),
+            hits: [],
+            clips: [
+                TennisVideoAnalysisClip(
+                    displayOrder: 1,
+                    sourceRange: range,
+                    memberHitIDs: [],
+                    thumbnailURL: URL(fileURLWithPath: "/tmp/clip-0001.png")
+                )
+            ],
+            keepRanges: [range],
+            removedRanges: [],
+            activeDuration: range.duration,
+            deadDuration: CMTime(seconds: 9, preferredTimescale: 600),
+            reviewReductionFraction: 0.9,
+            detectionReport: .init(hits: [], lowConfidenceCandidates: [])
+        )
+    }
+
     nonisolated private static let lateProgress = TennisVideoAnalysisProgress(
         stage: .detectingBallHits,
         stageFraction: 0,
@@ -1210,19 +1825,97 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
     }
 
-    private func waitUntil(
-        timeout: Duration = .seconds(1),
-        condition: @escaping @Sendable () async -> Bool
+    private func makeFailedBlocker() -> AnalysisSession {
+        var blocker = makeSession(owner: "user-a")
+        blocker.state = .failed
+        blocker.failureKind = .analysis
+        blocker.sourceAvailability = .photoAsset
+        blocker.sourceAssetIdentifier = "blocker"
+        return blocker
+    }
+
+}
+
+private actor ControlledPriorityAnalysisRunner {
+    enum Outcome: Sendable {
+        case completed(TennisVideoAnalysisResult)
+        case failure
+    }
+
+    private(set) var invocationIDs: [UUID] = []
+    private(set) var maximumConcurrentInvocations = 0
+    private var concurrentInvocations = 0
+    private var continuations: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var outcomes: [Int: Outcome] = [:]
+    private var callbacks: [Int: AnalysisSessionCoordinator.AnalysisCallbacks] = [:]
+    private var invocationWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+
+    func run(
+        sourceURL: URL,
+        callbacks: AnalysisSessionCoordinator.AnalysisCallbacks
     ) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while !(await condition()) {
-            if clock.now >= deadline {
-                XCTFail("Timed out waiting for condition")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
+        guard let sessionID = UUID(
+            uuidString: sourceURL.deletingLastPathComponent().lastPathComponent
+        ) else {
+            throw CoordinatorRunnerFailure.invalidSessionPath
         }
+
+        let index = invocationIDs.count
+        invocationIDs.append(sessionID)
+        self.callbacks[index] = callbacks
+        concurrentInvocations += 1
+        maximumConcurrentInvocations = max(maximumConcurrentInvocations, concurrentInvocations)
+        invocationWaiters.removeValue(forKey: invocationIDs.count)?.forEach { $0.resume() }
+        defer {
+            concurrentInvocations -= 1
+            self.callbacks[index] = nil
+        }
+
+        await withCheckedContinuation { continuations[index] = $0 }
+        try Task.checkCancellation()
+        switch outcomes.removeValue(forKey: index) ?? .failure {
+        case .completed(let result):
+            try await callbacks.commit(result)
+        case .failure:
+            throw CoordinatorRunnerFailure.expected
+        }
+    }
+
+    func waitForInvocationCount(_ count: Int) async {
+        if invocationIDs.count >= count { return }
+        await withCheckedContinuation { invocationWaiters[count, default: []].append($0) }
+    }
+
+    func resolve(_ sessionID: UUID, with outcome: Outcome) {
+        guard let index = invocationIDs.indices.first(where: {
+            invocationIDs[$0] == sessionID && continuations[$0] != nil
+        }) else { return }
+        outcomes[index] = outcome
+        continuations.removeValue(forKey: index)?.resume()
+    }
+
+    func commitIsRejected(
+        _ sessionID: UUID,
+        result: TennisVideoAnalysisResult
+    ) async -> Bool {
+        guard let index = invocationIDs.indices.last(where: {
+            invocationIDs[$0] == sessionID && callbacks[$0] != nil
+        }), let callbacks = callbacks[index] else { return false }
+        do {
+            try await callbacks.commit(result)
+            return false
+        } catch {
+            return true
+        }
+    }
+
+    func releaseAll() {
+        for index in continuations.keys {
+            outcomes[index] = .failure
+        }
+        let pending = continuations.values
+        continuations.removeAll()
+        pending.forEach { $0.resume() }
     }
 }
 
@@ -1256,6 +1949,28 @@ private actor SuspendedAnalysisProbe {
         await withCheckedContinuation { continuation in
             invocationWaiters[count, default: []].append(continuation)
         }
+    }
+}
+
+private actor ProgressPersistenceBarrier {
+    private var candidates: [AnalysisSession] = []
+    private var candidateWaiters: [Int: CheckedContinuation<AnalysisSession, Never>] = [:]
+    private var releaseContinuations: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    func observe(_ candidate: AnalysisSession) async {
+        let index = candidates.count
+        candidates.append(candidate)
+        candidateWaiters.removeValue(forKey: index)?.resume(returning: candidate)
+        await withCheckedContinuation { releaseContinuations[index] = $0 }
+    }
+
+    func waitForCandidate(at index: Int) async -> AnalysisSession {
+        if candidates.indices.contains(index) { return candidates[index] }
+        return await withCheckedContinuation { candidateWaiters[index] = $0 }
+    }
+
+    func release(at index: Int) {
+        releaseContinuations.removeValue(forKey: index)?.resume()
     }
 }
 
@@ -1378,6 +2093,24 @@ private struct FailingCoordinatorPhotoSource: PhotoLibraryVideoServing {
     }
 }
 
+private struct NetworkFailingCoordinatorPhotoSource: PhotoLibraryVideoServing {
+    func authorization() async -> PhotoLibraryAuthorization { .authorized }
+    func requestAuthorization() async -> PhotoLibraryAuthorization { .authorized }
+    func videos() async throws -> [PhotoLibraryVideo] { [] }
+    func thumbnailData(identifier: String, targetPixelSize: CGSize) async -> Data? { nil }
+    func availability(identifier: String) async -> PhotoLibraryAvailability { .networkRequired }
+    func changes() -> AsyncStream<Void> { AsyncStream { $0.finish() } }
+
+    func writeAssetData(
+        identifier: String,
+        destinationURL: URL,
+        networkAccessAllowed: Bool,
+        progress: @escaping @Sendable (Double?) async -> Void
+    ) async throws {
+        throw CoordinatorRunnerFailure.expected
+    }
+}
+
 private actor GatedCoordinatorPhotoSource: PhotoLibraryVideoServing {
     private var started = false
     private var startWaiter: CheckedContinuation<Void, Never>?
@@ -1443,11 +2176,20 @@ private struct CoordinatorVideoValidator: VideoValidating {
 private actor AnalysisStartProbe {
     private(set) var invocationCount = 0
     private var continuation: CheckedContinuation<Void, Never>?
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
 
     func run(sourceURL: URL) async throws {
         invocationCount += 1
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        waiters.forEach { $0.resume() }
         await withCheckedContinuation { continuation = $0 }
         try Task.checkCancellation()
+    }
+
+    func waitUntilStarted() async {
+        if invocationCount > 0 { return }
+        await withCheckedContinuation { startWaiters.append($0) }
     }
 
     func release() {
@@ -1556,6 +2298,37 @@ private final class BlockingPartialFileManager: FileManager {
 
     func releaseInstall() {
         installRelease.signal()
+    }
+}
+
+private final class OneShotPausedManifestPolicyFileManager: FileManager {
+    private let lock = NSLock()
+    private var isArmed = false
+    private var didFail = false
+
+    func arm() {
+        lock.lock()
+        isArmed = true
+        lock.unlock()
+    }
+
+    override func setAttributes(
+        _ attributes: [FileAttributeKey: Any],
+        ofItemAtPath path: String
+    ) throws {
+        let url = URL(fileURLWithPath: path)
+        let isPausedManifest = path.contains(".analysis-manifest-")
+            && path.hasSuffix(".staging")
+            && (try? JSONDecoder().decode(
+                AnalysisSession.self,
+                from: Data(contentsOf: url)
+            ).state) == .paused
+        lock.lock()
+        let shouldFail = isArmed && !didFail && isPausedManifest
+        if shouldFail { didFail = true }
+        lock.unlock()
+        if shouldFail { throw ManifestPolicyFailure.expected }
+        try super.setAttributes(attributes, ofItemAtPath: path)
     }
 }
 
@@ -1811,4 +2584,5 @@ private enum TerminalManifestPolicyFailure: Error {
 
 private enum CoordinatorRunnerFailure: Error {
     case expected
+    case invalidSessionPath
 }

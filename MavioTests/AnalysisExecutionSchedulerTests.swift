@@ -180,6 +180,26 @@ final class AnalysisExecutionSchedulerTests: XCTestCase {
         XCTAssertEqual(startB.startedSessionID, b)
     }
 
+    func testDurablyCompletedCancellingWorkerIsNotRestoredAfterReplacement() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let a = UUID()
+        let b = UUID()
+
+        let startA = await scheduler.enter(a)
+        let leaseA = try XCTUnwrap(startA.startedLease)
+        _ = await scheduler.enter(b)
+        let startB = await scheduler.workerStopped(leaseA, discardingSession: true)
+        let leaseB = try XCTUnwrap(startB.startedLease)
+
+        let afterB = await scheduler.completed(leaseB)
+        let activeLease = await scheduler.activeLease
+        let prioritySessionID = await scheduler.prioritySessionID
+
+        XCTAssertEqual(afterB, [])
+        XCTAssertNil(activeLease)
+        XCTAssertNil(prioritySessionID)
+    }
+
     func testOffscreenFailureRemovesSessionAndRestoresPriorSession() async throws {
         let scheduler = AnalysisExecutionScheduler()
         let a = UUID()
@@ -209,6 +229,56 @@ final class AnalysisExecutionSchedulerTests: XCTestCase {
 
         let restoreA = await scheduler.releaseFailedPriority(b)
         XCTAssertEqual(restoreA.startedSessionID, a)
+    }
+
+    func testEnteringPersistedFailurePreemptsWithoutStartingFailedSession() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let activeID = UUID()
+        let failedID = UUID()
+
+        let start = await scheduler.enter(activeID)
+        let activeLease = try XCTUnwrap(start.startedLease)
+        let enterFailed = await scheduler.enterFailedPriority(failedID)
+        let afterStop = await scheduler.workerStopped(activeLease)
+        let prioritySessionID = await scheduler.prioritySessionID
+        let currentLease = await scheduler.activeLease
+
+        XCTAssertEqual(enterFailed, [.cancel(activeLease)])
+        XCTAssertEqual(afterStop, [])
+        XCTAssertEqual(prioritySessionID, failedID)
+        XCTAssertNil(currentLease)
+    }
+
+    func testRetryFailedPriorityStartsHeldSessionWithoutRestoringPrevious() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let previousID = UUID()
+        let failedID = UUID()
+
+        let previousStart = await scheduler.enter(previousID)
+        let previousLease = try XCTUnwrap(previousStart.startedLease)
+        _ = await scheduler.enterFailedPriority(failedID)
+        _ = await scheduler.workerStopped(previousLease)
+
+        let retry = await scheduler.retryFailedPriority(failedID)
+        let prioritySessionID = await scheduler.prioritySessionID
+
+        XCTAssertEqual(retry.startedSessionID, failedID)
+        XCTAssertEqual(prioritySessionID, failedID)
+    }
+
+    func testRetryFailedPriorityFirstTapWins() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let failedID = UUID()
+
+        _ = await scheduler.enterFailedPriority(failedID)
+
+        let firstRetry = await scheduler.retryFailedPriority(failedID)
+        let secondRetry = await scheduler.retryFailedPriority(failedID)
+        let activeLease = await scheduler.activeLease
+
+        XCTAssertNotNil(firstRetry.startedLease)
+        XCTAssertEqual(secondRetry, [])
+        XCTAssertEqual(activeLease, firstRetry.startedLease)
     }
 
     func testStaleLeaseCallbacksDoNothing() async throws {
