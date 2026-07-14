@@ -35,6 +35,17 @@ actor AnalysisSessionStore {
     }
 
     func create(_ session: AnalysisSession, sourceURL: URL) throws -> AnalysisSessionPaths {
+        let paths = try createProvisional(session)
+        do {
+            try installSource(sourceURL, for: session, expectedOwnerUserID: session.ownerUserID)
+            return paths
+        } catch {
+            try? fileManager.removeItem(at: paths.directory)
+            throw error
+        }
+    }
+
+    func createProvisional(_ session: AnalysisSession) throws -> AnalysisSessionPaths {
         let paths = try makePaths(
             id: session.id,
             ownerUserID: session.ownerUserID,
@@ -46,16 +57,31 @@ actor AnalysisSessionStore {
         }
 
         do {
-            if fileManager.fileExists(atPath: paths.source.path) {
-                try fileManager.removeItem(at: paths.source)
-            }
-            try fileManager.copyItem(at: sourceURL, to: paths.source)
-            try applyStoragePolicy(to: paths.source)
             try write(session, to: paths.manifest)
             return paths
         } catch {
             try? fileManager.removeItem(at: paths.directory)
             throw error
+        }
+    }
+
+    func installSource(
+        _ input: URL,
+        for session: AnalysisSession,
+        expectedOwnerUserID: String
+    ) throws {
+        guard session.ownerUserID == expectedOwnerUserID else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let paths = try paths(id: session.id, ownerUserID: expectedOwnerUserID)
+        let partial = URL(fileURLWithPath: paths.source.path + ".partial")
+        try? fileManager.removeItem(at: partial)
+        try fileManager.copyItem(at: input, to: partial)
+        try applyStoragePolicy(to: partial)
+        if fileManager.fileExists(atPath: paths.source.path) {
+            _ = try fileManager.replaceItemAt(paths.source, withItemAt: partial)
+        } else {
+            try fileManager.moveItem(at: partial, to: paths.source)
         }
     }
 

@@ -29,6 +29,36 @@ final class AnalysisSessionStoreTests: XCTestCase {
         }
     }
 
+    func testProvisionalSessionExistsBeforeSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        var session = makeSession(owner: "user-a")
+        session.sourceAvailability = .photoAsset
+        session.sourceAssetIdentifier = "photo-id"
+
+        let paths = try await store.createProvisional(session)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.manifest.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
+    }
+
+    func testSourceInstallLeavesNoPartialFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = AnalysisSessionStore(rootURL: root)
+        let session = makeSession(owner: "user-a")
+        let paths = try await store.createProvisional(session)
+        let incoming = root.appendingPathComponent("incoming.mov")
+        try Data([1, 2, 3]).write(to: incoming)
+
+        try await store.installSource(incoming, for: session, expectedOwnerUserID: "user-a")
+
+        XCTAssertEqual(try Data(contentsOf: paths.source), Data([1, 2, 3]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path + ".partial"))
+    }
+
     func testDebugBootstrapRequiresAnExplicitNonEmptyID() {
         #if DEBUG
         XCTAssertNil(DebugUserBootstrap.user(environment: [:]))
