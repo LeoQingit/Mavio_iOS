@@ -163,6 +163,143 @@ final class AnalysisSessionStoreTests: XCTestCase {
         }
     }
 
+    func testCompareAndSwapSaveReplacesExpectedManifest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let original = makeSession(owner: "user-a")
+        _ = try await store.createProvisional(original)
+        var candidate = original
+        candidate.state = .active
+
+        try await store.save(
+            candidate,
+            replacing: original,
+            expectedOwnerUserID: "user-a"
+        )
+
+        let loaded = try await store.load(id: original.id, ownerUserID: "user-a")
+        XCTAssertEqual(loaded, candidate)
+    }
+
+    func testCompareAndSwapSaveRejectsStaleExpectedManifest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let original = makeSession(owner: "user-a")
+        _ = try await store.createProvisional(original)
+        var newer = original
+        newer.state = .active
+        try await store.save(newer, expectedOwnerUserID: "user-a")
+        var staleCandidate = original
+        staleCandidate.state = .failed
+
+        do {
+            try await store.save(
+                staleCandidate,
+                replacing: original,
+                expectedOwnerUserID: "user-a"
+            )
+            XCTFail("A stale expected manifest must reject the candidate")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .staleWrite)
+        }
+        let loaded = try await store.load(id: original.id, ownerUserID: "user-a")
+        XCTAssertEqual(loaded, newer)
+    }
+
+    func testManifestStagingPolicyFailurePreservesExistingManifest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = ManifestStagingPolicyFailingFileManager()
+        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        let original = makeSession(owner: "user-a")
+        let paths = try await store.createProvisional(original)
+        var candidate = original
+        candidate.state = .active
+        fileManager.beginFailingManifestStagingPolicy()
+
+        do {
+            try await store.save(
+                candidate,
+                replacing: original,
+                expectedOwnerUserID: "user-a"
+            )
+            XCTFail("A staging policy failure must reject the candidate")
+        } catch {
+            XCTAssertEqual(error as? ManifestTransactionFailure, .expected)
+        }
+
+        let loaded = try await store.load(id: original.id, ownerUserID: "user-a")
+        XCTAssertEqual(loaded, original)
+        XCTAssertTrue(try manifestTransactionArtifacts(in: paths.directory).isEmpty)
+    }
+
+    func testManifestReplacementFailureRestoresExistingManifest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = FileManager()
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            fileManager: fileManager,
+            manifestReplacement: { fileManager, final, staging, backupName in
+                _ = try fileManager.replaceItemAt(
+                    final,
+                    withItemAt: staging,
+                    backupItemName: backupName,
+                    options: .withoutDeletingBackupItem
+                )
+                throw ManifestTransactionFailure.expected
+            }
+        )
+        let original = makeSession(owner: "user-a")
+        let paths = try await store.createProvisional(original)
+        var candidate = original
+        candidate.state = .active
+
+        do {
+            try await store.save(
+                candidate,
+                replacing: original,
+                expectedOwnerUserID: "user-a"
+            )
+            XCTFail("A replacement failure must restore the old manifest")
+        } catch {
+            XCTAssertEqual(error as? ManifestTransactionFailure, .expected)
+        }
+
+        let loaded = try await store.load(id: original.id, ownerUserID: "user-a")
+        XCTAssertEqual(loaded, original)
+        XCTAssertTrue(try manifestTransactionArtifacts(in: paths.directory).isEmpty)
+    }
+
+    func testCompareAndSwapRollbackCannotOverwriteConcurrentNewerSave() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let original = makeSession(owner: "user-a")
+        _ = try await store.createProvisional(original)
+        var candidate = original
+        candidate.state = .active
+        try await store.save(candidate, replacing: original, expectedOwnerUserID: "user-a")
+        var newer = candidate
+        newer.state = .failed
+        try await store.save(newer, expectedOwnerUserID: "user-a")
+
+        do {
+            try await store.save(
+                original,
+                replacing: candidate,
+                expectedOwnerUserID: "user-a"
+            )
+            XCTFail("Rollback must not overwrite a newer durable manifest")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .staleWrite)
+        }
+        let loaded = try await store.load(id: original.id, ownerUserID: "user-a")
+        XCTAssertEqual(loaded, newer)
+    }
+
     func testDebugBootstrapRequiresAnExplicitNonEmptyID() {
         #if DEBUG
         XCTAssertNil(DebugUserBootstrap.user(environment: [:]))
@@ -353,6 +490,15 @@ final class AnalysisSessionStoreTests: XCTestCase {
             includingPropertiesForKeys: nil
         ).filter { $0.lastPathComponent.hasSuffix(".partial") }
     }
+
+    private func manifestTransactionArtifacts(in directory: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        ).filter {
+            $0.lastPathComponent.hasPrefix(".analysis-manifest-")
+        }
+    }
 }
 
 private final class PartialPolicyFailingFileManager: FileManager {
@@ -372,5 +518,27 @@ private enum PartialPolicyFailure: Error {
 }
 
 private enum PostReplacementFailure: Error {
+    case expected
+}
+
+private final class ManifestStagingPolicyFailingFileManager: FileManager {
+    private var shouldFail = false
+
+    func beginFailingManifestStagingPolicy() {
+        shouldFail = true
+    }
+
+    override func setAttributes(
+        _ attributes: [FileAttributeKey: Any],
+        ofItemAtPath path: String
+    ) throws {
+        if shouldFail && path.contains(".analysis-manifest-") && path.hasSuffix(".staging") {
+            throw ManifestTransactionFailure.expected
+        }
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+}
+
+private enum ManifestTransactionFailure: Error {
     case expected
 }

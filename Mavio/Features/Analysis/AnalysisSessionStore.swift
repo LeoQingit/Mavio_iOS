@@ -4,6 +4,7 @@ import Foundation
 enum AnalysisSessionStoreError: Error, Equatable {
     case ownerMismatch
     case missingSession
+    case staleWrite
 }
 
 struct AnalysisSessionPaths: Sendable {
@@ -22,10 +23,12 @@ actor AnalysisSessionStore {
         URL,
         String
     ) throws -> Void
+    typealias ManifestReplacement = SourceReplacement
 
     private let rootURL: URL
     private let fileManager: FileManager
     private let sourceReplacement: SourceReplacement
+    private let manifestReplacement: ManifestReplacement
 
     init(
         rootURL: URL? = nil,
@@ -37,10 +40,20 @@ actor AnalysisSessionStore {
                 backupItemName: backup,
                 options: .withoutDeletingBackupItem
             )
+        },
+        manifestReplacement: @escaping ManifestReplacement = {
+            fileManager, final, staging, backup in
+            _ = try fileManager.replaceItemAt(
+                final,
+                withItemAt: staging,
+                backupItemName: backup,
+                options: .withoutDeletingBackupItem
+            )
         }
     ) {
         self.fileManager = fileManager
         self.sourceReplacement = sourceReplacement
+        self.manifestReplacement = manifestReplacement
         if let rootURL {
             self.rootURL = rootURL
         } else {
@@ -198,6 +211,26 @@ actor AnalysisSessionStore {
         try write(session, to: manifest)
     }
 
+    func save(
+        _ session: AnalysisSession,
+        replacing expected: AnalysisSession,
+        expectedOwnerUserID: String
+    ) throws {
+        guard session.ownerUserID == expectedOwnerUserID,
+              expected.ownerUserID == expectedOwnerUserID,
+              session.id == expected.id else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let current = try load(id: session.id, ownerUserID: expectedOwnerUserID)
+        guard current == expected else {
+            throw AnalysisSessionStoreError.staleWrite
+        }
+
+        let manifest = sessionDirectory(id: session.id, ownerUserID: expectedOwnerUserID)
+            .appendingPathComponent("analysis.json")
+        try write(session, to: manifest)
+    }
+
     func delete(id: UUID, ownerUserID: String) throws {
         _ = try load(id: id, ownerUserID: ownerUserID)
         try fileManager.removeItem(at: sessionDirectory(id: id, ownerUserID: ownerUserID))
@@ -261,8 +294,45 @@ actor AnalysisSessionStore {
     private func write(_ session: AnalysisSession, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(session).write(to: url, options: .atomic)
-        try applyStoragePolicy(to: url)
+        let transactionID = UUID().uuidString.lowercased()
+        let staging = url.deletingLastPathComponent().appendingPathComponent(
+            ".analysis-manifest-\(transactionID).staging"
+        )
+        let backupName = ".analysis-manifest-\(transactionID).backup"
+        let backup = url.deletingLastPathComponent().appendingPathComponent(backupName)
+
+        do {
+            try encoder.encode(session).write(to: staging)
+            try applyStoragePolicy(to: staging)
+            if fileManager.fileExists(atPath: url.path) {
+                try manifestReplacement(fileManager, url, staging, backupName)
+                try? fileManager.removeItem(at: backup)
+            } else {
+                try fileManager.moveItem(at: staging, to: url)
+            }
+        } catch {
+            let transactionError = error
+            var rollbackError: (any Error)?
+            if fileManager.fileExists(atPath: backup.path) {
+                do {
+                    if fileManager.fileExists(atPath: url.path) {
+                        try fileManager.removeItem(at: url)
+                    }
+                    try fileManager.moveItem(at: backup, to: url)
+                } catch {
+                    rollbackError = error
+                }
+            }
+            do {
+                if fileManager.fileExists(atPath: staging.path) {
+                    try fileManager.removeItem(at: staging)
+                }
+            } catch {
+                if rollbackError == nil { rollbackError = error }
+            }
+            if let rollbackError { throw rollbackError }
+            throw transactionError
+        }
     }
 
     private func applyStoragePolicy(to url: URL) throws {

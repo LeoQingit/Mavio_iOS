@@ -81,16 +81,56 @@ private actor PreparationProgressFailure {
     }
 }
 
-enum AnalysisSessionCoordinatorError: Error, LocalizedError {
+private actor AnalysisCommitGate {
+    private var accepting = true
+    private var claimed = false
+    private var operation: Task<Void, any Error>?
+
+    func submit(
+        _ body: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        guard accepting, !claimed else { return }
+        accepting = false
+        claimed = true
+        let operation = Task { try await body() }
+        self.operation = operation
+        try await operation.value
+    }
+
+    func requireCommitted() async throws {
+        guard claimed, let operation else {
+            accepting = false
+            throw AnalysisSessionCoordinatorError.missingAnalysisCommit
+        }
+        try await operation.value
+    }
+
+    func resolveClaimed() async throws -> Bool {
+        guard claimed, let operation else {
+            accepting = false
+            return false
+        }
+        try await operation.value
+        return true
+    }
+}
+
+private enum AnalysisSessionPersistenceError: Error, Equatable {
+    case candidateRestored
+}
+
+enum AnalysisSessionCoordinatorError: Error, LocalizedError, Equatable {
     case missingUser
     case staleUser
     case insufficientStorage
+    case missingAnalysisCommit
 
     var errorDescription: String? {
         switch self {
         case .missingUser: "A signed-in user is required."
         case .staleUser: "The signed-in account changed before analysis completed."
         case .insufficientStorage: "There is not enough storage to prepare this video."
+        case .missingAnalysisCommit: "Analysis finished without committing a result."
         }
     }
 }
@@ -115,6 +155,10 @@ final class AnalysisSessionCoordinator {
     ) async throws -> Void
 
     typealias ThumbnailDataPreparation = @Sendable (Data?) async -> Data?
+    typealias PersistencePreparation = @Sendable (
+        AnalysisSession,
+        AnalysisSession
+    ) async -> Void
 
     private struct AnalysisTaskHandle {
         let token: UUID
@@ -129,6 +173,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let userCore: UserCore
     @ObservationIgnored private let sourcePreparationService: VideoSourcePreparationService
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
+    @ObservationIgnored private let persistencePreparation: PersistencePreparation
     @ObservationIgnored private let analysisRunner: AnalysisRunner
     @ObservationIgnored private var analysisTasks: [UUID: AnalysisTaskHandle] = [:]
     @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
@@ -141,6 +186,7 @@ final class AnalysisSessionCoordinator {
             validator: AVFoundationVideoValidator()
         ),
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
+        persistencePreparation: @escaping PersistencePreparation = { _, _ in },
         analysisRunner: @escaping AnalysisRunner = { source, checkpoint, artifacts, callbacks in
             _ = try await TennisVideoAnalyzer().analyze(
                 sourceURL: source,
@@ -155,6 +201,7 @@ final class AnalysisSessionCoordinator {
         self.userCore = userCore
         self.sourcePreparationService = sourcePreparationService
         self.thumbnailDataPreparation = thumbnailDataPreparation
+        self.persistencePreparation = persistencePreparation
         self.analysisRunner = analysisRunner
     }
 
@@ -426,6 +473,7 @@ final class AnalysisSessionCoordinator {
 
         var analysisStarted = session.resolvedSourceAvailability == .localFile
         var progressPipeline: OrderedAnalysisProgressPipeline?
+        var commitGate: AnalysisCommitGate?
         do {
             session.state = .active
             session.failureKind = nil
@@ -465,6 +513,8 @@ final class AnalysisSessionCoordinator {
                 )
             }
             progressPipeline = pipeline
+            let gate = AnalysisCommitGate()
+            commitGate = gate
             try await analysisRunner(
                 paths.source,
                 paths.checkpoint,
@@ -474,26 +524,38 @@ final class AnalysisSessionCoordinator {
                         pipeline.enqueue(progress)
                     },
                     commit: { [weak self] result in
-                        guard let self else { return }
-                        try await pipeline.closeAndDrain()
-                        try await self.commit(
-                            result: result,
-                            sessionID: sessionID,
-                            capturedIdentity: identity,
-                            taskToken: taskToken
-                        )
+                        try await gate.submit { [weak self] in
+                            guard let self else { return }
+                            try await pipeline.closeAndDrain()
+                            try await self.commit(
+                                result: result,
+                                sessionID: sessionID,
+                                capturedIdentity: identity,
+                                taskToken: taskToken
+                            )
+                        }
                     }
                 )
             )
-            try await pipeline.closeAndDrain()
-        } catch is CancellationError {
-            await progressPipeline?.cancelAndDrain()
-            return
-        } catch AnalysisSessionCoordinatorError.staleUser {
-            await progressPipeline?.cancelAndDrain()
-            return
+            try await gate.requireCommitted()
         } catch {
             var workerError: any Error = error
+            if let commitGate {
+                do {
+                    if try await commitGate.resolveClaimed() {
+                        return
+                    }
+                } catch {
+                    workerError = error
+                }
+            }
+            if workerError is CancellationError
+                || workerError as? AnalysisSessionCoordinatorError == .staleUser
+                || workerError as? AnalysisSessionStoreError == .staleWrite
+                || workerError as? AnalysisSessionPersistenceError == .candidateRestored {
+                await progressPipeline?.cancelAndDrain()
+                return
+            }
             if let progressPipeline {
                 do {
                     try await progressPipeline.closeAndDrain()
@@ -561,7 +623,6 @@ final class AnalysisSessionCoordinator {
         }
 
         var installed = false
-        var sourceCommitted = false
         do {
             try await store.installSource(
                 prepared.temporaryURL,
@@ -597,20 +658,20 @@ final class AnalysisSessionCoordinator {
                         allowCancelled: true
                     )
                 }
-                sourceCommitted = true
                 throw CancellationError()
             }
-            sourceCommitted = true
             return updated
+        } catch AnalysisSessionPersistenceError.candidateRestored {
+            if installed {
+                try? FileManager.default.removeItem(at: paths.source)
+            }
+            throw AnalysisSessionCoordinatorError.staleUser
         } catch {
             let mappedError: any Error = VideoSourcePreparationService.isCapacityError(error)
                 ? VideoSourcePreparationError.insufficientStorage
                 : error
             guard isCurrentTask(sessionID: session.id, token: taskToken) else {
                 throw mappedError
-            }
-            if installed && !sourceCommitted {
-                try? FileManager.default.removeItem(at: paths.source)
             }
             throw mappedError
         }
@@ -691,13 +752,11 @@ final class AnalysisSessionCoordinator {
         capturedIdentity: UserSessionIdentity,
         taskToken: UUID
     ) async throws {
-        guard !isTaskCancelled(sessionID: sessionID, token: taskToken) else {
-            throw CancellationError()
-        }
         guard await userCore.currentIdentity() == capturedIdentity,
               isCurrentTask(sessionID: sessionID, token: taskToken),
               var session = session(id: sessionID),
-              session.ownerUserID == capturedIdentity.userID else {
+              session.ownerUserID == capturedIdentity.userID,
+              session.state == .active else {
             throw AnalysisSessionCoordinatorError.staleUser
         }
 
@@ -742,7 +801,8 @@ final class AnalysisSessionCoordinator {
         try await persistAndReplace(
             session,
             capturedIdentity: capturedIdentity,
-            taskToken: taskToken
+            taskToken: taskToken,
+            allowCancelled: true
         )
         if !session.clips.isEmpty {
             completedSessionID = session.id
@@ -764,24 +824,32 @@ final class AnalysisSessionCoordinator {
             throw AnalysisSessionCoordinatorError.staleUser
         }
 
-        do {
-            try await store.save(candidate, expectedOwnerUserID: capturedIdentity.userID)
-        } catch {
-            let persistenceError = error
-            do {
-                try await store.save(previous, expectedOwnerUserID: capturedIdentity.userID)
-            } catch {
-                // A failed rollback is not published in memory; preserve the initiating error.
-            }
-            throw persistenceError
-        }
+        await persistencePreparation(previous, candidate)
         guard await userCore.currentIdentity() == capturedIdentity,
               isCurrentTask(sessionID: candidate.id, token: taskToken),
-              allowCancelled || !isTaskCancelled(sessionID: candidate.id, token: taskToken) else {
-            if isCurrentTask(sessionID: candidate.id, token: taskToken) {
-                try await store.save(previous, expectedOwnerUserID: capturedIdentity.userID)
-            }
+              allowCancelled || !isTaskCancelled(sessionID: candidate.id, token: taskToken),
+              session(id: candidate.id) == previous else {
             throw AnalysisSessionCoordinatorError.staleUser
+        }
+        try await store.save(
+            candidate,
+            replacing: previous,
+            expectedOwnerUserID: capturedIdentity.userID
+        )
+        guard await userCore.currentIdentity() == capturedIdentity,
+              isCurrentTask(sessionID: candidate.id, token: taskToken),
+              allowCancelled || !isTaskCancelled(sessionID: candidate.id, token: taskToken),
+              session(id: candidate.id) == previous else {
+            do {
+                try await store.save(
+                    previous,
+                    replacing: candidate,
+                    expectedOwnerUserID: capturedIdentity.userID
+                )
+                throw AnalysisSessionPersistenceError.candidateRestored
+            } catch AnalysisSessionStoreError.staleWrite {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
         }
         replace(candidate)
     }
@@ -897,11 +965,27 @@ final class AnalysisSessionCoordinator {
 
     func saveSession(_ session: AnalysisSession) async throws {
         guard let identity = await userCore.currentIdentity(),
-              identity.userID == session.ownerUserID else {
+              identity.userID == session.ownerUserID,
+              let previous = self.session(id: session.id),
+              previous.ownerUserID == identity.userID else {
             throw AnalysisSessionCoordinatorError.staleUser
         }
-        try await store.save(session, expectedOwnerUserID: identity.userID)
-        guard await userCore.currentIdentity() == identity else {
+        try await store.save(
+            session,
+            replacing: previous,
+            expectedOwnerUserID: identity.userID
+        )
+        guard await userCore.currentIdentity() == identity,
+              self.session(id: session.id) == previous else {
+            do {
+                try await store.save(
+                    previous,
+                    replacing: session,
+                    expectedOwnerUserID: identity.userID
+                )
+            } catch {
+                // A newer durable manifest owns the Session and must remain untouched.
+            }
             throw AnalysisSessionCoordinatorError.staleUser
         }
         replace(session)

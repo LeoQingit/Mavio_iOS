@@ -492,6 +492,240 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         try await assertCompleted(fixture)
     }
 
+    func testSequentialDuplicateCommitsPersistOnlyFirstResult() async throws {
+        let first = makeResult(hitCount: 1)
+        let duplicate = makeEmptyResult()
+        let persistence = PersistenceGate(targetState: .completed)
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                await persistence.observe(previous: previous, candidate: candidate)
+            }
+        ) { _, _, _, callbacks in
+            try await callbacks.commit(first)
+            try await callbacks.commit(duplicate)
+            callbacks.progress(Self.lateProgress)
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.state, .completed)
+        XCTAssertEqual(visible.detectedHitCount, 1)
+        XCTAssertEqual(persisted, visible)
+        let completedSaveCount = await persistence.invocationCount
+        XCTAssertEqual(completedSaveCount, 1)
+    }
+
+    func testConcurrentDuplicateCommitsPersistOnlyFirstClaim() async throws {
+        let first = makeResult(hitCount: 1)
+        let duplicate = makeEmptyResult()
+        let persistence = PersistenceGate(targetState: .completed, blocksFirst: true)
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                await persistence.observe(previous: previous, candidate: candidate)
+            }
+        ) { _, _, _, callbacks in
+            let firstCommit = Task { try await callbacks.commit(first) }
+            await persistence.waitUntilBlocked()
+            let duplicateCommit = Task { try await callbacks.commit(duplicate) }
+            await persistence.release()
+            try await firstCommit.value
+            try await duplicateCommit.value
+            callbacks.progress(Self.lateProgress)
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.state, .completed)
+        XCTAssertEqual(visible.detectedHitCount, 1)
+        XCTAssertEqual(persisted, visible)
+        let completedSaveCount = await persistence.invocationCount
+        XCTAssertEqual(completedSaveCount, 1)
+    }
+
+    func testRunnerReturnWithoutCommitPersistsMissingCommitFailure() async throws {
+        let fixture = try await makeFixture { _, _, _, callbacks in
+            callbacks.progress(Self.lateProgress)
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.state, .failed)
+        XCTAssertEqual(visible.failureKind, .analysis)
+        XCTAssertEqual(visible.errorMessage, "Analysis finished without committing a result.")
+        XCTAssertEqual(persisted, visible)
+    }
+
+    func testCommitArrivingAfterMissingCommitTerminalStateIsIgnored() async throws {
+        let callbacksProbe = CapturedCallbacksProbe()
+        let result = makeResult(hitCount: 1)
+        let fixture = try await makeFixture { _, _, _, callbacks in
+            await callbacksProbe.capture(callbacks)
+        }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        try await callbacksProbe.commit(result)
+        await callbacksProbe.emit(Self.lateProgress)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.state, .failed)
+        XCTAssertEqual(visible.failureKind, .analysis)
+        XCTAssertEqual(persisted, visible)
+    }
+
+    func testRunnerThrowBeforeCommitPersistsAnalysisFailure() async throws {
+        let fixture = try await makeFixture { _, _, _, callbacks in
+            callbacks.progress(Self.lateProgress)
+            throw CoordinatorRunnerFailure.expected
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible.state, .failed)
+        XCTAssertEqual(visible.failureKind, .analysis)
+        XCTAssertEqual(persisted, visible)
+    }
+
+    func testRunnerThrowWhileCommitInFlightAwaitsDurableCompletion() async throws {
+        let result = makeResult(hitCount: 1)
+        let persistence = PersistenceGate(targetState: .completed, blocksFirst: true)
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                await persistence.observe(previous: previous, candidate: candidate)
+            }
+        ) { _, _, _, callbacks in
+            Task { try await callbacks.commit(result) }
+            await persistence.waitUntilBlocked()
+            throw CoordinatorRunnerFailure.expected
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await persistence.waitUntilBlocked()
+        await persistence.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        try await assertCompleted(fixture)
+        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.detectedHitCount, 1)
+    }
+
+    func testRunnerThrowAfterSuccessfulCommitCannotOverwriteCompletion() async throws {
+        let result = makeResult(hitCount: 1)
+        let fixture = try await makeFixture { _, _, _, callbacks in
+            try await callbacks.commit(result)
+            callbacks.progress(Self.lateProgress)
+            throw CoordinatorRunnerFailure.expected
+        }
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        try await assertCompleted(fixture)
+        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.detectedHitCount, 1)
+    }
+
+    func testRunnerCancellationWhileCommitInFlightAwaitsDurableCompletion() async throws {
+        let result = makeResult(hitCount: 1)
+        let persistence = PersistenceGate(targetState: .completed, blocksFirst: true)
+        let terminal = SuspendedAnalysisProbe()
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                await persistence.observe(previous: previous, candidate: candidate)
+            }
+        ) { _, _, _, callbacks in
+            Task { try await callbacks.commit(result) }
+            try await terminal.run()
+        }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await persistence.waitUntilBlocked()
+        await terminal.waitForInvocationCount(1)
+
+        fixture.coordinator.pauseForBackground()
+        await terminal.release(index: 0)
+        await persistence.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        try await assertCompleted(fixture)
+        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id)?.detectedHitCount, 1)
+    }
+
+    func testSaveSessionWinsRaceWithBlockedWorkerPersistence() async throws {
+        let persistence = PersistenceGate(targetState: .active, blocksFirst: true)
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                await persistence.observe(previous: previous, candidate: candidate)
+            }
+        ) { _, _, _, _ in }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await persistence.waitUntilBlocked()
+        var newer = fixture.session
+        newer.state = .failed
+        newer.failureKind = .analysis
+        newer.errorMessage = "Newer user save"
+
+        try await fixture.coordinator.saveSession(newer)
+        await persistence.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible, newer)
+        XCTAssertEqual(persisted, newer)
+    }
+
+    func testNewIdentityInvalidatesBlockedWorkerPersistence() async throws {
+        let persistence = PersistenceGate(targetState: .active, blocksFirst: true)
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                await persistence.observe(previous: previous, candidate: candidate)
+            }
+        ) { _, _, _, _ in }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await persistence.waitUntilBlocked()
+
+        await fixture.userCore.update(user: User(id: "user-b"))
+        await persistence.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let visible = try XCTUnwrap(fixture.coordinator.session(id: fixture.session.id))
+        let persisted = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(visible, fixture.session)
+        XCTAssertEqual(persisted, fixture.session)
+    }
+
     func testDeleteClipRemovesDerivedFilesBeforePersistingClipDeletion() async throws {
         let fixture = try await makeFixture { _, _, _, _ in }
         let clip = AnalysisSessionClip(
@@ -604,6 +838,9 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
     private func makeFixture(
         fileManager: FileManager = .default,
+        persistencePreparation: @escaping AnalysisSessionCoordinator.PersistencePreparation = {
+            _, _ in
+        },
         runner: @escaping AnalysisSessionCoordinator.AnalysisRunner
     ) async throws -> (
         coordinator: AnalysisSessionCoordinator,
@@ -624,6 +861,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
+            persistencePreparation: persistencePreparation,
             analysisRunner: runner
         )
         await coordinator.reload()
@@ -687,6 +925,37 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             detectionReport: .init(hits: [], lowConfidenceCandidates: [])
         )
     }
+
+    private func makeResult(hitCount: Int) -> TennisVideoAnalysisResult {
+        let hits = (0..<hitCount).map { index in
+            TennisVideoAnalysisHit(
+                timeRange: CMTimeRange(
+                    start: CMTime(seconds: Double(index), preferredTimescale: 600),
+                    duration: CMTime(seconds: 0.1, preferredTimescale: 600)
+                ),
+                confidence: 0.9,
+                label: "Hit \(index)"
+            )
+        }
+        return TennisVideoAnalysisResult(
+            originalDuration: CMTime(seconds: 10, preferredTimescale: 600),
+            hits: hits,
+            clips: [],
+            keepRanges: [],
+            removedRanges: [],
+            activeDuration: .zero,
+            deadDuration: CMTime(seconds: 10, preferredTimescale: 600),
+            reviewReductionFraction: 1,
+            detectionReport: .init(hits: [], lowConfidenceCandidates: [])
+        )
+    }
+
+    private static let lateProgress = TennisVideoAnalysisProgress(
+        stage: .detectingBallHits,
+        stageFraction: 0,
+        detectedHitCount: 99,
+        clipCount: 99
+    )
 
     private func assertCompleted(
         _ fixture: (
@@ -789,6 +1058,58 @@ private actor SuspendedAnalysisProbe {
         await withCheckedContinuation { continuation in
             invocationWaiters[count, default: []].append(continuation)
         }
+    }
+}
+
+private actor PersistenceGate {
+    private let targetState: AnalysisSessionState
+    private let blocksFirst: Bool
+    private(set) var invocationCount = 0
+    private var blocked = false
+    private var blockedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    init(targetState: AnalysisSessionState, blocksFirst: Bool = false) {
+        self.targetState = targetState
+        self.blocksFirst = blocksFirst
+    }
+
+    func observe(previous: AnalysisSession, candidate: AnalysisSession) async {
+        _ = previous
+        guard candidate.state == targetState else { return }
+        invocationCount += 1
+        guard blocksFirst, invocationCount == 1 else { return }
+        blocked = true
+        let waiters = blockedWaiters
+        blockedWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilBlocked() async {
+        if blocked { return }
+        await withCheckedContinuation { blockedWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
+private actor CapturedCallbacksProbe {
+    private var callbacks: AnalysisSessionCoordinator.AnalysisCallbacks?
+
+    func capture(_ callbacks: AnalysisSessionCoordinator.AnalysisCallbacks) {
+        self.callbacks = callbacks
+    }
+
+    func commit(_ result: TennisVideoAnalysisResult) async throws {
+        try await callbacks?.commit(result)
+    }
+
+    func emit(_ progress: TennisVideoAnalysisProgress) {
+        callbacks?.progress(progress)
     }
 }
 
@@ -1031,7 +1352,9 @@ private final class FailingManifestPolicyFileManager: FileManager {
         ofItemAtPath path: String
     ) throws {
         lock.lock()
-        let shouldFail = shouldFailManifestPolicy && path.hasSuffix("analysis.json")
+        let shouldFail = shouldFailManifestPolicy
+            && path.contains(".analysis-manifest-")
+            && path.hasSuffix(".staging")
         lock.unlock()
         if shouldFail { throw ManifestPolicyFailure.expected }
         try super.setAttributes(attributes, ofItemAtPath: path)
@@ -1039,5 +1362,9 @@ private final class FailingManifestPolicyFileManager: FileManager {
 }
 
 private enum ManifestPolicyFailure: Error {
+    case expected
+}
+
+private enum CoordinatorRunnerFailure: Error {
     case expected
 }
