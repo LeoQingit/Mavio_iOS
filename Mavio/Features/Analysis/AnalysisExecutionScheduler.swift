@@ -21,11 +21,17 @@ actor AnalysisExecutionScheduler {
     }
 
     var prioritySessionID: UUID? {
-        failedHoldingPriority ?? active?.sessionID ?? stack.last
+        failedHoldingPriority ?? stack.last ?? active?.sessionID
     }
 
     func enter(_ sessionID: UUID) -> [AnalysisSchedulerDirective] {
-        guard active?.sessionID != sessionID else { return [] }
+        if active?.sessionID == sessionID, cancelling == nil { return [] }
+
+        if let failedHoldingPriority {
+            guard failedHoldingPriority != sessionID else { return [] }
+            stack.removeAll { $0 == failedHoldingPriority }
+            self.failedHoldingPriority = nil
+        }
 
         stack.removeAll { $0 == sessionID }
         stack.append(sessionID)
