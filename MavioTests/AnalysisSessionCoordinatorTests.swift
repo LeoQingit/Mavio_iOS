@@ -820,6 +820,100 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.coordinator.waitForAnalysisWorker(sessionID: second.id)
     }
 
+    func testPreemptionRetainsWorkerUntilCheckpointDecodingSucceeds() async throws {
+        let fileManager = CheckpointReadProbeFileManager()
+        var first = makeSession(owner: "user-a")
+        first.phase = .creatingClips
+        first.stageName = TennisVideoAnalysisStage.creatingClips.title
+        first.overallFraction = AnalysisPhase.creatingClips.baseFraction
+        let second = makeSession(owner: "user-a")
+        let fixture = try await makePriorityFixture(
+            sessions: [first, second],
+            fileManager: fileManager
+        )
+        let paths = try await fixture.store.paths(id: first.id, ownerUserID: first.ownerUserID)
+        let partialThumbnail = paths.thumbnails.appendingPathComponent("clip-partial.png")
+        try Data([1]).write(to: partialThumbnail)
+        try Data("invalid checkpoint".utf8).write(to: paths.checkpoint)
+        fileManager.observeCheckpoint(at: paths.checkpoint)
+
+        fixture.coordinator.enterSession(first.id)
+        await fixture.runner.waitForInvocationCount(1)
+        let activeLease = await fixture.scheduler.activeLease
+        let firstLease = try XCTUnwrap(activeLease)
+        fixture.coordinator.enterSession(second.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(first.id, with: .failure)
+        await fileManager.waitForCheckpointProbe(2)
+
+        let retainedLease = await fixture.scheduler.activeLease
+        let invocationsWhileDecodingFails = await fixture.runner.invocationIDs
+        XCTAssertEqual(retainedLease, firstLease)
+        XCTAssertEqual(fixture.coordinator.analysisTaskToken(sessionID: first.id), firstLease.token)
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: second.id))
+        XCTAssertEqual(invocationsWhileDecodingFails, [first.id])
+
+        try Data(#"{"lastCompletedStage":1}"#.utf8).write(
+            to: paths.checkpoint,
+            options: .atomic
+        )
+        await fixture.runner.waitForInvocationCount(2)
+
+        let invocationsAfterCleanup = await fixture.runner.invocationIDs
+        let maximumConcurrentInvocations = await fixture.runner.maximumConcurrentInvocations
+        XCTAssertFalse(fileManager.fileExists(atPath: partialThumbnail.path))
+        XCTAssertEqual(invocationsAfterCleanup, [first.id, second.id])
+        XCTAssertEqual(maximumConcurrentInvocations, 1)
+        await fixture.coordinator.pauseForLogout()
+        await fixture.runner.resolve(second.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: second.id)
+    }
+
+    func testPreemptionRetainsWorkerUntilThumbnailEnumerationSucceeds() async throws {
+        let fileManager = CurrentAttemptDirectoryFailureFileManager()
+        var first = makeSession(owner: "user-a")
+        first.phase = .creatingClips
+        first.stageName = TennisVideoAnalysisStage.creatingClips.title
+        first.overallFraction = AnalysisPhase.creatingClips.baseFraction
+        let second = makeSession(owner: "user-a")
+        let fixture = try await makePriorityFixture(
+            sessions: [first, second],
+            fileManager: fileManager
+        )
+        let paths = try await fixture.store.paths(id: first.id, ownerUserID: first.ownerUserID)
+        let partialThumbnail = paths.thumbnails.appendingPathComponent("clip-partial.png")
+        try Data([1]).write(to: partialThumbnail)
+        fileManager.failEnumeration(at: paths.thumbnails)
+
+        fixture.coordinator.enterSession(first.id)
+        await fixture.runner.waitForInvocationCount(1)
+        let activeLease = await fixture.scheduler.activeLease
+        let firstLease = try XCTUnwrap(activeLease)
+        fixture.coordinator.enterSession(second.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(first.id, with: .failure)
+        await fileManager.waitForEnumerationFailure(2)
+
+        let retainedLease = await fixture.scheduler.activeLease
+        let invocationsWhileEnumerationFails = await fixture.runner.invocationIDs
+        XCTAssertEqual(retainedLease, firstLease)
+        XCTAssertEqual(fixture.coordinator.analysisTaskToken(sessionID: first.id), firstLease.token)
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: second.id))
+        XCTAssertEqual(invocationsWhileEnumerationFails, [first.id])
+
+        fileManager.allowEnumeration()
+        await fixture.runner.waitForInvocationCount(2)
+
+        let invocationsAfterCleanup = await fixture.runner.invocationIDs
+        let maximumConcurrentInvocations = await fixture.runner.maximumConcurrentInvocations
+        XCTAssertFalse(fileManager.fileExists(atPath: partialThumbnail.path))
+        XCTAssertEqual(invocationsAfterCleanup, [first.id, second.id])
+        XCTAssertEqual(maximumConcurrentInvocations, 1)
+        await fixture.coordinator.pauseForLogout()
+        await fixture.runner.resolve(second.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: second.id)
+    }
+
     func testInitialStatePersistenceFailureKeepsPriorVisibleAndDurableManifest() async throws {
         let fileManager = FailingManifestPolicyFileManager()
         let runner = AnalysisStartProbe()
@@ -2447,6 +2541,113 @@ private final class OneShotCurrentAttemptCleanupFileManager: FileManager {
         lock.lock()
         defer { lock.unlock() }
         return didFail
+    }
+}
+
+private final class CheckpointReadProbeFileManager: FileManager {
+    private let lock = NSLock()
+    private let checkpointProbes: AsyncStream<Int>
+    private let checkpointProbesContinuation: AsyncStream<Int>.Continuation
+    private var checkpointPath: String?
+    private var checkpointProbeCount = 0
+
+    override init() {
+        let pair = AsyncStream<Int>.makeStream()
+        checkpointProbes = pair.stream
+        checkpointProbesContinuation = pair.continuation
+        super.init()
+    }
+
+    func observeCheckpoint(at URL: URL) {
+        lock.lock()
+        checkpointPath = URL.path
+        lock.unlock()
+    }
+
+    override func fileExists(atPath path: String) -> Bool {
+        let exists = super.fileExists(atPath: path)
+        lock.lock()
+        let isObservedCheckpoint = path == checkpointPath
+        if isObservedCheckpoint { checkpointProbeCount += 1 }
+        let count = checkpointProbeCount
+        lock.unlock()
+        if isObservedCheckpoint { checkpointProbesContinuation.yield(count) }
+        return exists
+    }
+
+    func waitForCheckpointProbe(_ expectedCount: Int) async {
+        if hasReachedCheckpointProbe(expectedCount) { return }
+        for await count in checkpointProbes where count >= expectedCount {
+            return
+        }
+    }
+
+    private func hasReachedCheckpointProbe(_ expectedCount: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return checkpointProbeCount >= expectedCount
+    }
+}
+
+private final class CurrentAttemptDirectoryFailureFileManager: FileManager {
+    private let lock = NSLock()
+    private let enumerationFailures: AsyncStream<Int>
+    private let enumerationFailuresContinuation: AsyncStream<Int>.Continuation
+    private var failingDirectoryPath: String?
+    private var shouldFailEnumeration = true
+    private var enumerationFailureCount = 0
+
+    override init() {
+        let pair = AsyncStream<Int>.makeStream()
+        enumerationFailures = pair.stream
+        enumerationFailuresContinuation = pair.continuation
+        super.init()
+    }
+
+    func failEnumeration(at URL: URL) {
+        lock.lock()
+        failingDirectoryPath = URL.path
+        lock.unlock()
+    }
+
+    func allowEnumeration() {
+        lock.lock()
+        shouldFailEnumeration = false
+        lock.unlock()
+    }
+
+    override func contentsOfDirectory(
+        at URL: URL,
+        includingPropertiesForKeys keys: [URLResourceKey]?,
+        options mask: FileManager.DirectoryEnumerationOptions = []
+    ) throws -> [URL] {
+        lock.lock()
+        let shouldFail = shouldFailEnumeration && URL.path == failingDirectoryPath
+        if shouldFail { enumerationFailureCount += 1 }
+        let count = enumerationFailureCount
+        lock.unlock()
+        if shouldFail {
+            enumerationFailuresContinuation.yield(count)
+            throw CurrentAttemptCleanupFailure.expected
+        }
+        return try super.contentsOfDirectory(
+            at: URL,
+            includingPropertiesForKeys: keys,
+            options: mask
+        )
+    }
+
+    func waitForEnumerationFailure(_ expectedCount: Int) async {
+        if hasReachedEnumerationFailure(expectedCount) { return }
+        for await count in enumerationFailures where count >= expectedCount {
+            return
+        }
+    }
+
+    private func hasReachedEnumerationFailure(_ expectedCount: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enumerationFailureCount >= expectedCount
     }
 }
 
