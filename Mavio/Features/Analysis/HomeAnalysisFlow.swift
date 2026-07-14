@@ -7,6 +7,16 @@ enum HomeRoute: Hashable {
     case clips(UUID)
 }
 
+enum HomeSessionRoute {
+    static func route(
+        sessionID: UUID,
+        state: AnalysisSessionState,
+        hasClips: Bool
+    ) -> HomeRoute {
+        state == .completed && hasClips ? .clips(sessionID) : .analysis(sessionID)
+    }
+}
+
 @MainActor
 @Observable
 final class HomeAnalysisFlow {
@@ -20,8 +30,23 @@ final class HomeAnalysisFlow {
         path = [.analysis(id)]
     }
 
+    func showSession(
+        _ id: UUID,
+        state: AnalysisSessionState,
+        hasClips: Bool
+    ) {
+        path = [HomeSessionRoute.route(sessionID: id, state: state, hasClips: hasClips)]
+    }
+
     func showClips(_ id: UUID) {
         path = [.clips(id)]
+    }
+
+    @discardableResult
+    func showClipsAfterCompletion(_ id: UUID) -> Bool {
+        guard path == [.analysis(id)] else { return false }
+        showClips(id)
+        return true
     }
 
     func showHome() {

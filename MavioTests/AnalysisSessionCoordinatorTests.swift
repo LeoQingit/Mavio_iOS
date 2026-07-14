@@ -260,6 +260,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.runner.waitForInvocationCount(3)
 
         XCTAssertEqual(fixture.coordinator.completedSessionID, b.id)
+        XCTAssertEqual(fixture.coordinator.consumeCompletedSessionID(), b.id)
+        XCTAssertNil(fixture.coordinator.completedSessionID)
         let invocations = await fixture.runner.invocationIDs
         XCTAssertEqual(invocations, [a.id, b.id, a.id])
 

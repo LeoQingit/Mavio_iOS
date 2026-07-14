@@ -95,8 +95,7 @@ struct MainTabView: View {
                 } catch {
                     return
                 }
-                guard flow.path == [.analysis(sessionID)] else { return }
-                flow.showClips(sessionID)
+                flow.showClipsAfterCompletion(sessionID)
             }
         }
         .onChange(of: flow.path) { previous, current in

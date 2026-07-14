@@ -1,5 +1,26 @@
 import SwiftUI
 
+enum HomeSessionStatus {
+    static func copy(
+        state: AnalysisSessionState,
+        phase: AnalysisPhase,
+        failure: AnalysisFailureKind?
+    ) -> String? {
+        switch state {
+        case .paused:
+            return phase == .downloadingSource ? "download paused" : "analysis paused"
+        case .completed:
+            return nil
+        case .active, .failed:
+            return AnalysisProgressPresentation.status(
+                state: state,
+                phase: phase,
+                failure: failure
+            )
+        }
+    }
+}
+
 struct HomeView: View {
     enum Metrics {
         static let navBarHeight: CGFloat = 50
@@ -274,11 +295,11 @@ struct HomeView: View {
     }
 
     private func open(_ session: AnalysisSession) {
-        if session.state == .completed, !session.clips.isEmpty {
-            flow.showClips(session.id)
-        } else {
-            flow.showAnalysis(session.id)
-        }
+        flow.showSession(
+            session.id,
+            state: session.state,
+            hasClips: !session.clips.isEmpty
+        )
     }
 }
 
@@ -306,9 +327,17 @@ private struct SessionRow: View {
                     HStack(spacing: 6) {
                         Text(durationCopy)
                         divider
-                        Text("\(session.ballHitCount) shots")
-                        divider
-                        Text("\(session.clipCount) clips")
+                        if let statusCopy = HomeSessionStatus.copy(
+                            state: session.state,
+                            phase: session.resolvedPhase,
+                            failure: session.failureKind
+                        ) {
+                            Text(statusCopy)
+                        } else {
+                            Text("\(session.ballHitCount) shots")
+                            divider
+                            Text("\(session.clipCount) clips")
+                        }
                     }
                     .font(MavioUI.Typography.inter(MavioUI.Typography.Size.captionSmall))
                     .foregroundStyle(MavioUI.Colors.textSecondary)

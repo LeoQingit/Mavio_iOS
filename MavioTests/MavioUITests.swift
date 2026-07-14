@@ -563,6 +563,111 @@ final class MavioUITests: XCTestCase {
         XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.joinCommunity))
     }
 
+    func testHomeSessionStatusCopyMatchesStateTable() {
+        XCTAssertEqual(
+            HomeSessionStatus.copy(state: .active, phase: .downloadingSource, failure: nil),
+            "downloading"
+        )
+        XCTAssertEqual(
+            HomeSessionStatus.copy(state: .paused, phase: .downloadingSource, failure: nil),
+            "download paused"
+        )
+
+        let localPhases = AnalysisPhase.allCases.filter { $0 != .downloadingSource }
+        for phase in localPhases {
+            XCTAssertEqual(
+                HomeSessionStatus.copy(state: .active, phase: phase, failure: nil),
+                "analyzing"
+            )
+            XCTAssertEqual(
+                HomeSessionStatus.copy(state: .paused, phase: phase, failure: nil),
+                "analysis paused"
+            )
+        }
+
+        XCTAssertEqual(
+            HomeSessionStatus.copy(
+                state: .failed,
+                phase: .downloadingSource,
+                failure: .download
+            ),
+            "download failed"
+        )
+        XCTAssertEqual(
+            HomeSessionStatus.copy(
+                state: .failed,
+                phase: .preparingVideo,
+                failure: .preparing
+            ),
+            "preparing failed"
+        )
+        XCTAssertEqual(
+            HomeSessionStatus.copy(
+                state: .failed,
+                phase: .detectingBallHits,
+                failure: .analysis
+            ),
+            "analysis failed"
+        )
+        XCTAssertNil(
+            HomeSessionStatus.copy(state: .completed, phase: .finalizingResults, failure: nil)
+        )
+    }
+
+    func testHomeSessionRouteDecision() {
+        let sessionID = UUID()
+
+        for state in [
+            AnalysisSessionState.active,
+            .paused,
+            .failed
+        ] {
+            XCTAssertEqual(
+                HomeSessionRoute.route(
+                    sessionID: sessionID,
+                    state: state,
+                    hasClips: true
+                ),
+                .analysis(sessionID)
+            )
+        }
+        XCTAssertEqual(
+            HomeSessionRoute.route(
+                sessionID: sessionID,
+                state: .completed,
+                hasClips: false
+            ),
+            .analysis(sessionID)
+        )
+        XCTAssertEqual(
+            HomeSessionRoute.route(
+                sessionID: sessionID,
+                state: .completed,
+                hasClips: true
+            ),
+            .clips(sessionID)
+        )
+    }
+
+    @MainActor
+    func testCompletionNavigationRequiresExactVisibleUploadRoute() {
+        let completedSessionID = UUID()
+        let otherSessionID = UUID()
+        let flow = HomeAnalysisFlow()
+
+        flow.path = [.analysis(otherSessionID)]
+        XCTAssertFalse(flow.showClipsAfterCompletion(completedSessionID))
+        XCTAssertEqual(flow.path, [.analysis(otherSessionID)])
+
+        flow.showHome()
+        XCTAssertFalse(flow.showClipsAfterCompletion(completedSessionID))
+        XCTAssertTrue(flow.path.isEmpty)
+
+        flow.path = [.analysis(completedSessionID)]
+        XCTAssertTrue(flow.showClipsAfterCompletion(completedSessionID))
+        XCTAssertEqual(flow.path, [.clips(completedSessionID)])
+    }
+
     @MainActor
     func testMainViewsLoadInHostingController() {
         XCTAssertNotNil(UIHostingController(rootView: MainTabView()).view)
