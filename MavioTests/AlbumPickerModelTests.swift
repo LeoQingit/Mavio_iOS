@@ -54,23 +54,30 @@ final class AlbumPickerModelTests: XCTestCase {
         XCTAssertFalse(model.showsPermissionAlert)
     }
 
-    func testInitialDenialShowsAlertAndCancelReturnsHome() async {
+    func testCancelPermissionAlertHidesAlertAndReturnsHome() async {
         let model = AlbumPickerModel(service: AlbumPickerFakeService(authorization: .denied))
-
         await model.load()
 
         XCTAssertTrue(model.showsPermissionAlert)
-        XCTAssertEqual(model.handlePermissionAlert(.cancel), .home)
+        XCTAssertEqual(model.cancelPermissionAlert(), .home)
         XCTAssertFalse(model.showsPermissionAlert)
+    }
+
+    func testOpenSettingsRecordsTripWithoutNavigationDecision() async {
+        let model = AlbumPickerModel(service: AlbumPickerFakeService(authorization: .denied))
+        await model.load()
+
+        model.openSettings()
+
+        XCTAssertFalse(model.showsPermissionAlert)
+        XCTAssertTrue(model.openedSettings)
     }
 
     func testSettingsReturnWithRestoredPermissionReloadsAndStays() async throws {
         let service = AlbumPickerFakeService(authorization: .denied, videos: [video("1")])
         let model = AlbumPickerModel(service: service)
         await model.load()
-
-        XCTAssertEqual(model.handlePermissionAlert(.openSettings), .stay)
-        XCTAssertTrue(model.openedSettings)
+        model.openSettings()
         await service.setAuthorization(.limited)
 
         let result = await model.handleSettingsReturn()
@@ -85,13 +92,50 @@ final class AlbumPickerModelTests: XCTestCase {
         let service = AlbumPickerFakeService(authorization: .denied)
         let model = AlbumPickerModel(service: service)
         await model.load()
-        _ = model.handlePermissionAlert(.openSettings)
+        model.openSettings()
 
         let result = await model.handleSettingsReturn()
 
         XCTAssertEqual(result, .home)
         XCTAssertFalse(model.showsPermissionAlert)
         XCTAssertFalse(model.openedSettings)
+    }
+
+    func testCancelledLoadAfterAuthorizationLeavesModelUnchanged() async throws {
+        let service = AlbumPickerFakeService(
+            authorization: .authorized,
+            videos: [video("1")],
+            suspendsAuthorization: true
+        )
+        let model = AlbumPickerModel(service: service)
+
+        let task = Task { await model.load() }
+        try await waitUntil { await service.pendingAuthorizationCount == 1 }
+        task.cancel()
+        await service.completeAuthorization()
+        await task.value
+
+        XCTAssertTrue(model.videos.isEmpty)
+        XCTAssertFalse(model.showsPermissionAlert)
+        XCTAssertFalse(model.openedSettings)
+    }
+
+    func testCancelledSettingsReturnAfterAuthorizationLeavesTripUnchanged() async throws {
+        let service = AlbumPickerFakeService(authorization: .denied)
+        let model = AlbumPickerModel(service: service)
+        await model.load()
+        model.openSettings()
+        await service.setAuthorizationSuspended(true)
+
+        let task = Task { await model.handleSettingsReturn() }
+        try await waitUntil { await service.pendingAuthorizationCount == 1 }
+        task.cancel()
+        await service.completeAuthorization()
+        let result = await task.value
+
+        XCTAssertEqual(result, .stay)
+        XCTAssertTrue(model.openedSettings)
+        XCTAssertFalse(model.showsPermissionAlert)
     }
 
     func testChangeRefreshResortsAndClearsSelectionWhenAssetIsRemoved() async throws {
@@ -105,7 +149,6 @@ final class AlbumPickerModelTests: XCTestCase {
         )
         let model = AlbumPickerModel(service: service)
         await model.load()
-        try await waitUntil { model.videos.count == 2 }
         model.select(video("selected"))
 
         await service.replaceVideos([
@@ -133,6 +176,60 @@ final class AlbumPickerModelTests: XCTestCase {
         XCTAssertEqual(readsAfterChange, readsBeforeChange + 1)
     }
 
+    func testRetainedAssetStaleThumbnailAndAvailabilityCannotPublishAfterRefresh() async throws {
+        let service = AlbumPickerFakeService(
+            authorization: .authorized,
+            videos: [video("1")],
+            deferredThumbnails: ["1"],
+            deferredAvailability: ["1"]
+        )
+        let model = AlbumPickerModel(service: service)
+        await model.load()
+        try await waitUntil {
+            let thumbnailCount = await service.thumbnailRequestCount(identifier: "1")
+            let availabilityCount = await service.availabilityRequestCount(identifier: "1")
+            return thumbnailCount == 1 && availabilityCount == 1
+        }
+
+        await service.replaceVideos([video("1")])
+        try await waitUntil {
+            let thumbnailCount = await service.thumbnailRequestCount(identifier: "1")
+            let availabilityCount = await service.availabilityRequestCount(identifier: "1")
+            return thumbnailCount == 2 && availabilityCount == 2
+        }
+        await service.completeThumbnail(identifier: "1", at: 1, with: Data([2]))
+        await service.completeAvailability(identifier: "1", at: 1, with: .local)
+        try await waitUntil {
+            model.thumbnails["1"] == Data([2]) && model.availability["1"] == .local
+        }
+
+        await service.completeThumbnail(identifier: "1", at: 0, with: Data([1]))
+        await service.completeAvailability(identifier: "1", at: 0, with: .networkRequired)
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(model.thumbnails["1"], Data([2]))
+        XCTAssertEqual(model.availability["1"], .local)
+    }
+
+    func testFailedThumbnailClearsRequestStateAndRefreshRetries() async throws {
+        let service = AlbumPickerFakeService(
+            authorization: .authorized,
+            videos: [video("1")],
+            deferredThumbnails: ["1"]
+        )
+        let model = AlbumPickerModel(service: service)
+        await model.load()
+        try await waitUntil { await service.thumbnailRequestCount(identifier: "1") == 1 }
+        await service.completeThumbnail(identifier: "1", at: 0, with: nil)
+
+        await service.replaceVideos([video("1")])
+        try await waitUntil { await service.thumbnailRequestCount(identifier: "1") == 2 }
+        await service.completeThumbnail(identifier: "1", at: 1, with: Data([2]))
+        try await waitUntil { model.thumbnails["1"] == Data([2]) }
+
+        XCTAssertEqual(model.selectedID, nil)
+    }
+
     func testStaleThumbnailResultIsIgnoredAfterAssetRemoval() async throws {
         let service = AlbumPickerFakeService(
             authorization: .authorized,
@@ -141,14 +238,29 @@ final class AlbumPickerModelTests: XCTestCase {
         )
         let model = AlbumPickerModel(service: service)
         await model.load()
-        try await waitUntil { await service.pendingThumbnailIdentifiers.contains("1") }
+        try await waitUntil { await service.thumbnailRequestCount(identifier: "1") == 1 }
 
         await service.replaceVideos([])
         try await waitUntil { model.videos.isEmpty }
-        await service.completeThumbnail(identifier: "1", with: Data([1]))
+        await service.completeThumbnail(identifier: "1", at: 0, with: Data([1]))
         try await Task.sleep(for: .milliseconds(50))
 
         XCTAssertNil(model.thumbnails["1"])
+    }
+
+    func testModelDeallocatesWhileNonCooperativeChangeRefreshIsSuspended() async throws {
+        let service = AlbumPickerFakeService(authorization: .authorized, videos: [video("1")])
+        var model: AlbumPickerModel? = AlbumPickerModel(service: service)
+        weak var releasedModel = model
+        await model?.load()
+        await service.setVideosSuspended(true)
+
+        await service.replaceVideos([video("2")])
+        try await waitUntil { await service.pendingVideoCount == 1 }
+        model = nil
+
+        try await waitUntil { releasedModel == nil }
+        await service.completeVideos()
     }
 
     func testFailedThumbnailDoesNotPreventSelection() async throws {
@@ -159,9 +271,8 @@ final class AlbumPickerModelTests: XCTestCase {
         )
         let model = AlbumPickerModel(service: service)
         await model.load()
-        try await waitUntil { await service.pendingThumbnailIdentifiers.contains("1") }
-        await service.completeThumbnail(identifier: "1", with: nil)
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil { await service.thumbnailRequestCount(identifier: "1") == 1 }
+        await service.completeThumbnail(identifier: "1", at: 0, with: nil)
 
         model.select(video("1"))
 
@@ -169,44 +280,36 @@ final class AlbumPickerModelTests: XCTestCase {
         XCTAssertNil(model.thumbnails["1"])
     }
 
-    func testRapidSubmitRunsExactlyOnce() async throws {
+    func testRapidSubmitRunsExactlyOnceWithSelectedVideoAndCachedThumbnail() async throws {
+        let thumbnail = Data([7, 8, 9])
         let counter = AlbumPickerSubmissionCounter()
+        let selected = video("selected")
         let model = AlbumPickerModel(
-            service: AlbumPickerFakeService(videos: [video("1")])
+            service: AlbumPickerFakeService(videos: [selected], thumbnails: [selected.id: thumbnail])
         )
         await model.load()
-        try await waitUntil { model.videos.map(\.id) == ["1"] }
-        model.select(video("1"))
+        try await waitUntil { model.thumbnails[selected.id] == thumbnail }
+        model.select(selected)
 
-        async let first = model.submit { video, thumbnail in
-            await counter.submit(video.id, thumbnail)
-        }
-        async let second = model.submit { video, thumbnail in
-            await counter.submit(video.id, thumbnail)
-        }
+        async let first = model.submit { video, data in await counter.submit(video.id, data) }
+        async let second = model.submit { video, data in await counter.submit(video.id, data) }
         let results = await (first, second)
 
-        let submissionCount = await counter.count
-        XCTAssertEqual(submissionCount, 1)
+        let submissions = await counter.submissions
+        XCTAssertEqual(submissions, [AlbumPickerSubmission(identifier: selected.id, thumbnail: thumbnail)])
         XCTAssertEqual([results.0, results.1].compactMap { $0 }.count, 1)
         XCTAssertFalse(model.isSubmitting)
     }
 
     func testFailedSubmitResetsForAnExplicitRetry() async {
         let counter = AlbumPickerSubmissionCounter()
-        let model = AlbumPickerModel(
-            service: AlbumPickerFakeService(videos: [video("1")])
-        )
+        let selected = video("1")
+        let model = AlbumPickerModel(service: AlbumPickerFakeService(videos: [selected]))
         await model.load()
-        try? await waitUntil { model.videos.map(\.id) == ["1"] }
-        model.select(video("1"))
+        model.select(selected)
 
-        let failed = await model.submit { _, _ in
-            try await counter.fail()
-        }
-        let retried = await model.submit { video, thumbnail in
-            await counter.submit(video.id, thumbnail)
-        }
+        let failed = await model.submit { _, _ in try await counter.fail() }
+        let retried = await model.submit { video, data in await counter.submit(video.id, data) }
 
         XCTAssertNil(failed)
         XCTAssertNotNil(retried)
@@ -242,7 +345,15 @@ private actor AlbumPickerFakeService: PhotoLibraryVideoServing {
     private var thumbnailValues: [String: Data]
     private var availabilityValues: [String: PhotoLibraryAvailability]
     private let deferredThumbnailIdentifiers: Set<String>
-    private var thumbnailContinuations: [String: CheckedContinuation<Data?, Never>] = [:]
+    private let deferredAvailabilityIdentifiers: Set<String>
+    private var authorizationIsSuspended: Bool
+    private var videosAreSuspended = false
+    private var authorizationContinuations: [CheckedContinuation<PhotoLibraryAuthorization, Never>] = []
+    private var videoContinuations: [CheckedContinuation<[PhotoLibraryVideo], Never>] = []
+    private var thumbnailContinuations: [String: [CheckedContinuation<Data?, Never>?]] = [:]
+    private var availabilityContinuations: [String: [CheckedContinuation<PhotoLibraryAvailability, Never>?]] = [:]
+    private var thumbnailCalls: [String: Int] = [:]
+    private var availabilityCalls: [String: Int] = [:]
     private var requestAuthorizationCalls = 0
     private var videoCalls = 0
     private nonisolated let changeStream: AsyncStream<Void>
@@ -254,7 +365,9 @@ private actor AlbumPickerFakeService: PhotoLibraryVideoServing {
         videos: [PhotoLibraryVideo] = [],
         thumbnails: [String: Data] = [:],
         availability: [String: PhotoLibraryAvailability] = [:],
-        deferredThumbnails: Set<String> = []
+        deferredThumbnails: Set<String> = [],
+        deferredAvailability: Set<String> = [],
+        suspendsAuthorization: Bool = false
     ) {
         authorizationValue = authorization
         requestedAuthorizationValue = requestedAuthorization ?? authorization
@@ -262,17 +375,21 @@ private actor AlbumPickerFakeService: PhotoLibraryVideoServing {
         thumbnailValues = thumbnails
         availabilityValues = availability
         deferredThumbnailIdentifiers = deferredThumbnails
+        deferredAvailabilityIdentifiers = deferredAvailability
+        authorizationIsSuspended = suspendsAuthorization
         (changeStream, changeContinuation) = AsyncStream.makeStream(
             bufferingPolicy: .bufferingNewest(1)
         )
     }
 
     var requestAuthorizationCallCount: Int { requestAuthorizationCalls }
-    var pendingThumbnailIdentifiers: Set<String> { Set(thumbnailContinuations.keys) }
     var videoCallCount: Int { videoCalls }
+    var pendingAuthorizationCount: Int { authorizationContinuations.count }
+    var pendingVideoCount: Int { videoContinuations.count }
 
     func authorization() async -> PhotoLibraryAuthorization {
-        authorizationValue
+        guard authorizationIsSuspended else { return authorizationValue }
+        return await withCheckedContinuation { authorizationContinuations.append($0) }
     }
 
     func requestAuthorization() async -> PhotoLibraryAuthorization {
@@ -283,21 +400,26 @@ private actor AlbumPickerFakeService: PhotoLibraryVideoServing {
 
     func videos() async throws -> [PhotoLibraryVideo] {
         videoCalls += 1
-        return videoValues
+        guard videosAreSuspended else { return videoValues }
+        return await withCheckedContinuation { videoContinuations.append($0) }
     }
 
     func thumbnailData(identifier: String, targetPixelSize: CGSize) async -> Data? {
-        if let thumbnail = thumbnailValues[identifier] {
-            return thumbnail
-        }
+        thumbnailCalls[identifier, default: 0] += 1
+        if let thumbnail = thumbnailValues[identifier] { return thumbnail }
         guard deferredThumbnailIdentifiers.contains(identifier) else { return nil }
         return await withCheckedContinuation { continuation in
-            thumbnailContinuations[identifier] = continuation
+            thumbnailContinuations[identifier, default: []].append(continuation)
         }
     }
 
     func availability(identifier: String) async -> PhotoLibraryAvailability {
-        availabilityValues[identifier] ?? .unknown
+        availabilityCalls[identifier, default: 0] += 1
+        if let value = availabilityValues[identifier] { return value }
+        guard deferredAvailabilityIdentifiers.contains(identifier) else { return .unknown }
+        return await withCheckedContinuation { continuation in
+            availabilityContinuations[identifier, default: []].append(continuation)
+        }
     }
 
     nonisolated func changes() -> AsyncStream<Void> {
@@ -315,21 +437,65 @@ private actor AlbumPickerFakeService: PhotoLibraryVideoServing {
         authorizationValue = authorization
     }
 
+    func setAuthorizationSuspended(_ value: Bool) {
+        authorizationIsSuspended = value
+    }
+
+    func completeAuthorization() {
+        let continuations = authorizationContinuations
+        authorizationContinuations.removeAll()
+        continuations.forEach { $0.resume(returning: authorizationValue) }
+    }
+
+    func setVideosSuspended(_ value: Bool) {
+        videosAreSuspended = value
+    }
+
+    func completeVideos() {
+        let continuations = videoContinuations
+        videoContinuations.removeAll()
+        continuations.forEach { $0.resume(returning: videoValues) }
+    }
+
     func replaceVideos(_ videos: [PhotoLibraryVideo]) {
         videoValues = PhotoLibraryVideo.sorted(videos)
         changeContinuation.yield()
     }
 
-    func completeThumbnail(identifier: String, with data: Data?) {
-        thumbnailContinuations.removeValue(forKey: identifier)?.resume(returning: data)
+    func thumbnailRequestCount(identifier: String) -> Int {
+        thumbnailCalls[identifier, default: 0]
+    }
+
+    func availabilityRequestCount(identifier: String) -> Int {
+        availabilityCalls[identifier, default: 0]
+    }
+
+    func completeThumbnail(identifier: String, at index: Int, with data: Data?) {
+        guard thumbnailContinuations[identifier]?.indices.contains(index) == true else { return }
+        let continuation = thumbnailContinuations[identifier]![index]
+        thumbnailContinuations[identifier]![index] = nil
+        continuation?.resume(returning: data)
+    }
+
+    func completeAvailability(
+        identifier: String,
+        at index: Int,
+        with value: PhotoLibraryAvailability
+    ) {
+        guard availabilityContinuations[identifier]?.indices.contains(index) == true else { return }
+        let continuation = availabilityContinuations[identifier]![index]
+        availabilityContinuations[identifier]![index] = nil
+        continuation?.resume(returning: value)
     }
 }
 
 private actor AlbumPickerSubmissionCounter {
     private(set) var count = 0
+    private(set) var submissions: [AlbumPickerSubmission] = []
 
     func submit(_ identifier: String, _ thumbnail: Data?) async -> UUID {
         count += 1
+        submissions.append(AlbumPickerSubmission(identifier: identifier, thumbnail: thumbnail))
         try? await Task.sleep(for: .milliseconds(50))
         return UUID()
     }
@@ -338,6 +504,11 @@ private actor AlbumPickerSubmissionCounter {
         count += 1
         throw AlbumPickerSubmissionError.failed
     }
+}
+
+private struct AlbumPickerSubmission: Equatable {
+    let identifier: String
+    let thumbnail: Data?
 }
 
 private enum AlbumPickerSubmissionError: Error {

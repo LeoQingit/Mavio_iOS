@@ -7,11 +7,6 @@ enum AlbumPickerNavigationResult: Equatable {
     case home
 }
 
-enum AlbumPickerPermissionAlertAction {
-    case cancel
-    case openSettings
-}
-
 @MainActor
 @Observable
 final class AlbumPickerModel {
@@ -51,47 +46,66 @@ final class AlbumPickerModel {
     }
 
     func load() async {
+        let service = service
         let initialAuthorization = await service.authorization()
+        guard !Task.isCancelled else { return }
+
         let authorization: PhotoLibraryAuthorization
         if initialAuthorization == .notDetermined {
             guard !authorizationWasRequested else { return }
+            let requestedAuthorization = await service.requestAuthorization()
+            guard !Task.isCancelled else { return }
             authorizationWasRequested = true
-            authorization = await service.requestAuthorization()
+            authorization = requestedAuthorization
         } else {
             authorization = initialAuthorization
         }
 
         switch authorization {
         case .authorized, .limited:
-            await loadAuthorizedVideos()
+            await refreshForLifecycle()
         case .denied:
+            guard !Task.isCancelled else { return }
             showsPermissionAlert = !openedSettings
         case .notDetermined:
             break
         }
     }
 
-    func handlePermissionAlert(_ action: AlbumPickerPermissionAlertAction) -> AlbumPickerNavigationResult {
+    func cancelPermissionAlert() -> AlbumPickerNavigationResult {
         showsPermissionAlert = false
-        switch action {
-        case .cancel:
-            openedSettings = false
-            return .home
-        case .openSettings:
-            openedSettings = true
-            return .stay
-        }
+        return .home
+    }
+
+    func openSettings() {
+        showsPermissionAlert = false
+        openedSettings = true
     }
 
     func handleSettingsReturn() async -> AlbumPickerNavigationResult {
         guard openedSettings else { return .stay }
-        openedSettings = false
 
-        switch await service.authorization() {
+        let service = service
+        let authorization = await service.authorization()
+        guard !Task.isCancelled else { return .stay }
+
+        switch authorization {
         case .authorized, .limited:
-            await loadAuthorizedVideos()
+            let generation = beginRefresh()
+            guard let fetchedVideos = await Self.fetchVideos(from: service) else {
+                guard !Task.isCancelled else { return .stay }
+                openedSettings = false
+                return .stay
+            }
+            guard !Task.isCancelled else { return .stay }
+            openedSettings = false
+            applyRefresh(fetchedVideos, generation: generation)
+            guard !Task.isCancelled else { return .stay }
+            startObservationIfNeeded()
             return .stay
         case .notDetermined, .denied:
+            guard !Task.isCancelled else { return .stay }
+            openedSettings = false
             showsPermissionAlert = false
             cancelObservation()
             return .home
@@ -107,10 +121,14 @@ final class AlbumPickerModel {
         return try? await action(video, thumbnails[video.id])
     }
 
-    private func loadAuthorizedVideos() async {
-        showsPermissionAlert = false
+    private func refreshForLifecycle() async {
+        let generation = beginRefresh()
+        let service = service
+        guard let fetchedVideos = await Self.fetchVideos(from: service) else { return }
+        guard !Task.isCancelled else { return }
+        applyRefresh(fetchedVideos, generation: generation)
+        guard !Task.isCancelled else { return }
         startObservationIfNeeded()
-        await refreshVideos()
     }
 
     private func startObservationIfNeeded() {
@@ -118,8 +136,10 @@ final class AlbumPickerModel {
         let service = service
         changeTask = Task { @MainActor [weak self, service] in
             for await _ in service.changes() {
+                guard !Task.isCancelled, let generation = self?.beginRefresh() else { return }
+                guard let fetchedVideos = await Self.fetchVideos(from: service) else { continue }
                 guard !Task.isCancelled else { return }
-                await self?.refreshVideos()
+                self?.applyRefresh(fetchedVideos, generation: generation)
             }
         }
     }
@@ -129,38 +149,32 @@ final class AlbumPickerModel {
         changeTask = nil
     }
 
-    private func refreshVideos() async {
+    private func beginRefresh() -> Int {
         refreshGeneration &+= 1
-        let generation = refreshGeneration
-        let fetchedVideos: [PhotoLibraryVideo]
-        do {
-            fetchedVideos = try await service.videos()
-        } catch {
-            return
-        }
-        guard generation == refreshGeneration, !Task.isCancelled else { return }
+        return refreshGeneration
+    }
 
+    private func applyRefresh(_ fetchedVideos: [PhotoLibraryVideo], generation: Int) {
+        guard generation == refreshGeneration else { return }
+
+        invalidateCachedDataRequests()
         videos = PhotoLibraryVideo.sorted(fetchedVideos)
         let visibleIDs = Set(videos.map(\.id))
         if let selectedID, !visibleIDs.contains(selectedID) {
             self.selectedID = nil
         }
-        discardMissingCachedData(visibleIDs: visibleIDs)
+        thumbnails = thumbnails.filter { visibleIDs.contains($0.key) }
+        availability = availability.filter { visibleIDs.contains($0.key) }
         requestCachedData(for: videos)
     }
 
-    private func discardMissingCachedData(visibleIDs: Set<String>) {
-        thumbnails = thumbnails.filter { visibleIDs.contains($0.key) }
-        availability = availability.filter { visibleIDs.contains($0.key) }
-
-        for id in thumbnailTokens.keys.filter({ !visibleIDs.contains($0) }) {
-            thumbnailTokens.removeValue(forKey: id)
-            thumbnailTasks.removeValue(forKey: id)?.cancel()
-        }
-        for id in availabilityTokens.keys.filter({ !visibleIDs.contains($0) }) {
-            availabilityTokens.removeValue(forKey: id)
-            availabilityTasks.removeValue(forKey: id)?.cancel()
-        }
+    private func invalidateCachedDataRequests() {
+        thumbnailTasks.values.forEach { $0.cancel() }
+        availabilityTasks.values.forEach { $0.cancel() }
+        thumbnailTasks.removeAll()
+        availabilityTasks.removeAll()
+        thumbnailTokens.removeAll()
+        availabilityTokens.removeAll()
     }
 
     private func requestCachedData(for videos: [PhotoLibraryVideo]) {
@@ -180,18 +194,22 @@ final class AlbumPickerModel {
                 identifier: identifier,
                 targetPixelSize: CGSize(width: 360, height: 360)
             )
-            guard
-                !Task.isCancelled,
-                let self,
-                self.thumbnailTokens[identifier] == token,
-                self.videos.contains(where: { $0.id == identifier })
-            else {
-                return
-            }
-            if let thumbnail {
-                self.thumbnails[identifier] = thumbnail
-            }
-            self.thumbnailTasks[identifier] = nil
+            guard !Task.isCancelled else { return }
+            self?.finishThumbnail(thumbnail, identifier: identifier, token: token)
+        }
+    }
+
+    private func finishThumbnail(_ thumbnail: Data?, identifier: String, token: UUID) {
+        guard
+            thumbnailTokens[identifier] == token,
+            videos.contains(where: { $0.id == identifier })
+        else {
+            return
+        }
+        thumbnailTasks[identifier] = nil
+        thumbnailTokens[identifier] = nil
+        if let thumbnail {
+            thumbnails[identifier] = thumbnail
         }
     }
 
@@ -202,16 +220,30 @@ final class AlbumPickerModel {
         let service = service
         availabilityTasks[identifier] = Task { @MainActor [weak self, service] in
             let value = await service.availability(identifier: identifier)
-            guard
-                !Task.isCancelled,
-                let self,
-                self.availabilityTokens[identifier] == token,
-                self.videos.contains(where: { $0.id == identifier })
-            else {
-                return
-            }
-            self.availability[identifier] = value
-            self.availabilityTasks[identifier] = nil
+            guard !Task.isCancelled else { return }
+            self?.finishAvailability(value, identifier: identifier, token: token)
         }
+    }
+
+    private func finishAvailability(
+        _ value: PhotoLibraryAvailability,
+        identifier: String,
+        token: UUID
+    ) {
+        guard
+            availabilityTokens[identifier] == token,
+            videos.contains(where: { $0.id == identifier })
+        else {
+            return
+        }
+        availabilityTasks[identifier] = nil
+        availabilityTokens[identifier] = nil
+        availability[identifier] = value
+    }
+
+    private nonisolated static func fetchVideos(
+        from service: any PhotoLibraryVideoServing
+    ) async -> [PhotoLibraryVideo]? {
+        try? await service.videos()
     }
 }
