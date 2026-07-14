@@ -114,22 +114,27 @@ IOS_APP_NETWORK_WIRING_REQUIRED_TESTS = [
   "testContentViewBodyUsesSessionStateToSelectRenderedBranch()",
   "testContentViewBranchMappingUsesSessionDisplayState()",
   "testFactoryProducedRefreshClientFailureDoesNotClearNewerLoginGeneration()",
-  "testAppAuthSessionCoordinatorSkipsStaleLoginResetWhenNewTokenArrivesAfterClear()",
+  "testAppAuthSessionCoordinatorTerminalFailurePublishesLoginRequiredAndReplacementLoginClearsIt()",
   "testAppAuthSessionCoordinatorRequiresLoginWhenProtectedCurrentTokenIsMissing()",
   "testAppAuthSessionCoordinatorMissingProtectedTokenReportsLoginRequiredOnce()",
   "testAppAuthSessionCoordinatorMissingProtectedTokenDoesNotClearNewerLogin()",
   "testAppAuthSessionCoordinatorCancellationBeforeMissingProtectedTokenReportDoesNotRequireLogin()",
-  "testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureWhileLoginRequiredDoesNotReemitInvalidation()",
-  "testAppAuthSessionCoordinatorOverlappingFailureMarksLoginRequiredForLatestClearedGeneration()",
+  "testMissingProtectedTokenNewerLoginNoOpDoesNotPublishAuthoritativeFailure()",
+  "testMissingProtectedTokenPublicationWaitsForOverlappingClearAggregate()",
+  "testAppAuthSessionCoordinatorCancellationInMissingTokenAdmissionSnapshotWindowDoesNotRequireLogin()",
+  "testAppAuthSessionCoordinatorCancellationAfterMissingProtectedTokenCleanupAdmissionRequiresLogin()",
+  "testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureKeepsLoginRequiredGenerationStable()",
+  "testAppAuthSessionCoordinatorUsesStateOnlySessionInvalidationContract()",
   "testAppAuthSessionCoordinatorOverlappingRefreshFailureClearHonorsLaterBoundGeneration()",
   "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration()",
   "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureDoesNotLoseInvalidationDuringGenerationCapture()",
-  "testAppAuthSessionCoordinatorCloseThenRefreshFailureEmitsNoSessionInvalidationSignal()",
-  "testAppAuthSessionCoordinatorCloseBeforeSessionInvalidationHookEmitsNoSignal()",
-  "testAppAuthSessionCoordinatorCloseAfterInvalidationDecisionEmitsNoSignal()",
+  "testAppAuthSessionCoordinatorCloseThenRefreshFailurePreservesCurrentSessionState()",
+  "testCloseBeforeSessionRetirementWriteBoundaryPreservesReplacementSession()",
+  "testCloseBeforeAuthSessionCommitWriteBoundaryRevokesPendingCommit()",
+  "testCloseAfterAuthSessionCommitWriteBoundaryPreservesSuccessfulResult()",
   "testAppAuthSessionCoordinatorCloseMakesRefreshFailureHandlingNoOp()",
-  "testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearEmitOneSessionInvalidationSignal()",
-  "testAppAuthSessionCoordinatorRefreshFailureThatPreservesNewerTokenEmitsNoSessionInvalidationSignal()"
+  "testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearPublishLoginRequiredState()",
+  "testAppAuthSessionCoordinatorRefreshFailureThatPreservesNewerTokenKeepsLoginNotRequired()"
 ].freeze
 IOS_APP_REAL_BACKEND_CONFIGURATION_REQUIRED_TESTS = [
   "testLoadRequiresExplicitVerificationCodeByDefault()",
@@ -1381,7 +1386,7 @@ def assert_ios_app_xctest_guard_behavior
   assert(function.include?('"nodeType"] == "Test Case"') &&
          function.include?("required_tests.fetch(current_suite") &&
          function.include?("testDefaultAPIClientSessionInvalidationDrivesLoginRequiredState") &&
-         function.include?("testAppAuthSessionCoordinatorOverlappingFailureMarksLoginRequiredForLatestClearedGeneration") &&
+         function.include?("testAppAuthSessionCoordinatorUsesStateOnlySessionInvalidationContract") &&
          function.include?("testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration"),
          "run-network-unit-tests.sh iOS app XCTest guard must assert required test case names scoped to their suite")
   assert(!function.include?("grep"),
@@ -1505,9 +1510,13 @@ def assert_ios_package_swift_test_guard_behavior
     "NetworkPipelineTests/testEpochRetirementDuringNonCooperativeDecodeDiscardsResult",
     "NetworkPipelineTests/testEpochStaleTerminalFailureGateDoesNotClearReplacementSession",
     "NetworkRequestEpochLeaseTests/testSendSuccessAcquiresAndFinishesLease",
+    "NetworkRequestEpochLeaseTests/testPreCancelledSendDoesNotAdmitEpochOperationAuthOrTransport",
     "NetworkRequestEpochLeaseTests/testRefreshSuccessFinishesLease",
     "NetworkRequestEpochLeaseTests/testRefreshFailureFinishesLease",
     "NetworkRequestEpochLeaseTests/testRefreshCallerCancellationFinishesLease",
+    "NetworkRequestEpochLeaseTests/testCallerCancellationWinsOverConsumablePublishedFailureAfterLeaseSelfRetirement",
+    "ManagedSessionCollectorPublicationTests/testCollectorDeliversFirstTerminalResultThatArrivesBeforeContinuationPublication",
+    "ManagedSessionCollectorPublicationTests/testCallerCancellationAfterPublicationPreventsTaskStart",
     "EndpointAuthPolicyTests/testRefreshableEndpointProactiveRefreshFailureUsesCurrentTokenAndDoesNotNotify",
     "CoordinatedAuthSessionTests/testCoordinatedAuthSessionRefreshFailureNotifiesOnce",
     "TokenRefreshCoordinatorTests/testSameRefreshFlightCanReportFailureOnlyOnce",
@@ -1602,7 +1611,7 @@ def assert_ios_app_coverage_xctest_guard_behavior
          "run-network-coverage.sh iOS app coverage guard must assert required suite names")
   assert(function.include?('"nodeType"] == "Test Case"') &&
          function.include?("required_tests.fetch(current_suite") &&
-         function.include?("testAppAuthSessionCoordinatorOverlappingFailureMarksLoginRequiredForLatestClearedGeneration") &&
+         function.include?("testAppAuthSessionCoordinatorUsesStateOnlySessionInvalidationContract") &&
          function.include?("testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureClearsCurrentGeneration"),
          "run-network-coverage.sh iOS app coverage guard must assert required test case names scoped to their suite")
   assert(!function.include?("grep"),

@@ -15,6 +15,13 @@ Give terminal progress and final result delivery one success/cancellation linear
 - [x] Intermediate progress remains monotonic and strictly below `1.0`.
 - [x] Shared behavior tests pass on both platforms.
 
+## Final-review follow-up
+
+- Android now preserves terminal `1.0` after earlier intermediate delivery plus
+  transient bounded-executor saturation. The deterministic regression observes
+  `[0.0, 1.0]`; iOS retains the same visible success contract through its per-request
+  serial callback queue.
+
 ## Blocked by
 
 - `2026-07-11-runtime-audit-epoch-provenance.md`

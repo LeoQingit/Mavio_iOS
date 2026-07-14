@@ -348,9 +348,13 @@ ios_package_required_swift_test_filters() {
 	NetworkPipelineTests/testEpochRetirementDuringNonCooperativeDecodeDiscardsResult
 	NetworkPipelineTests/testEpochStaleTerminalFailureGateDoesNotClearReplacementSession
 	NetworkRequestEpochLeaseTests/testSendSuccessAcquiresAndFinishesLease
+	NetworkRequestEpochLeaseTests/testPreCancelledSendDoesNotAdmitEpochOperationAuthOrTransport
 	NetworkRequestEpochLeaseTests/testRefreshSuccessFinishesLease
 	NetworkRequestEpochLeaseTests/testRefreshFailureFinishesLease
 	NetworkRequestEpochLeaseTests/testRefreshCallerCancellationFinishesLease
+	NetworkRequestEpochLeaseTests/testCallerCancellationWinsOverConsumablePublishedFailureAfterLeaseSelfRetirement
+	ManagedSessionCollectorPublicationTests/testCollectorDeliversFirstTerminalResultThatArrivesBeforeContinuationPublication
+	ManagedSessionCollectorPublicationTests/testCallerCancellationAfterPublicationPreventsTaskStart
 	EndpointAuthPolicyTests/testRefreshableEndpointProactiveRefreshFailureUsesCurrentTokenAndDoesNotNotify
 	CoordinatedAuthSessionTests/testCoordinatedAuthSessionRefreshFailureNotifiesOnce
 	TokenRefreshCoordinatorTests/testSameRefreshFlightCanReportFailureOnlyOnce
@@ -468,6 +472,10 @@ assert_ios_app_xctest_executed() {
           "testAppAuthSessionCoordinatorMissingProtectedTokenReportsLoginRequiredOnce()" => false,
           "testAppAuthSessionCoordinatorMissingProtectedTokenDoesNotClearNewerLogin()" => false,
           "testAppAuthSessionCoordinatorCancellationBeforeMissingProtectedTokenReportDoesNotRequireLogin()" => false,
+          "testMissingProtectedTokenNewerLoginNoOpDoesNotPublishAuthoritativeFailure()" => false,
+          "testMissingProtectedTokenPublicationWaitsForOverlappingClearAggregate()" => false,
+          "testAppAuthSessionCoordinatorCancellationInMissingTokenAdmissionSnapshotWindowDoesNotRequireLogin()" => false,
+          "testAppAuthSessionCoordinatorCancellationAfterMissingProtectedTokenCleanupAdmissionRequiresLogin()" => false,
           "testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureKeepsLoginRequiredGenerationStable()" => false,
           "testAppAuthSessionCoordinatorUsesStateOnlySessionInvalidationContract()" => false,
           "testAppAuthSessionCoordinatorOverlappingRefreshFailureClearHonorsLaterBoundGeneration()" => false,
@@ -476,6 +484,7 @@ assert_ios_app_xctest_executed() {
           "testAppAuthSessionCoordinatorCloseThenRefreshFailurePreservesCurrentSessionState()" => false,
           "testCloseBeforeSessionRetirementWriteBoundaryPreservesReplacementSession()" => false,
           "testCloseBeforeAuthSessionCommitWriteBoundaryRevokesPendingCommit()" => false,
+          "testCloseAfterAuthSessionCommitWriteBoundaryPreservesSuccessfulResult()" => false,
           "testAppAuthSessionCoordinatorCloseMakesRefreshFailureHandlingNoOp()" => false,
           "testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearPublishLoginRequiredState()" => false,
           "testAppAuthSessionCoordinatorRefreshFailureThatPreservesNewerTokenKeepsLoginNotRequired()" => false

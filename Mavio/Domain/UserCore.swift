@@ -146,6 +146,17 @@ actor UserCore {
         return sessionGenerationValue
     }
 
+    func clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(
+        _ expectedGeneration: UInt64,
+        terminalAdmitted: Bool,
+        isWriteAuthorized: @Sendable () -> Bool
+    ) -> UInt64? {
+        guard terminalAdmitted || isWriteAuthorized() else {
+            return nil
+        }
+        return clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(expectedGeneration)
+    }
+
     func sessionGeneration() -> UInt64 {
         sessionGenerationValue
     }

@@ -704,6 +704,10 @@ assert_ios_app_coverage_xctest_executed() {
           "testAppAuthSessionCoordinatorMissingProtectedTokenReportsLoginRequiredOnce()" => false,
           "testAppAuthSessionCoordinatorMissingProtectedTokenDoesNotClearNewerLogin()" => false,
           "testAppAuthSessionCoordinatorCancellationBeforeMissingProtectedTokenReportDoesNotRequireLogin()" => false,
+          "testMissingProtectedTokenNewerLoginNoOpDoesNotPublishAuthoritativeFailure()" => false,
+          "testMissingProtectedTokenPublicationWaitsForOverlappingClearAggregate()" => false,
+          "testAppAuthSessionCoordinatorCancellationInMissingTokenAdmissionSnapshotWindowDoesNotRequireLogin()" => false,
+          "testAppAuthSessionCoordinatorCancellationAfterMissingProtectedTokenCleanupAdmissionRequiresLogin()" => false,
           "testAppAuthSessionCoordinatorRepeatedTerminalRefreshFailureKeepsLoginRequiredGenerationStable()" => false,
           "testAppAuthSessionCoordinatorUsesStateOnlySessionInvalidationContract()" => false,
           "testAppAuthSessionCoordinatorOverlappingRefreshFailureClearHonorsLaterBoundGeneration()" => false,
@@ -712,6 +716,7 @@ assert_ios_app_coverage_xctest_executed() {
           "testAppAuthSessionCoordinatorCloseThenRefreshFailurePreservesCurrentSessionState()" => false,
           "testCloseBeforeSessionRetirementWriteBoundaryPreservesReplacementSession()" => false,
           "testCloseBeforeAuthSessionCommitWriteBoundaryRevokesPendingCommit()" => false,
+          "testCloseAfterAuthSessionCommitWriteBoundaryPreservesSuccessfulResult()" => false,
           "testAppAuthSessionCoordinatorCloseMakesRefreshFailureHandlingNoOp()" => false,
           "testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearPublishLoginRequiredState()" => false,
           "testAppAuthSessionCoordinatorRefreshFailureThatPreservesNewerTokenKeepsLoginNotRequired()" => false
