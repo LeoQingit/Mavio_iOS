@@ -86,7 +86,9 @@ actor AnalysisExecutionScheduler {
     }
 
     func logout() -> [AnalysisSchedulerDirective] {
-        let directives = active.map { [AnalysisSchedulerDirective.cancel($0)] } ?? []
+        let directives = cancelling == nil
+            ? active.map { [AnalysisSchedulerDirective.cancel($0)] } ?? []
+            : []
         stack = []
         active = nil
         cancelling = nil

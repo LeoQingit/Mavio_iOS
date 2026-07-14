@@ -231,19 +231,34 @@ final class AnalysisExecutionSchedulerTests: XCTestCase {
         XCTAssertFalse(staleIsCurrent)
     }
 
-    func testLogoutClearsStateAndCancelsOnlyCurrentLease() async throws {
+    func testLogoutAfterCancellationDoesNotEmitDuplicateCancelAndClearsState() async throws {
         let scheduler = AnalysisExecutionScheduler()
         let startA = await scheduler.enter(UUID())
         let leaseA = try XCTUnwrap(startA.startedLease)
-        _ = await scheduler.enter(UUID())
+        let enterB = await scheduler.enter(UUID())
 
         let logout = await scheduler.logout()
         let activeLease = await scheduler.activeLease
         let prioritySessionID = await scheduler.prioritySessionID
         let stopped = await scheduler.workerStopped(leaseA)
-        XCTAssertEqual(logout, [.cancel(leaseA)])
+        XCTAssertEqual(enterB, [.cancel(leaseA)])
+        XCTAssertEqual(logout, [])
         XCTAssertNil(activeLease)
         XCTAssertNil(prioritySessionID)
         XCTAssertEqual(stopped, [])
+    }
+
+    func testLogoutCancelsNonCancellingActiveLease() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let start = await scheduler.enter(UUID())
+        let lease = try XCTUnwrap(start.startedLease)
+
+        let logout = await scheduler.logout()
+        let activeLease = await scheduler.activeLease
+        let prioritySessionID = await scheduler.prioritySessionID
+
+        XCTAssertEqual(logout, [.cancel(lease)])
+        XCTAssertNil(activeLease)
+        XCTAssertNil(prioritySessionID)
     }
 }
