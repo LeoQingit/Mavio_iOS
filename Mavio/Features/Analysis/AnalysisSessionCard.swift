@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct AnalysisSessionCard: View {
     enum Metrics {
@@ -82,17 +83,7 @@ struct AnalysisSessionCard: View {
         case .active, .paused:
             AnalysisSessionSpinner()
         case .failed:
-            Button(action: onRetry) {
-                Image(MavioUI.Assets.iconRetry)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: Metrics.retryVisualSize, height: Metrics.retryVisualSize)
-                    .opacity(Metrics.retryOpacity)
-                    .frame(width: Metrics.retryHitSize, height: Metrics.retryHitSize)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Retry analysis")
+            AnalysisRetryButton(action: onRetry)
         case .completed:
             Image(MavioUI.Assets.iconAnalysisStepComplete)
                 .resizable()
@@ -107,6 +98,51 @@ struct AnalysisSessionCard: View {
         guard seconds.isFinite, seconds >= 0 else { return "0:00" }
         let total = Int(seconds.rounded(.down))
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+struct AnalysisRetryButton: UIViewRepresentable {
+    let action: () -> Void
+
+    final class Coordinator: NSObject {
+        var action: () -> Void
+
+        init(action: @escaping () -> Void) {
+            self.action = action
+        }
+
+        @objc func invoke() {
+            action()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(action: action)
+    }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .custom)
+        button.setImage(UIImage(named: MavioUI.Assets.iconRetry), for: .normal)
+        button.imageView?.contentMode = .center
+        button.alpha = AnalysisSessionCard.Metrics.retryOpacity
+        button.accessibilityLabel = "Retry analysis"
+        button.addTarget(context.coordinator, action: #selector(Coordinator.invoke), for: .touchUpInside)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.action = action
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: UIButton,
+        context: Context
+    ) -> CGSize? {
+        CGSize(
+            width: AnalysisSessionCard.Metrics.retryHitSize,
+            height: AnalysisSessionCard.Metrics.retryHitSize
+        )
     }
 }
 

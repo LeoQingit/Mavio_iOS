@@ -1,8 +1,79 @@
 import Photos
+import Observation
 import SwiftUI
 import UIKit
 
 struct UploadAnalysisView: View {
+    struct Interactions {
+        let authorization: () -> PhotoLibraryAuthorization
+        let retrySession: (UUID) -> Void
+        let openSettings: (UUID) -> Void
+    }
+
+    struct PermissionAlertAction: Identifiable {
+        enum ID: Hashable {
+            case cancel, openSettings
+        }
+
+        let id: ID
+        let title: String
+        let role: ButtonRole?
+        let perform: () -> Void
+    }
+
+    @MainActor
+    @Observable
+    final class RetryController {
+        private let interactions: Interactions
+        private var permissionSession: AnalysisSession?
+        private(set) var isPermissionAlertVisible = false
+
+        init(interactions: Interactions) {
+            self.interactions = interactions
+        }
+
+        func retry(session: AnalysisSession) {
+            guard session.state == .failed else { return }
+            if AnalysisProgressPresentation.requiresPhotosPermissionForRetry(
+                sourceAvailability: session.resolvedSourceAvailability,
+                authorization: interactions.authorization()
+            ) {
+                permissionSession = session
+                isPermissionAlertVisible = true
+                return
+            }
+            interactions.retrySession(session.id)
+        }
+
+        func cancel() {
+            permissionSession = nil
+            isPermissionAlertVisible = false
+        }
+
+        func openSettings() {
+            guard let session = permissionSession else { return }
+            interactions.openSettings(session.id)
+            cancel()
+        }
+
+        var permissionAlertActions: [PermissionAlertAction] {
+            [
+                PermissionAlertAction(
+                    id: .cancel,
+                    title: "Cancel",
+                    role: .cancel,
+                    perform: cancel
+                ),
+                PermissionAlertAction(
+                    id: .openSettings,
+                    title: "Open Settings",
+                    role: nil,
+                    perform: openSettings
+                )
+            ]
+        }
+    }
+
     enum Metrics {
         static let navigationHeight: CGFloat = 54
         static let backButtonSize: CGFloat = 44
@@ -34,8 +105,27 @@ struct UploadAnalysisView: View {
     let sessionID: UUID
     let coordinator: AnalysisSessionCoordinator
     let flow: HomeAnalysisFlow
+    @State private var retryController: RetryController
 
-    @State private var isPermissionAlertVisible = false
+    init(
+        sessionID: UUID,
+        coordinator: AnalysisSessionCoordinator,
+        flow: HomeAnalysisFlow,
+        retryController: RetryController? = nil
+    ) {
+        self.sessionID = sessionID
+        self.coordinator = coordinator
+        self.flow = flow
+        _retryController = State(initialValue: retryController ?? RetryController(
+            interactions: Interactions(
+                authorization: {
+                    PhotoLibraryAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+                },
+                retrySession: coordinator.retrySession,
+                openSettings: coordinator.openSettingsForRetry
+            )
+        ))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,7 +137,7 @@ struct UploadAnalysisView: View {
                         AnalysisSessionCard(
                             session: session,
                             thumbnailURL: thumbnailURL(for: session),
-                            onRetry: retrySession
+                            onRetry: { retryController.retry(session: session) }
                         )
                         .frame(height: Metrics.sessionHeight)
                         .padding(.top, Metrics.sessionTopPadding)
@@ -81,8 +171,9 @@ struct UploadAnalysisView: View {
         .background(MavioUI.Colors.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .alert("Photos Access Required", isPresented: permissionBinding) {
-            Button("Cancel", role: .cancel) {}
-            Button("Open Settings") { coordinator.openSettingsForRetry(sessionID) }
+            ForEach(retryController.permissionAlertActions) { action in
+                Button(action.title, role: action.role, action: action.perform)
+            }
         } message: {
             Text("Allow photo library access in Settings to choose videos.")
         }
@@ -141,27 +232,10 @@ struct UploadAnalysisView: View {
         return paths.thumbnails.appendingPathComponent(fileName)
     }
 
-    private func retrySession() {
-        guard let session = coordinator.session(id: sessionID), session.state == .failed else {
-            return
-        }
-        let authorization = PhotoLibraryAuthorization(
-            PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        )
-        if AnalysisProgressPresentation.requiresPhotosPermissionForRetry(
-            sourceAvailability: session.resolvedSourceAvailability,
-            authorization: authorization
-        ) {
-            isPermissionAlertVisible = true
-            return
-        }
-        coordinator.retrySession(sessionID)
-    }
-
     private var permissionBinding: Binding<Bool> {
         Binding(
-            get: { isPermissionAlertVisible },
-            set: { isPermissionAlertVisible = $0 }
+            get: { retryController.isPermissionAlertVisible },
+            set: { if !$0 { retryController.cancel() } }
         )
     }
 }

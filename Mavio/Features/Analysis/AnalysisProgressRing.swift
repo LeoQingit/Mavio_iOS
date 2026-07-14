@@ -1,6 +1,13 @@
 import SwiftUI
 
 struct AnalysisProgressRing: View {
+    struct RenderedProgress: Equatable {
+        let fraction: Double
+        let percent: Int
+        let showsArc: Bool
+        let showsDot: Bool
+    }
+
     static let size: CGFloat = 210
     static let lineWidth: CGFloat = 12
     static let progressDotSize: CGFloat = 10
@@ -14,12 +21,22 @@ struct AnalysisProgressRing: View {
         max((diameter - lineWidth) / 2, 0)
     }
 
+    static func renderedProgress(for fraction: Double) -> RenderedProgress {
+        let clampedFraction = min(max(fraction, 0), 1)
+        return RenderedProgress(
+            fraction: clampedFraction,
+            percent: Int((clampedFraction * 100).rounded(.down)),
+            showsArc: clampedFraction > 0,
+            showsDot: true
+        )
+    }
+
     static func shouldShowProgressDot(for fraction: Double) -> Bool {
-        fraction >= 0 && fraction <= 1
+        renderedProgress(for: fraction).showsDot
     }
 
     static func shouldShowProgressArc(for fraction: Double) -> Bool {
-        min(max(fraction, 0), 1) > 0
+        renderedProgress(for: fraction).showsArc
     }
 
     private static let gradientLime = Color(
@@ -40,14 +57,15 @@ struct AnalysisProgressRing: View {
         GeometryReader { geometry in
             let diameter = min(geometry.size.width, geometry.size.height)
             let centerlineRadius = Self.progressCenterlineRadius(for: diameter)
+            let progress = Self.renderedProgress(for: fraction)
 
             ZStack {
                 Circle()
                     .stroke(Color(red: 0.09, green: 0.09, blue: 0.14), lineWidth: Self.lineWidth)
 
-                if Self.shouldShowProgressArc(for: fraction) {
+                if progress.showsArc {
                     Circle()
-                        .trim(from: 0, to: CGFloat(clampedFraction))
+                        .trim(from: 0, to: CGFloat(progress.fraction))
                         .stroke(
                             AngularGradient(
                                 gradient: Gradient(stops: [
@@ -64,16 +82,16 @@ struct AnalysisProgressRing: View {
                         .rotationEffect(.degrees(90))
                 }
 
-                if Self.shouldShowProgressDot(for: fraction) {
+                if progress.showsDot {
                     Circle()
                         .fill(.white)
                         .frame(width: Self.progressDotSize, height: Self.progressDotSize)
-                        .offset(progressDotOffset(radius: centerlineRadius))
+                        .offset(progressDotOffset(radius: centerlineRadius, fraction: progress.fraction))
                 }
 
                 VStack(spacing: 0) {
                     HStack(alignment: .lastTextBaseline, spacing: 4) {
-                        Text("\(AnalysisProgressPresentation.percent(fraction))")
+                        Text("\(progress.percent)")
                             .font(MavioUI.Typography.sansation(48, weight: .bold))
                             .foregroundStyle(MavioUI.Colors.textPrimary)
                             .frame(height: 54)
@@ -98,12 +116,8 @@ struct AnalysisProgressRing: View {
         .frame(maxWidth: Self.size)
     }
 
-    private var clampedFraction: Double {
-        min(max(fraction, 0), 1)
-    }
-
-    private func progressDotOffset(radius: CGFloat) -> CGSize {
-        let angle = (.pi / 2) + (2 * .pi * clampedFraction)
+    private func progressDotOffset(radius: CGFloat, fraction: Double) -> CGSize {
+        let angle = (.pi / 2) + (2 * .pi * fraction)
         return CGSize(
             width: radius * cos(angle),
             height: radius * sin(angle)

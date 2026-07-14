@@ -402,11 +402,12 @@ final class MavioUITests: XCTestCase {
     }
 
     func testAnalysisProgressRingEndpointDotVisibility() {
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: -1))
         XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0))
         XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0.5))
         XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0.999))
         XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 1))
-        XCTAssertFalse(AnalysisProgressRing.shouldShowProgressDot(for: 2))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 2))
     }
 
     func testAnalysisStatusVisualMetricsMatchDesignSpec() {
