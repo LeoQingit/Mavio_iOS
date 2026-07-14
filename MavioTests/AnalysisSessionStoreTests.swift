@@ -129,16 +129,49 @@ final class AnalysisSessionStoreTests: XCTestCase {
 
     func testLegacyCompletedSessionRetainsOutputs() throws {
         var session = makeSession(owner: "legacy")
+        let hit = AnalysisSessionHit(
+            id: UUID(),
+            timeRange: PersistedMediaTimeRange(
+                CMTimeRange(start: .zero, duration: CMTime(seconds: 1, preferredTimescale: 600))
+            ),
+            confidence: 0.9,
+            label: "Forehand"
+        )
+        let clip = AnalysisSessionClip(
+            id: UUID(),
+            displayOrder: 1,
+            sourceRange: PersistedMediaTimeRange(
+                CMTimeRange(start: .zero, duration: CMTime(seconds: 2, preferredTimescale: 600))
+            ),
+            memberHitIDs: [hit.id],
+            thumbnailFileName: "clip.png",
+            cachedExportFileName: "clip.mov"
+        )
         session.state = .completed
         session.detectedHitCount = 7
         session.detectedClipCount = 3
+        session.hits = [hit]
+        session.clips = [clip]
+        session.keepRanges = [clip.sourceRange]
+        session.selectedClipID = clip.id
+        session.selectedPlaybackPosition = PersistedMediaTime(clip.sourceRange.cmTimeRange.start)
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any]
+        )
+        ["phase", "failureKind", "sourceAvailability", "sourceAssetIdentifier"]
+            .forEach { object.removeValue(forKey: $0) }
         let decoded = try JSONDecoder().decode(
             AnalysisSession.self,
-            from: JSONEncoder().encode(session)
+            from: JSONSerialization.data(withJSONObject: object)
         )
         XCTAssertEqual(decoded.state, .completed)
         XCTAssertEqual(decoded.detectedHitCount, 7)
         XCTAssertEqual(decoded.detectedClipCount, 3)
+        XCTAssertEqual(decoded.hits, [hit])
+        XCTAssertEqual(decoded.clips, [clip])
+        XCTAssertEqual(decoded.keepRanges, [clip.sourceRange])
+        XCTAssertEqual(decoded.selectedClipID, clip.id)
+        XCTAssertEqual(decoded.selectedPlaybackPosition, session.selectedPlaybackPosition)
     }
 
     private func makeSession(owner: String) -> AnalysisSession {
