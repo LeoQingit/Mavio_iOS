@@ -428,6 +428,23 @@ final class AnalysisSessionCoordinator {
         analysisTasks[sessionID]?.token
     }
 
+#if DEBUG
+    func replaceAnalysisWorkerForTesting(
+        sessionID: UUID,
+        operation: @escaping @Sendable () async -> Void
+    ) -> (token: UUID, previousTask: Task<Void, Never>) {
+        let previousTask = analysisTasks[sessionID]!.task
+        let token = UUID()
+        let task = Task { [weak self] in
+            await operation()
+            guard let self, self.analysisTasks[sessionID]?.token == token else { return }
+            self.analysisTasks[sessionID] = nil
+        }
+        analysisTasks[sessionID] = AnalysisTaskHandle(token: token, task: task)
+        return (token, previousTask)
+    }
+#endif
+
     // Task 8 defines priority release. Home is the only confirmed destination for this interim API.
     func leaveSession(_ id: UUID, destination: SessionLeaveDestination) {
         _ = (id, destination)
@@ -906,29 +923,104 @@ final class AnalysisSessionCoordinator {
         capturedIdentity: UserSessionIdentity,
         taskToken: UUID
     ) async {
+        do {
+            try await persistFailure(
+                error,
+                analysisStarted: analysisStarted,
+                sessionID: sessionID,
+                capturedIdentity: capturedIdentity,
+                taskToken: taskToken,
+                allowCancelled: true
+            )
+            return
+        } catch {
+            // Durable ownership, not the current UI identity, decides when this run may release.
+        }
+
         while true {
+            let durable: AnalysisSession
             do {
-                try await persistFailure(
-                    error,
-                    analysisStarted: analysisStarted,
-                    sessionID: sessionID,
-                    capturedIdentity: capturedIdentity,
-                    taskToken: taskToken,
-                    allowCancelled: true
+                durable = try await store.load(
+                    id: sessionID,
+                    ownerUserID: capturedIdentity.userID
                 )
-                return
-            } catch AnalysisSessionCoordinatorError.staleUser {
-                return
-            } catch AnalysisSessionStoreError.staleWrite {
-                return
-            } catch AnalysisSessionPersistenceError.candidateRestored {
+            } catch AnalysisSessionStoreError.missingSession {
                 return
             } catch {
-                guard await userCore.currentIdentity() == capturedIdentity,
-                      isCurrentTask(sessionID: sessionID, token: taskToken),
-                      let current = session(id: sessionID),
-                      current.ownerUserID == capturedIdentity.userID,
-                      current.state == .active else { return }
+                await Self.waitForTerminalizationRetry()
+                continue
+            }
+
+            guard durable.state == .active else { return }
+            if let currentHandle = analysisTasks[sessionID],
+               currentHandle.token != taskToken {
+                return
+            }
+
+            var failed = durable
+            failed.state = .failed
+            if analysisStarted {
+                failed.failureKind = .analysis
+            } else {
+                failed.phase = .preparingVideo
+                failed.failureKind = .preparing
+                failed.stageName = TennisVideoAnalysisStage.preparingVideo.title
+            }
+            failed.errorMessage = Self.errorMessage(for: error)
+
+            do {
+                try await store.save(
+                    failed,
+                    replacing: durable,
+                    expectedOwnerUserID: capturedIdentity.userID
+                )
+            } catch {
+                await Self.waitForTerminalizationRetry()
+                continue
+            }
+
+            let currentIdentity = await userCore.currentIdentity()
+            if let currentHandle = analysisTasks[sessionID],
+               currentHandle.token != taskToken {
+                await restoreTerminalCandidate(
+                    failed,
+                    to: durable,
+                    ownerUserID: capturedIdentity.userID
+                )
+                continue
+            }
+            if currentIdentity == capturedIdentity,
+               isCurrentTask(sessionID: sessionID, token: taskToken),
+               session(id: sessionID) == durable {
+                replace(failed)
+            }
+        }
+    }
+
+    private func restoreTerminalCandidate(
+        _ candidate: AnalysisSession,
+        to previous: AnalysisSession,
+        ownerUserID: String
+    ) async {
+        while true {
+            do {
+                try await store.save(
+                    previous,
+                    replacing: candidate,
+                    expectedOwnerUserID: ownerUserID
+                )
+                return
+            } catch {
+                let current: AnalysisSession
+                do {
+                    current = try await store.load(id: candidate.id, ownerUserID: ownerUserID)
+                } catch AnalysisSessionStoreError.missingSession {
+                    return
+                } catch {
+                    await Self.waitForTerminalizationRetry()
+                    continue
+                }
+                guard current == candidate else { return }
                 await Self.waitForTerminalizationRetry()
             }
         }

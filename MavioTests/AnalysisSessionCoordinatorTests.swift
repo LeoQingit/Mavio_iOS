@@ -643,6 +643,124 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
     }
 
+    func testIdentityChangeDoesNotAbandonCapturedOwnersActiveManifest() async throws {
+        let fileManager = TerminalManifestPolicyFailingFileManager(blocksFirstFailure: true)
+        let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, _ in }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fileManager.waitForTerminalAttempt(1)
+
+        await fixture.userCore.update(user: User(id: "user-b"))
+        fileManager.allowTerminalWrites()
+        fileManager.releaseFirstFailure()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+        await fixture.coordinator.reload()
+
+        let terminal = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(terminal.state, .failed)
+        XCTAssertEqual(terminal.failureKind, .analysis)
+        XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+    }
+
+    func testStaleWriteToNewerNonActiveManifestReleasesWithoutOverwrite() async throws {
+        let persistence = PersistenceGate(targetState: .failed, blocksFirst: true)
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                await persistence.observe(previous: previous, candidate: candidate)
+            }
+        ) { _, _, _, _ in }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await persistence.waitUntilBlocked()
+
+        let active = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        var newer = active
+        newer.state = .paused
+        try await fixture.store.save(
+            newer,
+            replacing: active,
+            expectedOwnerUserID: fixture.session.ownerUserID
+        )
+        await persistence.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+
+        let durable = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(durable, newer)
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+    }
+
+    func testCandidateRestorationStillTerminalizesRestoredActiveManifest() async throws {
+        let replacement = OneShotTerminalManifestReplacementGate()
+        let fixture = try await makeFixture(
+            manifestReplacement: { fileManager, final, staging, backup in
+                try replacement.replace(
+                    fileManager: fileManager,
+                    final: final,
+                    staging: staging,
+                    backupName: backup
+                )
+            }
+        ) { _, _, _, _ in }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await replacement.waitUntilBlocked()
+
+        await fixture.userCore.update(user: User(id: "user-b"))
+        replacement.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+        await fixture.coordinator.reload()
+
+        let terminal = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(terminal.state, .failed)
+        XCTAssertEqual(terminal.failureKind, .analysis)
+        XCTAssertEqual(
+            Array(replacement.observedStates().suffix(3)),
+            [.failed, .active, .failed]
+        )
+        XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+    }
+
+    func testReplacementWorkerOwnsActiveManifestWithoutOldWorkerOverwrite() async throws {
+        let fileManager = TerminalManifestHandoffFileManager()
+        let replacementWorker = ControlledAnalysisWorker()
+        let fixture = try await makeFixture(fileManager: fileManager) { _, _, _, _ in }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await fileManager.waitUntilTerminalCandidateBlocked()
+
+        let handoff = fixture.coordinator.replaceAnalysisWorkerForTesting(
+            sessionID: fixture.session.id,
+            operation: { await replacementWorker.run() }
+        )
+        await replacementWorker.waitUntilStarted()
+        fileManager.releaseTerminalCandidate()
+        await handoff.previousTask.value
+
+        let durable = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        XCTAssertEqual(durable.state, .active)
+        XCTAssertEqual(
+            fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id),
+            handoff.token
+        )
+
+        await replacementWorker.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+    }
+
     func testCommitArrivingAfterMissingCommitTerminalStateIsIgnored() async throws {
         let callbacksProbe = CapturedCallbacksProbe()
         let result = makeResult(hitCount: 1)
@@ -908,6 +1026,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
     private func makeFixture(
         fileManager: FileManager = .default,
+        manifestReplacement: AnalysisSessionStore.ManifestReplacement? = nil,
         persistencePreparation: @escaping AnalysisSessionCoordinator.PersistencePreparation = {
             _, _ in
         },
@@ -920,7 +1039,16 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         userCore: UserCore
     ) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        let store: AnalysisSessionStore
+        if let manifestReplacement {
+            store = AnalysisSessionStore(
+                rootURL: root,
+                fileManager: fileManager,
+                manifestReplacement: manifestReplacement
+            )
+        } else {
+            store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        }
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
         let session = makeSession(owner: "user-a")
@@ -1363,6 +1491,30 @@ private actor ProgressAnalysisProbe {
     }
 }
 
+private actor ControlledAnalysisWorker {
+    private var started = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func run() async {
+        started = true
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
 private final class OutOfSpacePartialFileManager: FileManager {
     override func setAttributes(
         _ attributes: [FileAttributeKey: Any],
@@ -1469,13 +1621,16 @@ private final class TerminalManifestPolicyFailingFileManager: FileManager {
     private let lock = NSLock()
     private let terminalAttempts: AsyncStream<Int>
     private let terminalAttemptsContinuation: AsyncStream<Int>.Continuation
+    private let blocksFirstFailure: Bool
+    private let firstFailureRelease = DispatchSemaphore(value: 0)
     private var terminalAttemptCount = 0
     private var shouldFailTerminalWrites = true
 
-    override init() {
+    init(blocksFirstFailure: Bool = false) {
         let pair = AsyncStream<Int>.makeStream()
         terminalAttempts = pair.stream
         terminalAttemptsContinuation = pair.continuation
+        self.blocksFirstFailure = blocksFirstFailure
         super.init()
     }
 
@@ -1498,6 +1653,10 @@ private final class TerminalManifestPolicyFailingFileManager: FileManager {
         lock.unlock()
     }
 
+    func releaseFirstFailure() {
+        firstFailureRelease.signal()
+    }
+
     override func setAttributes(
         _ attributes: [FileAttributeKey: Any],
         ofItemAtPath path: String
@@ -1514,11 +1673,131 @@ private final class TerminalManifestPolicyFailingFileManager: FileManager {
             terminalAttemptCount += 1
             let count = terminalAttemptCount
             let shouldFail = shouldFailTerminalWrites
+            let shouldBlock = shouldFail && blocksFirstFailure && count == 1
             lock.unlock()
             terminalAttemptsContinuation.yield(count)
+            if shouldBlock { firstFailureRelease.wait() }
             if shouldFail { throw TerminalManifestPolicyFailure.expected }
         }
         try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+}
+
+private final class OneShotTerminalManifestReplacementGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let blockedEvents: AsyncStream<Void>
+    private let blockedEventsContinuation: AsyncStream<Void>.Continuation
+    private let replacementRelease = DispatchSemaphore(value: 0)
+    private var didBlock = false
+    private var states: [AnalysisSessionState] = []
+
+    init() {
+        let pair = AsyncStream<Void>.makeStream()
+        blockedEvents = pair.stream
+        blockedEventsContinuation = pair.continuation
+    }
+
+    func replace(
+        fileManager: FileManager,
+        final: URL,
+        staging: URL,
+        backupName: String
+    ) throws {
+        let state = try? JSONDecoder().decode(
+            AnalysisSession.self,
+            from: Data(contentsOf: staging)
+        ).state
+        lock.lock()
+        if let state { states.append(state) }
+        let shouldBlock = state == .failed && !didBlock
+        if shouldBlock { didBlock = true }
+        lock.unlock()
+        if shouldBlock {
+            blockedEventsContinuation.yield()
+            replacementRelease.wait()
+        }
+        _ = try fileManager.replaceItemAt(
+            final,
+            withItemAt: staging,
+            backupItemName: backupName,
+            options: .withoutDeletingBackupItem
+        )
+    }
+
+    func waitUntilBlocked() async {
+        if hasBlocked { return }
+        for await _ in blockedEvents { return }
+    }
+
+    private var hasBlocked: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return didBlock
+    }
+
+    func release() {
+        replacementRelease.signal()
+    }
+
+    func observedStates() -> [AnalysisSessionState] {
+        lock.lock()
+        defer { lock.unlock() }
+        return states
+    }
+}
+
+private final class TerminalManifestHandoffFileManager: FileManager {
+    private let lock = NSLock()
+    private let candidateBlocked: AsyncStream<Void>
+    private let candidateBlockedContinuation: AsyncStream<Void>.Continuation
+    private let candidateRelease = DispatchSemaphore(value: 0)
+    private var terminalAttemptCount = 0
+
+    override init() {
+        let pair = AsyncStream<Void>.makeStream()
+        candidateBlocked = pair.stream
+        candidateBlockedContinuation = pair.continuation
+        super.init()
+    }
+
+    override func setAttributes(
+        _ attributes: [FileAttributeKey: Any],
+        ofItemAtPath path: String
+    ) throws {
+        let url = URL(fileURLWithPath: path)
+        let isTerminalManifest = path.contains(".analysis-manifest-")
+            && path.hasSuffix(".staging")
+            && (try? JSONDecoder().decode(
+                AnalysisSession.self,
+                from: Data(contentsOf: url)
+            ).state) == .failed
+        if isTerminalManifest {
+            lock.lock()
+            terminalAttemptCount += 1
+            let attempt = terminalAttemptCount
+            lock.unlock()
+            if attempt == 1 { throw TerminalManifestPolicyFailure.expected }
+            if attempt == 2 {
+                candidateBlockedContinuation.yield()
+                candidateRelease.wait()
+            }
+        }
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+
+    func waitUntilTerminalCandidateBlocked() async {
+        if hasBlockedCandidate { return }
+        for await _ in candidateBlocked { return }
+    }
+
+    private var hasBlockedCandidate: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return terminalAttemptCount >= 2
+    }
+
+    func releaseTerminalCandidate() {
+        candidateRelease.signal()
     }
 }
 
