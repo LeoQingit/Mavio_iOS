@@ -339,6 +339,73 @@ final class RecordingEntryGateTests: XCTestCase {
         XCTAssertEqual(returnCalls, ["camera.status", "microphone.status", "capability", "guide"])
     }
 
+    func testCancelledSettingsOpenerDoesNotEndNewAttempt() async {
+        let probe = RecordingEntryGateProbe(
+            capacity: .value(enoughCapacity),
+            statuses: [.camera: .denied, .microphone: .allowed],
+            capability: .supported,
+            hasSeenGuide: true
+        )
+        let gate = makeGate(probe: probe)
+        let permissionDecision = await gate.begin()
+        XCTAssertNotNil(permissionDecision)
+
+        await probe.suspendNextCall("settings.open")
+        let oldSettingsTask = Task { await gate.respondToPermissionAlert(.openSettings) }
+        await probe.waitUntilCallStarts("settings.open")
+
+        oldSettingsTask.cancel()
+        await probe.setStatuses([.camera: .allowed, .microphone: .allowed])
+        let resumedDecision = await gate.resumeAfterSettings()
+        XCTAssertEqual(resumedDecision, .enterCamera)
+
+        await probe.suspendNextCall("storage")
+        let newAttempt = Task { await gate.begin() }
+        await probe.waitUntilCallStarts("storage")
+
+        await probe.releaseCall("settings.open")
+        await oldSettingsTask.value
+        let callsAfterOldTaskReturns = await probe.recordedCalls()
+
+        await probe.releaseCall("storage")
+        let newDecision = await newAttempt.value
+        let calls = await probe.recordedCalls()
+
+        XCTAssertEqual(
+            callsAfterOldTaskReturns,
+            [
+                "storage",
+                "camera.status",
+                "microphone.status",
+                "settings.open",
+                "camera.status",
+                "microphone.status",
+                "capability",
+                "guide",
+                "storage"
+            ]
+        )
+        XCTAssertEqual(newDecision, .enterCamera)
+        XCTAssertEqual(
+            calls,
+            [
+                "storage",
+                "camera.status",
+                "microphone.status",
+                "settings.open",
+                "camera.status",
+                "microphone.status",
+                "capability",
+                "guide",
+                "storage",
+                "camera.status",
+                "microphone.status",
+                "capability",
+                "guide"
+            ]
+        )
+    }
+
     func testTaskCancellationAtEachSettingsReturnStatusEndsAttemptAndAllowsNextAttempt() async {
         for suspendedCall in ["camera.status", "microphone.status"] {
             let probe = RecordingEntryGateProbe(
