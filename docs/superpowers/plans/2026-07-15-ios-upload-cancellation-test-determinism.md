@@ -57,7 +57,7 @@
   required-filter, backend-smoke, and Simulator counts.
 - [x] Commit the package test change, advance the iOS parent gitlink with the
   documentation updates, and verify production source diff is empty.
-- [ ] Generate task review packages for both repositories and require an
+- [x] Generate task review packages for both repositories and require an
   independent reviewer to approve spec compliance and test quality.
 
 ## 2026-07-15 completion evidence
@@ -90,3 +90,5 @@
 - Root commit `1a1d53c` had a premature `docs: close ...` subject even though
   verification remained open. Its payload is valid, so history is not rewritten;
   `1031f60` and `a199f55` are the authoritative correction and evidence commits.
+- Two independent reviewers approved the final range through `9406a7f` with
+  `0 Critical / 0 Important / 0 Minor`; all plan items are complete.

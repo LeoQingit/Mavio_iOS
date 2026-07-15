@@ -1,6 +1,6 @@
 # Make iOS late upload cancellation coverage deterministic
 
-Status: in-progress
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -27,7 +27,7 @@ production runtime behavior.
   deterministically with success and terminal progress `1.0`.
 - [x] Focused repetition, adjacent controls, full package, required filters,
   backend smoke, and dedicated Simulator gates pass.
-- [ ] Independent review reports no unresolved Critical, Important, or Minor
+- [x] Independent review reports no unresolved Critical, Important, or Minor
   finding.
 
 ## Decision resolution
@@ -57,3 +57,8 @@ The earlier root commit `1a1d53c` used the premature subject
 open verification criteria. Its scoped payload was valid, but the subject was
 not authoritative. History is intentionally retained; commits `1031f60` and
 `a199f55` record the corrected decision and completed verification state.
+
+Two independent reviewers approved the final range through `9406a7f` with
+`0 Critical / 0 Important / 0 Minor`. They independently verified the test
+semantics, mutation proof, gate evidence, package cleanliness, and corrected
+historical filter.
