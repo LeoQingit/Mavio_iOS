@@ -1522,6 +1522,7 @@ def assert_ios_package_swift_test_guard_behavior
     "CoordinatedAuthSessionTests/testCoordinatedAuthSessionRefreshFailureNotifiesOnce",
     "CoordinatedAuthSessionTests/testClosedSessionRejectsForeignSameIDCommitAuthorization",
     "TokenRefreshCoordinatorTests/testSameRefreshFlightCanReportFailureOnlyOnce",
+    "TokenRefreshCoordinatorTests/testCaughtSameScopeCommitReentryFailsFastAndOuterCommitSucceedsOnce",
     "NetworkPipelineTests/testUploadTimeoutProfileRoutesNonStandardUploadDataThroughDedicatedURLSession",
     "NetworkPipelineTests/testUploadSessionInheritsParentConfigurationAndAppliesUploadTimeouts",
     "NetworkPipelineTests/testUploadTimeoutProfileDedicatedSessionInvalidatesOnSuccessFailureAndCancellation",
