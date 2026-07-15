@@ -1,6 +1,6 @@
 # iOS Credits Page Design
 
-**Status:** Awaiting written-spec approval
+**Status:** Approved
 
 ## Purpose
 
