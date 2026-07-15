@@ -206,6 +206,11 @@ actor AlbumThumbnailLoader {
     private var preheatTail: Task<Void, Never>?
     private var preheatTailToken: UUID?
 
+    init() {
+        adapter = PhotoKitAlbumThumbnailAdapter()
+        cache = AlbumThumbnailCache(costLimit: Self.defaultCacheCostLimit)
+    }
+
     init(
         adapter: any AlbumThumbnailPhotoKitAdapting,
         cacheCostLimit: Int = defaultCacheCostLimit
