@@ -36,6 +36,8 @@ final class CreditsFeatureModel {
     @ObservationIgnored private var seenIDs: Set<UUID> = []
     @ObservationIgnored private var initialTask: Task<Void, Never>?
     @ObservationIgnored private var initialRequestID: UUID?
+    @ObservationIgnored private var pageTask: Task<Void, Never>?
+    @ObservationIgnored private var pageRequestID: UUID?
     @ObservationIgnored private var isTerminated = false
 
     init(
@@ -52,6 +54,7 @@ final class CreditsFeatureModel {
 
     deinit {
         initialTask?.cancel()
+        pageTask?.cancel()
     }
 
     var canLoadMore: Bool {
@@ -105,6 +108,54 @@ final class CreditsFeatureModel {
         if initialPhase == .loading {
             initialPhase = .failed
         }
+
+        if case .loading(let cursor) = paginationPhase {
+            paginationPhase = .failed(cursor: cursor)
+        }
+        pageRequestID = nil
+        pageTask?.cancel()
+        pageTask = nil
+    }
+
+    func loadMore() {
+        guard !isTerminated else { return }
+
+        let cursor: UUID
+        switch paginationPhase {
+        case .ready(let readyCursor), .failed(let readyCursor):
+            cursor = readyCursor
+        case .unavailable, .loading, .exhausted:
+            return
+        }
+
+        let requestID = UUID()
+        pageRequestID = requestID
+        paginationPhase = .loading(cursor: cursor)
+        let dataSource = dataSource
+
+        pageTask = Task { @MainActor [weak self] in
+            do {
+                let page = try await dataSource.fetchHistory(
+                    last: cursor,
+                    limit: Self.pageSize
+                )
+                self?.applyPage(
+                    rawPage: page,
+                    requestedCursor: cursor,
+                    requestID: requestID
+                )
+            } catch is CancellationError {
+                self?.finishPageCancellation(
+                    cursor: cursor,
+                    requestID: requestID
+                )
+            } catch {
+                self?.finishPageFailure(
+                    cursor: cursor,
+                    requestID: requestID
+                )
+            }
+        }
     }
 
     private func applyInitial(
@@ -151,6 +202,55 @@ final class CreditsFeatureModel {
         initialPhase = .failed
         initialRequestID = nil
         initialTask = nil
+    }
+
+    private func applyPage(
+        rawPage: [CreditsHistoryRecord],
+        requestedCursor: UUID,
+        requestID: UUID
+    ) {
+        guard
+            pageRequestID == requestID,
+            !Task.isCancelled
+        else {
+            return
+        }
+
+        let uniquePage = Self.unique(rawPage, excluding: seenIDs)
+        records.append(contentsOf: uniquePage)
+        seenIDs.formUnion(uniquePage.map(\.id))
+        sections = makeSections(from: records)
+
+        if rawPage.count < Self.pageSize {
+            paginationPhase = .exhausted
+        } else if
+            let nextCursor = rawPage.last?.id,
+            nextCursor != requestedCursor
+        {
+            paginationPhase = .ready(cursor: nextCursor)
+        } else {
+            paginationPhase = .exhausted
+        }
+
+        pageRequestID = nil
+        pageTask = nil
+    }
+
+    private func finishPageFailure(
+        cursor: UUID,
+        requestID: UUID
+    ) {
+        guard pageRequestID == requestID else { return }
+        paginationPhase = .failed(cursor: cursor)
+        pageRequestID = nil
+        pageTask = nil
+    }
+
+    private func finishPageCancellation(
+        cursor: UUID,
+        requestID: UUID
+    ) {
+        finishPageFailure(cursor: cursor, requestID: requestID)
     }
 
     private func makeSections(
