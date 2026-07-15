@@ -447,6 +447,33 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         try await deletion.value
     }
 
+    func testDeleteAccountDataFailureKeepsSessionAndDoesNotClearGuide() async throws {
+        let fileManager = AccountDataDeletionFailingFileManager()
+        let guideClear = GuideStateClearingProbe()
+        let fixture = try await makeFixture(
+            fileManager: fileManager,
+            guideStateClearing: { await guideClear.clear(userID: $0) }
+        ) { _, _, _, _ in }
+        let paths = try await fixture.store.paths(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        fileManager.failRemoval(
+            at: paths.directory.deletingLastPathComponent().deletingLastPathComponent()
+        )
+
+        do {
+            try await fixture.coordinator.deleteAccountData(userID: "user-a")
+            XCTFail("Expected persistent account-data deletion to fail")
+        } catch {
+            XCTAssertEqual(error as? AccountDataDeletionFailure, .expected)
+        }
+
+        XCTAssertEqual(fixture.coordinator.session(id: fixture.session.id), fixture.session)
+        let clearedUserIDs = await guideClear.clearedUserIDs
+        XCTAssertEqual(clearedUserIDs, [])
+    }
+
     func testPauseForLogoutDoesNotClearGuideState() async throws {
         let guideClear = GuideStateClearingProbe()
         let fixture = try await makeFixture(
@@ -2562,6 +2589,29 @@ private actor GuideStateClearingProbe {
 
     func clear(userID: String) {
         clearedUserIDs.append(userID)
+    }
+}
+
+private enum AccountDataDeletionFailure: Error {
+    case expected
+}
+
+private final class AccountDataDeletionFailingFileManager: FileManager {
+    private let lock = NSLock()
+    private var failedRemovalURL: URL?
+
+    func failRemoval(at URL: URL) {
+        lock.lock()
+        failedRemovalURL = URL.standardizedFileURL
+        lock.unlock()
+    }
+
+    override func removeItem(at URL: URL) throws {
+        lock.lock()
+        let shouldFail = failedRemovalURL == URL.standardizedFileURL
+        lock.unlock()
+        if shouldFail { throw AccountDataDeletionFailure.expected }
+        try super.removeItem(at: URL)
     }
 }
 

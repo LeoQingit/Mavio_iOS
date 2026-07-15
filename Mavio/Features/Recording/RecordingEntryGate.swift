@@ -74,11 +74,11 @@ enum RecordingPermissionAlertAction: Sendable {
 actor RecordingEntryGate {
     static let minimumAvailableCapacityBytes = Int64(512 * 1_024 * 1_024)
 
-    private enum State {
+    private enum State: Equatable {
         case idle
-        case checking
-        case awaitingPermissionResponse
-        case awaitingSettingsReturn
+        case checking(UUID)
+        case awaitingPermissionResponse(UUID)
+        case awaitingSettingsReturn(UUID)
     }
 
     private let userID: String
@@ -107,80 +107,119 @@ actor RecordingEntryGate {
 
     func begin() async -> RecordingEntryDecision? {
         guard state == .idle else { return nil }
-        state = .checking
+        let attempt = UUID()
+        state = .checking(attempt)
 
         do {
-            if let available = try await capacityReader.availableCapacityForImportantUsage(),
+            let available = try await capacityReader.availableCapacityForImportantUsage()
+            guard continueChecking(attempt) else { return nil }
+            if let available,
                available <= Self.minimumAvailableCapacityBytes {
-                return finish(with: .notEnoughStorage)
+                return finish(with: .notEnoughStorage, attempt: attempt)
             }
         } catch is CancellationError {
-            state = .idle
+            endAttemptIfCurrent(attempt)
             return nil
         } catch {
             // Capacity-read failures do not block entry.
+            guard continueChecking(attempt) else { return nil }
         }
 
         var denied: Set<RecordingPermission> = []
         for permission in [RecordingPermission.camera, .microphone] {
-            switch await permissionAuthorizer.authorizationStatus(for: permission) {
+            let status = await permissionAuthorizer.authorizationStatus(for: permission)
+            guard continueChecking(attempt) else { return nil }
+            switch status {
             case .allowed:
                 break
             case .denied:
                 denied.insert(permission)
             case .notDetermined:
-                if !(await permissionAuthorizer.requestAccess(for: permission)) {
+                let allowed = await permissionAuthorizer.requestAccess(for: permission)
+                guard continueChecking(attempt) else { return nil }
+                if !allowed {
                     denied.insert(permission)
                 }
             }
         }
 
         guard denied.isEmpty else {
-            state = .awaitingPermissionResponse
+            state = .awaitingPermissionResponse(attempt)
             return .permissionAlert(Self.permissionAlert(for: denied))
         }
-        return await capabilityAndGuideDecision()
+        return await capabilityAndGuideDecision(attempt: attempt)
     }
 
     func respondToPermissionAlert(_ action: RecordingPermissionAlertAction) async {
-        guard state == .awaitingPermissionResponse else { return }
+        guard case let .awaitingPermissionResponse(attempt) = state else { return }
         switch action {
         case .cancel:
             state = .idle
         case .openSettings:
-            state = .awaitingSettingsReturn
+            state = .awaitingSettingsReturn(attempt)
             await settingsOpener.openSettings()
+            if Task.isCancelled { endAttemptIfCurrent(attempt) }
         }
     }
 
     func resumeAfterSettings() async -> RecordingEntryDecision? {
-        guard state == .awaitingSettingsReturn else { return nil }
-        state = .checking
+        guard case let .awaitingSettingsReturn(attempt) = state else { return nil }
+        state = .checking(attempt)
 
         let cameraAllowed = await permissionAuthorizer.authorizationStatus(for: .camera) == .allowed
+        guard continueChecking(attempt) else { return nil }
         let microphoneAllowed = await permissionAuthorizer.authorizationStatus(for: .microphone) == .allowed
+        guard continueChecking(attempt) else { return nil }
         guard cameraAllowed, microphoneAllowed else {
             state = .idle
             return nil
         }
-        return await capabilityAndGuideDecision()
+        return await capabilityAndGuideDecision(attempt: attempt)
     }
 
-    private func capabilityAndGuideDecision() async -> RecordingEntryDecision {
-        switch await capabilityChecker.checkCapability() {
+    private func capabilityAndGuideDecision(attempt: UUID) async -> RecordingEntryDecision? {
+        let capability = await capabilityChecker.checkCapability()
+        guard continueChecking(attempt) else { return nil }
+        switch capability {
         case .cameraUnavailable:
-            return finish(with: .cameraUnavailable)
+            return finish(with: .cameraUnavailable, attempt: attempt)
         case .microphoneUnavailable:
-            return finish(with: .microphoneUnavailable)
+            return finish(with: .microphoneUnavailable, attempt: attempt)
         case .supported:
-            let decision: RecordingEntryDecision = await guideStateReader.hasSeenGuide(userID: userID)
+            let hasSeenGuide = await guideStateReader.hasSeenGuide(userID: userID)
+            guard continueChecking(attempt) else { return nil }
+            let decision: RecordingEntryDecision = hasSeenGuide
                 ? .enterCamera
                 : .showGuide
-            return finish(with: decision)
+            return finish(with: decision, attempt: attempt)
         }
     }
 
-    private func finish(with decision: RecordingEntryDecision) -> RecordingEntryDecision {
+    private func continueChecking(_ attempt: UUID) -> Bool {
+        if Task.isCancelled {
+            endAttemptIfCurrent(attempt)
+            return false
+        }
+        return state == .checking(attempt)
+    }
+
+    private func endAttemptIfCurrent(_ attempt: UUID) {
+        switch state {
+        case let .checking(current),
+             let .awaitingPermissionResponse(current),
+             let .awaitingSettingsReturn(current):
+            guard current == attempt else { return }
+            state = .idle
+        case .idle:
+            return
+        }
+    }
+
+    private func finish(
+        with decision: RecordingEntryDecision,
+        attempt: UUID
+    ) -> RecordingEntryDecision? {
+        guard state == .checking(attempt) else { return nil }
         state = .idle
         return decision
     }

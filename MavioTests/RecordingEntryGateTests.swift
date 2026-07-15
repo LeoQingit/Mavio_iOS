@@ -46,15 +46,109 @@ final class RecordingEntryGateTests: XCTestCase {
         )
     }
 
-    func testCancellationDuringCapacityReadEndsAttemptBeforePermissions() async {
-        let probe = RecordingEntryGateProbe(capacity: .cancellation)
+    func testTaskCancellationDuringCapacityReadEndsAttemptAndAllowsNextAttempt() async {
+        let probe = RecordingEntryGateProbe(
+            capacity: .value(enoughCapacity),
+            statuses: [.camera: .allowed, .microphone: .allowed],
+            hasSeenGuide: true,
+            suspendCall: "storage"
+        )
         let gate = makeGate(probe: probe)
+        let attempt = Task { await gate.begin() }
+        await probe.waitUntilCallStarts("storage")
 
-        let decision = await gate.begin()
-        let calls = await probe.recordedCalls()
+        attempt.cancel()
+        await probe.releaseCall("storage")
+        let decision = await attempt.value
+        let callsAfterCancellation = await probe.recordedCalls()
+        let nextDecision = await gate.begin()
 
         XCTAssertNil(decision)
-        XCTAssertEqual(calls, ["storage"])
+        XCTAssertEqual(callsAfterCancellation, ["storage"])
+        XCTAssertEqual(nextDecision, .enterCamera)
+    }
+
+    func testTaskCancellationAtEachPermissionSuspensionEndsAttemptAndAllowsNextAttempt() async {
+        let permissionCalls = [
+            "camera.status",
+            "camera.request",
+            "microphone.status",
+            "microphone.request"
+        ]
+        let fullCallOrder = [
+            "storage",
+            "camera.status",
+            "camera.request",
+            "microphone.status",
+            "microphone.request",
+            "capability",
+            "guide"
+        ]
+
+        for suspendedCall in permissionCalls {
+            let probe = RecordingEntryGateProbe(
+                capacity: .value(enoughCapacity),
+                statuses: [.camera: .notDetermined, .microphone: .notDetermined],
+                requestResults: [.camera: true, .microphone: true],
+                hasSeenGuide: true,
+                suspendCall: suspendedCall
+            )
+            let gate = makeGate(probe: probe)
+            let attempt = Task { await gate.begin() }
+            await probe.waitUntilCallStarts(suspendedCall)
+
+            attempt.cancel()
+            await probe.releaseCall(suspendedCall)
+            let decision = await attempt.value
+            let callsAfterCancellation = await probe.recordedCalls()
+            let nextDecision = await gate.begin()
+
+            let suspendedIndex = fullCallOrder.firstIndex(of: suspendedCall)!
+            XCTAssertNil(decision, suspendedCall)
+            XCTAssertEqual(
+                callsAfterCancellation,
+                Array(fullCallOrder.prefix(through: suspendedIndex)),
+                suspendedCall
+            )
+            XCTAssertEqual(nextDecision, .enterCamera, suspendedCall)
+        }
+    }
+
+    func testTaskCancellationAtCapabilityAndGuideSuspensionsEndsAttemptAndAllowsNextAttempt() async {
+        let fullCallOrder = [
+            "storage",
+            "camera.status",
+            "microphone.status",
+            "capability",
+            "guide"
+        ]
+
+        for suspendedCall in ["capability", "guide"] {
+            let probe = RecordingEntryGateProbe(
+                capacity: .value(enoughCapacity),
+                statuses: [.camera: .allowed, .microphone: .allowed],
+                hasSeenGuide: true,
+                suspendCall: suspendedCall
+            )
+            let gate = makeGate(probe: probe)
+            let attempt = Task { await gate.begin() }
+            await probe.waitUntilCallStarts(suspendedCall)
+
+            attempt.cancel()
+            await probe.releaseCall(suspendedCall)
+            let decision = await attempt.value
+            let callsAfterCancellation = await probe.recordedCalls()
+            let nextDecision = await gate.begin()
+
+            let suspendedIndex = fullCallOrder.firstIndex(of: suspendedCall)!
+            XCTAssertNil(decision, suspendedCall)
+            XCTAssertEqual(
+                callsAfterCancellation,
+                Array(fullCallOrder.prefix(through: suspendedIndex)),
+                suspendedCall
+            )
+            XCTAssertEqual(nextDecision, .enterCamera, suspendedCall)
+        }
     }
 
     func testMicrophoneIsRequestedAfterCameraDenialAndCombinedAlertCopyIsExact() async {
@@ -161,14 +255,14 @@ final class RecordingEntryGateTests: XCTestCase {
             statuses: [.camera: .allowed, .microphone: .allowed],
             capability: .supported,
             hasSeenGuide: true,
-            suspendCapacity: true
+            suspendCall: "storage"
         )
         let gate = makeGate(probe: probe)
         let firstAttempt = Task { await gate.begin() }
-        await probe.waitUntilCapacityReadStarts()
+        await probe.waitUntilCallStarts("storage")
 
         let repeatedTap = await gate.begin()
-        await probe.releaseCapacityRead()
+        await probe.releaseCall("storage")
         let firstDecision = await firstAttempt.value
         let calls = await probe.recordedCalls()
 
@@ -245,6 +339,41 @@ final class RecordingEntryGateTests: XCTestCase {
         XCTAssertEqual(returnCalls, ["camera.status", "microphone.status", "capability", "guide"])
     }
 
+    func testTaskCancellationAtEachSettingsReturnStatusEndsAttemptAndAllowsNextAttempt() async {
+        for suspendedCall in ["camera.status", "microphone.status"] {
+            let probe = RecordingEntryGateProbe(
+                capacity: .value(enoughCapacity),
+                statuses: [.camera: .denied, .microphone: .allowed],
+                capability: .supported,
+                hasSeenGuide: true
+            )
+            let gate = makeGate(probe: probe)
+            let firstDecision = await gate.begin()
+            XCTAssertNotNil(firstDecision, suspendedCall)
+            await gate.respondToPermissionAlert(.openSettings)
+            await probe.setStatuses([.camera: .allowed, .microphone: .allowed])
+            await probe.suspendNextCall(suspendedCall)
+            let callCountBeforeReturn = await probe.recordedCalls().count
+            let attempt = Task { await gate.resumeAfterSettings() }
+            await probe.waitUntilCallStarts(suspendedCall)
+
+            attempt.cancel()
+            await probe.releaseCall(suspendedCall)
+            let decision = await attempt.value
+            let callsAfterCancellation = Array(
+                await probe.recordedCalls().dropFirst(callCountBeforeReturn)
+            )
+            let nextDecision = await gate.begin()
+
+            let expectedCalls = suspendedCall == "camera.status"
+                ? ["camera.status"]
+                : ["camera.status", "microphone.status"]
+            XCTAssertNil(decision, suspendedCall)
+            XCTAssertEqual(callsAfterCancellation, expectedCalls, suspendedCall)
+            XCTAssertEqual(nextDecision, .enterCamera, suspendedCall)
+        }
+    }
+
     private func makeGate(probe: RecordingEntryGateProbe) -> RecordingEntryGate {
         RecordingEntryGate(
             userID: "user-a",
@@ -265,7 +394,6 @@ private actor RecordingEntryGateProbe: RecordingCapacityReading,
     enum Capacity {
         case value(Int64?)
         case failure
-        case cancellation
     }
 
     private var capacity: Capacity
@@ -274,9 +402,9 @@ private actor RecordingEntryGateProbe: RecordingCapacityReading,
     private var capability: RecordingCapabilityResult
     private var hasSeenGuideValue: Bool
     private var calls: [String] = []
-    private var suspendCapacity: Bool
-    private var capacityStarted = false
-    private var capacityContinuation: CheckedContinuation<Void, Never>?
+    private var suspendedCall: String?
+    private var startedSuspendedCall: String?
+    private var suspendedCallContinuation: CheckedContinuation<Void, Never>?
 
     init(
         capacity: Capacity,
@@ -284,51 +412,54 @@ private actor RecordingEntryGateProbe: RecordingCapacityReading,
         requestResults: [RecordingPermission: Bool] = [:],
         capability: RecordingCapabilityResult = .supported,
         hasSeenGuide: Bool = false,
-        suspendCapacity: Bool = false
+        suspendCall: String? = nil
     ) {
         self.capacity = capacity
         self.statuses = statuses
         self.requestResults = requestResults
         self.capability = capability
         hasSeenGuideValue = hasSeenGuide
-        self.suspendCapacity = suspendCapacity
+        suspendedCall = suspendCall
     }
 
     func availableCapacityForImportantUsage() async throws -> Int64? {
         calls.append("storage")
-        capacityStarted = true
-        if suspendCapacity {
-            await withCheckedContinuation { capacityContinuation = $0 }
-        }
+        await suspendIfNeeded("storage")
         switch capacity {
         case let .value(value): return value
         case .failure: throw CapacityFailure.expected
-        case .cancellation: throw CancellationError()
         }
     }
 
     func authorizationStatus(for permission: RecordingPermission) async -> RecordingPermissionStatus {
-        calls.append("\(permission.callName).status")
+        let call = "\(permission.callName).status"
+        calls.append(call)
+        await suspendIfNeeded(call)
         return statuses[permission] ?? .denied
     }
 
     func requestAccess(for permission: RecordingPermission) async -> Bool {
-        calls.append("\(permission.callName).request")
+        let call = "\(permission.callName).request"
+        calls.append(call)
+        await suspendIfNeeded(call)
         return requestResults[permission] ?? false
     }
 
     func checkCapability() async -> RecordingCapabilityResult {
         calls.append("capability")
+        await suspendIfNeeded("capability")
         return capability
     }
 
     func hasSeenGuide(userID: String) async -> Bool {
         calls.append("guide")
+        await suspendIfNeeded("guide")
         return hasSeenGuideValue
     }
 
     func openSettings() async {
         calls.append("settings.open")
+        await suspendIfNeeded("settings.open")
     }
 
     func recordedCalls() -> [String] {
@@ -339,14 +470,26 @@ private actor RecordingEntryGateProbe: RecordingCapacityReading,
         self.statuses = statuses
     }
 
-    func waitUntilCapacityReadStarts() async {
-        while !capacityStarted { await Task.yield() }
+    func suspendNextCall(_ call: String) {
+        suspendedCall = call
     }
 
-    func releaseCapacityRead() {
-        suspendCapacity = false
-        capacityContinuation?.resume()
-        capacityContinuation = nil
+    func waitUntilCallStarts(_ call: String) async {
+        while startedSuspendedCall != call { await Task.yield() }
+    }
+
+    func releaseCall(_ call: String) {
+        guard startedSuspendedCall == call else { return }
+        suspendedCall = nil
+        startedSuspendedCall = nil
+        suspendedCallContinuation?.resume()
+        suspendedCallContinuation = nil
+    }
+
+    private func suspendIfNeeded(_ call: String) async {
+        guard suspendedCall == call else { return }
+        startedSuspendedCall = call
+        await withCheckedContinuation { suspendedCallContinuation = $0 }
     }
 
     private enum CapacityFailure: Error {
