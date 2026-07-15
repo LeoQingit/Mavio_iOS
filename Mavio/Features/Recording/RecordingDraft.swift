@@ -17,7 +17,17 @@ struct RecordingDraft: Codable, Equatable, Sendable {
         self.ownerUserID = ownerUserID
         self.userSessionGeneration = userSessionGeneration
         self.startedAt = startedAt
-        outputFileName = "recording_\(sessionID.uuidString.lowercased()).mov"
+        outputFileName = Self.canonicalOutputFileName(for: sessionID)
+    }
+
+    static func canonicalOutputFileName(for sessionID: UUID) -> String {
+        "recording_\(sessionID.uuidString.lowercased()).mov"
+    }
+
+    func isValid(sessionID: UUID, ownerUserID: String) -> Bool {
+        self.sessionID == sessionID
+            && self.ownerUserID == ownerUserID
+            && outputFileName == Self.canonicalOutputFileName(for: sessionID)
     }
 }
 

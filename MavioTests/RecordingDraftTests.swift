@@ -1,3 +1,5 @@
+import CoreMedia
+import MavioVideoClipper
 import XCTest
 @testable import Mavio
 
@@ -19,6 +21,101 @@ final class RecordingDraftTests: XCTestCase {
 
         XCTAssertEqual(decoded, draft)
         XCTAssertEqual(decoded.outputFileName, "recording_a16bbd9a-061f-4eae-a41c-eb80df65777f.mov")
+    }
+
+    func testCanonicalOutputNameAndValidationRejectTamperedManifest() throws {
+        let sessionID = UUID(uuidString: "A16BBD9A-061F-4EAE-A41C-EB80DF65777F")!
+        let draft = RecordingDraft(
+            sessionID: sessionID,
+            ownerUserID: "user-a",
+            userSessionGeneration: 42,
+            startedAt: Date(timeIntervalSince1970: 1_000)
+        )
+        var manifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(draft)) as? [String: Any]
+        )
+        manifest["outputFileName"] = "recording_other.mov"
+        let tampered = try JSONDecoder().decode(
+            RecordingDraft.self,
+            from: JSONSerialization.data(withJSONObject: manifest)
+        )
+
+        XCTAssertEqual(
+            RecordingDraft.canonicalOutputFileName(for: sessionID),
+            "recording_a16bbd9a-061f-4eae-a41c-eb80df65777f.mov"
+        )
+        XCTAssertTrue(draft.isValid(sessionID: sessionID, ownerUserID: "user-a"))
+        XCTAssertFalse(tampered.isValid(sessionID: sessionID, ownerUserID: "user-a"))
+        XCTAssertFalse(draft.isValid(sessionID: sessionID, ownerUserID: "user-b"))
+    }
+
+    func testProvisionalRecordedSessionUsesDraftStartAndCommonSampleDuration() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US_POSIX")
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let startedAt = calendar.date(
+            from: DateComponents(year: 2026, month: 7, day: 15, hour: 18)
+        )!
+        let sessionID = UUID(uuidString: "A16BBD9A-061F-4EAE-A41C-EB80DF65777F")!
+        let draft = RecordingDraft(
+            sessionID: sessionID,
+            ownerUserID: "user-a",
+            userSessionGeneration: 42,
+            startedAt: startedAt
+        )
+        let duration = CMTime(value: 18_018, timescale: 600)
+
+        let session = AnalysisSession.provisionalRecorded(
+            from: draft,
+            duration: duration,
+            calendar: calendar
+        )
+
+        XCTAssertEqual(session.id, sessionID)
+        XCTAssertEqual(session.ownerUserID, "user-a")
+        XCTAssertEqual(session.title, "Wednesday Evening Session")
+        XCTAssertEqual(session.createdAt, startedAt)
+        XCTAssertEqual(session.sourceFileName, "source.mov")
+        XCTAssertEqual(session.cardThumbnailFileName, "session.png")
+        XCTAssertEqual(session.sourceByteCount, 0)
+        XCTAssertEqual(session.sourceModificationDate, startedAt)
+        XCTAssertEqual(session.originalDuration.cmTime, duration)
+        XCTAssertEqual(session.analysisOptionsVersion, TennisVideoAnalysisOptions.currentVersion)
+        XCTAssertEqual(session.state, .paused)
+        XCTAssertEqual(session.phase, .preparingVideo)
+        XCTAssertNil(session.failureKind)
+        XCTAssertEqual(session.sourceAvailability, .localFile)
+        XCTAssertNil(session.sourceAssetIdentifier)
+        XCTAssertEqual(session.stageName, TennisVideoAnalysisStage.preparingVideo.title)
+        XCTAssertEqual(session.stageFraction, 0)
+        XCTAssertEqual(session.overallFraction, 0)
+        XCTAssertTrue(session.hits.isEmpty)
+        XCTAssertTrue(session.clips.isEmpty)
+        XCTAssertEqual(session.activeDuration.cmTime, .zero)
+        XCTAssertEqual(session.deadDuration.cmTime, .zero)
+    }
+
+    func testSessionTitleUsesExactDaypartBoundaries() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US_POSIX")
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let cases = [
+            (hour: 4, title: "Wednesday Night Session"),
+            (hour: 5, title: "Wednesday Morning Session"),
+            (hour: 12, title: "Wednesday Afternoon Session"),
+            (hour: 17, title: "Wednesday Evening Session"),
+            (hour: 22, title: "Wednesday Night Session")
+        ]
+
+        for value in cases {
+            let date = calendar.date(
+                from: DateComponents(year: 2026, month: 7, day: 15, hour: value.hour)
+            )!
+            XCTAssertEqual(
+                AnalysisSession.sessionTitle(for: date, calendar: calendar),
+                value.title
+            )
+        }
     }
 
     func testStoreCreatesRecoverableDraftBeforeWriterOutputInOwningSessionDirectory() async throws {

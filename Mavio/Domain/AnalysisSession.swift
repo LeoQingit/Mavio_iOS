@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import MavioVideoClipper
 
 enum AnalysisSessionState: String, Codable, Sendable {
     case active, paused, failed, completed
@@ -109,6 +110,64 @@ struct AnalysisSession: Codable, Equatable, Identifiable, Sendable {
     var clipCount: Int { state == .completed ? clips.count : detectedClipCount }
     var maximumClipOrdinal: Int {
         originalMaximumClipOrdinal ?? clips.map(\.displayOrder).max() ?? 0
+    }
+
+    static func provisionalRecorded(
+        from draft: RecordingDraft,
+        duration: CMTime,
+        calendar: Calendar = .current
+    ) -> AnalysisSession {
+        AnalysisSession(
+            id: draft.sessionID,
+            ownerUserID: draft.ownerUserID,
+            title: sessionTitle(for: draft.startedAt, calendar: calendar),
+            createdAt: draft.startedAt,
+            sourceFileName: "source.mov",
+            cardThumbnailFileName: "session.png",
+            sourceByteCount: 0,
+            sourceModificationDate: draft.startedAt,
+            originalDuration: PersistedMediaTime(duration),
+            analysisOptionsVersion: TennisVideoAnalysisOptions.currentVersion,
+            state: .paused,
+            phase: .preparingVideo,
+            failureKind: nil,
+            sourceAvailability: .localFile,
+            sourceAssetIdentifier: nil,
+            stageName: TennisVideoAnalysisStage.preparingVideo.title,
+            stageFraction: 0,
+            overallFraction: 0,
+            detectedHitCount: 0,
+            detectedClipCount: 0,
+            hits: [],
+            clips: [],
+            keepRanges: [],
+            removedRanges: [],
+            activeDuration: PersistedMediaTime(.zero),
+            deadDuration: PersistedMediaTime(.zero),
+            reviewReductionFraction: 0,
+            errorMessage: nil,
+            selectedClipID: nil,
+            selectedPlaybackPosition: nil,
+            originalMaximumClipOrdinal: 0
+        )
+    }
+
+    static func sessionTitle(for date: Date, calendar: Calendar = .current) -> String {
+        let hour = calendar.component(.hour, from: date)
+        let daypart: String
+        switch hour {
+        case 5..<12: daypart = "Morning"
+        case 12..<17: daypart = "Afternoon"
+        case 17..<22: daypart = "Evening"
+        default: daypart = "Night"
+        }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "EEEE"
+        return "\(formatter.string(from: date)) \(daypart) Session"
     }
 
     func correctedSourceMetadata(

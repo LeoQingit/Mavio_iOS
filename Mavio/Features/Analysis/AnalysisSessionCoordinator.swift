@@ -324,7 +324,7 @@ final class AnalysisSessionCoordinator {
         let session = AnalysisSession(
             id: id,
             ownerUserID: identity.userID,
-            title: Self.sessionTitle(for: date),
+            title: AnalysisSession.sessionTitle(for: date),
             createdAt: date,
             sourceFileName: sourceFileName,
             cardThumbnailFileName: thumbnailFileName,
@@ -387,7 +387,7 @@ final class AnalysisSessionCoordinator {
         let session = AnalysisSession(
             id: id,
             ownerUserID: identity.userID,
-            title: Self.sessionTitle(for: date),
+            title: AnalysisSession.sessionTitle(for: date),
             createdAt: date,
             sourceFileName: "source.mov",
             cardThumbnailFileName: thumbnailFileName,
@@ -1673,23 +1673,6 @@ final class AnalysisSessionCoordinator {
         }
         try? staged?.commit()
         return session
-    }
-
-    static func sessionTitle(for date: Date, calendar: Calendar = .current) -> String {
-        let hour = calendar.component(.hour, from: date)
-        let daypart: String
-        switch hour {
-        case 5..<12: daypart = "Morning"
-        case 12..<17: daypart = "Afternoon"
-        case 17..<22: daypart = "Evening"
-        default: daypart = "Night"
-        }
-
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = calendar
-        formatter.dateFormat = "EEEE"
-        return "\(formatter.string(from: date)) \(daypart) Session"
     }
 
     private static func complement(of ranges: [CMTimeRange], duration: CMTime) -> [CMTimeRange] {

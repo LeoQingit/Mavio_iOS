@@ -66,6 +66,53 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
     }
 
+    func testProvisionalManifestFailurePreservesRecoverableRecordingDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = ManifestStagingPolicyFailingFileManager()
+        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 5)
+        let draft = try await store.createRecordingDraft(
+            startedAt: Date(timeIntervalSince1970: 3_000),
+            identity: identity
+        )
+        try Data([1, 2, 3]).write(to: draft.output)
+        let session = makeSession(owner: identity.userID, id: draft.draft.sessionID)
+        let analysisManifest = draft.directory.appendingPathComponent("analysis.json")
+        fileManager.beginFailingManifestStagingPolicy()
+
+        do {
+            _ = try await store.createProvisional(session)
+            XCTFail("The injected manifest policy failure should reject provisional creation")
+        } catch {
+            XCTAssertEqual(error as? ManifestTransactionFailure, .expected)
+        }
+
+        XCTAssertTrue(fileManager.fileExists(atPath: draft.manifest.path))
+        XCTAssertTrue(fileManager.fileExists(atPath: draft.output.path))
+        XCTAssertFalse(fileManager.fileExists(atPath: analysisManifest.path))
+    }
+
+    func testProvisionalManifestFailureRemovesOrdinarySessionDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = ManifestStagingPolicyFailingFileManager()
+        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        let session = makeSession(owner: "user-a")
+        fileManager.beginFailingManifestStagingPolicy()
+
+        do {
+            _ = try await store.createProvisional(session)
+            XCTFail("The injected manifest policy failure should reject provisional creation")
+        } catch {
+            XCTAssertEqual(error as? ManifestTransactionFailure, .expected)
+        }
+
+        let remainingPaths = FileManager.default.enumerator(atPath: root.path)?.allObjects
+            .compactMap { $0 as? String } ?? []
+        XCTAssertFalse(remainingPaths.contains { $0.contains(session.id.uuidString.lowercased()) })
+    }
+
     func testExternalSourceInstallCopiesAndLeavesInputInPlace() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -130,6 +177,46 @@ final class AnalysisSessionStoreTests: XCTestCase {
                 .systemFileNumber
             ] as? NSNumber,
             inputFileNumber
+        )
+    }
+
+    func testRecordedSourceFinalizationAppliesPolicyToExistingOutputAndFinalSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let probe = RecordedOutputPolicyProbe()
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            recordedSourceMove: { fileManager, input, source in
+                try probe.inspect(fileManager: fileManager, input: input)
+                try fileManager.moveItem(at: input, to: source)
+            },
+            recordingOutputPolicy: { fileManager, url, protection in
+                try probe.applyPolicy(
+                    fileManager: fileManager,
+                    url: url,
+                    protection: protection
+                )
+            }
+        )
+        let identity = UserSessionIdentity(userID: "user-a", generation: 7)
+        let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let session = makeSession(owner: identity.userID, id: draft.draft.sessionID)
+        let paths = try await store.createProvisional(session)
+        try Data([7, 8, 9]).write(to: draft.output)
+
+        try await store.finalizeRecordedSourceByMoving(
+            draft.output,
+            for: session,
+            expectedOwnerUserID: identity.userID
+        )
+
+        XCTAssertEqual(probe.policyURL, draft.output.standardizedFileURL)
+        XCTAssertEqual(probe.protection, .completeUnlessOpen)
+        XCTAssertEqual(probe.input, draft.output.standardizedFileURL)
+        XCTAssertTrue(probe.isExcludedFromBackup)
+        XCTAssertTrue(
+            try paths.source.resourceValues(forKeys: [.isExcludedFromBackupKey])
+                .isExcludedFromBackup == true
         )
     }
 
@@ -244,7 +331,7 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: recoverablePartial.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanOutput.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: orphanOutput.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: orphanPartial.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: formalPartial.path))
@@ -686,6 +773,43 @@ final class AnalysisSessionStoreTests: XCTestCase {
 
 private enum RecordingMoveFailure: Error, Equatable {
     case expected
+}
+
+private final class RecordedOutputPolicyProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var policyObservation: (URL, FileProtectionType)?
+    private var moveObservation: (URL, Bool)?
+
+    var policyURL: URL? { lock.withLock { policyObservation?.0 } }
+    var protection: FileProtectionType? { lock.withLock { policyObservation?.1 } }
+    var input: URL? { lock.withLock { moveObservation?.0 } }
+    var isExcludedFromBackup: Bool { lock.withLock { moveObservation?.1 == true } }
+
+    func applyPolicy(
+        fileManager: FileManager,
+        url: URL,
+        protection: FileProtectionType
+    ) throws {
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableURL = url
+        try mutableURL.setResourceValues(values)
+        try fileManager.setAttributes(
+            [.protectionKey: protection],
+            ofItemAtPath: url.path
+        )
+        lock.withLock {
+            policyObservation = (url.standardizedFileURL, protection)
+        }
+    }
+
+    func inspect(fileManager: FileManager, input: URL) throws {
+        let isExcluded = try input.resourceValues(forKeys: [.isExcludedFromBackupKey])
+            .isExcludedFromBackup == true
+        lock.withLock {
+            moveObservation = (input.standardizedFileURL, isExcluded)
+        }
+    }
 }
 
 private final class PartialPolicyFailingFileManager: FileManager {

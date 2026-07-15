@@ -153,7 +153,11 @@ actor AnalysisSessionStore {
         guard !fileManager.fileExists(atPath: sessionManifest.path),
               let data = try? Data(contentsOf: manifest),
               let persisted = try? JSONDecoder().decode(RecordingDraft.self, from: data),
-              persisted == draft else {
+              persisted == draft,
+              persisted.isValid(
+                sessionID: draft.sessionID,
+                ownerUserID: expectedIdentity.userID
+              ) else {
             throw AnalysisSessionStoreError.invalidRecordingDraft
         }
         try fileManager.removeItem(at: directory)
@@ -174,7 +178,13 @@ actor AnalysisSessionStore {
             try write(session, to: paths.manifest)
             return paths
         } catch {
-            try? fileManager.removeItem(at: paths.directory)
+            if !hasValidRecordingDraft(
+                in: paths.directory,
+                sessionID: session.id,
+                ownerUserID: session.ownerUserID
+            ) {
+                try? fileManager.removeItem(at: paths.directory)
+            }
             throw error
         }
     }
@@ -259,9 +269,7 @@ actor AnalysisSessionStore {
         let manifest = paths.directory.appendingPathComponent(".recording-draft.json")
         guard let data = try? Data(contentsOf: manifest),
               let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
-              draft.sessionID == session.id,
-              draft.ownerUserID == expectedOwnerUserID,
-              draft.outputFileName == "recording_\(session.id.uuidString.lowercased()).mov" else {
+              draft.isValid(sessionID: session.id, ownerUserID: expectedOwnerUserID) else {
             throw AnalysisSessionStoreError.invalidRecordingDraft
         }
 
@@ -495,9 +503,7 @@ actor AnalysisSessionStore {
         let draftManifest = directory.appendingPathComponent(".recording-draft.json")
         if let data = try? Data(contentsOf: draftManifest),
            let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
-           draft.sessionID == sessionID,
-           draft.ownerUserID == ownerUserID,
-           draft.outputFileName == "recording_\(sessionID.uuidString.lowercased()).mov" {
+           draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID) {
             return true
         }
         return false
@@ -506,7 +512,20 @@ actor AnalysisSessionStore {
     private static func isRecordingArtifact(_ url: URL) -> Bool {
         let name = url.lastPathComponent.drop(while: { $0 == "." })
         return name.hasPrefix("recording_")
-            && ["mov", "partial", "tmp", "temp"].contains(url.pathExtension.lowercased())
+            && ["partial", "tmp", "temp"].contains(url.pathExtension.lowercased())
+    }
+
+    private func hasValidRecordingDraft(
+        in directory: URL,
+        sessionID: UUID,
+        ownerUserID: String
+    ) -> Bool {
+        let manifest = directory.appendingPathComponent(".recording-draft.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data) else {
+            return false
+        }
+        return draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID)
     }
 
     private func applyStoragePolicy(to url: URL) throws {
