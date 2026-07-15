@@ -71,7 +71,6 @@ protocol PhotoLibraryVideoServing: Sendable {
     func authorization() async -> PhotoLibraryAuthorization
     func requestAuthorization() async -> PhotoLibraryAuthorization
     func videos() async throws -> [PhotoLibraryVideo]
-    func thumbnailData(identifier: String, targetPixelSize: CGSize) async -> Data?
     func availability(identifier: String) async -> PhotoLibraryAvailability
     func changes() -> AsyncStream<Void>
     func writeAssetData(
@@ -125,47 +124,6 @@ actor PhotoLibraryVideoService: PhotoLibraryVideoServing {
             )
         }
         return PhotoLibraryVideo.sorted(values)
-    }
-
-    func thumbnailData(identifier: String, targetPixelSize: CGSize) async -> Data? {
-        guard let asset = asset(identifier: identifier) else { return nil }
-        let manager = imageManager
-        let options = PHImageRequestOptions()
-        options.isNetworkAccessAllowed = false
-        options.deliveryMode = .highQualityFormat
-        options.resizeMode = .fast
-        let state = PhotoKitRequestState<Data?>()
-
-        do {
-            return try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    state.install(continuation)
-                    if Task.isCancelled {
-                        state.cancel()
-                        return
-                    }
-                    let requestID = manager.requestImage(
-                        for: asset,
-                        targetSize: targetPixelSize,
-                        contentMode: .aspectFill,
-                        options: options
-                    ) { image, info in
-                        let isCancelled = info?[PHImageCancelledKey] as? Bool == true
-                        let isDegraded = info?[PHImageResultIsDegradedKey] as? Bool == true
-                        let failed = info?[PHImageErrorKey] != nil
-                        let data = isCancelled || isDegraded || failed
-                            ? nil
-                            : image?.jpegData(compressionQuality: 0.9)
-                        state.complete(.success(data))
-                    }
-                    state.installRequest(requestID) { manager.cancelImageRequest($0) }
-                }
-            } onCancel: {
-                state.cancel()
-            }
-        } catch {
-            return nil
-        }
     }
 
     func availability(identifier: String) async -> PhotoLibraryAvailability {
