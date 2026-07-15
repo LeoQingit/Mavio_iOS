@@ -28,6 +28,19 @@ struct RecordingGuideViewport: Equatable, Sendable {
     let size: CGSize
     let safeArea: RecordingGuideSafeArea
     let displayScale: CGFloat
+    let landscapeOrientation: RecordingLandscapeOrientation
+
+    init(
+        size: CGSize,
+        safeArea: RecordingGuideSafeArea,
+        displayScale: CGFloat,
+        landscapeOrientation: RecordingLandscapeOrientation = .landscapeRight
+    ) {
+        self.size = size
+        self.safeArea = safeArea
+        self.displayScale = displayScale
+        self.landscapeOrientation = landscapeOrientation
+    }
 }
 
 enum RecordingGuideLayout {
@@ -63,7 +76,7 @@ enum RecordingGuideLayout {
 
     static let navigationControlDiameter = RecordingDesign.Size.navigationControlDiameter
     static let navigationIconSize = RecordingDesign.Size.navigationIcon
-    static let navigationCenterSafeEdge = RecordingDesign.Spacing.navigationHorizontalSafeEdge
+    static let navigationOuterScreenEdge = RecordingDesign.Spacing.navigationHorizontalSafeEdge
     static let finalActionDiameter = RecordingDesign.Size.finalActionDiameter
     static let finalActionIconSize = RecordingDesign.Size.reminderIcon
 
@@ -129,8 +142,8 @@ enum RecordingGuideLayout {
 
     static func closeControlFrame(in viewport: RecordingGuideViewport) -> CGRect {
         CGRect(
-            x: viewport.safeArea.leading + closeSafeLeading,
-            y: viewport.safeArea.top + closeSafeTop,
+            x: closeSafeLeading,
+            y: closeSafeTop,
             width: closeControlSize,
             height: closeControlSize
         )
@@ -146,10 +159,14 @@ enum RecordingGuideLayout {
     }
 
     static func backControlFrame(in viewport: RecordingGuideViewport) -> CGRect {
-        navigationFrame(
-            centerX: viewport.safeArea.leading + navigationCenterSafeEdge,
-            diameter: navigationControlDiameter,
-            in: viewport
+        let cameraInset = viewport.landscapeOrientation == .landscapeLeft
+            ? viewport.safeArea.leading
+            : 0
+        return CGRect(
+            x: cameraInset + navigationOuterScreenEdge,
+            y: (viewport.size.height - navigationControlDiameter) / 2,
+            width: navigationControlDiameter,
+            height: navigationControlDiameter
         )
     }
 
@@ -158,10 +175,14 @@ enum RecordingGuideLayout {
         in viewport: RecordingGuideViewport
     ) -> CGRect {
         let diameter = page.controls.primaryDiameter
-        return navigationFrame(
-            centerX: viewport.size.width - viewport.safeArea.trailing - navigationCenterSafeEdge,
-            diameter: diameter,
-            in: viewport
+        let cameraInset = viewport.landscapeOrientation == .landscapeRight
+            ? viewport.safeArea.trailing
+            : 0
+        return CGRect(
+            x: viewport.size.width - cameraInset - navigationOuterScreenEdge - diameter,
+            y: (viewport.size.height - diameter) / 2,
+            width: diameter,
+            height: diameter
         )
     }
 
@@ -189,8 +210,8 @@ enum RecordingGuideLayout {
         displayScale: CGFloat
     ) -> CGSize {
         let reservedEdges = 2 * (
-            navigationCenterSafeEdge +
-            (navigationControlDiameter / 2) +
+            navigationOuterScreenEdge +
+            navigationControlDiameter +
             compactOuterImageGap
         )
         let reservedGaps = 3 * guidelineImageGap
@@ -202,7 +223,8 @@ enum RecordingGuideLayout {
         if width == guidelineMaximumSize.width {
             height = guidelineMaximumSize.height
         } else {
-            height = width * guidelineMaximumSize.height / guidelineMaximumSize.width
+            let proportionalHeight = width * guidelineMaximumSize.height / guidelineMaximumSize.width
+            height = floor(proportionalHeight * scale) / scale
         }
         return CGSize(width: width, height: height)
     }
@@ -231,7 +253,7 @@ enum RecordingGuideLayout {
         guidelineImageFrames(in: viewport).map { image in
             CGRect(
                 x: image.minX,
-                y: image.minY + guidelineLabelTop,
+                y: image.maxY + guidelineLabelTop,
                 width: image.width,
                 height: guidelineLabelLineHeight
             )
@@ -242,11 +264,11 @@ enum RecordingGuideLayout {
         for kind: RecordingGuidelineKind,
         in viewport: RecordingGuideViewport
     ) -> CGRect {
-        let image = guidelineImageFrames(in: viewport)[0]
+        let label = guidelineLabelFrames(in: viewport)[0]
         let width = kind == .height ? heightDescriptionWidth : zoomDescriptionWidth
         return CGRect(
             x: (viewport.size.width - width) / 2,
-            y: image.maxY + guidelineDescriptionTop,
+            y: label.maxY + guidelineDescriptionTop,
             width: width,
             height: CGFloat(guidelineDescriptionMaximumLines) * guidelineDescriptionLineHeight
         )
@@ -292,18 +314,6 @@ enum RecordingGuideLayout {
         }
     }
 
-    private static func navigationFrame(
-        centerX: CGFloat,
-        diameter: CGFloat,
-        in viewport: RecordingGuideViewport
-    ) -> CGRect {
-        CGRect(
-            x: centerX - (diameter / 2),
-            y: (viewport.size.height - diameter) / 2,
-            width: diameter,
-            height: diameter
-        )
-    }
 }
 
 private struct RecordingGuideViewportOverrideKey: EnvironmentKey {

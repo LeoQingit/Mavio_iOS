@@ -14,16 +14,28 @@ final class MavioAppDelegate: NSObject, UIApplicationDelegate {
 struct MavioApp: App {
     @UIApplicationDelegateAdaptor(MavioAppDelegate.self) private var appDelegate
 
+    #if DEBUG
+    private let recordingGuideFixture = RecordingGuideDebugFixtureConfiguration(
+        arguments: ProcessInfo.processInfo.arguments
+    )
+    #endif
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .task {
-                    #if DEBUG
-                    if let user = DebugUserBootstrap.user() {
-                        await UserCore.shared.update(user: user)
+            #if DEBUG
+            if let recordingGuideFixture {
+                RecordingGuideDebugFixtureView(configuration: recordingGuideFixture)
+            } else {
+                ContentView()
+                    .task {
+                        if let user = DebugUserBootstrap.user() {
+                            await UserCore.shared.update(user: user)
+                        }
                     }
-                    #endif
-                }
+            }
+            #else
+            ContentView()
+            #endif
         }
     }
 }

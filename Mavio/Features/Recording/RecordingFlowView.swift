@@ -9,20 +9,34 @@ enum RecordingFlowViewAction {
 
 struct RecordingFlowView: View {
     let flow: RecordingFlow
+    let guideTransitionProgressOverride: Double?
     let onAction: (RecordingFlowViewAction) -> Void
 
     @Environment(\.displayScale) private var displayScale
 
     init(
         flow: RecordingFlow,
+        guideTransitionProgressOverride: Double? = nil,
         onAction: @escaping (RecordingFlowViewAction) -> Void
     ) {
         self.flow = flow
+        self.guideTransitionProgressOverride = guideTransitionProgressOverride
         self.onAction = onAction
     }
 
     var body: some View {
         GeometryReader { geometry in
+            let safeArea = RecordingGuideSafeArea(
+                top: geometry.safeAreaInsets.top,
+                leading: geometry.safeAreaInsets.leading,
+                bottom: geometry.safeAreaInsets.bottom,
+                trailing: geometry.safeAreaInsets.trailing
+            )
+            let physicalSize = CGSize(
+                width: geometry.size.width + safeArea.leading + safeArea.trailing,
+                height: geometry.size.height + safeArea.top + safeArea.bottom
+            )
+
             ZStack {
                 Color(red: 12 / 255, green: 12 / 255, blue: 16 / 255)
                     .ignoresSafeArea()
@@ -34,14 +48,10 @@ struct RecordingFlowView: View {
                 }
             }
             .environment(\.recordingGuideViewportOverride, RecordingGuideViewport(
-                size: geometry.size,
-                safeArea: RecordingGuideSafeArea(
-                    top: geometry.safeAreaInsets.top,
-                    leading: geometry.safeAreaInsets.leading,
-                    bottom: geometry.safeAreaInsets.bottom,
-                    trailing: geometry.safeAreaInsets.trailing
-                ),
-                displayScale: displayScale
+                size: physicalSize,
+                safeArea: safeArea,
+                displayScale: displayScale,
+                landscapeOrientation: flow.lockedLandscape
             ))
         }
         .preferredColorScheme(.dark)
@@ -56,6 +66,7 @@ struct RecordingFlowView: View {
             if let transition = flow.guideTransition {
                 RecordingDirectionalGuideTransition(
                     transition: transition,
+                    progressOverride: guideTransitionProgressOverride,
                     onCompletion: {
                         flow.completeGuideTransition(id: transition.id)
                     }

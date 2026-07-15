@@ -140,6 +140,10 @@ final class RecordingFlow {
         return page != .reminders
     }
 
+    var lockedLandscape: RecordingLandscapeOrientation {
+        orientationController.lockedLandscape ?? .landscapeRight
+    }
+
     var permissionAlert: RecordingPermissionAlert? {
         guard case let .permissionAlert(alert) = route else { return nil }
         return alert

@@ -48,10 +48,15 @@ enum RecordingLandscapeOrientation: Equatable, Sendable {
 
 @MainActor
 protocol RecordingOrientationControlling: AnyObject {
+    var lockedLandscape: RecordingLandscapeOrientation? { get }
     func prepareForPortraitEntry() async throws
     func enterLandscape() async throws
     func leaveForPortrait() async
     func recordRecentLandscape(_ orientation: RecordingLandscapeOrientation)
+}
+
+extension RecordingOrientationControlling {
+    var lockedLandscape: RecordingLandscapeOrientation? { nil }
 }
 
 @MainActor

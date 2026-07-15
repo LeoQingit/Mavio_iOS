@@ -46,7 +46,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
         XCTAssertEqual(RecordingGuideLayout.skipPressedOpacity, 0.8)
         XCTAssertEqual(RecordingGuideLayout.navigationControlDiameter, 56)
         XCTAssertEqual(RecordingGuideLayout.navigationIconSize, 32)
-        XCTAssertEqual(RecordingGuideLayout.navigationCenterSafeEdge, 32)
+        XCTAssertEqual(RecordingGuideLayout.navigationOuterScreenEdge, 32)
         XCTAssertEqual(RecordingGuideLayout.finalActionDiameter, 80)
         XCTAssertEqual(RecordingGuideLayout.finalActionIconSize, 40)
         XCTAssertTrue(RecordingGuideLayout.controlsEnabled(isTransitioning: false))
@@ -120,7 +120,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
         XCTAssertEqual(frames[3].maxX, 700.5)
         XCTAssertEqual(labels.map(\.midX), frames.map(\.midX))
         XCTAssertTrue(zip(labels, frames).allSatisfy { label, image in
-            label.minY - image.minY == 12 && label.height == 16
+            label.minY - image.maxY == 12 && label.height == 16
         })
         XCTAssertEqual(RecordingGuideLayout.guidelineLabelFontSize, 12)
         XCTAssertEqual(RecordingGuideLayout.guidelineLabelLineHeight, 16)
@@ -152,13 +152,13 @@ final class RecordingGuideLayoutTests: XCTestCase {
         )
 
         let heightDescription = RecordingGuideLayout.guidelineDescriptionFrame(for: .height, in: viewport)
-        XCTAssertEqual(heightDescription, CGRect(x: 217.5, y: 265.5, width: 377, height: 30))
-        XCTAssertEqual(heightDescription.minY - frames[0].maxY, 23)
+        XCTAssertEqual(heightDescription, CGRect(x: 217.5, y: 293.5, width: 377, height: 30))
+        XCTAssertEqual(heightDescription.minY - labels[0].maxY, 23)
         let zoomDescription = RecordingGuideLayout.guidelineDescriptionFrame(for: .zoom, in: viewport)
-        XCTAssertEqual(zoomDescription, CGRect(x: 217, y: 265.5, width: 378, height: 30))
+        XCTAssertEqual(zoomDescription, CGRect(x: 217, y: 293.5, width: 378, height: 30))
     }
 
-    func testCompactGuidelineEquationPreservesEdgesGapsAspectAndLabelAxes() {
+    func testCompactGuidelineFramesPreserveControlGapsAndAlignBothAxesToPixels() {
         let viewport = compactViewport()
         let frames = RecordingGuideLayout.guidelineImageFrames(in: viewport)
         let labels = RecordingGuideLayout.guidelineLabelFrames(in: viewport)
@@ -166,24 +166,27 @@ final class RecordingGuideLayoutTests: XCTestCase {
         let rightNavigation = RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport)
 
         XCTAssertEqual(RecordingGuideLayout.compactOuterImageGap, 23)
-        XCTAssertEqual(frames.map(\.width), [120, 120, 120, 120])
+        XCTAssertEqual(frames.map(\.width), [106, 106, 106, 106])
+        XCTAssertEqual(frames.map(\.height), [82, 82, 82, 82])
         XCTAssertEqual(frames[0].minX - leftNavigation.maxX, 23)
         XCTAssertEqual(rightNavigation.minX - frames[3].maxX, 23)
         XCTAssertEqual(frames[1].minX - frames[0].maxX, 7)
         XCTAssertEqual(frames[2].minX - frames[1].maxX, 7)
         XCTAssertEqual(frames[3].minX - frames[2].maxX, 7)
-        XCTAssertEqual(frames[0].height / frames[0].width, 110.0 / 142.0, accuracy: 0.000_001)
         XCTAssertLessThanOrEqual(frames[0].width, 142)
         XCTAssertLessThanOrEqual(frames[0].height, 110)
         XCTAssertEqual(labels.map(\.midX), frames.map(\.midX))
         XCTAssertTrue(zip(labels, frames).allSatisfy { label, image in
-            label.minY - image.minY == 12 && label.height == 16
+            label.minY - image.maxY == 12 && label.height == 16
         })
 
         for frame in frames {
             assertPixelAligned(frame.minX, scale: viewport.displayScale)
             assertPixelAligned(frame.midX, scale: viewport.displayScale)
             assertPixelAligned(frame.maxX, scale: viewport.displayScale)
+            assertPixelAligned(frame.minY, scale: viewport.displayScale)
+            assertPixelAligned(frame.midY, scale: viewport.displayScale)
+            assertPixelAligned(frame.maxY, scale: viewport.displayScale)
         }
 
         XCTAssertEqual(
@@ -192,12 +195,12 @@ final class RecordingGuideLayoutTests: XCTestCase {
         )
     }
 
-    func testControlFramesUseSafeAreaAndScreenCenterAnchors() {
+    func testControlFramesUsePhysicalScreenAndDefaultTrailingCameraSide() {
         let viewport = regularViewport()
 
         XCTAssertEqual(
             RecordingGuideLayout.closeControlFrame(in: viewport),
-            CGRect(x: 68, y: 56, width: 44, height: 44)
+            CGRect(x: 24, y: 56, width: 44, height: 44)
         )
         XCTAssertEqual(
             RecordingGuideLayout.titleFrame(in: viewport),
@@ -209,15 +212,45 @@ final class RecordingGuideLayoutTests: XCTestCase {
         )
         XCTAssertEqual(
             RecordingGuideLayout.backControlFrame(in: viewport),
-            CGRect(x: 48, y: 159.5, width: 56, height: 56)
+            CGRect(x: 32, y: 159.5, width: 56, height: 56)
         )
         XCTAssertEqual(
             RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport),
-            CGRect(x: 708, y: 159.5, width: 56, height: 56)
+            CGRect(x: 680, y: 159.5, width: 56, height: 56)
         )
         XCTAssertEqual(
             RecordingGuideLayout.primaryControlFrame(for: .reminders, in: viewport),
-            CGRect(x: 696, y: 147.5, width: 80, height: 80)
+            CGRect(x: 656, y: 147.5, width: 80, height: 80)
+        )
+    }
+
+    func testLandscapeDirectionsPutOnlyCameraSideControlsInsideSafeArea() {
+        let left = regularViewport(orientation: .landscapeLeft)
+        XCTAssertEqual(
+            RecordingGuideLayout.backControlFrame(in: left),
+            CGRect(x: 76, y: 159.5, width: 56, height: 56)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.primaryControlFrame(for: .height, in: left),
+            CGRect(x: 724, y: 159.5, width: 56, height: 56)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.primaryControlFrame(for: .reminders, in: left),
+            CGRect(x: 700, y: 147.5, width: 80, height: 80)
+        )
+
+        let right = regularViewport(orientation: .landscapeRight)
+        XCTAssertEqual(
+            RecordingGuideLayout.backControlFrame(in: right),
+            CGRect(x: 32, y: 159.5, width: 56, height: 56)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.primaryControlFrame(for: .height, in: right),
+            CGRect(x: 680, y: 159.5, width: 56, height: 56)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.primaryControlFrame(for: .reminders, in: right),
+            CGRect(x: 656, y: 147.5, width: 80, height: 80)
         )
     }
 
@@ -320,87 +353,32 @@ final class RecordingGuideLayoutTests: XCTestCase {
         await flow.advanceGuide()
         XCTAssertTrue(flow.isTransitioning)
         XCTAssertEqual(flow.guideTransition?.direction, .forward)
-        let forward = try XCTUnwrap(flow.guideTransition)
+        _ = try XCTUnwrap(flow.guideTransition)
+        addTransitionFixture(
+            flow: flow,
+            viewport: viewport,
+            name: "transition-forward-midpoint-812x375"
+        )
         await waitForRenderedTransition(flow)
         XCTAssertEqual(flow.route, .guide(.height))
         XCTAssertFalse(flow.isTransitioning)
         XCTAssertNil(flow.guideTransition)
-        addTransitionFixture(
-            transition: forward,
-            viewport: viewport,
-            name: "transition-forward-midpoint-812x375"
-        )
 
         await flow.advanceGuide()
         await waitForRenderedTransition(flow)
         XCTAssertEqual(flow.route, .guide(.zoom))
         await flow.backGuide()
         XCTAssertEqual(flow.guideTransition?.direction, .backward)
-        let backward = try XCTUnwrap(flow.guideTransition)
+        _ = try XCTUnwrap(flow.guideTransition)
+        addTransitionFixture(
+            flow: flow,
+            viewport: viewport,
+            name: "transition-backward-midpoint-812x375"
+        )
         await waitForRenderedTransition(flow)
         XCTAssertEqual(flow.route, .guide(.height))
         XCTAssertFalse(flow.isTransitioning)
         XCTAssertNil(flow.guideTransition)
-        addTransitionFixture(
-            transition: backward,
-            viewport: viewport,
-            name: "transition-backward-midpoint-812x375"
-        )
-    }
-
-    @MainActor
-    func testStructuralFixturesForEveryPageSizeAndLandscapeDirection() {
-        for fixture in RecordingGuideFixture.all {
-            let view = RecordingGuideView(
-                page: fixture.page,
-                isTransitioning: false,
-                onAction: { _ in }
-            )
-            .environment(\.recordingGuideViewportOverride, fixture.viewport)
-            .environment(\.displayScale, fixture.viewport.displayScale)
-            let hosted = host(view, size: fixture.viewport.size)
-            let image = snapshot(
-                host: hosted,
-                size: fixture.viewport.size,
-                scale: fixture.viewport.displayScale
-            )
-
-            XCTAssertEqual(image.size, fixture.viewport.size)
-            XCTAssertEqual(
-                image.cgImage?.width,
-                Int(fixture.viewport.size.width * fixture.viewport.displayScale)
-            )
-            XCTAssertEqual(
-                image.cgImage?.height,
-                Int(fixture.viewport.size.height * fixture.viewport.displayScale)
-            )
-            assertControlVisible(
-                RecordingGuideLayout.closeControlFrame(in: fixture.viewport),
-                in: image,
-                name: "close"
-            )
-            if fixture.page.controls.showsSkip {
-                assertControlVisible(
-                    RecordingGuideLayout.skipHitFrame(in: fixture.viewport),
-                    in: image,
-                    name: "skip"
-                )
-            }
-            if fixture.page.controls.showsBack {
-                assertControlVisible(
-                    RecordingGuideLayout.backControlFrame(in: fixture.viewport),
-                    in: image,
-                    name: "back"
-                )
-            }
-            assertControlVisible(
-                RecordingGuideLayout.primaryControlFrame(for: fixture.page, in: fixture.viewport),
-                in: image,
-                name: "primary"
-            )
-            addFixtureAttachment(image: image, name: fixture.name)
-            hosted.window.isHidden = true
-        }
     }
 
     @MainActor
@@ -413,7 +391,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
             additionalSafeAreaInsets: UIEdgeInsets(top: 0, left: 44, bottom: 21, right: 44)
         )
         defer { hosted.window.isHidden = true }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        try? await Task.sleep(for: .milliseconds(300))
         let nativeInsets = hosted.controller.view.safeAreaInsets
         let viewport = RecordingGuideViewport(
             size: RecordingGuideLayout.referenceCanvas,
@@ -430,32 +408,144 @@ final class RecordingGuideLayoutTests: XCTestCase {
             in: RecordingGuideLayout.closeControlFrame(in: viewport),
             image: image
         )
-        let zeroSafeAreaCoverage = brightPixelCoverage(
-            in: RecordingGuideLayout.closeControlFrame(
-                in: RecordingGuideViewport(
-                    size: viewport.size,
-                    safeArea: .zero,
-                    displayScale: viewport.displayScale
-                )
+        let legacySafeAreaCoverage = brightPixelCoverage(
+            in: CGRect(
+                x: viewport.safeArea.leading + RecordingGuideLayout.closeSafeLeading,
+                y: viewport.safeArea.top + RecordingGuideLayout.closeSafeTop,
+                width: RecordingGuideLayout.closeControlSize,
+                height: RecordingGuideLayout.closeControlSize
             ),
             image: image
         )
         XCTAssertGreaterThan(
             expectedCoverage,
             0.2,
-            "root=\(hosted.controller.view.safeAreaInsets), expected=\(expectedCoverage), zero=\(zeroSafeAreaCoverage)"
+            "root=\(hosted.controller.view.safeAreaInsets), expected=\(expectedCoverage), legacy=\(legacySafeAreaCoverage)"
         )
         XCTAssertLessThan(
-            zeroSafeAreaCoverage,
+            legacySafeAreaCoverage,
             0.1
         )
+
+        let expectedPrimaryCoverage = brightPixelCoverage(
+            in: RecordingGuideLayout.primaryControlFrame(for: .tripod, in: viewport),
+            image: image
+        )
+        let unprotectedPrimaryCoverage = brightPixelCoverage(
+            in: RecordingGuideLayout.primaryControlFrame(
+                for: .tripod,
+                in: RecordingGuideViewport(
+                    size: viewport.size,
+                    safeArea: .zero,
+                    displayScale: viewport.displayScale,
+                    landscapeOrientation: .landscapeRight
+                )
+            ),
+            image: image
+        )
+        XCTAssertGreaterThan(expectedPrimaryCoverage, 0.5)
+        XCTAssertLessThan(unprotectedPrimaryCoverage, 0.2)
     }
 
-    private func regularViewport() -> RecordingGuideViewport {
+    @MainActor
+    func testFlowProvidesLockedLandscapeDirectionToProductionShell() async {
+        let orientation = RecordingGuideFixtureOrientation(lockedLandscape: .landscapeLeft)
+        let flow = makeHostedFlow(orientation: orientation)
+
+        await flow.start(source: .profile)
+
+        XCTAssertEqual(flow.lockedLandscape, .landscapeLeft)
+    }
+
+    #if DEBUG
+    func testDebugLaunchFixtureRequiresExplicitPageCanvasAndOrientation() throws {
+        for page in RecordingGuidePage.allCases {
+            for (canvasName, canvas) in [
+                ("812x375", RecordingGuideLayout.referenceCanvas),
+                ("667x375", RecordingGuideLayout.compactCanvas)
+            ] {
+                for (orientationName, orientation, fileOrientation) in [
+                    ("landscapeLeft", RecordingLandscapeOrientation.landscapeLeft, "landscape-left"),
+                    ("landscapeRight", RecordingLandscapeOrientation.landscapeRight, "landscape-right")
+                ] {
+                    let configuration = try XCTUnwrap(
+                        RecordingGuideDebugFixtureConfiguration(arguments: [
+                            "Mavio",
+                            "--recording-guide-fixture",
+                            "--recording-guide-page", String(describing: page),
+                            "--recording-guide-canvas", canvasName,
+                            "--recording-guide-orientation", orientationName
+                        ])
+                    )
+
+                    XCTAssertEqual(configuration.page, page)
+                    XCTAssertEqual(configuration.canvas, canvas)
+                    XCTAssertEqual(configuration.orientation, orientation)
+                    XCTAssertEqual(
+                        configuration.screenshotName,
+                        "guide-\(page)-\(fileOrientation)-\(canvasName).png"
+                    )
+                    XCTAssertTrue(
+                        configuration.matches(
+                            currentOrientation: orientation,
+                            canvas: canvas
+                        )
+                    )
+                    XCTAssertFalse(
+                        configuration.matches(
+                            currentOrientation: orientation == .landscapeLeft
+                                ? .landscapeRight
+                                : .landscapeLeft,
+                            canvas: canvas
+                        )
+                    )
+                    XCTAssertFalse(
+                        configuration.matches(
+                            currentOrientation: orientation,
+                            canvas: CGSize(width: canvas.width - 1, height: canvas.height)
+                        )
+                    )
+                    XCTAssertTrue(configuration.isReady(
+                        route: .guide(page),
+                        isContentVisible: true,
+                        hasTransition: false
+                    ))
+                    XCTAssertFalse(configuration.isReady(
+                        route: nil,
+                        isContentVisible: true,
+                        hasTransition: false
+                    ))
+                    XCTAssertFalse(configuration.isReady(
+                        route: .guide(page),
+                        isContentVisible: false,
+                        hasTransition: false
+                    ))
+                    XCTAssertFalse(configuration.isReady(
+                        route: .guide(page),
+                        isContentVisible: true,
+                        hasTransition: true
+                    ))
+                }
+            }
+        }
+
+        XCTAssertNil(RecordingGuideDebugFixtureConfiguration(arguments: [
+            "Mavio",
+            "--recording-guide-fixture",
+            "--recording-guide-page", "height",
+            "--recording-guide-canvas", "812x375"
+        ]))
+    }
+    #endif
+
+    private func regularViewport(
+        orientation: RecordingLandscapeOrientation = .landscapeRight
+    ) -> RecordingGuideViewport {
         RecordingGuideViewport(
             size: RecordingGuideLayout.referenceCanvas,
             safeArea: RecordingGuideSafeArea(top: 0, leading: 44, bottom: 21, trailing: 44),
-            displayScale: 3
+            displayScale: 3,
+            landscapeOrientation: orientation
         )
     }
 
@@ -537,12 +627,15 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func makeHostedFlow() -> RecordingFlow {
-        RecordingFlow(
+    private func makeHostedFlow(
+        orientation: RecordingGuideFixtureOrientation? = nil
+    ) -> RecordingFlow {
+        let orientation = orientation ?? RecordingGuideFixtureOrientation()
+        return RecordingFlow(
             userIDProvider: { "fixture-user" },
             gateFactory: { _ in RecordingGuideFixtureGate() },
             guideMarker: RecordingGuideFixtureMarker(),
-            orientationController: RecordingGuideFixtureOrientation(),
+            orientationController: orientation,
             sleeper: RecordingGuideFixtureSleeper()
         )
     }
@@ -557,26 +650,68 @@ final class RecordingGuideLayoutTests: XCTestCase {
 
     @MainActor
     private func addTransitionFixture(
-        transition: RecordingGuideTransition,
+        flow: RecordingFlow,
         viewport: RecordingGuideViewport,
         name: String
     ) {
-        var completionCalled = false
-        let view = RecordingDirectionalGuideTransition(
-            transition: transition,
-            progressOverride: 0.5,
-            onCompletion: { completionCalled = true }
-        ) { page in
-            RecordingGuideView(page: page, isTransitioning: true, onAction: { _ in })
-        }
-        .environment(\.recordingGuideViewportOverride, viewport)
+        let view = RecordingFlowView(
+            flow: flow,
+            guideTransitionProgressOverride: 0.5,
+            onAction: { _ in }
+        )
         .environment(\.displayScale, viewport.displayScale)
         let hosted = host(view, size: viewport.size)
         let image = snapshot(host: hosted, size: viewport.size, scale: viewport.displayScale)
 
-        XCTAssertFalse(completionCalled)
+        XCTAssertNotNil(flow.guideTransition)
+        XCTAssertEqual(image.size, viewport.size)
+        assertGuideBackgroundReachesPhysicalVerticalEdges(image)
         addFixtureAttachment(image: image, name: name)
         hosted.window.isHidden = true
+    }
+
+    @MainActor
+    private func assertGuideBackgroundReachesPhysicalVerticalEdges(
+        _ image: UIImage,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let cgImage = image.cgImage else {
+            XCTFail("Transition fixture has no CGImage", file: file, line: line)
+            return
+        }
+        let x = cgImage.width / 2
+        for y in [0, cgImage.height - 1] {
+            guard let components = rgbaPixel(in: cgImage, x: x, y: y) else {
+                XCTFail("Could not sample transition edge pixel", file: file, line: line)
+                continue
+            }
+            XCTAssertEqual(components[0], 12, accuracy: 1, file: file, line: line)
+            XCTAssertEqual(components[1], 12, accuracy: 1, file: file, line: line)
+            XCTAssertEqual(components[2], 16, accuracy: 1, file: file, line: line)
+            XCTAssertEqual(components[3], 255, accuracy: 1, file: file, line: line)
+        }
+    }
+
+    private func rgbaPixel(in image: CGImage, x: Int, y: Int) -> [UInt8]? {
+        guard let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else {
+            return nil
+        }
+        var components = [UInt8](repeating: 0, count: 4)
+        guard let context = CGContext(
+            data: &components,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue
+                | CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return components
     }
 
     @MainActor
@@ -621,36 +756,6 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 }
 
-private struct RecordingGuideFixture {
-    let page: RecordingGuidePage
-    let orientationName: String
-    let viewport: RecordingGuideViewport
-
-    var name: String {
-        "guide-\(page)-\(orientationName)-\(Int(viewport.size.width))x\(Int(viewport.size.height))"
-    }
-
-    static let all: [RecordingGuideFixture] = {
-        let regular = RecordingGuideViewport(
-            size: RecordingGuideLayout.referenceCanvas,
-            safeArea: RecordingGuideSafeArea(top: 0, leading: 44, bottom: 21, trailing: 44),
-            displayScale: 3
-        )
-        let compact = RecordingGuideViewport(
-            size: RecordingGuideLayout.compactCanvas,
-            safeArea: .zero,
-            displayScale: 2
-        )
-        return [regular, compact].flatMap { viewport in
-            ["landscape-left", "landscape-right"].flatMap { orientation in
-                RecordingGuidePage.allCases.map { page in
-                    RecordingGuideFixture(page: page, orientationName: orientation, viewport: viewport)
-                }
-            }
-        }
-    }()
-}
-
 private struct RecordingGuideFixtureGate: RecordingEntryGating {
     func begin() async -> RecordingEntryDecision? { .showGuide }
     func respondToPermissionAlert(_ action: RecordingPermissionAlertAction) async {}
@@ -663,6 +768,12 @@ private actor RecordingGuideFixtureMarker: RecordingGuideMarking {
 
 @MainActor
 private final class RecordingGuideFixtureOrientation: RecordingOrientationControlling {
+    var lockedLandscape: RecordingLandscapeOrientation?
+
+    init(lockedLandscape: RecordingLandscapeOrientation? = .landscapeRight) {
+        self.lockedLandscape = lockedLandscape
+    }
+
     func prepareForPortraitEntry() async throws {}
     func enterLandscape() async throws {}
     func leaveForPortrait() async {}
