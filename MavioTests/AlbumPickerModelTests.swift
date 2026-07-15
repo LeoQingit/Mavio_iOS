@@ -399,6 +399,427 @@ final class AlbumPickerModelTests: XCTestCase {
         ).targetPixelSize)
     }
 
+    func testMountedTokensProduceOneViewportFromCurrentSortedIdentifiers() async throws {
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(
+            service: AlbumPickerFakeService(videos: [video("a"), video("b"), video("c")]),
+            thumbnailLoader: loader
+        )
+        await model.load()
+        await loader.clearRecordedViewports()
+
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 240,
+            columnCount: 3,
+            displayScale: 3
+        ))
+        model.cellDidAppear(
+            token: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+            identifier: "b"
+        )
+        model.cellDidAppear(
+            token: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
+            identifier: "c"
+        )
+        try await waitUntil { await loader.lastViewport()?.visibleRange == 1..<3 }
+
+        let viewportValue = await loader.lastViewport()
+        let viewport = try XCTUnwrap(viewportValue)
+        XCTAssertEqual(viewport.orderedIdentifiers, ["a", "b", "c"])
+        XCTAssertEqual(viewport.itemsPerViewport, 6)
+        XCTAssertEqual(viewport.targetPixelSize, CGSize(width: 360, height: 360))
+    }
+
+    func testStaleDisappearTokenCannotRemoveReplacementCell() async throws {
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(
+            service: AlbumPickerFakeService(videos: [video("a")]),
+            thumbnailLoader: loader
+        )
+        await model.load()
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 3,
+            displayScale: 3
+        ))
+        let old = UUID()
+        let replacement = UUID()
+
+        model.cellDidAppear(token: old, identifier: "a")
+        model.cellDidAppear(token: replacement, identifier: "a")
+        model.cellDidDisappear(token: old)
+
+        try await waitUntil { await loader.lastViewport()?.visibleRange == 0..<1 }
+    }
+
+    func testDuplicateAppearForOneTokenIsIdempotent() async throws {
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(
+            service: AlbumPickerFakeService(videos: [video("a")]),
+            thumbnailLoader: loader
+        )
+        await model.load()
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 3,
+            displayScale: 3
+        ))
+        try await waitUntil { await loader.viewportCallCount > 0 }
+        await loader.clearRecordedViewports()
+        let token = UUID()
+
+        model.cellDidAppear(token: token, identifier: "a")
+        model.cellDidAppear(token: token, identifier: "a")
+
+        try await waitUntil { await loader.recordedViewports().compactMap { $0 }.count == 1 }
+        let nonNilViewports = await loader.recordedViewports().compactMap { $0 }
+        XCTAssertEqual(nonNilViewports.count, 1)
+    }
+
+    func testRapidGeometryAndDisappearChangesLeaveNewestViewportLast() async throws {
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(
+            service: AlbumPickerFakeService(videos: [video("a")]),
+            thumbnailLoader: loader
+        )
+        await model.load()
+        let token = UUID()
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 3,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: token, identifier: "a")
+        try await waitUntil {
+            await loader.lastViewport()?.targetPixelSize == CGSize(width: 360, height: 360)
+        }
+        let callsBeforeRapidChanges = await loader.viewportCallCount
+
+        model.updateGridMetrics(.init(
+            cellPointSide: 80,
+            viewportHeight: 160,
+            columnCount: 3,
+            displayScale: 3
+        ))
+        model.cellDidDisappear(token: token)
+
+        try await waitUntil {
+            let count = await loader.viewportCallCount
+            let last = await loader.lastViewport()
+            return count > callsBeforeRapidChanges && last == nil
+        }
+        let lastViewport = await loader.lastViewport()
+        XCTAssertNil(lastViewport)
+    }
+
+    func testRefreshRebuildsIndicesBeforePublishingViewport() async throws {
+        let service = AlbumPickerFakeService(videos: [video("a"), video("b")])
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 1,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: UUID(), identifier: "b")
+        try await waitUntil { await loader.lastViewport()?.visibleRange == 1..<2 }
+
+        await service.replaceVideos([video("b"), video("c")])
+
+        try await waitUntil {
+            let viewport = await loader.lastViewport()
+            return viewport?.orderedIdentifiers == ["b", "c"]
+                && viewport?.visibleRange == 0..<1
+        }
+        let viewportValue = await loader.lastViewport()
+        let viewport = try XCTUnwrap(viewportValue)
+        XCTAssertEqual(viewport.orderedIdentifiers, ["b", "c"])
+        XCTAssertEqual(viewport.visibleRange, 0..<1)
+    }
+
+    func testMemoryWarningReplaysOnlyTheCurrentViewport() async throws {
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(
+            service: AlbumPickerFakeService(videos: [video("a")]),
+            thumbnailLoader: loader
+        )
+        await model.load()
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 1,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: UUID(), identifier: "a")
+        try await waitUntil { await loader.lastViewport() != nil }
+        await loader.clearRecordedViewports()
+
+        await model.handleMemoryWarning()
+
+        let memoryWarningCount = await loader.memoryWarningCount
+        let replayed = await loader.recordedViewports().compactMap { $0 }
+        XCTAssertEqual(memoryWarningCount, 1)
+        XCTAssertEqual(replayed.count, 1)
+        XCTAssertEqual(replayed.first?.orderedIdentifiers, ["a"])
+    }
+
+    func testInvalidGridMetricsProduceNilTargetAndNilViewport() async throws {
+        XCTAssertNil(AlbumGridMetrics(
+            cellPointSide: 120,
+            viewportHeight: 0,
+            columnCount: 3,
+            displayScale: 3
+        ).itemsPerViewport)
+
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(
+            service: AlbumPickerFakeService(videos: [video("a")]),
+            thumbnailLoader: loader
+        )
+        await model.load()
+        let callsBeforeMetrics = await loader.viewportCallCount
+
+        model.updateGridMetrics(.init(
+            cellPointSide: 0,
+            viewportHeight: 120,
+            columnCount: 3,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: UUID(), identifier: "a")
+
+        try await waitUntil { await loader.viewportCallCount > callsBeforeMetrics }
+        XCTAssertNil(model.targetPixelSize)
+        let viewport = await loader.lastViewport()
+        XCTAssertNil(viewport)
+    }
+
+    func testEndAlbumClearsRegistrationsAndResetsLoader() async throws {
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(
+            service: AlbumPickerFakeService(videos: [video("a")]),
+            thumbnailLoader: loader
+        )
+        await model.load()
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 3,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: UUID(), identifier: "a")
+        try await waitUntil { await loader.lastViewport() != nil }
+
+        await model.endAlbum()
+        await loader.clearRecordedViewports()
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 3,
+            displayScale: 3
+        ))
+
+        let resetCount = await loader.resetCount
+        let viewportCallCount = await loader.viewportCallCount
+        let viewport = await loader.lastViewport()
+        XCTAssertEqual(resetCount, 1)
+        XCTAssertEqual(viewportCallCount, 0)
+        XCTAssertNil(viewport)
+        XCTAssertNil(model.targetPixelSize)
+    }
+
+    func testEndAlbumMakesResetTerminalAcrossAnInFlightViewportUpdate() async throws {
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(
+            service: AlbumPickerFakeService(videos: [video("a")]),
+            thumbnailLoader: loader
+        )
+        await model.load()
+        try await waitUntil { await loader.viewportCallCount == 1 }
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 1,
+            displayScale: 3
+        ))
+        try await waitUntil { await loader.viewportCallCount == 2 }
+        await loader.clearRecordedEvents()
+        await loader.setViewportUpdatesSuspended(true)
+        let originalToken = UUID()
+        model.cellDidAppear(token: originalToken, identifier: "a")
+        try await waitUntil { await loader.pendingViewportUpdateCount == 1 }
+
+        let ending = Task { await model.endAlbum() }
+        try await waitUntil { model.targetPixelSize == nil }
+        model.updateGridMetrics(.init(
+            cellPointSide: 80,
+            viewportHeight: 160,
+            columnCount: 2,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: UUID(), identifier: "a")
+
+        await loader.resumeViewportUpdates()
+        await ending.value
+        await loader.resumeViewportUpdates()
+
+        let events = await loader.recordedEvents()
+        XCTAssertEqual(events.count, 3)
+        XCTAssertEqual(events.first?.kind, .viewportStarted)
+        XCTAssertEqual(events.dropFirst().first?.kind, .viewportFinished)
+        XCTAssertEqual(events.last?.kind, .reset)
+        XCTAssertNil(model.targetPixelSize)
+
+        let callCountAfterReset = await loader.viewportCallCount
+        model.updateGridMetrics(.init(
+            cellPointSide: 100,
+            viewportHeight: 100,
+            columnCount: 1,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: UUID(), identifier: "a")
+        let callCountAfterCallbacks = await loader.viewportCallCount
+        XCTAssertEqual(callCountAfterCallbacks, callCountAfterReset)
+        XCTAssertNil(model.targetPixelSize)
+    }
+
+    func testEndAlbumInvalidatesNoncooperativeFetchBeforeItCanPublish() async throws {
+        let service = AlbumPickerFakeService(
+            authorization: .authorized,
+            videos: [video("late")]
+        )
+        await service.setVideosSuspended(true)
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+
+        let loading = Task { await model.load() }
+        try await waitUntil { await service.pendingVideoCount == 1 }
+        await model.endAlbum()
+        let eventsAtReset = await loader.recordedEvents()
+        XCTAssertEqual(eventsAtReset.last?.kind, .reset)
+
+        await service.completeVideos()
+        await loading.value
+
+        XCTAssertTrue(model.videos.isEmpty)
+        XCTAssertNil(model.selectedID)
+        let subscriberCount = await service.changeSubscriberCount
+        XCTAssertEqual(subscriberCount, 0)
+        let eventsAfterFetch = await loader.recordedEvents()
+        XCTAssertEqual(eventsAfterFetch, eventsAtReset)
+    }
+
+    func testExplicitLoadStartsFreshViewportLifecycleAfterEndAlbum() async throws {
+        let service = AlbumPickerFakeService(videos: [video("a")])
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+        await model.endAlbum()
+        await loader.clearRecordedViewports()
+        await service.setVideos([video("b")])
+
+        await model.load()
+        model.updateGridMetrics(.init(
+            cellPointSide: 100,
+            viewportHeight: 100,
+            columnCount: 1,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: UUID(), identifier: "b")
+
+        try await waitUntil { await loader.lastViewport()?.visibleRange == 0..<1 }
+        XCTAssertEqual(model.videos.map(\.id), ["b"])
+        XCTAssertEqual(model.targetPixelSize, CGSize(width: 300, height: 300))
+    }
+
+    func testDeniedSettingsTeardownWaitsForIrreversibleRefreshAndClearsItsCommit() async throws {
+        let service = AlbumPickerFakeService(videos: [video("a")])
+        let loader = AlbumPickerFakeLoader(suspendedInvalidations: true)
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+        try await waitUntil { await service.changeSubscriberCount == 1 }
+        try await waitUntil { model.videos.map(\.id) == ["a"] }
+        await loader.clearRecordedEvents()
+
+        await service.replaceVideos([video("b")])
+        try await waitUntil { await loader.invalidations.count == 1 }
+        model.openSettings()
+        await service.setAuthorization(.denied)
+        let returning = Task { await model.handleSettingsReturn() }
+
+        try await waitUntil { model.videos.isEmpty }
+        await loader.resumeInvalidations()
+        let result = await returning.value
+        try await waitUntil { await service.changeTerminationCount == 1 }
+
+        XCTAssertEqual(result, .home)
+        XCTAssertTrue(model.videos.isEmpty)
+        XCTAssertNil(model.selectedID)
+        let events = await loader.recordedEvents()
+        XCTAssertEqual(events.map(\.kind), [
+            .invalidationStarted,
+            .invalidationFinished,
+            .reset
+        ])
+    }
+
+    func testDeniedSettingsReturnClearsStateAndTearsDownAlbum() async throws {
+        let service = AlbumPickerFakeService(videos: [video("a")])
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+        let selected = try XCTUnwrap(model.videos.first)
+        model.select(selected)
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 1,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: UUID(), identifier: "a")
+        try await waitUntil { await loader.lastViewport() != nil }
+        model.openSettings()
+        await service.setAuthorization(.denied)
+
+        let result = await model.handleSettingsReturn()
+
+        XCTAssertEqual(result, .home)
+        XCTAssertTrue(model.videos.isEmpty)
+        XCTAssertNil(model.selectedID)
+        XCTAssertNil(model.targetPixelSize)
+        let resetCount = await loader.resetCount
+        XCTAssertEqual(resetCount, 1)
+    }
+
+    func testDuplicateServiceIdentifiersDoNotTrapViewportIndexRebuild() async throws {
+        let duplicate = video("duplicate")
+        let loader = AlbumPickerFakeLoader()
+        let model = AlbumPickerModel(
+            service: AlbumPickerFakeService(videos: [duplicate, duplicate]),
+            thumbnailLoader: loader
+        )
+
+        await model.load()
+        model.updateGridMetrics(.init(
+            cellPointSide: 120,
+            viewportHeight: 120,
+            columnCount: 1,
+            displayScale: 3
+        ))
+        model.cellDidAppear(token: UUID(), identifier: "duplicate")
+
+        try await waitUntil { await loader.lastViewport() != nil }
+        let viewportValue = await loader.lastViewport()
+        let viewport = try XCTUnwrap(viewportValue)
+        XCTAssertEqual(viewport.orderedIdentifiers, ["duplicate", "duplicate"])
+        XCTAssertEqual(viewport.visibleRange, 0..<1)
+    }
+
     func testSubmitQueriesSharedLoaderWithSelectedIDAndCurrentTarget() async {
         let thumbnail = Data([7, 8, 9])
         let selected = video("selected")
@@ -616,6 +1037,9 @@ private actor AlbumPickerFakeService: PhotoLibraryVideoServing {
         (changeStream, changeContinuation) = AsyncStream.makeStream(
             bufferingPolicy: .bufferingNewest(1)
         )
+        changeContinuation.onTermination = { [signals] _ in
+            signals.record(.changeTermination)
+        }
     }
 
     var requestAuthorizationCallCount: Int { signals.count(.authorizationRequest) }
@@ -624,6 +1048,7 @@ private actor AlbumPickerFakeService: PhotoLibraryVideoServing {
     var pendingAuthorizationRequestCount: Int { authorizationRequestContinuations.count }
     var pendingVideoCount: Int { videoContinuations.count }
     var changeSubscriberCount: Int { signals.count(.changeSubscriber) }
+    var changeTerminationCount: Int { signals.count(.changeTermination) }
 
     func authorization() async -> PhotoLibraryAuthorization {
         signals.record(.authorizationRead)
@@ -755,12 +1180,28 @@ private struct AlbumPickerBestQuery: Equatable, Sendable {
     let targetPixelSize: CGSize
 }
 
+private enum AlbumPickerLoaderEventKind: Equatable, Sendable {
+    case viewportStarted
+    case viewportFinished
+    case invalidationStarted
+    case invalidationFinished
+    case reset
+}
+
+private struct AlbumPickerLoaderEvent: Equatable, Sendable {
+    let kind: AlbumPickerLoaderEventKind
+    let viewport: AlbumThumbnailViewport?
+}
+
 private actor AlbumPickerFakeLoader: AlbumThumbnailLoading {
     private var bestData: Data?
     private let suspendedInvalidations: Bool
     private let suspendsBestQuery: Bool
     private var invalidationResumers: [CheckedContinuation<Void, Never>] = []
     private var bestQueryContinuations: [CheckedContinuation<Data?, Never>] = []
+    private var viewportUpdatesAreSuspended = false
+    private var viewportUpdateResumers: [CheckedContinuation<Void, Never>] = []
+    private var events: [AlbumPickerLoaderEvent] = []
 
     private(set) var updateRequests: [AlbumThumbnailKey] = []
     private(set) var invalidations: [Set<String>] = []
@@ -792,8 +1233,13 @@ private actor AlbumPickerFakeLoader: AlbumThumbnailLoading {
         return AsyncStream { $0.finish() }
     }
 
-    func updatePreheat(_ viewport: AlbumThumbnailViewport?) {
+    func updatePreheat(_ viewport: AlbumThumbnailViewport?) async {
         viewports.append(viewport)
+        events.append(.init(kind: .viewportStarted, viewport: viewport))
+        if viewportUpdatesAreSuspended {
+            await withCheckedContinuation { viewportUpdateResumers.append($0) }
+        }
+        events.append(.init(kind: .viewportFinished, viewport: viewport))
     }
 
     func bestAvailableData(
@@ -807,8 +1253,11 @@ private actor AlbumPickerFakeLoader: AlbumThumbnailLoading {
 
     func invalidate(_ identifiers: Set<String>) async {
         invalidations.append(identifiers)
-        guard suspendedInvalidations else { return }
-        await withCheckedContinuation { invalidationResumers.append($0) }
+        events.append(.init(kind: .invalidationStarted, viewport: nil))
+        if suspendedInvalidations {
+            await withCheckedContinuation { invalidationResumers.append($0) }
+        }
+        events.append(.init(kind: .invalidationFinished, viewport: nil))
     }
 
     func handleMemoryWarning() {
@@ -817,11 +1266,23 @@ private actor AlbumPickerFakeLoader: AlbumThumbnailLoading {
 
     func reset() {
         resetCount += 1
+        events.append(.init(kind: .reset, viewport: nil))
     }
 
     func resumeInvalidations() {
         let continuations = invalidationResumers
         invalidationResumers.removeAll()
+        continuations.forEach { $0.resume() }
+    }
+
+    func setViewportUpdatesSuspended(_ value: Bool) {
+        viewportUpdatesAreSuspended = value
+    }
+
+    func resumeViewportUpdates() {
+        viewportUpdatesAreSuspended = false
+        let continuations = viewportUpdateResumers
+        viewportUpdateResumers.removeAll()
         continuations.forEach { $0.resume() }
     }
 
@@ -845,6 +1306,18 @@ private actor AlbumPickerFakeLoader: AlbumThumbnailLoading {
 
     func clearRecordedViewports() {
         viewports.removeAll()
+    }
+
+    var pendingViewportUpdateCount: Int {
+        viewportUpdateResumers.count
+    }
+
+    func recordedEvents() -> [AlbumPickerLoaderEvent] {
+        events
+    }
+
+    func clearRecordedEvents() {
+        events.removeAll()
     }
 }
 
@@ -895,6 +1368,7 @@ private enum AlbumPickerTestSignal: Hashable {
     case videoRequest
     case pendingVideo
     case changeSubscriber
+    case changeTermination
     case submission
 }
 

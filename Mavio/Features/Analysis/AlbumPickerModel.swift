@@ -75,6 +75,17 @@ private actor AlbumRefreshCommitGate {
         }
     }
 
+    func acquireForTeardown() async {
+        guard isHeld else {
+            isHeld = true
+            return
+        }
+
+        _ = await withCheckedContinuation { continuation in
+            waiters.append(Waiter(id: UUID(), continuation: continuation))
+        }
+    }
+
     func release() {
         guard !waiters.isEmpty else {
             isHeld = false
@@ -92,6 +103,11 @@ private actor AlbumRefreshCommitGate {
 @MainActor
 @Observable
 final class AlbumPickerModel {
+    private struct PendingViewportUpdate {
+        let lifecycleEpoch: Int
+        let viewport: AlbumThumbnailViewport?
+    }
+
     private(set) var videos: [PhotoLibraryVideo] = []
     private(set) var selectedID: String?
     private(set) var targetPixelSize: CGSize?
@@ -109,6 +125,15 @@ final class AlbumPickerModel {
     @ObservationIgnored private var changeTask: Task<Void, Never>?
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var gridMetrics: AlbumGridMetrics?
+    @ObservationIgnored private var activeCells: [UUID: String] = [:]
+    @ObservationIgnored private var orderedIdentifiers: [String] = []
+    @ObservationIgnored private var indexByID: [String: Int] = [:]
+    @ObservationIgnored private var pendingViewportUpdate: PendingViewportUpdate?
+    @ObservationIgnored private var viewportTask: Task<Void, Never>?
+    @ObservationIgnored private var viewportTaskToken: UUID?
+    @ObservationIgnored private var lifecycleEpoch = 0
+    @ObservationIgnored private var lifecycleIsActive = true
+    @ObservationIgnored private var isTearingDown = false
     @ObservationIgnored private let refreshCommitGate = AlbumRefreshCommitGate()
 
     init(
@@ -121,6 +146,7 @@ final class AlbumPickerModel {
 
     deinit {
         changeTask?.cancel()
+        viewportTask?.cancel()
     }
 
     var selectedVideo: PhotoLibraryVideo? {
@@ -132,21 +158,82 @@ final class AlbumPickerModel {
     }
 
     func updateGridMetrics(_ metrics: AlbumGridMetrics) {
+        guard lifecycleIsActive, !isTearingDown else { return }
         gridMetrics = metrics
         targetPixelSize = metrics.targetPixelSize
+        scheduleViewportUpdate()
+    }
+
+    func cellDidAppear(token: UUID, identifier: String) {
+        guard lifecycleIsActive, !isTearingDown else { return }
+        guard activeCells[token] != identifier else { return }
+        activeCells[token] = identifier
+        scheduleViewportUpdate()
+    }
+
+    func cellDidDisappear(token: UUID) {
+        guard lifecycleIsActive, !isTearingDown else { return }
+        guard activeCells.removeValue(forKey: token) != nil else { return }
+        scheduleViewportUpdate()
+    }
+
+    func handleMemoryWarning() async {
+        guard lifecycleIsActive, !isTearingDown else { return }
+        let epoch = lifecycleEpoch
+        await thumbnailLoader.handleMemoryWarning()
+        guard
+            !Task.isCancelled,
+            isCurrentLifecycle(epoch)
+        else {
+            return
+        }
+        let replayTask = scheduleViewportUpdate()
+        await replayTask?.value
+    }
+
+    func endAlbum() async {
+        guard !isTearingDown else { return }
+        isTearingDown = true
+        lifecycleIsActive = false
+        lifecycleEpoch &+= 1
+        refreshGeneration &+= 1
+        let observationTask = cancelObservation()
+        activeCells.removeAll()
+        gridMetrics = nil
+        targetPixelSize = nil
+        pendingViewportUpdate = nil
+        let endingViewportToken = viewportTaskToken
+        let pendingViewportTask = viewportTask
+        pendingViewportTask?.cancel()
+        await pendingViewportTask?.value
+        if viewportTaskToken == endingViewportToken {
+            viewportTask = nil
+            viewportTaskToken = nil
+        }
+        await observationTask?.value
+
+        await refreshCommitGate.acquireForTeardown()
+        videos.removeAll()
+        orderedIdentifiers.removeAll()
+        indexByID.removeAll()
+        selectedID = nil
+        await thumbnailLoader.reset()
+        await refreshCommitGate.release()
+        isTearingDown = false
     }
 
     func load() async {
+        guard let epoch = beginAlbumLifecycleIfNeeded() else { return }
         let service = service
         let initialAuthorization = await service.authorization()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
 
         let authorization: PhotoLibraryAuthorization
         if initialAuthorization == .notDetermined {
             guard !authorizationWasRequested else { return }
             authorizationWasRequested = true
             let requestedAuthorization = await service.requestAuthorization()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
             authorization = requestedAuthorization
         } else {
             authorization = initialAuthorization
@@ -154,7 +241,7 @@ final class AlbumPickerModel {
 
         switch authorization {
         case .authorized, .limited:
-            await refreshForLifecycle()
+            await refreshForLifecycle(epoch: epoch)
         case .denied:
             guard !Task.isCancelled else { return }
             showsPermissionAlert = !openedSettings
@@ -174,31 +261,46 @@ final class AlbumPickerModel {
     }
 
     func handleSettingsReturn() async -> AlbumPickerNavigationResult {
-        guard openedSettings else { return .stay }
+        guard
+            openedSettings,
+            lifecycleIsActive,
+            !isTearingDown
+        else {
+            return .stay
+        }
+        let epoch = lifecycleEpoch
 
         let service = service
         let authorization = await service.authorization()
-        guard !Task.isCancelled else { return .stay }
+        guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return .stay }
 
         switch authorization {
         case .authorized, .limited:
-            let generation = beginRefresh()
+            guard let generation = beginRefresh(epoch: epoch) else { return .stay }
             guard let fetchedVideos = await Self.fetchVideos(from: service) else {
-                guard !Task.isCancelled else { return .stay }
+                guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return .stay }
                 openedSettings = false
                 return .stay
             }
-            guard !Task.isCancelled else { return .stay }
+            guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return .stay }
             openedSettings = false
-            await applyRefresh(fetchedVideos, generation: generation)
-            guard !Task.isCancelled else { return .stay }
-            startObservationIfNeeded()
+            await applyRefresh(
+                fetchedVideos,
+                generation: generation,
+                lifecycleEpoch: epoch
+            )
+            guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return .stay }
+            startObservationIfNeeded(epoch: epoch)
             return .stay
         case .notDetermined, .denied:
             guard !Task.isCancelled else { return .stay }
             openedSettings = false
             showsPermissionAlert = false
-            cancelObservation()
+            videos.removeAll()
+            orderedIdentifiers.removeAll()
+            indexByID.removeAll()
+            selectedID = nil
+            await endAlbum()
             return .home
         }
     }
@@ -221,46 +323,93 @@ final class AlbumPickerModel {
         return try? await action(video, thumbnail)
     }
 
-    private func refreshForLifecycle() async {
-        let generation = beginRefresh()
+    private func refreshForLifecycle(epoch: Int) async {
+        guard let generation = beginRefresh(epoch: epoch) else { return }
         let service = service
         guard let fetchedVideos = await Self.fetchVideos(from: service) else { return }
-        guard !Task.isCancelled else { return }
-        await applyRefresh(fetchedVideos, generation: generation)
-        guard !Task.isCancelled else { return }
-        startObservationIfNeeded()
+        guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
+        await applyRefresh(
+            fetchedVideos,
+            generation: generation,
+            lifecycleEpoch: epoch
+        )
+        guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
+        startObservationIfNeeded(epoch: epoch)
     }
 
-    private func startObservationIfNeeded() {
-        guard changeTask == nil else { return }
+    private func startObservationIfNeeded(epoch: Int) {
+        guard
+            changeTask == nil,
+            isCurrentLifecycle(epoch)
+        else {
+            return
+        }
         let service = service
         changeTask = Task { @MainActor [weak self, service] in
             for await _ in service.changes() {
-                guard !Task.isCancelled, let generation = self?.beginRefresh() else { return }
+                guard
+                    !Task.isCancelled,
+                    let generation = self?.beginRefresh(epoch: epoch)
+                else {
+                    return
+                }
                 guard let fetchedVideos = await Self.fetchVideos(from: service) else { continue }
-                guard !Task.isCancelled else { return }
-                await self?.applyRefresh(fetchedVideos, generation: generation)
+                guard
+                    !Task.isCancelled,
+                    let self,
+                    self.isCurrentLifecycle(epoch)
+                else {
+                    return
+                }
+                await self.applyRefresh(
+                    fetchedVideos,
+                    generation: generation,
+                    lifecycleEpoch: epoch
+                )
             }
         }
     }
 
-    private func cancelObservation() {
-        changeTask?.cancel()
+    private func cancelObservation() -> Task<Void, Never>? {
+        let task = changeTask
+        task?.cancel()
         changeTask = nil
+        return task
     }
 
-    private func beginRefresh() -> Int {
+    private func beginAlbumLifecycleIfNeeded() -> Int? {
+        guard !isTearingDown else { return nil }
+        if !lifecycleIsActive {
+            lifecycleEpoch &+= 1
+            lifecycleIsActive = true
+        }
+        return lifecycleEpoch
+    }
+
+    private func isCurrentLifecycle(_ epoch: Int) -> Bool {
+        lifecycleIsActive
+            && !isTearingDown
+            && lifecycleEpoch == epoch
+    }
+
+    private func beginRefresh(epoch: Int) -> Int? {
+        guard isCurrentLifecycle(epoch) else { return nil }
         refreshGeneration &+= 1
         return refreshGeneration
     }
 
     private func applyRefresh(
         _ fetchedVideos: [PhotoLibraryVideo],
-        generation: Int
+        generation: Int,
+        lifecycleEpoch epoch: Int
     ) async {
         guard await refreshCommitGate.acquire() else { return }
 
-        guard generation == refreshGeneration, !Task.isCancelled else {
+        guard
+            generation == refreshGeneration,
+            !Task.isCancelled,
+            isCurrentLifecycle(epoch)
+        else {
             await refreshCommitGate.release()
             return
         }
@@ -273,10 +422,97 @@ final class AlbumPickerModel {
         }
 
         videos = sortedVideos
+        orderedIdentifiers = sortedVideos.map(\.id)
+        var rebuiltIndexByID: [String: Int] = [:]
+        rebuiltIndexByID.reserveCapacity(orderedIdentifiers.count)
+        for (index, identifier) in orderedIdentifiers.enumerated()
+            where rebuiltIndexByID[identifier] == nil {
+            rebuiltIndexByID[identifier] = index
+        }
+        indexByID = rebuiltIndexByID
+        activeCells = activeCells.filter { visibleIDs.contains($0.value) }
         if let selectedID, !visibleIDs.contains(selectedID) {
             self.selectedID = nil
         }
+        scheduleViewportUpdate()
         await refreshCommitGate.release()
+    }
+
+    private func makeViewport() -> AlbumThumbnailViewport? {
+        guard
+            let metrics = gridMetrics,
+            let targetPixelSize = metrics.targetPixelSize,
+            let itemsPerViewport = metrics.itemsPerViewport
+        else {
+            return nil
+        }
+        let indices = activeCells.values.compactMap { indexByID[$0] }
+        guard
+            let lower = indices.min(),
+            let upper = indices.max(),
+            lower >= 0,
+            upper < orderedIdentifiers.count
+        else {
+            return nil
+        }
+        let (upperBound, overflow) = upper.addingReportingOverflow(1)
+        guard !overflow else { return nil }
+        return AlbumThumbnailViewport(
+            orderedIdentifiers: orderedIdentifiers,
+            visibleRange: lower..<upperBound,
+            itemsPerViewport: itemsPerViewport,
+            targetPixelSize: targetPixelSize
+        )
+    }
+
+    @discardableResult
+    private func scheduleViewportUpdate() -> Task<Void, Never>? {
+        guard lifecycleIsActive, !isTearingDown else { return nil }
+        pendingViewportUpdate = PendingViewportUpdate(
+            lifecycleEpoch: lifecycleEpoch,
+            viewport: makeViewport()
+        )
+        if let viewportTask {
+            return viewportTask
+        }
+
+        let token = UUID()
+        let loader = thumbnailLoader
+        let task = Task { @MainActor [weak self, loader] in
+            while !Task.isCancelled {
+                guard let update = self?.takePendingViewportUpdate(token: token) else {
+                    break
+                }
+                await loader.updatePreheat(update.viewport)
+                await Task.yield()
+            }
+            self?.finishViewportDrain(token: token)
+        }
+        viewportTaskToken = token
+        viewportTask = task
+        return task
+    }
+
+    private func takePendingViewportUpdate(
+        token: UUID
+    ) -> PendingViewportUpdate? {
+        guard
+            viewportTaskToken == token,
+            lifecycleIsActive,
+            !isTearingDown,
+            let update = pendingViewportUpdate,
+            update.lifecycleEpoch == lifecycleEpoch
+        else {
+            return nil
+        }
+        pendingViewportUpdate = nil
+        return update
+    }
+
+    private func finishViewportDrain(token: UUID) {
+        guard viewportTaskToken == token else { return }
+        viewportTask = nil
+        viewportTaskToken = nil
     }
 
     private nonisolated static func fetchVideos(
