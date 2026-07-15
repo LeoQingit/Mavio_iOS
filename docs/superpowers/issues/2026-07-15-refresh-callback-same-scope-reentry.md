@@ -1,6 +1,6 @@
 # Fail fast on same-flight refresh callback reentry
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P1
 
@@ -33,16 +33,16 @@ legal because the active-flight identity no longer matches.
 
 ## Acceptance criteria
 
-- [ ] Deterministic pre-fix tests prove same-scope commit callback reentry does
+- [x] Deterministic pre-fix tests prove same-scope commit callback reentry does
   not complete within a bounded interval on both platforms.
-- [ ] Same-scope reentry fails promptly with the exact InvalidRequest reason;
+- [x] Same-scope reentry fails promptly with the exact InvalidRequest reason;
   when the callback catches it, the outer commit can still succeed exactly once.
-- [ ] Uncaught reentry failure terminates the outer flight as a commit-stage
+- [x] Uncaught reentry failure terminates the outer flight as a commit-stage
   failure, clears it, and permits a later refresh.
-- [ ] Different-scope and different-coordinator callback refreshes remain legal.
-- [ ] A stale inherited context running after its originating flight completes
+- [x] Different-scope and different-coordinator callback refreshes remain legal.
+- [x] A stale inherited context running after its originating flight completes
   does not false-positive.
-- [ ] Existing cancellation, close/drain, commit authorization, and single-flight
+- [x] Existing cancellation, close/drain, commit authorization, and single-flight
   tests remain GREEN; independent reviews find no unresolved issue.
 
 ## Exclusions
@@ -53,3 +53,29 @@ legal because the active-flight identity no longer matches.
   causal ownership; existing close/session-epoch guards remain authoritative.
 - No change to accepted refresh fallback, terminal invalidation, or retry count.
 
+## Evidence
+
+- Both pre-fix commit probes remained pending for the bounded interval and then
+  drained through explicit escape gates; no task or flight was stranded.
+- iOS uses a private UUID/scope/flight-ID `TaskLocal` around load, commit, and
+  discard. Android reuses `CurrentFlightContext`; its final guard checks
+  completed/cancelled state and active reentry atomically under the flight
+  mutex.
+- A review-driven Android RED reproduced the completed-result/map-cleanup
+  window as an incorrect `InvalidRequest`; the final deterministic window test
+  is GREEN and registered in the required gate.
+- Direct load, commit, and discard tests, different scope/coordinator tests,
+  stale-context/newer-flight tests, uncaught commit-stage cleanup, and caller
+  cancellation precedence are GREEN on both platforms with the exact shared
+  reason.
+- iOS: coordinator 42/42, TSan 42/42, full package 655/655 through the package
+  required runner, and the exact required identity passed independently.
+- Android: coordinator 92/92 and required runtime gate 77/77. Full module
+  `check` exposed pre-existing order-sensitive close/discard/fatal tests from
+  the separately tracked discard-retention work; every reported test passed
+  when rerun alone. No current reentry regression failed.
+- Final independent iOS, Android, and cross-platform reviews reported no
+  unresolved P0-P3 finding after test-cleanup corrections.
+- Commits: iOS package `2652466`; Android module `ef5186c`; Android parent
+  `98adb38`; iOS parent/gates `c87b643`.
+- Report: `.superpowers/sdd/2026-07-15-refresh-callback-same-scope-reentry-report.md`.

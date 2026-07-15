@@ -30,36 +30,51 @@ single-flight coordinators and platform error models.
 
 ### Task 1: Establish dual-platform deadlock REDs
 
-- [ ] Add a provider whose commit callback performs same-coordinator,
+- [x] Add a provider whose commit callback performs same-coordinator,
   same-scope force refresh and expose bounded completion without sleeps.
-- [ ] Prove current iOS and Android implementations remain pending until the
+- [x] Prove current iOS and Android implementations remain pending until the
   probe cancels/releases them; retain this RED evidence without stranding tasks.
-- [ ] Define the exact InvalidRequest reason in test expectations before
+- [x] Define the exact InvalidRequest reason in test expectations before
   production implementation.
 
 ### Task 2: Implement iOS live-flight context guard
 
-- [ ] Add a private Sendable current-flight value and `@TaskLocal` holder.
-- [ ] Wrap the complete load/commit/discard operation with coordinator identity,
+- [x] Add a private Sendable current-flight value and `@TaskLocal` holder.
+- [x] Wrap the complete load/commit/discard operation with coordinator identity,
   scope, and flight ID.
-- [ ] At `refreshFlight` entry, after cancellation check, compare the task-local
+- [x] At `refreshFlight` entry, after cancellation check, compare the task-local
   value with the actor's current flight and throw exact InvalidRequest on match.
-- [ ] Test caught and uncaught commit reentry, different scope/coordinator, and
+- [x] Test caught and uncaught commit reentry, different scope/coordinator, and
   a stale inherited child that runs after flight completion.
 
 ### Task 3: Implement Android live-flight context guard
 
-- [ ] Reuse `CurrentFlightContext`; after `ensureActive`, compare coordinator
+- [x] Reuse `CurrentFlightContext`; after `ensureActive`, compare coordinator
   identity and the context flight object with `inFlights[scope]` under mutex.
-- [ ] Throw exact `NetworkError.InvalidRequest` on a live same-flight match.
-- [ ] Mirror caught/uncaught commit, different scope/coordinator, inherited
+- [x] Throw exact `NetworkError.InvalidRequest` on a live same-flight match.
+- [x] Mirror caught/uncaught commit, different scope/coordinator, inherited
   stale-context, and cleanup tests.
 
 ### Task 4: Verify, review, and integrate
 
-- [ ] Run focused coordinator tests, full auth/network suites, required gates,
+- [x] Run focused coordinator tests, full auth/network suites, required gates,
   race/concurrency gates available locally, and release/build checks.
-- [ ] Run independent iOS runtime, Android runtime, and cross-platform semantic
+- [x] Run independent iOS runtime, Android runtime, and cross-platform semantic
   reviews; resolve every confirmed finding.
-- [ ] Commit platform package/module changes independently, advance parent
+- [x] Commit platform package/module changes independently, advance parent
   gitlinks, then close this issue/plan with RED/GREEN and review evidence.
+
+## Completion evidence
+
+- RED: both commit callbacks remained pending until their bounded probes opened
+  an explicit escape path; Android also reproduced the completed-but-mapped
+  stale-context false positive before the atomic flight-mutex correction.
+- GREEN: iOS coordinator and TSan 42/42; iOS package required runner GREEN;
+  Android coordinator 92/92; Android required runtime gate 77/77.
+- Direct load/commit/discard, different scope/coordinator, stale inherited
+  context against both no flight and a newer active flight, uncaught cleanup,
+  and cancellation precedence are covered on both platforms.
+- Final reviews: iOS, Android, and cross-platform parity all `0 findings` after
+  correcting the Android RED cleanup and detached-test Job drainage.
+- Commits: iOS package `2652466`; Android module `ef5186c`; Android parent
+  `98adb38`; iOS parent/gates `c87b643`.
