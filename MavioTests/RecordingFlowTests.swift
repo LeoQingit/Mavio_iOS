@@ -110,29 +110,20 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertNil(harness.flow.output)
     }
 
-    func testGuidePagesAdvanceAndBackWithDirectionalQuarterSecondLock() async {
+    func testGuideTransitionStaysLockedUntilMatchingRenderedCompletion() async {
         let harness = makeHarness(beginDecision: .showGuide)
         await harness.flow.start(source: .home)
-        await harness.sleeper.blockNextSleep()
 
-        let transition = Task { await harness.flow.advanceGuide() }
-        await harness.sleeper.waitUntilBlocked()
+        await harness.flow.advanceGuide()
 
         XCTAssertEqual(harness.flow.route, .guide(.height))
         XCTAssertTrue(harness.flow.isTransitioning)
         XCTAssertTrue(harness.flow.isPageTransitioning)
-        XCTAssertEqual(
-            harness.flow.guideTransition,
-            RecordingGuideTransition(
-                fromPage: .tripod,
-                toPage: .height,
-                direction: .forward,
-                duration: 0.25
-            )
-        )
-        let forwardOffsets = harness.flow.guideTransition?.horizontalOffsets(at: 0.5)
-        XCTAssertEqual(forwardOffsets?.outgoing, -0.5)
-        XCTAssertEqual(forwardOffsets?.incoming, 0.5)
+        let transition = try! XCTUnwrap(harness.flow.guideTransition)
+        XCTAssertEqual(transition.fromPage, .tripod)
+        XCTAssertEqual(transition.toPage, .height)
+        XCTAssertEqual(transition.direction, .forward)
+        XCTAssertEqual(transition.duration, RecordingDesign.Motion.guideTransitionDuration)
 
         await harness.flow.start(source: .profile)
         await harness.flow.closeGuide()
@@ -145,44 +136,100 @@ final class RecordingFlowTests: XCTestCase {
         let markedUserIDs = await harness.marker.markedUserIDs()
         XCTAssertEqual(markedUserIDs, [])
 
-        await harness.sleeper.releaseBlockedSleep()
-        await transition.value
+        harness.flow.completeGuideTransition(id: transition.id &+ 1)
+
+        XCTAssertTrue(harness.flow.isTransitioning)
+        XCTAssertTrue(harness.flow.isPageTransitioning)
+        XCTAssertEqual(harness.flow.guideTransition?.id, transition.id)
+
+        harness.flow.completeGuideTransition(id: transition.id)
 
         XCTAssertFalse(harness.flow.isTransitioning)
         XCTAssertFalse(harness.flow.isPageTransitioning)
         XCTAssertNil(harness.flow.guideTransition)
         let durations = await harness.sleeper.recordedDurations()
-        XCTAssertEqual(Array(durations.suffix(1)), [.milliseconds(250)])
+        XCTAssertFalse(durations.contains(.milliseconds(250)))
+    }
+
+    func testGuideTransitionOffsetsRemainExactForwardAndBackward() async {
+        let harness = makeHarness(beginDecision: .showGuide)
+        await harness.flow.start(source: .home)
+
+        await harness.flow.advanceGuide()
+        let forward = try! XCTUnwrap(harness.flow.guideTransition)
+        XCTAssertEqual(
+            forward.horizontalOffsets(at: 0),
+            RecordingGuideTransitionOffsets(outgoing: 0, incoming: 1)
+        )
+        XCTAssertEqual(
+            forward.horizontalOffsets(at: 0.5),
+            RecordingGuideTransitionOffsets(outgoing: -0.5, incoming: 0.5)
+        )
+        XCTAssertEqual(
+            forward.horizontalOffsets(at: 1),
+            RecordingGuideTransitionOffsets(outgoing: -1, incoming: 0)
+        )
+        harness.flow.completeGuideTransition(id: forward.id)
 
         await harness.flow.advanceGuide()
         XCTAssertEqual(harness.flow.route, .guide(.zoom))
-        await harness.sleeper.blockNextSleep()
-
-        let backTransition = Task { await harness.flow.backGuide() }
-        await harness.sleeper.waitUntilBlocked()
+        let secondForward = try! XCTUnwrap(harness.flow.guideTransition)
+        harness.flow.completeGuideTransition(id: secondForward.id)
+        await harness.flow.backGuide()
 
         XCTAssertEqual(harness.flow.route, .guide(.height))
         XCTAssertTrue(harness.flow.isTransitioning)
+        let backward = try! XCTUnwrap(harness.flow.guideTransition)
+        XCTAssertEqual(backward.fromPage, .zoom)
+        XCTAssertEqual(backward.toPage, .height)
+        XCTAssertEqual(backward.direction, .backward)
         XCTAssertEqual(
-            harness.flow.guideTransition,
-            RecordingGuideTransition(
-                fromPage: .zoom,
-                toPage: .height,
-                direction: .backward,
-                duration: 0.25
-            )
+            backward.horizontalOffsets(at: 0),
+            RecordingGuideTransitionOffsets(outgoing: 0, incoming: -1)
         )
-        let backwardOffsets = harness.flow.guideTransition?.horizontalOffsets(at: 0.5)
-        XCTAssertEqual(backwardOffsets?.outgoing, 0.5)
-        XCTAssertEqual(backwardOffsets?.incoming, -0.5)
-
-        await harness.sleeper.releaseBlockedSleep()
-        await backTransition.value
+        XCTAssertEqual(
+            backward.horizontalOffsets(at: 0.5),
+            RecordingGuideTransitionOffsets(outgoing: 0.5, incoming: -0.5)
+        )
+        XCTAssertEqual(
+            backward.horizontalOffsets(at: 1),
+            RecordingGuideTransitionOffsets(outgoing: 1, incoming: 0)
+        )
+        harness.flow.completeGuideTransition(id: backward.id)
 
         XCTAssertNil(harness.flow.guideTransition)
         XCTAssertFalse(harness.flow.isTransitioning)
-        let backDurations = await harness.sleeper.recordedDurations()
-        XCTAssertEqual(Array(backDurations.suffix(1)), [.milliseconds(250)])
+    }
+
+    func testStaleRenderedCompletionCannotMutateClearedOrNewAttempt() async {
+        let harness = makeHarness(beginDecision: .showGuide)
+        await harness.flow.start(source: .home)
+        await harness.flow.advanceGuide()
+        let staleTransition = try! XCTUnwrap(harness.flow.guideTransition)
+
+        await harness.flow.teardown()
+        harness.flow.completeGuideTransition(id: staleTransition.id)
+
+        XCTAssertNil(harness.flow.route)
+        XCTAssertNil(harness.flow.guideTransition)
+        XCTAssertFalse(harness.flow.isTransitioning)
+
+        await harness.flow.start(source: .profile)
+        await harness.flow.advanceGuide()
+        let currentTransition = try! XCTUnwrap(harness.flow.guideTransition)
+
+        harness.flow.completeGuideTransition(id: staleTransition.id)
+
+        XCTAssertEqual(harness.flow.route, .guide(.height))
+        XCTAssertEqual(harness.flow.guideTransition?.id, currentTransition.id)
+        XCTAssertTrue(harness.flow.isTransitioning)
+        XCTAssertTrue(harness.flow.isPageTransitioning)
+
+        harness.flow.completeGuideTransition(id: currentTransition.id)
+
+        XCTAssertNil(harness.flow.guideTransition)
+        XCTAssertFalse(harness.flow.isTransitioning)
+        XCTAssertFalse(harness.flow.isPageTransitioning)
     }
 
     func testSkipIsAvailableOnlyOnFirstThreePages() async {
@@ -190,11 +237,11 @@ final class RecordingFlowTests: XCTestCase {
         await harness.flow.start(source: .home)
 
         XCTAssertTrue(harness.flow.canSkipGuide)
-        await harness.flow.advanceGuide()
+        await completeGuideAdvance(harness.flow)
         XCTAssertTrue(harness.flow.canSkipGuide)
-        await harness.flow.advanceGuide()
+        await completeGuideAdvance(harness.flow)
         XCTAssertTrue(harness.flow.canSkipGuide)
-        await harness.flow.advanceGuide()
+        await completeGuideAdvance(harness.flow)
         XCTAssertFalse(harness.flow.canSkipGuide)
 
         await harness.flow.skipGuide()
@@ -238,9 +285,9 @@ final class RecordingFlowTests: XCTestCase {
         for source in [RecordingSource.home, .profile] {
             let harness = makeHarness(beginDecision: .showGuide)
             await harness.flow.start(source: source)
-            await harness.flow.advanceGuide()
-            await harness.flow.advanceGuide()
-            await harness.flow.advanceGuide()
+            await completeGuideAdvance(harness.flow)
+            await completeGuideAdvance(harness.flow)
+            await completeGuideAdvance(harness.flow)
 
             await harness.flow.advanceGuide()
 
@@ -263,7 +310,7 @@ final class RecordingFlowTests: XCTestCase {
                 let harness = makeHarness(beginDecision: .showGuide)
                 await harness.flow.start(source: source)
                 for _ in 0..<pageIndex {
-                    await harness.flow.advanceGuide()
+                    await completeGuideAdvance(harness.flow)
                 }
 
                 await harness.flow.closeGuide()
@@ -279,8 +326,8 @@ final class RecordingFlowTests: XCTestCase {
     func testCurrentPageSurvivesSceneActiveEventsWithoutPersistenceWrites() async {
         let harness = makeHarness(beginDecision: .showGuide)
         await harness.flow.start(source: .profile)
-        await harness.flow.advanceGuide()
-        await harness.flow.advanceGuide()
+        await completeGuideAdvance(harness.flow)
+        await completeGuideAdvance(harness.flow)
 
         await harness.flow.resumeAfterSettings()
 
@@ -444,56 +491,6 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertFalse(harness.flow.isContentVisible)
     }
 
-    func testTeardownDuringGuideActionInvalidatesStaleTransitionCompletion() async {
-        let harness = makeHarness(beginDecision: .showGuide)
-        await harness.flow.start(source: .home)
-        await harness.sleeper.blockNextSleep()
-        let advance = Task { await harness.flow.advanceGuide() }
-        await harness.sleeper.waitUntilBlocked()
-
-        await harness.flow.teardown()
-
-        XCTAssertNil(harness.flow.route)
-        XCTAssertNil(harness.flow.output)
-        XCTAssertNil(harness.flow.guideTransition)
-        XCTAssertFalse(harness.flow.isTransitioning)
-
-        await harness.sleeper.releaseBlockedSleep()
-        await advance.value
-
-        XCTAssertNil(harness.flow.route)
-        XCTAssertNil(harness.flow.output)
-        XCTAssertNil(harness.flow.guideTransition)
-        XCTAssertFalse(harness.flow.isTransitioning)
-    }
-
-    func testSystemSleeperCancellationFailsCurrentAttemptInsteadOfFinishingTransition() async {
-        let gate = RecordingFlowGateProbe(beginDecision: .showGuide, resumeDecision: nil)
-        let marker = RecordingGuideMarkerProbe()
-        let orientation = RecordingOrientationProbe()
-        let flow = RecordingFlow(
-            userIDProvider: { "user-a" },
-            gateFactory: { _ in gate },
-            guideMarker: marker,
-            orientationController: orientation,
-            sleeper: SystemRecordingFlowSleeper()
-        )
-        await flow.start(source: .home)
-
-        let advance = Task { await flow.advanceGuide() }
-        while !flow.isPageTransitioning { await Task.yield() }
-        advance.cancel()
-        await advance.value
-
-        XCTAssertNil(flow.route)
-        XCTAssertEqual(flow.output, .entryFailed(.home))
-        XCTAssertFalse(flow.isTransitioning)
-        XCTAssertEqual(
-            orientation.events,
-            [.preparePortrait, .enterLandscape, .leaveForPortrait]
-        )
-    }
-
     func testRecordingMaskWinsWhenAnalysisCompletionRoutesUnderlyingHomeToClips() async {
         let harness = makeHarness(beginDecision: .showGuide)
         await harness.flow.start(source: .profile)
@@ -556,6 +553,118 @@ final class RecordingFlowTests: XCTestCase {
         await currentSleeper.releaseBlockedSleep()
     }
 
+    func testMainTabOwnerCancelBeforeStartDoesNotInvokeCurrentAction() async {
+        let owner = MainTabRecordingTaskOwner()
+        let invoked = expectation(description: "canceled action was not invoked")
+        invoked.isInverted = true
+
+        owner.run {
+            invoked.fulfill()
+        }
+        owner.cancel()
+
+        await fulfillment(of: [invoked], timeout: 0.05)
+        XCTAssertFalse(owner.hasCurrentAction)
+    }
+
+    func testMainTabOwnerRejectsRunWhileFollowUpIsSuspended() async {
+        let owner = MainTabRecordingTaskOwner()
+        let followUpSuspension = RecordingActionSuspension()
+        let followUpStarted = expectation(description: "follow-up started")
+        let rejectedRun = expectation(description: "run was rejected")
+        rejectedRun.isInverted = true
+
+        owner.run {}
+        owner.runAfterCurrent {
+            followUpStarted.fulfill()
+            await followUpSuspension.suspend()
+        }
+        await fulfillment(of: [followUpStarted], timeout: 1)
+
+        owner.run {
+            rejectedRun.fulfill()
+        }
+
+        await fulfillment(of: [rejectedRun], timeout: 0.05)
+        XCTAssertTrue(owner.hasCurrentAction)
+        followUpSuspension.resume()
+    }
+
+    func testMainTabOwnerCancellationDoesNotRunQueuedFollowUp() async {
+        let owner = MainTabRecordingTaskOwner()
+        let currentSuspension = RecordingActionSuspension()
+        let currentStarted = expectation(description: "current action started")
+        let followUpInvoked = expectation(description: "canceled follow-up was not invoked")
+        followUpInvoked.isInverted = true
+
+        owner.run {
+            currentStarted.fulfill()
+            await currentSuspension.suspend()
+        }
+        await fulfillment(of: [currentStarted], timeout: 1)
+        owner.runAfterCurrent {
+            followUpInvoked.fulfill()
+        }
+
+        owner.cancel()
+        currentSuspension.resume()
+
+        await fulfillment(of: [followUpInvoked], timeout: 0.05)
+        XCTAssertFalse(owner.hasCurrentAction)
+    }
+
+    func testMainTabOwnerAcceptsNewActionAfterFollowUpCleanup() async {
+        let owner = MainTabRecordingTaskOwner()
+        let followUpFinished = expectation(description: "follow-up finished")
+        let newActionInvoked = expectation(description: "new action invoked")
+
+        owner.runAfterCurrent {
+            followUpFinished.fulfill()
+        }
+        await fulfillment(of: [followUpFinished], timeout: 1)
+
+        owner.run {
+            newActionInvoked.fulfill()
+        }
+
+        await fulfillment(of: [newActionInvoked], timeout: 1)
+        XCTAssertFalse(owner.hasCurrentAction)
+    }
+
+    func testMainTabOwnerStaleFollowUpCannotClearNewerFollowUpSlot() async {
+        let owner = MainTabRecordingTaskOwner()
+        let staleSuspension = RecordingActionSuspension()
+        let currentSuspension = RecordingActionSuspension()
+        let staleStarted = expectation(description: "stale follow-up started")
+        let staleFinished = expectation(description: "stale follow-up finished")
+        let currentStarted = expectation(description: "current follow-up started")
+        let currentFinished = expectation(description: "current follow-up finished")
+
+        owner.runAfterCurrent {
+            staleStarted.fulfill()
+            await staleSuspension.suspend()
+            staleFinished.fulfill()
+        }
+        await fulfillment(of: [staleStarted], timeout: 1)
+
+        owner.cancel()
+        owner.runAfterCurrent {
+            currentStarted.fulfill()
+            await currentSuspension.suspend()
+            currentFinished.fulfill()
+        }
+        await fulfillment(of: [currentStarted], timeout: 1)
+
+        staleSuspension.resume()
+        await fulfillment(of: [staleFinished], timeout: 1)
+
+        XCTAssertTrue(owner.hasCurrentAction)
+
+        currentSuspension.resume()
+        await fulfillment(of: [currentFinished], timeout: 1)
+        XCTAssertFalse(owner.hasCurrentAction)
+    }
+
     func testMainTabSceneActiveResumesAfterRetainedOpenSettingsAction() async {
         let alert = RecordingPermissionAlert(
             title: "Camera Access Required",
@@ -566,6 +675,7 @@ final class RecordingFlowTests: XCTestCase {
             resumeDecision: .showGuide
         )
         let owner = MainTabRecordingTaskOwner()
+        let resumeFinished = expectation(description: "Settings resume finished")
         await harness.flow.start(source: .home)
         await harness.gate.suspendNextPermissionResponse()
 
@@ -576,10 +686,12 @@ final class RecordingFlowTests: XCTestCase {
 
         owner.runAfterCurrent {
             await harness.flow.resumeAfterSettings()
+            resumeFinished.fulfill()
         }
         await harness.gate.releasePermissionResponse()
 
-        while harness.flow.route != .guide(.tripod) { await Task.yield() }
+        await fulfillment(of: [resumeFinished], timeout: 1)
+        XCTAssertEqual(harness.flow.route, .guide(.tripod))
         let resumeCallCount = await harness.gate.resumeCallCount()
         XCTAssertEqual(resumeCallCount, 1)
         XCTAssertFalse(owner.hasCurrentAction)
@@ -631,7 +743,7 @@ final class RecordingFlowTests: XCTestCase {
             let harness = makeHarness(beginDecision: decision)
             await harness.flow.start(source: .home)
             let host = UIHostingController(
-                rootView: RecordingFlowView(flow: harness.flow)
+                rootView: RecordingFlowView(flow: harness.flow, onAction: { _ in })
             )
 
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 844, height: 390))
@@ -652,7 +764,9 @@ final class RecordingFlowTests: XCTestCase {
     func testHostedRouteShellHasNoScrollContainerAndBackAtTripodIsNoOp() async {
         let harness = makeHarness(beginDecision: .showGuide)
         await harness.flow.start(source: .home)
-        let host = UIHostingController(rootView: RecordingFlowView(flow: harness.flow))
+        let host = UIHostingController(
+            rootView: RecordingFlowView(flow: harness.flow, onAction: { _ in })
+        )
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 844, height: 390))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -666,6 +780,12 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertFalse(host.view.recursiveSubviews.contains { $0 is UIScrollView })
         XCTAssertEqual(host.traitCollection.userInterfaceStyle, .dark)
         window.isHidden = true
+    }
+
+    private func completeGuideAdvance(_ flow: RecordingFlow) async {
+        await flow.advanceGuide()
+        let transition = try! XCTUnwrap(flow.guideTransition)
+        flow.completeGuideTransition(id: transition.id)
     }
 
     private func makeHarness(
@@ -1026,6 +1146,20 @@ private actor RecordingFlowSleeperProbe: RecordingFlowSleeping {
 
     func releaseBlockedSleep() {
         isBlocked = false
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+@MainActor
+private final class RecordingActionSuspension {
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func suspend() async {
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func resume() {
         continuation?.resume()
         continuation = nil
     }

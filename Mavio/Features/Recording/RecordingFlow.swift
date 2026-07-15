@@ -19,10 +19,14 @@ enum RecordingGuideTransitionDirection: Equatable, Sendable {
 }
 
 struct RecordingGuideTransition: Equatable, Sendable {
+    let id: UInt
     let fromPage: RecordingGuidePage
     let toPage: RecordingGuidePage
     let direction: RecordingGuideTransitionDirection
-    let duration: TimeInterval
+
+    var duration: TimeInterval {
+        RecordingDesign.Motion.guideTransitionDuration
+    }
 
     func horizontalOffsets(at progress: Double) -> RecordingGuideTransitionOffsets {
         let progress = min(max(progress, 0), 1)
@@ -101,8 +105,6 @@ final class RecordingFlow {
     typealias GateFactory = @Sendable (String) -> any RecordingEntryGating
 
     private static let contentFadeDuration = Duration.milliseconds(200)
-    private static let pageTransitionDuration: TimeInterval = 0.25
-
     private let userIDProvider: UserIDProvider
     private let gateFactory: GateFactory
     private let guideMarker: any RecordingGuideMarking
@@ -113,6 +115,8 @@ final class RecordingFlow {
     private var activeUserID: String?
     private var activeGate: (any RecordingEntryGating)?
     private var attemptGeneration: UInt = 0
+    private var guideTransitionSequence: UInt = 0
+    private var guideTransitionAttemptGeneration: UInt?
     private var teardownTask: Task<Void, Never>?
 
     private(set) var route: RecordingRoute?
@@ -288,13 +292,13 @@ final class RecordingFlow {
             guard await markGuideSeen(generation: generation, source: source) else { return }
             await completeGuide(generation: generation, source: source)
         } else if let nextPage = RecordingGuidePage(rawValue: page.rawValue + 1) {
-            guard await transitionGuide(
+            guard transitionGuide(
                 from: page,
                 to: nextPage,
                 direction: .forward,
-                generation: generation,
-                source: source
+                generation: generation
             ) else { return }
+            return
         }
 
         guard isCurrent(generation) else { return }
@@ -305,21 +309,29 @@ final class RecordingFlow {
         guard case let .guide(page) = route,
               page != .tripod,
               !isTransitioning,
-              let source,
+              source != nil,
               let previousPage = RecordingGuidePage(rawValue: page.rawValue - 1) else {
             return
         }
 
         let generation = attemptGeneration
         isTransitioning = true
-        guard await transitionGuide(
+        _ = transitionGuide(
             from: page,
             to: previousPage,
             direction: .backward,
-            generation: generation,
-            source: source
-        ) else { return }
-        guard isCurrent(generation) else { return }
+            generation: generation
+        )
+    }
+
+    func completeGuideTransition(id: UInt) {
+        guard guideTransition?.id == id,
+              guideTransitionAttemptGeneration == attemptGeneration else {
+            return
+        }
+        guideTransition = nil
+        guideTransitionAttemptGeneration = nil
+        isPageTransitioning = false
         isTransitioning = false
     }
 
@@ -454,28 +466,20 @@ final class RecordingFlow {
         from fromPage: RecordingGuidePage,
         to toPage: RecordingGuidePage,
         direction: RecordingGuideTransitionDirection,
-        generation: UInt,
-        source: RecordingSource
-    ) async -> Bool {
+        generation: UInt
+    ) -> Bool {
         guard isCurrent(generation) else { return false }
+        guideTransitionSequence &+= 1
         let transition = RecordingGuideTransition(
+            id: guideTransitionSequence,
             fromPage: fromPage,
             toPage: toPage,
-            direction: direction,
-            duration: Self.pageTransitionDuration
+            direction: direction
         )
         guideTransition = transition
+        guideTransitionAttemptGeneration = generation
         isPageTransitioning = true
         route = .guide(toPage)
-        do {
-            try await sleeper.sleep(for: .seconds(transition.duration))
-        } catch {
-            await failCurrentAttempt(generation, source: source)
-            return false
-        }
-        guard await continueCurrentAttempt(generation, source: source) else { return false }
-        guideTransition = nil
-        isPageTransitioning = false
         return true
     }
 
@@ -526,6 +530,7 @@ final class RecordingFlow {
         activeUserID = nil
         activeGate = nil
         guideTransition = nil
+        guideTransitionAttemptGeneration = nil
         isPageTransitioning = false
         isContentVisible = false
         isTransitioning = false

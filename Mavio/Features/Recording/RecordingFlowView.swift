@@ -9,11 +9,11 @@ enum RecordingFlowViewAction {
 
 struct RecordingFlowView: View {
     let flow: RecordingFlow
-    let onAction: ((RecordingFlowViewAction) -> Void)?
+    let onAction: (RecordingFlowViewAction) -> Void
 
     init(
         flow: RecordingFlow,
-        onAction: ((RecordingFlowViewAction) -> Void)? = nil
+        onAction: @escaping (RecordingFlowViewAction) -> Void
     ) {
         self.flow = flow
         self.onAction = onAction
@@ -40,9 +40,15 @@ struct RecordingFlowView: View {
         switch flow.route {
         case let .guide(page):
             if let transition = flow.guideTransition {
-                RecordingDirectionalGuideTransition(transition: transition) { page in
+                RecordingDirectionalGuideTransition(
+                    transition: transition,
+                    onCompletion: {
+                        flow.completeGuideTransition(id: transition.id)
+                    }
+                ) { page in
                     guideShell(page)
                 }
+                .id(transition.id)
             } else {
                 guideShell(page)
             }
@@ -112,23 +118,7 @@ struct RecordingFlowView: View {
     }
 
     private func perform(_ action: RecordingFlowViewAction) {
-        if let onAction {
-            onAction(action)
-            return
-        }
-
-        Task { @MainActor in
-            switch action {
-            case .closeGuide:
-                await flow.closeGuide()
-            case .skipGuide:
-                await flow.skipGuide()
-            case .advanceGuide:
-                await flow.advanceGuide()
-            case .backGuide:
-                await flow.backGuide()
-            }
-        }
+        onAction(action)
     }
 }
 
@@ -140,15 +130,18 @@ private enum RecordingFlowContentIdentity: Hashable {
 
 private struct RecordingDirectionalGuideTransition<Content: View>: View {
     let transition: RecordingGuideTransition
+    let onCompletion: () -> Void
     let content: (RecordingGuidePage) -> Content
 
     @State private var progress = 0.0
 
     init(
         transition: RecordingGuideTransition,
+        onCompletion: @escaping () -> Void,
         @ViewBuilder content: @escaping (RecordingGuidePage) -> Content
     ) {
         self.transition = transition
+        self.onCompletion = onCompletion
         self.content = content
     }
 
@@ -166,6 +159,8 @@ private struct RecordingDirectionalGuideTransition<Content: View>: View {
         .onAppear {
             withAnimation(.easeInOut(duration: transition.duration)) {
                 progress = 1
+            } completion: {
+                onCompletion()
             }
         }
     }

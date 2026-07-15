@@ -304,21 +304,33 @@ struct MainTabView: View {
 @MainActor
 final class MainTabRecordingTaskOwner {
     private var currentTask: Task<Void, Never>?
+    private var currentIdentity: UInt?
     private var followUpTask: Task<Void, Never>?
+    private var followUpIdentity: UInt?
     private var generation: UInt = 0
+    private var identitySequence: UInt = 0
 
     var hasCurrentAction: Bool {
-        currentTask != nil
+        currentTask != nil || followUpTask != nil
     }
 
     func run(_ action: @escaping @MainActor () async -> Void) {
-        guard currentTask == nil else { return }
+        guard currentTask == nil, followUpTask == nil else { return }
         generation &+= 1
         let taskGeneration = generation
+        let taskIdentity = nextIdentity()
+        currentIdentity = taskIdentity
         currentTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                finishCurrent(identity: taskIdentity, generation: taskGeneration)
+            }
+            guard !Task.isCancelled,
+                  generation == taskGeneration,
+                  currentIdentity == taskIdentity else {
+                return
+            }
             await action()
-            guard let self, generation == taskGeneration else { return }
-            currentTask = nil
         }
     }
 
@@ -326,14 +338,20 @@ final class MainTabRecordingTaskOwner {
         guard followUpTask == nil else { return }
         let predecessor = currentTask
         let taskGeneration = generation
+        let taskIdentity = nextIdentity()
+        followUpIdentity = taskIdentity
         followUpTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                finishFollowUp(identity: taskIdentity, generation: taskGeneration)
+            }
             await predecessor?.value
-            guard let self,
-                  !Task.isCancelled,
-                  generation == taskGeneration else { return }
+            guard !Task.isCancelled,
+                  generation == taskGeneration,
+                  followUpIdentity == taskIdentity else {
+                return
+            }
             await action()
-            guard !Task.isCancelled, generation == taskGeneration else { return }
-            followUpTask = nil
         }
     }
 
@@ -341,8 +359,27 @@ final class MainTabRecordingTaskOwner {
         generation &+= 1
         currentTask?.cancel()
         currentTask = nil
+        currentIdentity = nil
         followUpTask?.cancel()
         followUpTask = nil
+        followUpIdentity = nil
+    }
+
+    private func nextIdentity() -> UInt {
+        identitySequence &+= 1
+        return identitySequence
+    }
+
+    private func finishCurrent(identity: UInt, generation taskGeneration: UInt) {
+        guard generation == taskGeneration, currentIdentity == identity else { return }
+        currentTask = nil
+        currentIdentity = nil
+    }
+
+    private func finishFollowUp(identity: UInt, generation taskGeneration: UInt) {
+        guard generation == taskGeneration, followUpIdentity == identity else { return }
+        followUpTask = nil
+        followUpIdentity = nil
     }
 }
 
