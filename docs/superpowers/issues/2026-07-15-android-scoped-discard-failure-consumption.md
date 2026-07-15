@@ -1,6 +1,6 @@
 # Consume Android scoped discard failures exactly once
 
-Status: in-progress
+Status: completed
 Type: AFK
 Priority: P2
 
@@ -33,19 +33,33 @@ recording. All ownership transitions remain under the coordinator mutex.
 
 ## Acceptance criteria
 
-- [ ] Borrowed scoped `closeAndDrain()` throws the original discard failure.
-- [ ] A later global `closeAndDrain()` succeeds after that scoped observer has
+- [x] Borrowed scoped `closeAndDrain()` throws the original discard failure.
+- [x] A later global `closeAndDrain()` succeeds after that scoped observer has
   consumed the record.
-- [ ] Non-draining scoped `close()` leaves the same failure for global drain.
-- [ ] Caller cancellation before scoped failure delivery does not consume or
+- [x] Non-draining scoped `close()` leaves the same failure for global drain.
+- [x] Caller cancellation before scoped failure delivery does not consume or
   lose the failure.
-- [ ] Multiple scope/failure records retain deterministic fatal and suppression
+- [x] Multiple scope/failure records retain deterministic fatal and suppression
   ordering.
-- [ ] No public API or auth policy changes.
-- [ ] The primary regression is required-gated; focused, coordinator, required,
+- [x] No public API or auth policy changes.
+- [x] The primary regression is required-gated; focused, coordinator, required,
   and full module checks are GREEN.
 
 ## Exclusions
 
 - No changes to escaped callback context or old replaced-flight scoped drain.
 - No changes to the other explicitly deferred runtime/privacy/input issues.
+
+## Resolution evidence
+
+- Android module commit: `68c32cd`.
+- Android parent gitlink commit: `ee14755`.
+- Scoped, non-draining, and canceled-observer tests pass from a clean build.
+- `TokenRefreshCoordinatorTest` passes in full.
+- `requiredNetworkTests`: 81 tests, 0 failures/errors/skips.
+- Unfiltered module tests: 702 tests, 0 failures/errors, 1 pre-existing skip.
+- `check` passes with required-test and JaCoCo coverage verification.
+- Four independent reviews found no remaining in-scope production P1/P2. Two
+  test-quality findings were fixed by canceling only after the failure record
+  was published, waiting for lifecycle removal before global drain, and making
+  cleanup accept Kotlin stacktrace-recovery wrappers.

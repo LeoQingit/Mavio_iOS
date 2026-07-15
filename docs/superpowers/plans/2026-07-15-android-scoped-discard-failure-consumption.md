@@ -24,27 +24,27 @@ required-test helpers.
 
 ### Task 1: Establish RED and control
 
-- [ ] Add a deterministic test where scoped `closeAndDrain()` throws the exact
+- [x] Add a deterministic test where scoped `closeAndDrain()` throws the exact
   discard failure and later global `closeAndDrain()` must succeed.
-- [ ] Add a control where non-draining scoped `close()` leaves the exact failure
+- [x] Add a control where non-draining scoped `close()` leaves the exact failure
   for later global drain.
-- [ ] Use real-time bounded waits and cancellation-safe cleanup.
+- [x] Use real-time bounded waits and cancellation-safe cleanup.
 
 ### Task 2: Implement owned consumption
 
-- [ ] Tag queued drain failures with their originating scope and flight.
-- [ ] Consume only the record delivered by scoped drain, under the coordinator
+- [x] Tag queued drain failures with their originating scope and flight.
+- [x] Consume only the record delivered by scoped drain, under the coordinator
   mutex and only after actual failure observation.
-- [ ] Leave canceled/non-draining scope observers unconsumed.
-- [ ] Keep global aggregation and fatal/suppressed ordering unchanged.
+- [x] Leave canceled/non-draining scope observers unconsumed.
+- [x] Keep global aggregation and fatal/suppressed ordering unchanged.
 
 ### Task 3: Govern and verify
 
-- [ ] Add the primary regression identity to `requiredNetworkTests` and its
+- [x] Add the primary regression identity to `requiredNetworkTests` and its
   independent mirror/count.
-- [ ] Run focused tests, full `TokenRefreshCoordinatorTest`, required tests, and
+- [x] Run focused tests, full `TokenRefreshCoordinatorTest`, required tests, and
   full `:mavio-network:check` serially.
-- [ ] Run independent concurrency, failure-ownership, test-quality, and
+- [x] Run independent concurrency, failure-ownership, test-quality, and
   governance reviews; resolve confirmed in-scope findings.
-- [ ] Commit Android module, Android parent gitlink, and these task docs with
+- [x] Commit Android module, Android parent gitlink, and these task docs with
   exact evidence and commit IDs.
