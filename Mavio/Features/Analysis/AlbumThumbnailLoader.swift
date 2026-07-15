@@ -81,7 +81,97 @@ protocol AlbumThumbnailLoading: Sendable {
     func reset() async
 }
 
+private struct AlbumThumbnailCache {
+    private struct Entry {
+        let update: AlbumThumbnailUpdate
+        let access: UInt64
+    }
+
+    let costLimit: Int
+    private var totalCost = 0
+    private var clock: UInt64 = 0
+    private var entries: [AlbumThumbnailKey: Entry] = [:]
+
+    init(costLimit: Int) {
+        self.costLimit = max(0, costLimit)
+    }
+
+    mutating func value(for key: AlbumThumbnailKey) -> AlbumThumbnailUpdate? {
+        guard let entry = entries[key] else { return nil }
+        clock &+= 1
+        entries[key] = Entry(update: entry.update, access: clock)
+        return entry.update
+    }
+
+    mutating func insert(
+        _ update: AlbumThumbnailUpdate,
+        for key: AlbumThumbnailKey
+    ) {
+        if entries[key]?.update.quality == .final, update.quality == .preview {
+            return
+        }
+        if let oldEntry = entries.removeValue(forKey: key) {
+            totalCost -= oldEntry.update.data.count
+        }
+        guard update.data.count <= costLimit else { return }
+
+        clock &+= 1
+        entries[key] = Entry(update: update, access: clock)
+        totalCost += update.data.count
+        while totalCost > costLimit, let key = leastRecentlyUsedKey() {
+            totalCost -= entries.removeValue(forKey: key)!.update.data.count
+        }
+    }
+
+    mutating func remove(identifiers: Set<String>) {
+        removeEntries { identifiers.contains($0.identifier) }
+    }
+
+    mutating func keepOnly(targetPixelSize: CGSize) {
+        guard let target = AlbumThumbnailKey(
+            identifier: "_",
+            targetPixelSize: targetPixelSize
+        ) else {
+            removeAll()
+            return
+        }
+        removeEntries {
+            $0.pixelWidth != target.pixelWidth || $0.pixelHeight != target.pixelHeight
+        }
+    }
+
+    mutating func removeAll() {
+        entries.removeAll()
+        totalCost = 0
+    }
+
+    private func leastRecentlyUsedKey() -> AlbumThumbnailKey? {
+        entries.min { lhs, rhs in
+            if lhs.value.access != rhs.value.access {
+                return lhs.value.access < rhs.value.access
+            }
+            if lhs.key.identifier != rhs.key.identifier {
+                return lhs.key.identifier < rhs.key.identifier
+            }
+            if lhs.key.pixelWidth != rhs.key.pixelWidth {
+                return lhs.key.pixelWidth < rhs.key.pixelWidth
+            }
+            return lhs.key.pixelHeight < rhs.key.pixelHeight
+        }?.key
+    }
+
+    private mutating func removeEntries(
+        where shouldRemove: (AlbumThumbnailKey) -> Bool
+    ) {
+        for key in entries.keys.filter(shouldRemove) {
+            totalCost -= entries.removeValue(forKey: key)!.update.data.count
+        }
+    }
+}
+
 actor AlbumThumbnailLoader {
+    static let defaultCacheCostLimit = 48 * 1024 * 1024
+
     private enum RequestEvent: Sendable {
         case result(AlbumThumbnailPhotoKitResult)
         case requestID(Int32?)
@@ -97,12 +187,31 @@ actor AlbumThumbnailLoader {
         let eventContinuation: AsyncStream<RequestEvent>.Continuation
     }
 
+    private struct PreheatState {
+        let identifiers: [String]
+        let targetPixelSize: CGSize
+    }
+
+    private enum PreheatOperation: Sendable {
+        case start([String], CGSize)
+        case stop([String], CGSize)
+        case stopAll
+    }
+
     private let adapter: any AlbumThumbnailPhotoKitAdapting
     private var requests: [AlbumThumbnailKey: ActiveRequest] = [:]
-    private var cachedUpdates: [AlbumThumbnailKey: AlbumThumbnailUpdate] = [:]
+    private var cache: AlbumThumbnailCache
+    private var cacheTargetPixelSize: CGSize?
+    private var preheatState: PreheatState?
+    private var preheatTail: Task<Void, Never>?
+    private var preheatTailToken: UUID?
 
-    init(adapter: any AlbumThumbnailPhotoKitAdapting) {
+    init(
+        adapter: any AlbumThumbnailPhotoKitAdapting,
+        cacheCostLimit: Int = defaultCacheCostLimit
+    ) {
         self.adapter = adapter
+        cache = AlbumThumbnailCache(costLimit: cacheCostLimit)
     }
 
     func updates(
@@ -115,12 +224,13 @@ actor AlbumThumbnailLoader {
         ) else {
             return AsyncStream { $0.finish() }
         }
+        adoptCacheTarget(key.targetPixelSize)
 
         let subscriberID = UUID()
         let (stream, continuation) = AsyncStream<AlbumThumbnailUpdate>.makeStream(
             bufferingPolicy: .bufferingNewest(2)
         )
-        if let cachedUpdate = cachedUpdates[key] {
+        if let cachedUpdate = cache.value(for: key) {
             continuation.yield(cachedUpdate)
             if cachedUpdate.quality == .final {
                 continuation.finish()
@@ -170,7 +280,114 @@ actor AlbumThumbnailLoader {
         ) else {
             return nil
         }
-        return cachedUpdates[key]?.data
+        return cache.value(for: key)?.data
+    }
+
+    func updatePreheat(_ viewport: AlbumThumbnailViewport?) async {
+        guard let desired = preheatState(for: viewport) else {
+            let old = preheatState
+            preheatState = nil
+            if let old {
+                await enqueuePreheat([
+                    .stop(old.identifiers, old.targetPixelSize)
+                ])
+            } else {
+                await enqueuePreheat([])
+            }
+            return
+        }
+
+        adoptCacheTarget(desired.targetPixelSize)
+        let old = preheatState
+        preheatState = desired
+        guard let old else {
+            await enqueuePreheat([
+                .start(desired.identifiers, desired.targetPixelSize)
+            ])
+            return
+        }
+        guard old.targetPixelSize == desired.targetPixelSize else {
+            await enqueuePreheat([
+                .stop(old.identifiers, old.targetPixelSize),
+                .start(desired.identifiers, desired.targetPixelSize)
+            ])
+            return
+        }
+
+        let oldSet = Set(old.identifiers)
+        let desiredSet = Set(desired.identifiers)
+        let leaving = old.identifiers.filter { !desiredSet.contains($0) }
+        let entering = desired.identifiers.filter { !oldSet.contains($0) }
+        var operations: [PreheatOperation] = []
+        if !leaving.isEmpty {
+            operations.append(.stop(leaving, old.targetPixelSize))
+        }
+        if !entering.isEmpty {
+            operations.append(.start(entering, desired.targetPixelSize))
+        }
+        await enqueuePreheat(operations)
+    }
+
+    func invalidate(_ identifiers: Set<String>) async {
+        guard !identifiers.isEmpty else { return }
+        cache.remove(identifiers: identifiers)
+
+        let matchingKeys = requests.keys.filter {
+            identifiers.contains($0.identifier)
+        }
+        var requestIDs: [Int32] = []
+        for key in matchingKeys {
+            guard let request = requests.removeValue(forKey: key) else { continue }
+            request.eventContinuation.finish()
+            request.subscribers.values.forEach { $0.finish() }
+            if let requestID = request.requestID {
+                requestIDs.append(requestID)
+            }
+        }
+
+        var preheatOperations: [PreheatOperation] = []
+        if let old = preheatState {
+            let matching = old.identifiers.filter(identifiers.contains)
+            if !matching.isEmpty {
+                let remaining = old.identifiers.filter { !identifiers.contains($0) }
+                preheatState = remaining.isEmpty
+                    ? nil
+                    : PreheatState(
+                        identifiers: remaining,
+                        targetPixelSize: old.targetPixelSize
+                    )
+                preheatOperations = [.stop(matching, old.targetPixelSize)]
+            }
+        }
+
+        await enqueuePreheat(preheatOperations)
+        for requestID in requestIDs {
+            await adapter.cancelImageRequest(requestID)
+        }
+    }
+
+    func handleMemoryWarning() async {
+        cache.removeAll()
+        preheatState = nil
+        await enqueuePreheat([.stopAll])
+    }
+
+    func reset() async {
+        let activeRequests = Array(requests.values)
+        requests.removeAll()
+        for request in activeRequests {
+            request.eventContinuation.finish()
+            request.subscribers.values.forEach { $0.finish() }
+        }
+
+        cache.removeAll()
+        cacheTargetPixelSize = nil
+        preheatState = nil
+
+        await enqueuePreheat([.stopAll])
+        for requestID in activeRequests.compactMap(\.requestID) {
+            await adapter.cancelImageRequest(requestID)
+        }
     }
 
     private func startRequest(
@@ -255,10 +472,9 @@ actor AlbumThumbnailLoader {
             data: data,
             quality: result.isDegraded ? .preview : .final
         )
-        if cachedUpdates[key]?.quality == .final, update.quality == .preview {
-            return
+        if cacheTargetPixelSize == key.targetPixelSize {
+            cache.insert(update, for: key)
         }
-        cachedUpdates[key] = update
         request.subscribers.values.forEach { $0.yield(update) }
 
         if update.quality == .final {
@@ -295,4 +511,78 @@ actor AlbumThumbnailLoader {
             await adapter.cancelImageRequest(requestID)
         }
     }
+
+    private func adoptCacheTarget(_ targetPixelSize: CGSize) {
+        guard cacheTargetPixelSize != targetPixelSize else { return }
+        cacheTargetPixelSize = targetPixelSize
+        cache.keepOnly(targetPixelSize: targetPixelSize)
+    }
+
+    private func preheatState(
+        for viewport: AlbumThumbnailViewport?
+    ) -> PreheatState? {
+        guard
+            let viewport,
+            viewport.itemsPerViewport > 0,
+            !viewport.visibleRange.isEmpty,
+            viewport.visibleRange.lowerBound >= 0,
+            viewport.visibleRange.upperBound <= viewport.orderedIdentifiers.count,
+            let target = AlbumThumbnailKey(
+                identifier: "_",
+                targetPixelSize: viewport.targetPixelSize
+            )
+        else {
+            return nil
+        }
+
+        let lowerBound = viewport.visibleRange.lowerBound > viewport.itemsPerViewport
+            ? viewport.visibleRange.lowerBound - viewport.itemsPerViewport
+            : 0
+        let availableAfter = viewport.orderedIdentifiers.count
+            - viewport.visibleRange.upperBound
+        let upperBound = viewport.visibleRange.upperBound
+            + min(viewport.itemsPerViewport, availableAfter)
+        return PreheatState(
+            identifiers: Array(viewport.orderedIdentifiers[lowerBound..<upperBound]),
+            targetPixelSize: target.targetPixelSize
+        )
+    }
+
+    private func enqueuePreheat(_ operations: [PreheatOperation]) async {
+        guard !operations.isEmpty else {
+            let pending = preheatTail
+            await pending?.value
+            return
+        }
+        let previous = preheatTail
+        let adapter = adapter
+        let token = UUID()
+        let task = Task {
+            await previous?.value
+            for operation in operations {
+                switch operation {
+                case let .start(identifiers, targetPixelSize):
+                    await adapter.startCachingImages(
+                        identifiers: identifiers,
+                        targetPixelSize: targetPixelSize
+                    )
+                case let .stop(identifiers, targetPixelSize):
+                    await adapter.stopCachingImages(
+                        identifiers: identifiers,
+                        targetPixelSize: targetPixelSize
+                    )
+                case .stopAll:
+                    await adapter.stopCachingImagesForAllAssets()
+                }
+            }
+        }
+        preheatTailToken = token
+        preheatTail = task
+        await task.value
+        guard preheatTailToken == token else { return }
+        preheatTail = nil
+        preheatTailToken = nil
+    }
 }
+
+extension AlbumThumbnailLoader: AlbumThumbnailLoading {}
