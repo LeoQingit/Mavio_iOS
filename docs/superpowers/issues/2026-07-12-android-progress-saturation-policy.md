@@ -2,7 +2,7 @@
 
 Status: complete
 
-Decision: Hybrid terminal fallback. Intermediate progress is best-effort under global executor saturation, but a successful request whose observer never started must deliver terminal `1.0` exactly once from a non-transport execution context.
+Decision: Hybrid terminal fallback. Intermediate progress is best-effort under global executor saturation. A successful request delivers terminal `1.0` exactly once when normal delivery or bounded fallback admission succeeds; terminal progress is best-effort only when both fallback workers and all eight queue slots are occupied.
 
 ## What to build
 
@@ -17,11 +17,13 @@ Choose and enforce one observable contract when all bounded progress workers are
 
 ## Evidence
 
-- Option C is enforced by the existing bounded mailbox: two shared workers, a zero-capacity `SynchronousQueue`, and no per-request thread or unbounded callback queue.
+- The normal intermediate lane remains bounded at two shared workers with a zero-capacity `SynchronousQueue`.
 - Intermediate values remain best effort. When dispatch is rejected before this observer has ever started, pending intermediate values are discarded but the observer is retained for one terminal fallback after logical success.
-- The logical send invokes fallback terminal `1.0` exactly once, synchronously on the logical request owner after success commit. It does not dispatch the observer to OkHttp, a progress worker, `Dispatchers.Default`, or a new task/thread, and waits only for its own terminal callback before returning.
+- The logical send submits fallback terminal `1.0` to a dedicated non-transport executor with exactly two daemon workers, an eight-task `ArrayBlockingQueue`, and `AbortPolicy`. Accepted callbacks are awaited; rejected admission invokes no user code, releases the observer reference, stores no overflow work, and preserves the successful business response.
+- A real same-host OkHttp regression proves five successful `Dispatchers.Unconfined` uploads can block accepted terminal callbacks without retaining OkHttp callback slots: a sixth request starts and completes before those callbacks are released.
+- A bounded-overload regression occupies both fallback workers and all eight queue slots, then proves the eleventh terminal callback is dropped while its decoded response succeeds, active work remains two, and queued work remains eight.
 - RED: with both progress workers deterministically blocked and the fallback removed, the third successful request returned with `expected: <[1.0]> but was: <[]>`; old behavior dropped terminal progress.
-- Historical intermediate GREEN: `NonCancellable + Dispatchers.Default` restored terminal delivery, but was rejected because blocking observer work could escape the bounded executor. Final GREEN moved fallback inline to the logical request owner; the third request completed with exactly `[1.0]` while the two unrelated observers remained blocked.
+- Historical intermediate GREEN: `NonCancellable + Dispatchers.Default` restored terminal delivery, but was rejected because blocking observer work could escape the bounded executor. A later inline logical-owner fallback also delivered `[1.0]`, but the final transport review found that `Dispatchers.Unconfined` could run it inside OkHttp `onResponse`.
 - Saturation regressions also prove cancellation and failed requests emit no terminal value, while a terminal fatal reaches `send` as the original fatal instance exactly once.
 - Full-suite RED also exposed transient `SynchronousQueue` handoff rejection between ordinary requests. Dispatch now retries only while fewer than both workers are active; true two-worker saturation still rejects immediately, and the shared upload-progress fixture remains GREEN.
 - Focused `NetworkPipelineTest`/`OkHttpTransportTest` coverage passed for saturation, nonblocking body writes, bounded shared workers, active-caller terminal fatal ownership, and cancelled-caller uncaught fallback.
@@ -47,14 +49,14 @@ Choose and enforce one observable contract when all bounded progress workers are
 
 None - decision completed.
 
-## Reopened follow-up
+## First reopened follow-up (superseded)
 
-- Terminal fallback must execute on the logical request owner without dispatching
-  blocking observer work into an unbounded global dispatcher queue.
-- Executor-idle tests require a deterministic accepted-work barrier rather than
-  approximate executor counters.
+- The first follow-up required terminal fallback on the logical request owner rather
+  than an unbounded global dispatcher queue.
+- It also required a deterministic accepted-work barrier rather than approximate
+  executor counters.
 
-## Reopened follow-up evidence
+## First reopened follow-up evidence (historical)
 
 - RED: under deterministic two-worker saturation, the third terminal callback ran on
   `DefaultDispatcher-worker-*` instead of its named logical request owner.
@@ -79,3 +81,27 @@ None - decision completed.
   mailbox delivers `[0.0, 1.0]` without adding workers or queues.
 - Latest module gate passed 32 suites / 572 tests with 0 failures, 0 errors, and 1
   existing skip, including required tests, JaCoCo, and critical coverage checks.
+
+## Final-review follow-up
+
+- Inline logical-owner fallback is superseded because an unconfined continuation can
+  resume inside OkHttp `onResponse` and retain a per-host callback slot while user code
+  blocks.
+- Terminal fallback therefore uses a private bounded non-transport executor with two
+  daemon workers and eight queue slots. There is no caller-runs path, unbounded
+  overflow, or per-request thread.
+- Terminal `1.0` remains exact when normal delivery or bounded fallback admission
+  succeeds. When both fallback workers and all eight queue slots are occupied, it is
+  best-effort and the already-successful send remains successful.
+
+## Final-review follow-up evidence
+
+- Witnessed RED: five blocked unconfined terminal callbacks retained all five same-host
+  OkHttp callback slots, so a sixth request did not reach MockWebServer.
+- Witnessed RED: ten fallback callbacks ran on caller threads instead of two bounded
+  workers (`expected: <2> but was: <10>`).
+- GREEN: the two final-review regressions pass together, and the adjacent 36-test
+  progress/terminal-fallback selection passes with direct internal hooks and
+  deterministic latch/monitor barriers.
+- Governance GREEN: all four `NetworkGradleSmokeTest` cases pass and
+  `requiredNetworkTests` executes the exact 73/73 registered identities.
