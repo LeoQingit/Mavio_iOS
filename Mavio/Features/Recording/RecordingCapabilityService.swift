@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreMedia
+import CoreVideo
 import VideoToolbox
 
 protocol RecordingCapabilityProbing: Sendable {
@@ -23,36 +24,46 @@ struct RecordingCapabilityService: RecordingCapabilityChecking {
     }
 }
 
-struct AVRecordingCapabilityProbe: RecordingCapabilityProbing {
-    func capabilitySnapshot() -> RecordingCapabilitySnapshot {
-        let supportedFrameRates = rearWideSupportedFrameRates()
-        let encoder = HEVCEncoderCapabilities()
-        let supportedVideoModes = Set(
-            RecordingVideoMode.allCases.filter { mode in
-                supportedFrameRates.contains(mode.frameRate)
-                    && encoder.supports(mode: mode)
-                    && writerCanApply(
-                        RecordingConfiguration(videoMode: mode).videoOutputSettings,
-                        for: .video
-                    )
-            }
-        )
+struct RecordingCaptureFormatDescriptor: Equatable, Sendable {
+    let width: Int32
+    let height: Int32
+    let mediaSubtype: OSType
+    let supportedColorSpaces: Set<AVCaptureColorSpace>
+    let frameRateRanges: [ClosedRange<Double>]
 
-        return RecordingCapabilitySnapshot(
-            supportedVideoModes: supportedVideoModes,
-            hasBuiltInMicrophone: AVCaptureDevice.default(
-                .microphone,
-                for: .audio,
-                position: .unspecified
-            ) != nil,
-            supportsAACLC: writerCanApply(
-                RecordingConfiguration(videoMode: .hevc1080p30VBR).audioOutputSettings,
-                for: .audio
-            )
+    func criteria(for frameRate: Int) -> RecordingCaptureFormatCriteria? {
+        guard width == 1_920,
+              height == 1_080,
+              mediaSubtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+              supportedColorSpaces.contains(.sRGB),
+              frameRateRanges.contains(where: { $0.contains(Double(frameRate)) }) else {
+            return nil
+        }
+        return RecordingCaptureFormatCriteria(
+            width: width,
+            height: height,
+            mediaSubtype: mediaSubtype,
+            colorSpace: .sRGB,
+            frameRate: frameRate
         )
     }
+}
 
-    private func rearWideSupportedFrameRates() -> Set<Int> {
+protocol RecordingCaptureFormatSourcing: Sendable {
+    var hasBuiltInMicrophone: Bool { get }
+    func rearWideFormats() -> [RecordingCaptureFormatDescriptor]
+}
+
+struct AVRecordingCaptureFormatSource: RecordingCaptureFormatSourcing {
+    var hasBuiltInMicrophone: Bool {
+        AVCaptureDevice.default(
+            .microphone,
+            for: .audio,
+            position: .unspecified
+        ) != nil
+    }
+
+    func rearWideFormats() -> [RecordingCaptureFormatDescriptor] {
         guard let camera = AVCaptureDevice.default(
             .builtInWideAngleCamera,
             for: .video,
@@ -61,21 +72,102 @@ struct AVRecordingCapabilityProbe: RecordingCapabilityProbing {
             return []
         }
 
-        return Set([30, 60].filter { frameRate in
-            camera.formats.contains { format in
-                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-                guard dimensions.width == 1_920, dimensions.height == 1_080 else {
-                    return false
+        return camera.formats.map { format in
+            let description = format.formatDescription
+            let dimensions = CMVideoFormatDescriptionGetDimensions(description)
+            return RecordingCaptureFormatDescriptor(
+                width: dimensions.width,
+                height: dimensions.height,
+                mediaSubtype: CMFormatDescriptionGetMediaSubType(description),
+                supportedColorSpaces: Set(format.supportedColorSpaces),
+                frameRateRanges: format.videoSupportedFrameRateRanges.map {
+                    $0.minFrameRate...$0.maxFrameRate
                 }
-                return format.videoSupportedFrameRateRanges.contains { range in
-                    range.minFrameRate <= Double(frameRate)
-                        && range.maxFrameRate >= Double(frameRate)
-                }
-            }
-        })
+            )
+        }
+    }
+}
+
+struct AVRecordingCapabilityProbe: RecordingCapabilityProbing, @unchecked Sendable {
+    typealias EncoderCapabilitiesProvider = () -> HEVCEncoderCapabilities?
+    typealias WriterSettingsValidator = ([String: Any], AVMediaType) -> Bool
+
+    private let formatSource: any RecordingCaptureFormatSourcing
+    private let encoderCapabilities: EncoderCapabilitiesProvider
+    private let exactModeValidator: any HEVCExactModeValidating
+    private let writerSettingsValidator: WriterSettingsValidator
+
+    init() {
+        formatSource = AVRecordingCaptureFormatSource()
+        encoderCapabilities = Self.copyHEVCEncoderCapabilities
+        exactModeValidator = VTCompressionSessionExactModeValidator()
+        writerSettingsValidator = Self.writerCanApply
     }
 
-    private func writerCanApply(
+    init(
+        formatSource: any RecordingCaptureFormatSourcing,
+        encoderCapabilities: @escaping EncoderCapabilitiesProvider,
+        exactModeValidator: any HEVCExactModeValidating,
+        writerSettingsValidator: @escaping WriterSettingsValidator
+    ) {
+        self.formatSource = formatSource
+        self.encoderCapabilities = encoderCapabilities
+        self.exactModeValidator = exactModeValidator
+        self.writerSettingsValidator = writerSettingsValidator
+    }
+
+    func capabilitySnapshot() -> RecordingCapabilitySnapshot {
+        let formats = formatSource.rearWideFormats()
+        let encoder = encoderCapabilities()
+        var videoFormatsByMode: [RecordingVideoMode: RecordingCaptureFormatCriteria] = [:]
+
+        if let encoder, encoder.supportsFrameReordering {
+            for mode in RecordingVideoMode.allCases {
+                guard encoder.supports(mode: mode),
+                      let captureFormat = formats.lazy.compactMap({
+                          $0.criteria(for: mode.frameRate)
+                      }).first else {
+                    continue
+                }
+                let configuration = RecordingConfiguration(
+                    videoMode: mode,
+                    captureFormat: captureFormat
+                )
+                let validationRequest = HEVCEncoderValidationRequest(
+                    encoderID: encoder.encoderID,
+                    mode: mode,
+                    captureFormat: captureFormat
+                )
+                guard writerSettingsValidator(configuration.videoOutputSettings, .video),
+                      exactModeValidator.validate(validationRequest) else {
+                    continue
+                }
+                videoFormatsByMode[mode] = captureFormat
+            }
+        }
+
+        let audioConfiguration = RecordingConfiguration(
+            videoMode: .hevc1080p30VBR,
+            captureFormat: RecordingCaptureFormatCriteria(
+                width: 1_920,
+                height: 1_080,
+                mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                colorSpace: .sRGB,
+                frameRate: 30
+            )
+        )
+
+        return RecordingCapabilitySnapshot(
+            videoFormatsByMode: videoFormatsByMode,
+            hasBuiltInMicrophone: formatSource.hasBuiltInMicrophone,
+            supportsAACLC: writerSettingsValidator(
+                audioConfiguration.audioOutputSettings,
+                .audio
+            )
+        )
+    }
+
+    private static func writerCanApply(
         _ outputSettings: [String: Any],
         for mediaType: AVMediaType
     ) -> Bool {
@@ -87,30 +179,95 @@ struct AVRecordingCapabilityProbe: RecordingCapabilityProbing {
         }
         return writer.canApply(outputSettings: outputSettings, forMediaType: mediaType)
     }
-}
 
-private struct HEVCEncoderCapabilities {
-    private let supportedProperties: NSDictionary?
-
-    init() {
+    private static func copyHEVCEncoderCapabilities() -> HEVCEncoderCapabilities? {
+        var encoderID: CFString?
         var properties: CFDictionary?
-        let status = VTCopySupportedPropertyDictionaryForEncoder(
+        let propertiesStatus = VTCopySupportedPropertyDictionaryForEncoder(
             width: 1_920,
             height: 1_080,
             codecType: kCMVideoCodecType_HEVC,
             encoderSpecification: nil,
-            encoderIDOut: nil,
+            encoderIDOut: &encoderID,
             supportedPropertiesOut: &properties
         )
-        if status == noErr, let properties {
-            supportedProperties = properties as NSDictionary
-        } else {
-            supportedProperties = nil
+        guard propertiesStatus == noErr, let encoderID, let properties else {
+            return nil
         }
+
+        var encoderList: CFArray?
+        let listStatus = VTCopyVideoEncoderList(nil, &encoderList)
+        guard listStatus == noErr,
+              let encoders = encoderList as? [NSDictionary] else {
+            return nil
+        }
+        return HEVCEncoderCapabilities(
+            encoderID: encoderID as String,
+            supportedProperties: properties as NSDictionary,
+            encoderList: encoders
+        )
+    }
+}
+
+struct HEVCEncoderCapabilities: Sendable {
+    let encoderID: String
+    let supportsFrameReordering: Bool
+    private let supportedProfiles: Set<String>
+    private let writableProperties: Set<String>
+
+    init?(
+        encoderID: String,
+        supportedProperties: NSDictionary,
+        encoderList: [NSDictionary]
+    ) {
+        guard let selectedEncoder = encoderList.first(where: {
+            ($0.object(forKey: kVTVideoEncoderList_EncoderID) as? String) == encoderID
+        }),
+        let codecType = selectedEncoder.object(
+            forKey: kVTVideoEncoderList_CodecType
+        ) as? NSNumber,
+        codecType.uint32Value == kCMVideoCodecType_HEVC,
+        let profileMetadata = supportedProperties.object(
+            forKey: kVTCompressionPropertyKey_ProfileLevel
+        ) as? NSDictionary,
+        let profiles = profileMetadata.object(
+            forKey: kVTPropertySupportedValueListKey
+        ) as? [String] else {
+            return nil
+        }
+
+        if let value = selectedEncoder.object(
+            forKey: kVTVideoEncoderList_SupportsFrameReordering
+        ) {
+            guard let number = value as? NSNumber else {
+                return nil
+            }
+            supportsFrameReordering = number.boolValue
+        } else {
+            supportsFrameReordering = true
+        }
+
+        self.encoderID = encoderID
+        supportedProfiles = Set(profiles)
+        writableProperties = Set(
+            supportedProperties.compactMap { key, value in
+                guard let key = key as? String,
+                      let metadata = value as? NSDictionary,
+                      let status = metadata.object(
+                          forKey: kVTPropertyReadWriteStatusKey
+                      ) as? String,
+                      status == (kVTPropertyReadWriteStatus_ReadWrite as String) else {
+                    return nil
+                }
+                return key
+            }
+        )
     }
 
     func supports(mode: RecordingVideoMode) -> Bool {
-        guard supportsProfile(kVTProfileLevel_HEVC_Main_AutoLevel) else {
+        guard supportedProfiles.contains(
+            kVTProfileLevel_HEVC_Main_AutoLevel as String
+        ) else {
             return false
         }
 
@@ -121,36 +278,287 @@ private struct HEVCEncoderCapabilities {
             kVTCompressionPropertyKey_RealTime,
             kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration
         ]
-        guard commonProperties.allSatisfy(supportsWritableProperty) else {
+        guard commonProperties.allSatisfy({
+            writableProperties.contains($0 as String)
+        }) else {
             return false
         }
 
         switch mode.rateControl {
         case .constant:
-            return supportsWritableProperty(kVTCompressionPropertyKey_ConstantBitRate)
+            return writableProperties.contains(
+                kVTCompressionPropertyKey_ConstantBitRate as String
+            )
         case .constrainedVariable:
-            return supportsWritableProperty(kVTCompressionPropertyKey_AverageBitRate)
-                && supportsWritableProperty(kVTCompressionPropertyKey_DataRateLimits)
+            return writableProperties.contains(
+                kVTCompressionPropertyKey_AverageBitRate as String
+            ) && writableProperties.contains(
+                kVTCompressionPropertyKey_DataRateLimits as String
+            )
+        }
+    }
+}
+
+protocol HEVCExactModeValidating: Sendable {
+    func validate(_ request: HEVCEncoderValidationRequest) -> Bool
+}
+
+struct HEVCEncoderValidationRequest: Sendable {
+    let encoderID: String
+    let mode: RecordingVideoMode
+    let captureFormat: RecordingCaptureFormatCriteria
+
+    var frameRate: Int {
+        mode.frameRate
+    }
+
+    var rateControl: RecordingRateControl {
+        mode.rateControl
+    }
+
+    var properties: [(VTCompressionProperty, VTCompressionPropertyValue)] {
+        var properties: [(VTCompressionProperty, VTCompressionPropertyValue)] = [
+            (.profileLevel, .string(kVTProfileLevel_HEVC_Main_AutoLevel as String)),
+            (.realTime, .boolean(true)),
+            (.allowFrameReordering, .boolean(true)),
+            (.expectedFrameRate, .integer(frameRate)),
+            (.maxKeyFrameIntervalDuration, .integer(1))
+        ]
+        switch rateControl {
+        case let .constant(bitRate):
+            properties.append((.constantBitRate, .integer(bitRate)))
+        case let .constrainedVariable(averageBitRate, maximumBitRate, windowSeconds):
+            properties.append((.averageBitRate, .integer(averageBitRate)))
+            properties.append(
+                (
+                    .dataRateLimits,
+                    .integerArray([maximumBitRate / 8, windowSeconds])
+                )
+            )
+        }
+        return properties
+    }
+}
+
+enum VTCompressionProperty: Hashable, Sendable {
+    case profileLevel
+    case realTime
+    case allowFrameReordering
+    case expectedFrameRate
+    case maxKeyFrameIntervalDuration
+    case constantBitRate
+    case averageBitRate
+    case dataRateLimits
+
+    var key: CFString {
+        switch self {
+        case .profileLevel:
+            kVTCompressionPropertyKey_ProfileLevel
+        case .realTime:
+            kVTCompressionPropertyKey_RealTime
+        case .allowFrameReordering:
+            kVTCompressionPropertyKey_AllowFrameReordering
+        case .expectedFrameRate:
+            kVTCompressionPropertyKey_ExpectedFrameRate
+        case .maxKeyFrameIntervalDuration:
+            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration
+        case .constantBitRate:
+            kVTCompressionPropertyKey_ConstantBitRate
+        case .averageBitRate:
+            kVTCompressionPropertyKey_AverageBitRate
+        case .dataRateLimits:
+            kVTCompressionPropertyKey_DataRateLimits
+        }
+    }
+}
+
+enum VTCompressionPropertyValue: Equatable, Sendable {
+    case boolean(Bool)
+    case integer(Int)
+    case string(String)
+    case integerArray([Int])
+
+    var cfValue: CFTypeRef {
+        switch self {
+        case let .boolean(value):
+            value ? kCFBooleanTrue : kCFBooleanFalse
+        case let .integer(value):
+            NSNumber(value: value)
+        case let .string(value):
+            value as CFString
+        case let .integerArray(values):
+            values.map(NSNumber.init(value:)) as CFArray
         }
     }
 
-    private func supportsProfile(_ profile: CFString) -> Bool {
-        guard let metadata = propertyMetadata(for: kVTCompressionPropertyKey_ProfileLevel),
-              let values = metadata.object(forKey: kVTPropertySupportedValueListKey) as? [Any] else {
+    static func read(
+        _ value: CFTypeRef,
+        as expected: VTCompressionPropertyValue
+    ) -> VTCompressionPropertyValue? {
+        switch expected {
+        case .boolean:
+            guard CFGetTypeID(value) == CFBooleanGetTypeID() else {
+                return nil
+            }
+            return .boolean(CFEqual(value, kCFBooleanTrue))
+        case let .integer(expectedValue):
+            guard CFGetTypeID(value) == CFNumberGetTypeID(),
+                  let number = value as? NSNumber,
+                  number.doubleValue == Double(expectedValue) else {
+                return nil
+            }
+            return .integer(expectedValue)
+        case .string:
+            guard CFGetTypeID(value) == CFStringGetTypeID(),
+                  let string = value as? String else {
+                return nil
+            }
+            return .string(string)
+        case let .integerArray(expectedValues):
+            guard let numbers = value as? [NSNumber],
+                  numbers.count == expectedValues.count,
+                  zip(numbers, expectedValues).allSatisfy({ number, expectedValue in
+                      CFGetTypeID(number) == CFNumberGetTypeID()
+                          && number.doubleValue == Double(expectedValue)
+                  }) else {
+                return nil
+            }
+            return .integerArray(expectedValues)
+        }
+    }
+}
+
+protocol VTCompressionSessionControlling: AnyObject {
+    func setProperty(
+        _ property: VTCompressionProperty,
+        value: VTCompressionPropertyValue
+    ) -> OSStatus
+    func copyProperty(
+        _ property: VTCompressionProperty,
+        expectedValue: VTCompressionPropertyValue
+    ) -> (status: OSStatus, value: VTCompressionPropertyValue?)
+    func prepareToEncodeFrames() -> OSStatus
+    func invalidate()
+}
+
+protocol VTCompressionSessionCreating: Sendable {
+    func makeSession(
+        for request: HEVCEncoderValidationRequest
+    ) -> (status: OSStatus, session: (any VTCompressionSessionControlling)?)
+}
+
+struct VTCompressionSessionExactModeValidator: HEVCExactModeValidating {
+    private let sessionFactory: any VTCompressionSessionCreating
+
+    init(
+        sessionFactory: any VTCompressionSessionCreating = SystemVTCompressionSessionFactory()
+    ) {
+        self.sessionFactory = sessionFactory
+    }
+
+    func validate(_ request: HEVCEncoderValidationRequest) -> Bool {
+        let creation = sessionFactory.makeSession(for: request)
+        guard creation.status == noErr, let session = creation.session else {
             return false
         }
-        return values.contains { ($0 as? String) == (profile as String) }
-    }
+        defer { session.invalidate() }
 
-    private func supportsWritableProperty(_ key: CFString) -> Bool {
-        guard let metadata = propertyMetadata(for: key),
-              let status = metadata.object(forKey: kVTPropertyReadWriteStatusKey) as? String else {
+        for (property, value) in request.properties {
+            guard session.setProperty(property, value: value) == noErr else {
+                return false
+            }
+        }
+        guard session.prepareToEncodeFrames() == noErr else {
             return false
         }
-        return status == (kVTPropertyReadWriteStatus_ReadWrite as String)
+        for (property, expectedValue) in request.properties {
+            let readback = session.copyProperty(
+                property,
+                expectedValue: expectedValue
+            )
+            guard readback.status == noErr,
+                  readback.value == expectedValue else {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+struct SystemVTCompressionSessionFactory: VTCompressionSessionCreating {
+    func makeSession(
+        for request: HEVCEncoderValidationRequest
+    ) -> (status: OSStatus, session: (any VTCompressionSessionControlling)?) {
+        let encoderSpecification = [
+            kVTVideoEncoderSpecification_EncoderID as String: request.encoderID
+        ] as CFDictionary
+        let imageBufferAttributes = [
+            kCVPixelBufferPixelFormatTypeKey as String: request.captureFormat.mediaSubtype,
+            kCVPixelBufferWidthKey as String: request.captureFormat.width,
+            kCVPixelBufferHeightKey as String: request.captureFormat.height
+        ] as CFDictionary
+        var session: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: request.captureFormat.width,
+            height: request.captureFormat.height,
+            codecType: kCMVideoCodecType_HEVC,
+            encoderSpecification: encoderSpecification,
+            imageBufferAttributes: imageBufferAttributes,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &session
+        )
+        guard status == noErr, let session else {
+            return (status, nil)
+        }
+        return (status, SystemVTCompressionSession(session: session))
+    }
+}
+
+private final class SystemVTCompressionSession: VTCompressionSessionControlling {
+    private let session: VTCompressionSession
+
+    init(session: VTCompressionSession) {
+        self.session = session
     }
 
-    private func propertyMetadata(for key: CFString) -> NSDictionary? {
-        supportedProperties?.object(forKey: key) as? NSDictionary
+    func setProperty(
+        _ property: VTCompressionProperty,
+        value: VTCompressionPropertyValue
+    ) -> OSStatus {
+        VTSessionSetProperty(session, key: property.key, value: value.cfValue)
+    }
+
+    func copyProperty(
+        _ property: VTCompressionProperty,
+        expectedValue: VTCompressionPropertyValue
+    ) -> (status: OSStatus, value: VTCompressionPropertyValue?) {
+        var unmanagedValue: Unmanaged<CFTypeRef>?
+        let status = withUnsafeMutablePointer(to: &unmanagedValue) { pointer in
+            VTSessionCopyProperty(
+                session,
+                key: property.key,
+                allocator: kCFAllocatorDefault,
+                valueOut: UnsafeMutableRawPointer(pointer)
+            )
+        }
+        guard status == noErr, let unmanagedValue else {
+            return (status, nil)
+        }
+        let value = unmanagedValue.takeRetainedValue()
+        return (
+            status,
+            VTCompressionPropertyValue.read(value, as: expectedValue)
+        )
+    }
+
+    func prepareToEncodeFrames() -> OSStatus {
+        VTCompressionSessionPrepareToEncodeFrames(session)
+    }
+
+    func invalidate() {
+        VTCompressionSessionInvalidate(session)
     }
 }

@@ -102,6 +102,240 @@ final class RecordingCapabilityServiceTests: XCTestCase {
         assertCapabilityResult(result, equals: .cameraUnavailable)
     }
 
+    func testProbeRejectsWritableWriterCompatibleModesWhenExactValidatorRejects() throws {
+        let validator = HEVCExactModeValidatorSpy(result: false)
+        let probe = AVRecordingCapabilityProbe(
+            formatSource: RecordingCaptureFormatSourceStub(
+                formats: [validCaptureFormat(frameRateRange: 30...60)]
+            ),
+            encoderCapabilities: { try! self.encoderCapabilities() },
+            exactModeValidator: validator,
+            writerSettingsValidator: { _, _ in true }
+        )
+
+        let result = probe.capabilitySnapshot()
+
+        XCTAssertTrue(result.supportedVideoModes.isEmpty)
+        XCTAssertEqual(validator.requests.map(\.encoderID), Array(repeating: "test.hevc", count: 4))
+        XCTAssertEqual(validator.requests.map(\.frameRate), [60, 60, 30, 30])
+        XCTAssertEqual(
+            validator.requests.map(\.rateControl),
+            [
+                .constant(bitRate: 16_000_000),
+                .constrainedVariable(
+                    averageBitRate: 16_000_000,
+                    maximumBitRate: 24_000_000,
+                    windowSeconds: 1
+                ),
+                .constant(bitRate: 10_000_000),
+                .constrainedVariable(
+                    averageBitRate: 10_000_000,
+                    maximumBitRate: 15_000_000,
+                    windowSeconds: 1
+                )
+            ]
+        )
+    }
+
+    func testSelectedEncoderExplicitlyDisablingFrameReorderingRejectsEveryMode() throws {
+        let validator = HEVCExactModeValidatorSpy(result: true)
+        let probe = AVRecordingCapabilityProbe(
+            formatSource: RecordingCaptureFormatSourceStub(
+                formats: [validCaptureFormat(frameRateRange: 30...60)]
+            ),
+            encoderCapabilities: {
+                try! self.encoderCapabilities(supportsFrameReordering: false)
+            },
+            exactModeValidator: validator,
+            writerSettingsValidator: { _, _ in true }
+        )
+
+        let result = probe.capabilitySnapshot()
+
+        XCTAssertTrue(result.supportedVideoModes.isEmpty)
+        XCTAssertTrue(validator.requests.isEmpty)
+    }
+
+    func testMissingFrameReorderingListValueDefaultsTrueButStillRequiresExactValidation() throws {
+        let validator = HEVCExactModeValidatorSpy(result: false)
+        let capabilities = try encoderCapabilities(supportsFrameReordering: nil)
+        let probe = AVRecordingCapabilityProbe(
+            formatSource: RecordingCaptureFormatSourceStub(
+                formats: [validCaptureFormat(frameRateRange: 60...60)]
+            ),
+            encoderCapabilities: { capabilities },
+            exactModeValidator: validator,
+            writerSettingsValidator: { _, _ in true }
+        )
+
+        let result = probe.capabilitySnapshot()
+
+        XCTAssertTrue(capabilities.supportsFrameReordering)
+        XCTAssertTrue(result.supportedVideoModes.isEmpty)
+        XCTAssertEqual(validator.requests.map(\.frameRate), [60, 60])
+    }
+
+    func testMissingFrameReorderingListValueSupportsModesAfterExactValidationPasses() throws {
+        let validator = HEVCExactModeValidatorSpy(result: true)
+        let capabilities = try encoderCapabilities(supportsFrameReordering: nil)
+        let probe = AVRecordingCapabilityProbe(
+            formatSource: RecordingCaptureFormatSourceStub(
+                formats: [validCaptureFormat(frameRateRange: 60...60)]
+            ),
+            encoderCapabilities: { capabilities },
+            exactModeValidator: validator,
+            writerSettingsValidator: { _, _ in true }
+        )
+
+        let result = probe.capabilitySnapshot()
+
+        XCTAssertEqual(
+            result.supportedVideoModes,
+            [.hevc1080p60CBR, .hevc1080p60VBR]
+        )
+        XCTAssertEqual(validator.requests.map(\.frameRate), [60, 60])
+    }
+
+    func testRearWideFormatRequiresVideoRangeNV12SRGBAndRequestedFixedRate() throws {
+        let invalidFormats = [
+            RecordingCaptureFormatDescriptor(
+                width: 1_920,
+                height: 1_080,
+                mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                supportedColorSpaces: [.sRGB],
+                frameRateRanges: [30...60]
+            ),
+            RecordingCaptureFormatDescriptor(
+                width: 1_920,
+                height: 1_080,
+                mediaSubtype: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                supportedColorSpaces: [.HLG_BT2020],
+                frameRateRanges: [30...60]
+            ),
+            RecordingCaptureFormatDescriptor(
+                width: 1_920,
+                height: 1_080,
+                mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                supportedColorSpaces: [.P3_D65],
+                frameRateRanges: [30...60]
+            ),
+            validCaptureFormat(frameRateRange: 24...24)
+        ]
+
+        for format in invalidFormats {
+            let result = try probe(formats: [format]).capabilitySnapshot()
+            XCTAssertTrue(result.supportedVideoModes.isEmpty, "Unexpected support for \(format)")
+        }
+    }
+
+    func testProbeCarriesExactCaptureFormatCriteriaIntoSelectedConfiguration() throws {
+        let result = try probe(
+            formats: [validCaptureFormat(frameRateRange: 30...60)]
+        ).capabilitySnapshot()
+
+        let configuration = try selectedConfiguration(from: result)
+
+        XCTAssertEqual(
+            configuration.captureFormat,
+            RecordingCaptureFormatCriteria(
+                width: 1_920,
+                height: 1_080,
+                mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                colorSpace: .sRGB,
+                frameRate: 60
+            )
+        )
+    }
+
+    func testExactModeValidatorRejectsCreateSetAndReadStatuses() {
+        let request = validationRequest()
+
+        let createFailure = VTCompressionSessionFactoryStub(status: kVTVideoEncoderNotAvailableNowErr)
+        XCTAssertFalse(
+            VTCompressionSessionExactModeValidator(sessionFactory: createFailure).validate(request)
+        )
+
+        let setFailureSession = VTCompressionSessionStub()
+        setFailureSession.setStatuses[.expectedFrameRate] = kVTPropertyNotSupportedErr
+        XCTAssertFalse(
+            VTCompressionSessionExactModeValidator(
+                sessionFactory: VTCompressionSessionFactoryStub(session: setFailureSession)
+            ).validate(request)
+        )
+        XCTAssertTrue(setFailureSession.invalidated)
+
+        let readFailureSession = VTCompressionSessionStub()
+        readFailureSession.copyStatuses[.constantBitRate] = kVTPropertyNotSupportedErr
+        XCTAssertFalse(
+            VTCompressionSessionExactModeValidator(
+                sessionFactory: VTCompressionSessionFactoryStub(session: readFailureSession)
+            ).validate(request)
+        )
+        XCTAssertTrue(readFailureSession.invalidated)
+    }
+
+    func testExactModeValidatorRejectsReadbackMismatch() {
+        let session = VTCompressionSessionStub()
+        session.copiedValues[.expectedFrameRate] = .integer(30)
+        let validator = VTCompressionSessionExactModeValidator(
+            sessionFactory: VTCompressionSessionFactoryStub(session: session)
+        )
+
+        XCTAssertFalse(validator.validate(validationRequest()))
+        XCTAssertTrue(session.invalidated)
+    }
+
+    func testVTReadbackRejectsFractionalExactValues() {
+        XCTAssertNil(
+            VTCompressionPropertyValue.read(
+                NSNumber(value: 60.5),
+                as: .integer(60)
+            )
+        )
+        XCTAssertNil(
+            VTCompressionPropertyValue.read(
+                [NSNumber(value: 3_000_000), NSNumber(value: 1.5)] as CFArray,
+                as: .integerArray([3_000_000, 1])
+            )
+        )
+    }
+
+    func testExactModeValidatorRejectsPrepareFailure() {
+        let session = VTCompressionSessionStub(prepareStatus: kVTVideoEncoderNotAvailableNowErr)
+        let validator = VTCompressionSessionExactModeValidator(
+            sessionFactory: VTCompressionSessionFactoryStub(session: session)
+        )
+
+        XCTAssertFalse(validator.validate(validationRequest()))
+        XCTAssertTrue(session.invalidated)
+    }
+
+    func testExactModeValidatorSetsReadsAndPreparesCompleteVBRRequest() {
+        let session = VTCompressionSessionStub()
+        let validator = VTCompressionSessionExactModeValidator(
+            sessionFactory: VTCompressionSessionFactoryStub(session: session)
+        )
+        let request = validationRequest(mode: .hevc1080p60VBR)
+
+        XCTAssertTrue(validator.validate(request))
+        XCTAssertEqual(
+            session.setValues,
+            [
+                .profileLevel: .string(kVTProfileLevel_HEVC_Main_AutoLevel as String),
+                .realTime: .boolean(true),
+                .allowFrameReordering: .boolean(true),
+                .expectedFrameRate: .integer(60),
+                .maxKeyFrameIntervalDuration: .integer(1),
+                .averageBitRate: .integer(16_000_000),
+                .dataRateLimits: .integerArray([3_000_000, 1])
+            ]
+        )
+        XCTAssertEqual(Set(session.copiedProperties), Set(session.setValues.keys))
+        XCTAssertEqual(session.copyExpectations, session.setValues)
+        XCTAssertEqual(session.prepareCallCount, 1)
+        XCTAssertTrue(session.invalidated)
+    }
+
     func testVideoSettingsLockHEVCRec709SDRAndRealtimeEncoding() throws {
         for mode in RecordingVideoMode.allCases {
             let configuration = try selectedConfiguration(
@@ -137,14 +371,38 @@ final class RecordingCapabilityServiceTests: XCTestCase {
             XCTAssertEqual(color[AVVideoYCbCrMatrixKey] as? String, AVVideoYCbCrMatrix_ITU_R_709_2)
             XCTAssertEqual(configuration.videoInputExpectsMediaDataInRealTime, true)
             XCTAssertEqual(configuration.audioInputExpectsMediaDataInRealTime, true)
-            XCTAssertEqual(
-                configuration.firstVideoFrameEncodeOptions[
-                    kVTEncodeFrameOptionKey_ForceKeyFrame as String
-                ] as? Bool,
-                true
-            )
             XCTAssertEqual(configuration.videoTransform, .identity)
             XCTAssertEqual(configuration.videoStabilizationMode, .off)
+        }
+    }
+
+    func testFirstVideoSampleUsesWriterConsumableForceKeyFrameAttachment() throws {
+        let configuration = try selectedConfiguration(from: snapshot())
+        let sampleBuffer = try makeVideoSampleBuffer()
+
+        configuration.markFirstVideoSampleForKeyFrame(sampleBuffer)
+
+        var attachmentMode = kCMAttachmentMode_ShouldNotPropagate
+        XCTAssertEqual(
+            CMGetAttachment(
+                sampleBuffer,
+                key: kCMSampleBufferAttachmentKey_ForceKeyFrame,
+                attachmentModeOut: &attachmentMode
+            ) as? Bool,
+            true
+        )
+        XCTAssertEqual(attachmentMode, kCMAttachmentMode_ShouldPropagate)
+        XCTAssertNil(
+            CMGetAttachment(
+                sampleBuffer,
+                key: kVTEncodeFrameOptionKey_ForceKeyFrame,
+                attachmentModeOut: nil
+            )
+        )
+
+        for sourceURL in task3ProductionSourceURLs {
+            let source = try String(contentsOf: sourceURL, encoding: .utf8)
+            XCTAssertFalse(source.contains("kVTEncodeFrameOptionKey_ForceKeyFrame"))
         }
     }
 
@@ -211,8 +469,7 @@ final class RecordingCapabilityServiceTests: XCTestCase {
         XCTAssertEqual(configuration.fileType, .mov)
     }
 
-    func testSystemProbeSourceCannotActivateCaptureOrRequestPrivacyAccess() throws {
-        let source = try String(contentsOf: capabilityServiceSourceURL, encoding: .utf8)
+    func testTask3ProductionBoundaryCannotActivateCaptureOrRequestPrivacyAccess() throws {
         let forbiddenAPIs = [
             "AVCaptureSession",
             "startRunning",
@@ -222,8 +479,11 @@ final class RecordingCapabilityServiceTests: XCTestCase {
             "requestRecordPermission"
         ]
 
-        for forbiddenAPI in forbiddenAPIs {
-            XCTAssertFalse(source.contains(forbiddenAPI), forbiddenAPI)
+        for sourceURL in task3ProductionSourceURLs {
+            let source = try String(contentsOf: sourceURL, encoding: .utf8)
+            for forbiddenAPI in forbiddenAPIs {
+                XCTAssertFalse(source.contains(forbiddenAPI), "\(sourceURL.lastPathComponent): \(forbiddenAPI)")
+            }
         }
     }
 
@@ -233,10 +493,158 @@ final class RecordingCapabilityServiceTests: XCTestCase {
         supportsAACLC: Bool = true
     ) -> RecordingCapabilitySnapshot {
         RecordingCapabilitySnapshot(
-            supportedVideoModes: supportedVideoModes,
+            videoFormatsByMode: Dictionary(
+                uniqueKeysWithValues: supportedVideoModes.map { mode in
+                    (
+                        mode,
+                        RecordingCaptureFormatCriteria(
+                            width: 1_920,
+                            height: 1_080,
+                            mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                            colorSpace: .sRGB,
+                            frameRate: mode.frameRate
+                        )
+                    )
+                }
+            ),
             hasBuiltInMicrophone: hasBuiltInMicrophone,
             supportsAACLC: supportsAACLC
         )
+    }
+
+    private func probe(
+        formats: [RecordingCaptureFormatDescriptor]
+    ) throws -> AVRecordingCapabilityProbe {
+        let capabilities = try encoderCapabilities()
+        return AVRecordingCapabilityProbe(
+            formatSource: RecordingCaptureFormatSourceStub(formats: formats),
+            encoderCapabilities: { capabilities },
+            exactModeValidator: HEVCExactModeValidatorSpy(result: true),
+            writerSettingsValidator: { _, _ in true }
+        )
+    }
+
+    private func validCaptureFormat(
+        frameRateRange: ClosedRange<Double>
+    ) -> RecordingCaptureFormatDescriptor {
+        RecordingCaptureFormatDescriptor(
+            width: 1_920,
+            height: 1_080,
+            mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            supportedColorSpaces: [.sRGB],
+            frameRateRanges: [frameRateRange]
+        )
+    }
+
+    private func encoderCapabilities(
+        supportsFrameReordering: Bool? = true
+    ) throws -> HEVCEncoderCapabilities {
+        var encoder: [String: Any] = [
+            kVTVideoEncoderList_EncoderID as String: "test.hevc",
+            kVTVideoEncoderList_CodecType as String: NSNumber(value: kCMVideoCodecType_HEVC)
+        ]
+        if let supportsFrameReordering {
+            encoder[kVTVideoEncoderList_SupportsFrameReordering as String] = supportsFrameReordering
+        }
+        return try XCTUnwrap(
+            HEVCEncoderCapabilities(
+                encoderID: "test.hevc",
+                supportedProperties: writableEncoderPropertyMetadata(),
+                encoderList: [encoder as NSDictionary]
+            )
+        )
+    }
+
+    private func writableEncoderPropertyMetadata() -> NSDictionary {
+        let writable: [String: Any] = [
+            kVTPropertyReadWriteStatusKey as String:
+                kVTPropertyReadWriteStatus_ReadWrite as String
+        ]
+        let profile: [String: Any] = [
+            kVTPropertyReadWriteStatusKey as String:
+                kVTPropertyReadWriteStatus_ReadWrite as String,
+            kVTPropertySupportedValueListKey as String: [
+                kVTProfileLevel_HEVC_Main_AutoLevel as String
+            ]
+        ]
+        let writableKeys = [
+            kVTCompressionPropertyKey_ExpectedFrameRate,
+            kVTCompressionPropertyKey_AllowFrameReordering,
+            kVTCompressionPropertyKey_RealTime,
+            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
+            kVTCompressionPropertyKey_ConstantBitRate,
+            kVTCompressionPropertyKey_AverageBitRate,
+            kVTCompressionPropertyKey_DataRateLimits
+        ]
+        var metadata: [String: Any] = [
+            kVTCompressionPropertyKey_ProfileLevel as String: profile
+        ]
+        for key in writableKeys {
+            metadata[key as String] = writable
+        }
+        return metadata as NSDictionary
+    }
+
+    private func validationRequest(
+        mode: RecordingVideoMode = .hevc1080p60CBR
+    ) -> HEVCEncoderValidationRequest {
+        HEVCEncoderValidationRequest(
+            encoderID: "test.hevc",
+            mode: mode,
+            captureFormat: RecordingCaptureFormatCriteria(
+                width: 1_920,
+                height: 1_080,
+                mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                colorSpace: .sRGB,
+                frameRate: mode.frameRate
+            )
+        )
+    }
+
+    private func makeVideoSampleBuffer() throws -> CMSampleBuffer {
+        var pixelBuffer: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                16,
+                16,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                nil,
+                &pixelBuffer
+            ),
+            kCVReturnSuccess
+        )
+        let imageBuffer = try XCTUnwrap(pixelBuffer)
+
+        var formatDescription: CMVideoFormatDescription?
+        XCTAssertEqual(
+            CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: imageBuffer,
+                formatDescriptionOut: &formatDescription
+            ),
+            noErr
+        )
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 60),
+            presentationTimeStamp: .zero,
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        XCTAssertEqual(
+            CMSampleBufferCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: imageBuffer,
+                dataReady: true,
+                makeDataReadyCallback: nil,
+                refcon: nil,
+                formatDescription: try XCTUnwrap(formatDescription),
+                sampleTiming: &timing,
+                sampleBufferOut: &sampleBuffer
+            ),
+            noErr
+        )
+        return try XCTUnwrap(sampleBuffer)
     }
 
     private func selectedConfiguration(
@@ -283,11 +691,15 @@ final class RecordingCapabilityServiceTests: XCTestCase {
         }
     }
 
-    private var capabilityServiceSourceURL: URL {
-        URL(fileURLWithPath: #filePath)
+    private var task3ProductionSourceURLs: [URL] {
+        let recordingDirectory = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Mavio/Features/Recording/RecordingCapabilityService.swift")
+            .appendingPathComponent("Mavio/Features/Recording")
+        return [
+            recordingDirectory.appendingPathComponent("RecordingCapabilityService.swift"),
+            recordingDirectory.appendingPathComponent("RecordingConfiguration.swift")
+        ]
     }
 }
 
@@ -300,5 +712,93 @@ private struct RecordingCapabilityProbeStub: RecordingCapabilityProbing {
 
     func capabilitySnapshot() -> RecordingCapabilitySnapshot {
         snapshot
+    }
+}
+
+private struct RecordingCaptureFormatSourceStub: RecordingCaptureFormatSourcing {
+    let formats: [RecordingCaptureFormatDescriptor]
+    var hasBuiltInMicrophone = true
+
+    func rearWideFormats() -> [RecordingCaptureFormatDescriptor] {
+        formats
+    }
+}
+
+private final class HEVCExactModeValidatorSpy: HEVCExactModeValidating, @unchecked Sendable {
+    private(set) var requests: [HEVCEncoderValidationRequest] = []
+    let result: Bool
+
+    init(result: Bool) {
+        self.result = result
+    }
+
+    func validate(_ request: HEVCEncoderValidationRequest) -> Bool {
+        requests.append(request)
+        return result
+    }
+}
+
+private final class VTCompressionSessionStub: VTCompressionSessionControlling {
+    var setStatuses: [VTCompressionProperty: OSStatus] = [:]
+    var copyStatuses: [VTCompressionProperty: OSStatus] = [:]
+    var copiedValues: [VTCompressionProperty: VTCompressionPropertyValue] = [:]
+    private(set) var setValues: [VTCompressionProperty: VTCompressionPropertyValue] = [:]
+    private(set) var copiedProperties: [VTCompressionProperty] = []
+    private(set) var copyExpectations: [VTCompressionProperty: VTCompressionPropertyValue] = [:]
+    private(set) var prepareCallCount = 0
+    private(set) var invalidated = false
+    let prepareStatus: OSStatus
+
+    init(prepareStatus: OSStatus = noErr) {
+        self.prepareStatus = prepareStatus
+    }
+
+    func setProperty(
+        _ property: VTCompressionProperty,
+        value: VTCompressionPropertyValue
+    ) -> OSStatus {
+        let status = setStatuses[property] ?? noErr
+        if status == noErr {
+            setValues[property] = value
+        }
+        return status
+    }
+
+    func copyProperty(
+        _ property: VTCompressionProperty,
+        expectedValue: VTCompressionPropertyValue
+    ) -> (status: OSStatus, value: VTCompressionPropertyValue?) {
+        copiedProperties.append(property)
+        copyExpectations[property] = expectedValue
+        let status = copyStatuses[property] ?? noErr
+        return (status, copiedValues[property] ?? setValues[property])
+    }
+
+    func prepareToEncodeFrames() -> OSStatus {
+        prepareCallCount += 1
+        return prepareStatus
+    }
+
+    func invalidate() {
+        invalidated = true
+    }
+}
+
+private final class VTCompressionSessionFactoryStub: VTCompressionSessionCreating, @unchecked Sendable {
+    let status: OSStatus
+    let session: (any VTCompressionSessionControlling)?
+
+    init(
+        status: OSStatus = noErr,
+        session: (any VTCompressionSessionControlling)? = VTCompressionSessionStub()
+    ) {
+        self.status = status
+        self.session = session
+    }
+
+    func makeSession(
+        for request: HEVCEncoderValidationRequest
+    ) -> (status: OSStatus, session: (any VTCompressionSessionControlling)?) {
+        (status, status == noErr ? session : nil)
     }
 }

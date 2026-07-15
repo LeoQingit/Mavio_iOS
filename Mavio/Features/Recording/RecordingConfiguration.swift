@@ -53,8 +53,25 @@ enum RecordingRateControl: Equatable, Sendable {
     )
 }
 
+struct RecordingCaptureFormatCriteria: Equatable, Hashable, Sendable {
+    let width: Int32
+    let height: Int32
+    let mediaSubtype: OSType
+    let colorSpace: AVCaptureColorSpace
+    let frameRate: Int
+}
+
 struct RecordingConfiguration {
     let videoMode: RecordingVideoMode
+    let captureFormat: RecordingCaptureFormatCriteria
+
+    init(
+        videoMode: RecordingVideoMode,
+        captureFormat: RecordingCaptureFormatCriteria
+    ) {
+        self.videoMode = videoMode
+        self.captureFormat = captureFormat
+    }
 
     var rateControl: RecordingRateControl {
         videoMode.rateControl
@@ -73,8 +90,13 @@ struct RecordingConfiguration {
     let movieFragmentInterval = CMTime(value: 5, timescale: 1)
     let fileType = AVFileType.mov
 
-    var firstVideoFrameEncodeOptions: [String: Any] {
-        [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true]
+    func markFirstVideoSampleForKeyFrame(_ sampleBuffer: CMSampleBuffer) {
+        CMSetAttachment(
+            sampleBuffer,
+            key: kCMSampleBufferAttachmentKey_ForceKeyFrame,
+            value: kCFBooleanTrue,
+            attachmentMode: kCMAttachmentMode_ShouldPropagate
+        )
     }
 
     var videoPixelBufferAttributes: [String: Any] {
@@ -133,9 +155,13 @@ struct RecordingConfiguration {
 }
 
 struct RecordingCapabilitySnapshot: Sendable {
-    let supportedVideoModes: Set<RecordingVideoMode>
+    let videoFormatsByMode: [RecordingVideoMode: RecordingCaptureFormatCriteria]
     let hasBuiltInMicrophone: Bool
     let supportsAACLC: Bool
+
+    var supportedVideoModes: Set<RecordingVideoMode> {
+        Set(videoFormatsByMode.keys)
+    }
 }
 
 enum RecordingConfigurationSelection {
@@ -154,12 +180,18 @@ enum RecordingConfigurationSelector {
     static func select(
         from snapshot: RecordingCapabilitySnapshot
     ) -> RecordingConfigurationSelection {
-        guard let videoMode = fallbackOrder.first(where: snapshot.supportedVideoModes.contains) else {
+        guard let videoMode = fallbackOrder.first(where: snapshot.supportedVideoModes.contains),
+              let captureFormat = snapshot.videoFormatsByMode[videoMode] else {
             return .unavailable(.cameraUnavailable)
         }
         guard snapshot.hasBuiltInMicrophone, snapshot.supportsAACLC else {
             return .unavailable(.microphoneUnavailable)
         }
-        return .supported(RecordingConfiguration(videoMode: videoMode))
+        return .supported(
+            RecordingConfiguration(
+                videoMode: videoMode,
+                captureFormat: captureFormat
+            )
+        )
     }
 }
