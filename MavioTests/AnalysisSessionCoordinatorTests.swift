@@ -60,6 +60,37 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.coordinator.waitForAnalysisWorker(sessionID: prior.id)
     }
 
+    func testRejectedCameraPromotionReleasesReservationAndResumesPriorWithoutOverlap() async throws {
+        let fixture = try await makePriorityFixture(count: 1)
+        let prior = fixture.sessions[0]
+        fixture.coordinator.enterSession(prior.id)
+        await fixture.runner.waitForInvocationCount(1)
+        let priorToken = try XCTUnwrap(
+            fixture.coordinator.analysisTaskToken(sessionID: prior.id)
+        )
+        let reservationValue = await fixture.coordinator.beginCameraReservation()
+        let reservation = try XCTUnwrap(reservationValue)
+
+        fixture.coordinator.promoteCameraReservation(reservation, to: UUID())
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(prior.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: prior.id)
+
+        let resumedToken = try XCTUnwrap(
+            fixture.coordinator.analysisTaskToken(sessionID: prior.id)
+        )
+        XCTAssertNotEqual(resumedToken, priorToken)
+        await fixture.runner.waitForInvocationCount(2)
+        let invocations = await fixture.runner.invocationIDs
+        let maximumConcurrentInvocations = await fixture.runner.maximumConcurrentInvocations
+        XCTAssertEqual(invocations, [prior.id, prior.id])
+        XCTAssertEqual(maximumConcurrentInvocations, 1)
+
+        await fixture.coordinator.pauseForLogout()
+        await fixture.runner.resolve(prior.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: prior.id)
+    }
+
     func testAccountSwitchBeginInvalidatesPriorCameraReservationGeneration() async throws {
         let fixture = try await makePriorityFixture(count: 1)
         let firstValue = await fixture.coordinator.beginCameraReservation()

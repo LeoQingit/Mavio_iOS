@@ -512,7 +512,15 @@ final class AnalysisSessionCoordinator {
             }
             guard let session = coordinator.session(id: sessionID),
                   session.ownerUserID == reservation.identity.userID,
-                  session.state != .completed else { return }
+                  session.state != .completed else {
+                coordinator.cameraReservation = nil
+                await coordinator.apply(
+                    await coordinator.scheduler.cancelCameraReservation(
+                        token: reservation.token
+                    )
+                )
+                return
+            }
             coordinator.cameraReservation = nil
             await coordinator.apply(
                 await coordinator.scheduler.promoteCameraReservation(
