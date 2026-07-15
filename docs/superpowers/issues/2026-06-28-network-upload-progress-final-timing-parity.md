@@ -47,7 +47,7 @@ swift test --package-path Packages/MavioNetwork --filter Upload
   - Subagent review found a P3 non-finite-value regression in the first cap implementation; fixed by preserving the finite guard before the intermediate cap.
   - Replaced fragile iOS URLSession upload source-string probes with behavior coverage:
     - `testURLSessionUploadWithProgressCancellationCancelsTaskWithoutCompletingProgress`
-    - `testURLSessionUploadWithProgressCancellationAfterUploadReturnDoesNotEmitFinalProgress`
+    - `testURLSessionUploadCancellationAfterResponseBodyBeforeCompletionDoesNotEmitFinalProgress`
   - Scope note: the iOS source-probe replacement covers cancellation behavior only. HTTP status failures after URLSession has successfully collected a response are evaluated later by the endpoint pipeline and are not part of this iOS cancellation contract.
   - Verified:
     - `swift test --package-path Packages/MavioNetwork --filter UploadProgressReporter`

@@ -34,8 +34,8 @@
 - 文件：`Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
 - 用例：
   - `testURLSessionUploadWithProgressCancellationCancelsTaskWithoutCompletingProgress`
-  - `testURLSessionUploadWithProgressCancellationAfterUploadReturnDoesNotEmitFinalProgress`
-- setup：用现有 URLProtocol/mock session，覆盖上传进行中取消，以及 URLProtocol 已准备完成但外层任务取消抢在 terminal progress 前的窗口。
+  - `testURLSessionUploadCancellationAfterResponseBodyBeforeCompletionDoesNotEmitFinalProgress`
+- setup：用现有 URLProtocol/mock session，覆盖上传进行中取消，以及响应 headers/body 已交付、URLProtocol 尚未完成时的取消窗口。
 - 断言：观察到的 progress 序列中 `1.0` 从未出现。与 Android `OkHttpTransportTest.kt:743,881,939,986`（`assertFalse(1.0 in progress)`）对齐。
 - 2026-06-29：删除 `source.contains("reporter?.finish()")` / `withTaskCancellationHandler` 源码字符串探针，改由上述 URLSession 行为测试守取消语义。
 - 注意：本条只声明 iOS URLSession 上传**取消**不发精确 `1.0`。HTTP 500 等“transport 已成功收完响应、随后 endpoint 状态判失败”的路径不是当前 iOS 契约的一部分。

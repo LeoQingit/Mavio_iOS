@@ -35,27 +35,45 @@
 - Consumes: `BeforeFinishPausingUploadURLProtocol.state` and `ProgressRecorder`.
 - Produces: exact XCTest name `testURLSessionUploadCancellationAfterResponseBodyBeforeCompletionDoesNotEmitFinalProgress`.
 
-- [ ] Rewrite the existing test so it waits for
+- [x] Rewrite the existing test so it waits for
   `waitUntilReadyToFinish(timeout:)`, cancels `uploadTask`, releases the protocol,
   awaits the task, and asserts `CancellationError` plus no recorded `1.0`.
-- [ ] Remove `MainActorBlockingGate` if `rg` confirms no remaining reference.
-- [ ] Run the focused rewritten test and record GREEN on current production code.
+- [x] Remove `MainActorBlockingGate` if `rg` confirms no remaining reference.
+- [x] Run the focused rewritten test and record GREEN on current production code.
 - [ ] Temporarily move `reporter.finish()` before `Task.checkCancellation()` in
   `NetworkSession.swift`; rerun the focused test and require RED for success or
   terminal `1.0`; restore the file exactly and rerun GREEN. Do not commit the
   mutation.
-- [ ] Run the rewritten test 30 sequential times with `--skip-build`; require
+- [x] Run the rewritten test 30 sequential times with `--skip-build`; require
   `30/30` pass.
-- [ ] Run adjacent controls:
+- [x] Run adjacent controls:
   `testURLSessionUploadWithProgressCancellationCancelsTaskWithoutCompletingProgress`,
   `testURLSessionUploadWithProgressCompletesAndReportsProgress`, and
   `testUploadProgressReporterDoesNotFinishAfterCancel`.
-- [ ] Update all three historical references from the old XCTest name to the new
+- [x] Update all three historical references from the old XCTest name to the new
   exact name.
 - [ ] Run `swift test --package-path Packages/MavioNetwork`, then
   `MAVIO_SKIP_ANDROID=1 Scripts/run-network-unit-tests.sh`; record package,
   required-filter, backend-smoke, and Simulator counts.
-- [ ] Commit the package test change, advance the iOS parent gitlink with the
+- [x] Commit the package test change, advance the iOS parent gitlink with the
   documentation updates, and verify production source diff is empty.
 - [ ] Generate task review packages for both repositories and require an
   independent reviewer to approve spec compliance and test quality.
+
+## 2026-07-15 evidence and open requirement
+
+- Package commit `3ac1b63` rewrites the test at the observable protocol boundary
+  and removes the unused `MainActorBlockingGate`; production source diff is
+  empty.
+- Focused GREEN passed, the focused `--skip-build` loop passed `30/30`, adjacent
+  controls passed `3/3`, and the full package passed `646/646`.
+- The required `reporter.finish()`-before-cancellation-check mutation compiled
+  and the focused test passed instead of producing the required RED. Cancelling
+  at the selected URLProtocol boundary cancels the active collector before it
+  can return to either ordering; this is recorded as an unresolved conflict with
+  the selected pure-test constraints, not ignored as a rerun.
+- `MAVIO_SKIP_ANDROID=1 Scripts/run-network-unit-tests.sh` passed package
+  `646/646`, all `38` required filters, and backend smoke `26/26`, then failed
+  before any Simulator test executed because the simulator test runner launch
+  returned Mach error `-308`. The mutation requirement, the Simulator gate, and
+  independent review remain open.
