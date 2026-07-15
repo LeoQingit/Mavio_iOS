@@ -1,6 +1,6 @@
 # Remove Android API 34 Path.of calls from production code
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P1
 
@@ -28,14 +28,14 @@ all three affected modules so host tests fail if `Path.of` returns to
 
 ## Acceptance criteria
 
-- [ ] A test-only source guard REDs on the five current production calls.
-- [ ] `mavio-network`, `mavio-app-networking`, and
+- [x] A test-only source guard REDs on the five current production calls.
+- [x] `mavio-network`, `mavio-app-networking`, and
   `mavio-real-backend-test-support` contain no `Path.of` in `src/main`.
-- [ ] Existing file-not-found, invalid-path, snapshot, and upload behavior is
+- [x] Existing file-not-found, invalid-path, snapshot, and upload behavior is
   unchanged; focused tests pass.
-- [ ] The compatibility guard is included in the required Android runtime gate
+- [x] The compatibility guard is included in the required Android runtime gate
   and its exact mirror.
-- [ ] Nested and parent tests, release assembly, and independent reviews pass.
+- [x] Nested and parent tests, release assembly, and independent reviews pass.
 
 ## Exclusions
 
@@ -44,3 +44,21 @@ all three affected modules so host tests fail if `Path.of` returns to
   abstraction.
 - No iOS change; this is an Android platform API compatibility defect.
 
+## Evidence
+
+- Android SDK API metadata records both `Paths` and `Paths.get` at API 26 and
+  both `Path.of` overloads at API 34.
+- Test-only RED reported all five production sites across generic upload, replay
+  snapshot root/fingerprint, Gemini upload, and real-backend test support.
+- The final guard scans all present parent production modules, remains usable in
+  a standalone nested checkout, and has a synthetic matcher test for spaced,
+  multiline, fully qualified, aliased, and imported spellings.
+- Production source and compiled-jar inspection found zero `Path.of`; the five
+  affected calls resolve to `Paths.get`.
+- Final gates: required 75/75, nested `check` GREEN, parent network 678 with one
+  external assumption skip, app networking 241/241, and release assembly 45
+  tasks GREEN.
+- Independent API/runtime and strengthened test-quality reviews returned
+  `0 Critical / 0 Important / 0 Minor` after the two guard findings were fixed.
+- Commits: nested `2b970bf`; Android parent `3892acc`.
+- Report: `.superpowers/sdd/2026-07-15-android-path-of-api-compatibility-report.md`.

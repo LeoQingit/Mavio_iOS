@@ -27,29 +27,41 @@ its smoke mirror; behavior tests continue to cover each caller.
 
 ### Task 1: Establish a discriminating compatibility RED
 
-- [ ] Add a source-contract test that locates all three affected production
+- [x] Add a source-contract test that locates all three affected production
   roots and reports every `Path.of` occurrence with a relative path and line.
-- [ ] Register the exact test identity in `requiredNetworkTests` and the exact
+- [x] Register the exact test identity in `requiredNetworkTests` and the exact
   smoke mirror, updating the required count once.
-- [ ] Run the test before production edits and retain the RED showing all five
+- [x] Run the test before production edits and retain the RED showing all five
   known call sites.
 
 ### Task 2: Replace only the unsupported factories
 
-- [ ] Replace generic upload's `Path.of(task.path)` with `Paths.get(task.path)`.
-- [ ] Replace replay snapshot root and fingerprint factories with `Paths.get`.
-- [ ] Replace Gemini upload and real-backend verification-file factories with
+- [x] Replace generic upload's `Path.of(task.path)` with `Paths.get(task.path)`.
+- [x] Replace replay snapshot root and fingerprint factories with `Paths.get`.
+- [x] Replace Gemini upload and real-backend verification-file factories with
   `Paths.get` and adjust imports only.
-- [ ] Rerun the compatibility guard GREEN and verify the production-source grep
+- [x] Rerun the compatibility guard GREEN and verify the production-source grep
   is empty.
 
 ### Task 3: Verify, review, and integrate
 
-- [ ] Run focused upload, snapshot, Gemini, and lifecycle tests; nested tests;
+- [x] Run focused upload, snapshot, Gemini, and lifecycle tests; nested tests;
   required gates; parent tests; and release assembly with JDK 17.
-- [ ] Run `git diff --check` and inspect compiled/release output to confirm no
+- [x] Run `git diff --check` and inspect compiled/release output to confirm no
   production `Path.of` invocation remains.
-- [ ] Require independent Android API-compatibility and test-quality reviews to
+- [x] Require independent Android API-compatibility and test-quality reviews to
   report no unresolved finding.
-- [ ] Commit nested changes first, then parent module changes plus the resulting
+- [x] Commit nested changes first, then parent module changes plus the resulting
   gitlink, and close the issue/plan with evidence.
+
+## Completion evidence
+
+- RED named all five API 34 call sites before production edits.
+- SDK metadata independently establishes `Path.of` API 34 versus `Paths.get`
+  API 26.
+- Matcher-review RED proved the initial literal scanner missed valid equivalent
+  spellings; the final token-tolerant matcher and synthetic test are GREEN.
+- Final verification: required 75/75, nested `check`, parent module tests, jar
+  scan, source scan, and 45-task release assembly GREEN.
+- Reviews after correction: runtime/API `0/0/0`; test/gate `0/0/0`.
+- Commits: nested `2b970bf`; Android parent `3892acc`.
