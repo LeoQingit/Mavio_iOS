@@ -32,6 +32,8 @@ struct MainTabView: View {
     @State private var coordinator = AnalysisSessionCoordinator()
     @State private var flow = HomeAnalysisFlow()
     @State private var recordingFlow = RecordingFlow()
+    @State private var recordingTaskOwner = MainTabRecordingTaskOwner()
+    @State private var analysisCompletionTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -43,7 +45,9 @@ struct MainTabView: View {
                                 coordinator: coordinator,
                                 flow: flow,
                                 onRecord: {
-                                    Task { await recordingFlow.start(source: .home) }
+                                    runRecordingAction {
+                                        await recordingFlow.start(source: .home)
+                                    }
                                 }
                             )
                             .navigationDestination(for: HomeRoute.self) { route in
@@ -72,7 +76,9 @@ struct MainTabView: View {
                             ProfileRootView(
                                 coordinator: coordinator,
                                 onRecordingTips: {
-                                    Task { await recordingFlow.start(source: .profile) }
+                                    runRecordingAction {
+                                        await recordingFlow.start(source: .profile)
+                                    }
                                 }
                             )
                         }
@@ -88,7 +94,10 @@ struct MainTabView: View {
             }
 
             if recordingFlow.isFullscreenPresented {
-                RecordingFlowView(flow: recordingFlow)
+                RecordingFlowView(
+                    flow: recordingFlow,
+                    onAction: runRecordingViewAction
+                )
                     .zIndex(1)
             }
         }
@@ -110,7 +119,8 @@ struct MainTabView: View {
         .onChange(of: coordinator.completedSessionID) { _, sessionID in
             guard let sessionID else { return }
             _ = coordinator.consumeCompletedSessionID()
-            Task { @MainActor in
+            analysisCompletionTask?.cancel()
+            analysisCompletionTask = Task { @MainActor in
                 do {
                     try await Task.sleep(for: Metrics.analysisCompletionHold)
                 } catch {
@@ -121,7 +131,13 @@ struct MainTabView: View {
         }
         .onChange(of: flow.path) { previous, current in
             handleRouteTransition(from: previous, to: current)
-            updateSupportedOrientation(for: current)
+            updateSupportedOrientation()
+        }
+        .onChange(of: selectedTab) {
+            updateSupportedOrientation()
+        }
+        .onChange(of: recordingFlow.route) {
+            updateSupportedOrientation()
         }
         .onChange(of: recordingFlow.output) { _, output in
             guard case let .returned(source) = output else { return }
@@ -130,7 +146,9 @@ struct MainTabView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
-            Task { await recordingFlow.resumeAfterSettings() }
+            recordingTaskOwner.runAfterCurrent {
+                await recordingFlow.resumeAfterSettings()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
             recordCurrentLandscapeOrientation()
@@ -138,9 +156,14 @@ struct MainTabView: View {
         .onAppear {
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
             recordCurrentLandscapeOrientation()
+            updateSupportedOrientation()
         }
         .onDisappear {
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
+            analysisCompletionTask?.cancel()
+            analysisCompletionTask = nil
+            recordingTaskOwner.cancel()
+            recordingFlow.cancel()
         }
         .alert(
             recordingFlow.permissionAlert?.title ?? "",
@@ -151,10 +174,14 @@ struct MainTabView: View {
             presenting: recordingFlow.permissionAlert
         ) { alert in
             Button(alert.cancelButtonTitle, role: .cancel) {
-                Task { await recordingFlow.respondToPermissionAlert(.cancel) }
+                runRecordingAction {
+                    await recordingFlow.respondToPermissionAlert(.cancel)
+                }
             }
             Button(alert.settingsButtonTitle) {
-                Task { await recordingFlow.respondToPermissionAlert(.openSettings) }
+                runRecordingAction {
+                    await recordingFlow.respondToPermissionAlert(.openSettings)
+                }
             }
         } message: { alert in
             Text(alert.message)
@@ -183,11 +210,32 @@ struct MainTabView: View {
         }
     }
 
-    private func updateSupportedOrientation(for path: [HomeRoute]) {
-        if case .clips? = path.last {
-            RecordingSupportedOrientationLock.mask = nil
-        } else if !recordingFlow.isFullscreenPresented {
-            RecordingSupportedOrientationLock.mask = .portrait
+    private func updateSupportedOrientation() {
+        MainTabOrientationPolicy.update(
+            for: flow.path,
+            isHomeSelected: selectedTab == .home,
+            recordingIsFullscreen: recordingFlow.isFullscreenPresented
+        )
+    }
+
+    private func runRecordingAction(
+        _ action: @escaping @MainActor () async -> Void
+    ) {
+        recordingTaskOwner.run(action)
+    }
+
+    private func runRecordingViewAction(_ action: RecordingFlowViewAction) {
+        runRecordingAction {
+            switch action {
+            case .closeGuide:
+                await recordingFlow.closeGuide()
+            case .skipGuide:
+                await recordingFlow.skipGuide()
+            case .advanceGuide:
+                await recordingFlow.advanceGuide()
+            case .backGuide:
+                await recordingFlow.backGuide()
+            }
         }
     }
 
@@ -250,6 +298,67 @@ struct MainTabView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+@MainActor
+final class MainTabRecordingTaskOwner {
+    private var currentTask: Task<Void, Never>?
+    private var followUpTask: Task<Void, Never>?
+    private var generation: UInt = 0
+
+    var hasCurrentAction: Bool {
+        currentTask != nil
+    }
+
+    func run(_ action: @escaping @MainActor () async -> Void) {
+        guard currentTask == nil else { return }
+        generation &+= 1
+        let taskGeneration = generation
+        currentTask = Task { @MainActor [weak self] in
+            await action()
+            guard let self, generation == taskGeneration else { return }
+            currentTask = nil
+        }
+    }
+
+    func runAfterCurrent(_ action: @escaping @MainActor () async -> Void) {
+        guard followUpTask == nil else { return }
+        let predecessor = currentTask
+        let taskGeneration = generation
+        followUpTask = Task { @MainActor [weak self] in
+            await predecessor?.value
+            guard let self,
+                  !Task.isCancelled,
+                  generation == taskGeneration else { return }
+            await action()
+            guard !Task.isCancelled, generation == taskGeneration else { return }
+            followUpTask = nil
+        }
+    }
+
+    func cancel() {
+        generation &+= 1
+        currentTask?.cancel()
+        currentTask = nil
+        followUpTask?.cancel()
+        followUpTask = nil
+    }
+}
+
+@MainActor
+enum MainTabOrientationPolicy {
+    static func update(
+        for path: [HomeRoute],
+        isHomeSelected: Bool,
+        recordingIsFullscreen: Bool
+    ) {
+        guard !recordingIsFullscreen else { return }
+        if isHomeSelected, case .clips? = path.last {
+            RecordingSupportedOrientationLock.mask = nil
+        } else {
+            RecordingSupportedOrientationLock.mask = .portrait
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 import XCTest
@@ -58,6 +59,46 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertTrue(harness.flow.isContentVisible)
     }
 
+    func testLandscapeGeometryFailuresNeverRevealContentAndPublishEntryFailure() async {
+        let failures: [any Error] = [
+            RecordingGeometryUpdateError.windowSceneUnavailable,
+            RecordingGeometryUpdateError.requestFailed,
+            RecordingGeometryUpdateError.timedOut(
+                expected: .landscapeRight,
+                actual: .portrait
+            ),
+            CancellationError()
+        ]
+
+        for failure in failures {
+            let harness = makeHarness(beginDecision: .showGuide)
+            harness.orientation.enterLandscapeError = failure
+
+            await harness.flow.start(source: .home)
+
+            XCTAssertNil(harness.flow.route)
+            XCTAssertFalse(harness.flow.isFullscreenPresented)
+            XCTAssertFalse(harness.flow.isContentVisible)
+            XCTAssertEqual(harness.flow.output, .entryFailed(.home))
+            XCTAssertEqual(
+                harness.orientation.events,
+                [.preparePortrait, .enterLandscape, .leaveForPortrait]
+            )
+        }
+    }
+
+    func testPortraitPreparationFailureClearsRouteAndPublishesEntryFailure() async {
+        let harness = makeHarness(beginDecision: .showGuide)
+        harness.orientation.preparePortraitError = RecordingGeometryUpdateError.requestFailed
+
+        await harness.flow.start(source: .profile)
+
+        XCTAssertNil(harness.flow.route)
+        XCTAssertFalse(harness.flow.isFullscreenPresented)
+        XCTAssertEqual(harness.flow.output, .entryFailed(.profile))
+        XCTAssertEqual(harness.orientation.events, [.preparePortrait, .leaveForPortrait])
+    }
+
     func testProfileAlwaysBypassesGateAndStartsAtTripod() async {
         let harness = makeHarness(beginDecision: .notEnoughStorage)
 
@@ -69,7 +110,7 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertNil(harness.flow.output)
     }
 
-    func testGuidePagesAdvanceAndBackWithExactQuarterSecondLock() async {
+    func testGuidePagesAdvanceAndBackWithDirectionalQuarterSecondLock() async {
         let harness = makeHarness(beginDecision: .showGuide)
         await harness.flow.start(source: .home)
         await harness.sleeper.blockNextSleep()
@@ -80,6 +121,18 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertEqual(harness.flow.route, .guide(.height))
         XCTAssertTrue(harness.flow.isTransitioning)
         XCTAssertTrue(harness.flow.isPageTransitioning)
+        XCTAssertEqual(
+            harness.flow.guideTransition,
+            RecordingGuideTransition(
+                fromPage: .tripod,
+                toPage: .height,
+                direction: .forward,
+                duration: 0.25
+            )
+        )
+        let forwardOffsets = harness.flow.guideTransition?.horizontalOffsets(at: 0.5)
+        XCTAssertEqual(forwardOffsets?.outgoing, -0.5)
+        XCTAssertEqual(forwardOffsets?.incoming, 0.5)
 
         await harness.flow.start(source: .profile)
         await harness.flow.closeGuide()
@@ -97,15 +150,39 @@ final class RecordingFlowTests: XCTestCase {
 
         XCTAssertFalse(harness.flow.isTransitioning)
         XCTAssertFalse(harness.flow.isPageTransitioning)
+        XCTAssertNil(harness.flow.guideTransition)
         let durations = await harness.sleeper.recordedDurations()
         XCTAssertEqual(Array(durations.suffix(1)), [.milliseconds(250)])
 
         await harness.flow.advanceGuide()
         XCTAssertEqual(harness.flow.route, .guide(.zoom))
-        await harness.flow.advanceGuide()
-        XCTAssertEqual(harness.flow.route, .guide(.reminders))
-        await harness.flow.backGuide()
-        XCTAssertEqual(harness.flow.route, .guide(.zoom))
+        await harness.sleeper.blockNextSleep()
+
+        let backTransition = Task { await harness.flow.backGuide() }
+        await harness.sleeper.waitUntilBlocked()
+
+        XCTAssertEqual(harness.flow.route, .guide(.height))
+        XCTAssertTrue(harness.flow.isTransitioning)
+        XCTAssertEqual(
+            harness.flow.guideTransition,
+            RecordingGuideTransition(
+                fromPage: .zoom,
+                toPage: .height,
+                direction: .backward,
+                duration: 0.25
+            )
+        )
+        let backwardOffsets = harness.flow.guideTransition?.horizontalOffsets(at: 0.5)
+        XCTAssertEqual(backwardOffsets?.outgoing, 0.5)
+        XCTAssertEqual(backwardOffsets?.incoming, -0.5)
+
+        await harness.sleeper.releaseBlockedSleep()
+        await backTransition.value
+
+        XCTAssertNil(harness.flow.guideTransition)
+        XCTAssertFalse(harness.flow.isTransitioning)
+        let backDurations = await harness.sleeper.recordedDurations()
+        XCTAssertEqual(Array(backDurations.suffix(1)), [.milliseconds(250)])
     }
 
     func testSkipIsAvailableOnlyOnFirstThreePages() async {
@@ -321,6 +398,193 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertEqual(harness.flow.route, .camera(.initializing))
     }
 
+    func testTeardownDuringGateInvalidatesStaleEntryAndRestoresPortraitOnce() async {
+        let harness = makeHarness(beginDecision: .enterCamera)
+        await harness.gate.suspendNextBegin()
+        let start = Task { await harness.flow.start(source: .home) }
+        await harness.gate.waitUntilBeginIsSuspended()
+
+        await harness.flow.teardown()
+
+        XCTAssertNil(harness.flow.route)
+        XCTAssertNil(harness.flow.output)
+        XCTAssertFalse(harness.flow.isFullscreenPresented)
+        XCTAssertEqual(harness.orientation.events, [.preparePortrait, .leaveForPortrait])
+
+        await harness.flow.teardown()
+        await harness.gate.releaseBegin()
+        await start.value
+
+        XCTAssertNil(harness.flow.route)
+        XCTAssertNil(harness.flow.output)
+        XCTAssertEqual(harness.orientation.events, [.preparePortrait, .leaveForPortrait])
+    }
+
+    func testTeardownDuringLandscapeEntryCannotRevealStaleGuide() async {
+        let harness = makeHarness(beginDecision: .showGuide)
+        harness.orientation.suspendNextLandscapeEntry()
+        let start = Task { await harness.flow.start(source: .home) }
+        await harness.orientation.waitUntilLandscapeEntryIsSuspended()
+
+        await harness.flow.teardown()
+
+        XCTAssertNil(harness.flow.route)
+        XCTAssertNil(harness.flow.output)
+        XCTAssertFalse(harness.flow.isContentVisible)
+        XCTAssertEqual(
+            harness.orientation.events,
+            [.preparePortrait, .enterLandscape, .leaveForPortrait]
+        )
+
+        harness.orientation.releaseLandscapeEntry()
+        await start.value
+
+        XCTAssertNil(harness.flow.route)
+        XCTAssertNil(harness.flow.output)
+        XCTAssertFalse(harness.flow.isContentVisible)
+    }
+
+    func testTeardownDuringGuideActionInvalidatesStaleTransitionCompletion() async {
+        let harness = makeHarness(beginDecision: .showGuide)
+        await harness.flow.start(source: .home)
+        await harness.sleeper.blockNextSleep()
+        let advance = Task { await harness.flow.advanceGuide() }
+        await harness.sleeper.waitUntilBlocked()
+
+        await harness.flow.teardown()
+
+        XCTAssertNil(harness.flow.route)
+        XCTAssertNil(harness.flow.output)
+        XCTAssertNil(harness.flow.guideTransition)
+        XCTAssertFalse(harness.flow.isTransitioning)
+
+        await harness.sleeper.releaseBlockedSleep()
+        await advance.value
+
+        XCTAssertNil(harness.flow.route)
+        XCTAssertNil(harness.flow.output)
+        XCTAssertNil(harness.flow.guideTransition)
+        XCTAssertFalse(harness.flow.isTransitioning)
+    }
+
+    func testSystemSleeperCancellationFailsCurrentAttemptInsteadOfFinishingTransition() async {
+        let gate = RecordingFlowGateProbe(beginDecision: .showGuide, resumeDecision: nil)
+        let marker = RecordingGuideMarkerProbe()
+        let orientation = RecordingOrientationProbe()
+        let flow = RecordingFlow(
+            userIDProvider: { "user-a" },
+            gateFactory: { _ in gate },
+            guideMarker: marker,
+            orientationController: orientation,
+            sleeper: SystemRecordingFlowSleeper()
+        )
+        await flow.start(source: .home)
+
+        let advance = Task { await flow.advanceGuide() }
+        while !flow.isPageTransitioning { await Task.yield() }
+        advance.cancel()
+        await advance.value
+
+        XCTAssertNil(flow.route)
+        XCTAssertEqual(flow.output, .entryFailed(.home))
+        XCTAssertFalse(flow.isTransitioning)
+        XCTAssertEqual(
+            orientation.events,
+            [.preparePortrait, .enterLandscape, .leaveForPortrait]
+        )
+    }
+
+    func testRecordingMaskWinsWhenAnalysisCompletionRoutesUnderlyingHomeToClips() async {
+        let harness = makeHarness(beginDecision: .showGuide)
+        await harness.flow.start(source: .profile)
+        let sessionID = UUID()
+        let homeFlow = HomeAnalysisFlow()
+        homeFlow.showAnalysis(sessionID)
+        RecordingSupportedOrientationLock.mask = .landscapeLeft
+
+        XCTAssertTrue(homeFlow.showClipsAfterCompletion(sessionID))
+        MainTabOrientationPolicy.update(
+            for: homeFlow.path,
+            isHomeSelected: false,
+            recordingIsFullscreen: harness.flow.isFullscreenPresented
+        )
+
+        XCTAssertEqual(RecordingSupportedOrientationLock.mask, .landscapeLeft)
+
+        await harness.flow.closeGuide()
+        MainTabOrientationPolicy.update(
+            for: homeFlow.path,
+            isHomeSelected: false,
+            recordingIsFullscreen: harness.flow.isFullscreenPresented
+        )
+
+        XCTAssertEqual(RecordingSupportedOrientationLock.mask, .portrait)
+
+        MainTabOrientationPolicy.update(
+            for: homeFlow.path,
+            isHomeSelected: true,
+            recordingIsFullscreen: false
+        )
+        XCTAssertNil(RecordingSupportedOrientationLock.mask)
+    }
+
+    func testMainTabOwnerInvalidationRejectsStaleTaskCompletion() async {
+        let owner = MainTabRecordingTaskOwner()
+        let staleSleeper = RecordingFlowSleeperProbe()
+        let currentSleeper = RecordingFlowSleeperProbe()
+        let staleFinished = expectation(description: "stale task finished")
+        await staleSleeper.blockNextSleep()
+        await currentSleeper.blockNextSleep()
+
+        owner.run {
+            await staleSleeper.sleep(for: .seconds(1))
+            staleFinished.fulfill()
+        }
+        await staleSleeper.waitUntilBlocked()
+        owner.cancel()
+        owner.run {
+            await currentSleeper.sleep(for: .seconds(1))
+        }
+        await currentSleeper.waitUntilBlocked()
+
+        await staleSleeper.releaseBlockedSleep()
+        await fulfillment(of: [staleFinished], timeout: 1)
+
+        XCTAssertTrue(owner.hasCurrentAction)
+
+        owner.cancel()
+        await currentSleeper.releaseBlockedSleep()
+    }
+
+    func testMainTabSceneActiveResumesAfterRetainedOpenSettingsAction() async {
+        let alert = RecordingPermissionAlert(
+            title: "Camera Access Required",
+            message: "Allow camera access in Settings to record your session."
+        )
+        let harness = makeHarness(
+            beginDecision: .permissionAlert(alert),
+            resumeDecision: .showGuide
+        )
+        let owner = MainTabRecordingTaskOwner()
+        await harness.flow.start(source: .home)
+        await harness.gate.suspendNextPermissionResponse()
+
+        owner.run {
+            await harness.flow.respondToPermissionAlert(.openSettings)
+        }
+        await harness.gate.waitUntilPermissionResponseIsSuspended()
+
+        owner.runAfterCurrent {
+            await harness.flow.resumeAfterSettings()
+        }
+        await harness.gate.releasePermissionResponse()
+
+        while harness.flow.route != .guide(.tripod) { await Task.yield() }
+        let resumeCallCount = await harness.gate.resumeCallCount()
+        XCTAssertEqual(resumeCallCount, 1)
+        XCTAssertFalse(owner.hasCurrentAction)
+    }
+
     func testExitFadesBeforePortraitAndIdleTimerRestoration() async {
         let harness = makeHarness(beginDecision: .showGuide)
         await harness.flow.start(source: .home)
@@ -340,16 +604,23 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertEqual(harness.flow.output, .returned(.home))
     }
 
-    func testCameraRouteDeclaresFutureStatesWithoutStartingCapture() {
-        XCTAssertEqual(
-            [
-                RecordingRoute.camera(.initializing),
-                .camera(.preview),
-                .camera(.recording),
-                .camera(.exiting)
-            ].count,
-            4
-        )
+    func testCameraEntryDoesNotStartCapture() async {
+        let captureStarted = expectation(description: "AV capture must remain stopped in Task 4")
+        captureStarted.isInverted = true
+        let observer = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.didStartRunningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            captureStarted.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let harness = makeHarness(beginDecision: .enterCamera)
+
+        await harness.flow.start(source: .home)
+        await fulfillment(of: [captureStarted], timeout: 0.05)
+
+        XCTAssertEqual(harness.flow.route, .camera(.initializing))
     }
 
     func testInjectedGuideAndCameraRoutesHostOnSimulatorWithoutHardware() async {
@@ -378,36 +649,23 @@ final class RecordingFlowTests: XCTestCase {
         }
     }
 
-    func testRouteShellHasNoSwipeScrollEdgeBackOrFullScreenCover() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let flowView = try String(
-            contentsOf: root.appendingPathComponent("Mavio/Features/Recording/RecordingFlowView.swift"),
-            encoding: .utf8
-        )
-        let mainTab = try String(
-            contentsOf: root.appendingPathComponent("Mavio/App/MainTabView.swift"),
-            encoding: .utf8
-        )
-        let home = try String(
-            contentsOf: root.appendingPathComponent("Mavio/App/HomeView.swift"),
-            encoding: .utf8
-        )
+    func testHostedRouteShellHasNoScrollContainerAndBackAtTripodIsNoOp() async {
+        let harness = makeHarness(beginDecision: .showGuide)
+        await harness.flow.start(source: .home)
+        let host = UIHostingController(rootView: RecordingFlowView(flow: harness.flow))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 844, height: 390))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        window.layoutIfNeeded()
+        host.view.layoutIfNeeded()
 
-        for forbidden in ["DragGesture", "ScrollView", "TabView", "NavigationStack"] {
-            XCTAssertFalse(flowView.contains(forbidden), forbidden)
-        }
-        XCTAssertFalse(mainTab.contains("fullScreenCover"))
-        XCTAssertTrue(mainTab.contains("RecordingFlowView"))
-        XCTAssertTrue(mainTab.contains("resumeAfterSettings"))
-        XCTAssertTrue(mainTab.contains("onRecordingTips"))
-        XCTAssertTrue(mainTab.contains("consumeOutput"))
-        XCTAssertTrue(mainTab.contains("case .clips"))
-        XCTAssertTrue(home.contains("action: onRecord"))
-        XCTAssertTrue(flowView.contains("isPageTransitioning ? nil"))
-        XCTAssertTrue(flowView.contains("preferredColorScheme(.dark)"))
-        XCTAssertFalse(flowView.contains("brightness"))
+        await harness.flow.backGuide()
+
+        XCTAssertEqual(harness.flow.route, .guide(.tripod))
+        XCTAssertFalse(host.view.recursiveSubviews.contains { $0 is UIScrollView })
+        XCTAssertEqual(host.traitCollection.userInterfaceStyle, .dark)
+        window.isHidden = true
     }
 
     private func makeHarness(
@@ -438,15 +696,21 @@ final class RecordingFlowTests: XCTestCase {
     }
 }
 
+private extension UIView {
+    var recursiveSubviews: [UIView] {
+        subviews + subviews.flatMap(\.recursiveSubviews)
+    }
+}
+
 @MainActor
 final class RecordingOrientationControllerTests: XCTestCase {
-    func testMostRecentValidLandscapeWinsAndEntryUsesSingleMask() async {
+    func testMostRecentValidLandscapeWinsAndEntryUsesSingleMask() async throws {
         let adapter = RecordingOrientationSystemProbe()
         let controller = RecordingOrientationController(adapter: adapter)
         controller.recordRecentLandscape(.landscapeRight)
         controller.recordRecentLandscape(.landscapeLeft)
 
-        await controller.enterLandscape()
+        try await controller.enterLandscape()
 
         XCTAssertEqual(controller.lockedLandscape, .landscapeLeft)
         XCTAssertEqual(
@@ -460,34 +724,34 @@ final class RecordingOrientationControllerTests: XCTestCase {
         )
     }
 
-    func testEntryDefaultsToLandscapeRight() async {
+    func testEntryDefaultsToLandscapeRight() async throws {
         let adapter = RecordingOrientationSystemProbe()
         let controller = RecordingOrientationController(adapter: adapter)
 
-        await controller.enterLandscape()
+        try await controller.enterLandscape()
 
         XCTAssertEqual(controller.lockedLandscape, .landscapeRight)
         XCTAssertEqual(adapter.requestedGeometries, [.landscapeRight])
     }
 
-    func testOneEightyDegreeRotationCannotFlipLockedOrientation() async {
+    func testOneEightyDegreeRotationCannotFlipLockedOrientation() async throws {
         let adapter = RecordingOrientationSystemProbe()
         let controller = RecordingOrientationController(adapter: adapter)
         controller.recordRecentLandscape(.landscapeLeft)
-        await controller.enterLandscape()
+        try await controller.enterLandscape()
         let eventsAtLock = adapter.events
 
         controller.recordRecentLandscape(.landscapeRight)
-        await controller.enterLandscape()
+        try await controller.enterLandscape()
 
         XCTAssertEqual(controller.lockedLandscape, .landscapeLeft)
         XCTAssertEqual(adapter.events, eventsAtLock)
     }
 
-    func testLeaveRestoresPortraitAndOriginalIdleTimerInOrder() async {
+    func testLeaveRestoresPortraitAndOriginalIdleTimerInOrder() async throws {
         let adapter = RecordingOrientationSystemProbe(isIdleTimerDisabled: false)
         let controller = RecordingOrientationController(adapter: adapter)
-        await controller.enterLandscape()
+        try await controller.enterLandscape()
 
         await controller.leaveForPortrait()
 
@@ -496,29 +760,29 @@ final class RecordingOrientationControllerTests: XCTestCase {
             Array(adapter.events.suffix(3)),
             [
                 .setSupportedOrientation(.portrait),
-                .requestGeometry(.portrait),
-                .setIdleTimer(false)
+                .setIdleTimer(false),
+                .requestGeometry(.portrait)
             ]
         )
     }
 
-    func testOriginallyDisabledIdleTimerIsRestoredAndBrightnessIsUntouched() async {
+    func testOriginallyDisabledIdleTimerIsRestoredAndBrightnessIsUntouched() async throws {
         let adapter = RecordingOrientationSystemProbe(isIdleTimerDisabled: true)
         adapter.brightness = 0.37
         let controller = RecordingOrientationController(adapter: adapter)
 
-        await controller.enterLandscape()
+        try await controller.enterLandscape()
         await controller.leaveForPortrait()
 
         XCTAssertTrue(adapter.isIdleTimerDisabled)
         XCTAssertEqual(adapter.brightness, 0.37)
     }
 
-    func testPortraitPreparationDoesNotDisableIdleTimer() async {
+    func testPortraitPreparationDoesNotDisableIdleTimer() async throws {
         let adapter = RecordingOrientationSystemProbe(isIdleTimerDisabled: false)
         let controller = RecordingOrientationController(adapter: adapter)
 
-        await controller.prepareForPortraitEntry()
+        try await controller.prepareForPortraitEntry()
 
         XCTAssertEqual(
             adapter.events,
@@ -538,6 +802,40 @@ final class RecordingOrientationControllerTests: XCTestCase {
         await controller.leaveForPortrait()
 
         XCTAssertEqual(RecordingSupportedOrientationLock.mask, .portrait)
+    }
+
+    func testLeaveRestoresIdleTimerEvenWhenPortraitGeometryFails() async throws {
+        let adapter = RecordingOrientationSystemProbe(isIdleTimerDisabled: false)
+        let controller = RecordingOrientationController(adapter: adapter)
+        try await controller.enterLandscape()
+        adapter.geometryError = { orientation in
+            orientation == .portrait ? RecordingGeometryUpdateError.requestFailed : nil
+        }
+
+        await controller.leaveForPortrait()
+
+        let cleanupEvents = Array(adapter.events.suffix(3))
+        XCTAssertEqual(
+            cleanupEvents,
+            [
+                .setSupportedOrientation(.portrait),
+                .setIdleTimer(false),
+                .requestGeometry(.portrait)
+            ]
+        )
+        XCTAssertFalse(adapter.isIdleTimerDisabled)
+        XCTAssertNil(controller.lockedLandscape)
+    }
+
+    func testGeometryUpdateWithoutWindowSceneReportsFailure() async {
+        let adapter = UIApplicationRecordingOrientationAdapter(windowSceneProvider: { nil })
+
+        do {
+            try await adapter.requestGeometryUpdate(.portrait)
+            XCTFail("Expected a missing window scene error")
+        } catch {
+            XCTAssertEqual(error as? RecordingGeometryUpdateError, .windowSceneUnavailable)
+        }
     }
 
     func testDeviceLandscapeMapsToPhysicallyMatchingInterfaceOrientation() {
@@ -570,6 +868,9 @@ private actor RecordingFlowGateProbe: RecordingEntryGating {
     private var shouldSuspendBegin = false
     private var beginIsSuspended = false
     private var beginContinuation: CheckedContinuation<Void, Never>?
+    private var shouldSuspendPermissionResponse = false
+    private var permissionResponseIsSuspended = false
+    private var permissionResponseContinuation: CheckedContinuation<Void, Never>?
 
     init(
         beginDecision: RecordingEntryDecision?,
@@ -590,6 +891,10 @@ private actor RecordingFlowGateProbe: RecordingEntryGating {
 
     func respondToPermissionAlert(_ action: RecordingPermissionAlertAction) async {
         actions.append(action)
+        guard shouldSuspendPermissionResponse else { return }
+        shouldSuspendPermissionResponse = false
+        permissionResponseIsSuspended = true
+        await withCheckedContinuation { permissionResponseContinuation = $0 }
     }
 
     func resumeAfterSettings() async -> RecordingEntryDecision? {
@@ -615,6 +920,20 @@ private actor RecordingFlowGateProbe: RecordingEntryGating {
         beginContinuation?.resume()
         beginContinuation = nil
     }
+
+    func suspendNextPermissionResponse() {
+        shouldSuspendPermissionResponse = true
+    }
+
+    func waitUntilPermissionResponseIsSuspended() async {
+        while !permissionResponseIsSuspended { await Task.yield() }
+    }
+
+    func releasePermissionResponse() {
+        permissionResponseIsSuspended = false
+        permissionResponseContinuation?.resume()
+        permissionResponseContinuation = nil
+    }
 }
 
 private actor RecordingGuideMarkerProbe: RecordingGuideMarking {
@@ -637,17 +956,21 @@ private final class RecordingOrientationProbe: RecordingOrientationControlling {
 
     private(set) var events: [Event] = []
     var onEnterLandscape: (() -> Void)?
+    var preparePortraitError: (any Error)?
+    var enterLandscapeError: (any Error)?
     private var shouldSuspendLandscapeEntry = false
     private var landscapeEntryIsSuspended = false
     private var landscapeEntryContinuation: CheckedContinuation<Void, Never>?
 
-    func prepareForPortraitEntry() async {
+    func prepareForPortraitEntry() async throws {
         events.append(.preparePortrait)
+        if let preparePortraitError { throw preparePortraitError }
     }
 
-    func enterLandscape() async {
+    func enterLandscape() async throws {
         onEnterLandscape?()
         events.append(.enterLandscape)
+        if let enterLandscapeError { throw enterLandscapeError }
         guard shouldSuspendLandscapeEntry else { return }
         shouldSuspendLandscapeEntry = false
         landscapeEntryIsSuspended = true
@@ -720,6 +1043,7 @@ private final class RecordingOrientationSystemProbe: RecordingOrientationSystemA
     private var idleTimerDisabled: Bool
     private(set) var events: [Event] = []
     var brightness: CGFloat = 0.5
+    var geometryError: ((RecordingInterfaceOrientation) -> (any Error)?)?
 
     init(isIdleTimerDisabled: Bool = false) {
         idleTimerDisabled = isIdleTimerDisabled
@@ -747,7 +1071,8 @@ private final class RecordingOrientationSystemProbe: RecordingOrientationSystemA
         events.append(.setSupportedOrientation(orientation))
     }
 
-    func requestGeometryUpdate(_ orientation: RecordingInterfaceOrientation) async {
+    func requestGeometryUpdate(_ orientation: RecordingInterfaceOrientation) async throws {
         events.append(.requestGeometry(orientation))
+        if let error = geometryError?(orientation) { throw error }
     }
 }

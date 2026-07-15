@@ -14,6 +14,15 @@ enum RecordingInterfaceOrientation: Equatable, Sendable {
     }
 }
 
+enum RecordingGeometryUpdateError: Error, Equatable, Sendable {
+    case windowSceneUnavailable
+    case requestFailed
+    case timedOut(
+        expected: RecordingInterfaceOrientation,
+        actual: RecordingInterfaceOrientation?
+    )
+}
+
 enum RecordingLandscapeOrientation: Equatable, Sendable {
     case landscapeLeft
     case landscapeRight
@@ -39,8 +48,8 @@ enum RecordingLandscapeOrientation: Equatable, Sendable {
 
 @MainActor
 protocol RecordingOrientationControlling: AnyObject {
-    func prepareForPortraitEntry() async
-    func enterLandscape() async
+    func prepareForPortraitEntry() async throws
+    func enterLandscape() async throws
     func leaveForPortrait() async
     func recordRecentLandscape(_ orientation: RecordingLandscapeOrientation)
 }
@@ -49,7 +58,7 @@ protocol RecordingOrientationControlling: AnyObject {
 protocol RecordingOrientationSystemAdapting: AnyObject {
     var isIdleTimerDisabled: Bool { get set }
     func setSupportedInterfaceOrientation(_ orientation: RecordingInterfaceOrientation)
-    func requestGeometryUpdate(_ orientation: RecordingInterfaceOrientation) async
+    func requestGeometryUpdate(_ orientation: RecordingInterfaceOrientation) async throws
 }
 
 @MainActor
@@ -73,12 +82,12 @@ final class RecordingOrientationController: RecordingOrientationControlling {
         self.init(adapter: UIApplicationRecordingOrientationAdapter())
     }
 
-    func prepareForPortraitEntry() async {
+    func prepareForPortraitEntry() async throws {
         adapter.setSupportedInterfaceOrientation(.portrait)
-        await adapter.requestGeometryUpdate(.portrait)
+        try await adapter.requestGeometryUpdate(.portrait)
     }
 
-    func enterLandscape() async {
+    func enterLandscape() async throws {
         guard lockedLandscape == nil else { return }
 
         let landscape = recentLandscape ?? .landscapeRight
@@ -86,17 +95,17 @@ final class RecordingOrientationController: RecordingOrientationControlling {
         originalIdleTimerDisabled = adapter.isIdleTimerDisabled
         adapter.isIdleTimerDisabled = true
         adapter.setSupportedInterfaceOrientation(landscape.interfaceOrientation)
-        await adapter.requestGeometryUpdate(landscape.interfaceOrientation)
+        try await adapter.requestGeometryUpdate(landscape.interfaceOrientation)
     }
 
     func leaveForPortrait() async {
         adapter.setSupportedInterfaceOrientation(.portrait)
-        await adapter.requestGeometryUpdate(.portrait)
         if let originalIdleTimerDisabled {
             adapter.isIdleTimerDisabled = originalIdleTimerDisabled
         }
         originalIdleTimerDisabled = nil
         lockedLandscape = nil
+        try? await adapter.requestGeometryUpdate(.portrait)
     }
 
     func recordRecentLandscape(_ orientation: RecordingLandscapeOrientation) {
@@ -107,6 +116,17 @@ final class RecordingOrientationController: RecordingOrientationControlling {
 
 @MainActor
 final class UIApplicationRecordingOrientationAdapter: RecordingOrientationSystemAdapting {
+    typealias WindowSceneProvider = @MainActor () -> UIWindowScene?
+
+    private let windowSceneProvider: WindowSceneProvider
+
+    init(windowSceneProvider: @escaping WindowSceneProvider = {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+    }) {
+        self.windowSceneProvider = windowSceneProvider
+    }
+
     var isIdleTimerDisabled: Bool {
         get { UIApplication.shared.isIdleTimerDisabled }
         set { UIApplication.shared.isIdleTimerDisabled = newValue }
@@ -114,31 +134,74 @@ final class UIApplicationRecordingOrientationAdapter: RecordingOrientationSystem
 
     func setSupportedInterfaceOrientation(_ orientation: RecordingInterfaceOrientation) {
         RecordingSupportedOrientationLock.mask = orientation.mask
-        for window in windowScene?.windows ?? [] {
+        for window in windowSceneProvider()?.windows ?? [] {
             window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         }
     }
 
-    func requestGeometryUpdate(_ orientation: RecordingInterfaceOrientation) async {
-        guard let windowScene else { return }
-        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation.mask))
+    func requestGeometryUpdate(_ orientation: RecordingInterfaceOrientation) async throws {
+        guard let windowScene = windowSceneProvider() else {
+            throw RecordingGeometryUpdateError.windowSceneUnavailable
+        }
+
+        let requestState = RecordingGeometryRequestState()
+        windowScene.requestGeometryUpdate(
+            .iOS(interfaceOrientations: orientation.mask),
+            errorHandler: { _ in requestState.recordFailure() }
+        )
 
         for _ in 0..<100 {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(10))
+            if requestState.didFail {
+                throw RecordingGeometryUpdateError.requestFailed
+            }
             guard windowScene.interfaceOrientation != orientation.interfaceOrientation else {
                 return
             }
-            guard !Task.isCancelled else { return }
-            try? await Task.sleep(for: .milliseconds(10))
         }
+
+        if requestState.didFail {
+            throw RecordingGeometryUpdateError.requestFailed
+        }
+        throw RecordingGeometryUpdateError.timedOut(
+            expected: orientation,
+            actual: RecordingInterfaceOrientation(windowScene.interfaceOrientation)
+        )
+    }
+}
+
+private final class RecordingGeometryRequestState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failed = false
+
+    var didFail: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return failed
     }
 
-    private var windowScene: UIWindowScene? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+    func recordFailure() {
+        lock.lock()
+        failed = true
+        lock.unlock()
     }
 }
 
 private extension RecordingInterfaceOrientation {
+    init?(_ orientation: UIInterfaceOrientation) {
+        switch orientation {
+        case .portrait:
+            self = .portrait
+        case .landscapeLeft:
+            self = .landscapeLeft
+        case .landscapeRight:
+            self = .landscapeRight
+        default:
+            return nil
+        }
+    }
+
     var interfaceOrientation: UIInterfaceOrientation {
         switch self {
         case .portrait: .portrait
