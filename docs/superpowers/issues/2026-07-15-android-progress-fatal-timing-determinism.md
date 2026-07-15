@@ -1,6 +1,6 @@
 # Make Android raw-progress fatal timing coverage deterministic
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -27,16 +27,16 @@ non-waiting production `discard()` behavior.
 
 ## Acceptance criteria
 
-- [ ] The interceptor cannot fail the transport before `callbackEntered` proves
+- [x] The interceptor cannot fail the transport before `callbackEntered` proves
   the raw observer is running.
-- [ ] The ordinary transport failure completes while that observer remains
+- [x] The ordinary transport failure completes while that observer remains
   blocked, then the exact fatal is reported once after release.
-- [ ] A temporary `discard()` to waiting `cancel()` mutation makes the corrected
+- [x] A temporary `discard()` to waiting `cancel()` mutation makes the corrected
   test fail its bounded completion assertion; restoring `discard()` returns it
   to GREEN.
-- [ ] The focused test passes at least 30 sequential runs, adjacent controls and
+- [x] The focused test passes at least 30 sequential runs, adjacent controls and
   the complete nested Android gates pass, and no production diff remains.
-- [ ] Independent review reports no unresolved Critical, Important, or Minor
+- [x] Independent review reports no unresolved Critical, Important, or Minor
   finding.
 
 ## Exclusions
@@ -44,3 +44,15 @@ non-waiting production `discard()` behavior.
 - No production runtime or public API change.
 - No timeout-only workaround.
 - No iOS source or behavioral change.
+
+## Evidence
+
+- Nested commit `3780d01` changes only `OkHttpTransportTest.kt`; production
+  source is byte-identical to `ddd8010`.
+- Waiting-cleanup mutation RED: 1/1 failed at the five-second transport
+  completion watchdog; restored `discard()` GREEN: 1/1.
+- Focused stress `30/30`, full transport class `97/97`, nested tests `673` with
+  one existing skip, required gate `73/73`, and `check` all passed.
+- Two independent reviewers returned `0 Critical / 0 Important / 0 Minor` and
+  `APPROVED`; one reran the focused test from an archived copy.
+- Android parent commit `967725f` advances only the gitlink to `3780d01`.

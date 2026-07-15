@@ -34,34 +34,43 @@ primitives, Gradle, JDK 17.
 - Temporarily mutate and restore:
   `/Users/leoqin/Developer/Mavio/mavio_android/mavio-network/src/main/kotlin/com/mavio/network/session/OkHttpNetworkTransport.kt`
 
-- [ ] Record baseline focused GREEN and retain the historical full-coverage
+- [x] Record baseline focused GREEN and retain the historical full-coverage
   failure as the original race evidence.
-- [ ] Add `transportFailureMayProceed`. After writing the body, the interceptor
+- [x] Add `transportFailureMayProceed`. After writing the body, the interceptor
   must wait for `callbackEntered` with a CI-tolerant watchdog, then wait for the
   explicit transport-failure release before throwing `IOException`.
-- [ ] In the assertion thread, wait for `callbackEntered`, release
+- [x] In the assertion thread, wait for `callbackEntered`, release
   `transportFailureMayProceed`, require transport completion while
   `releaseCallback` is still closed, then release the callback and require the
   exact fatal once.
-- [ ] Count down both `transportFailureMayProceed` and `releaseCallback` in
+- [x] Count down both `transportFailureMayProceed` and `releaseCallback` in
   `finally` so any failed assertion cannot strand an OkHttp worker.
-- [ ] Temporarily replace only the failure-path
+- [x] Temporarily replace only the failure-path
   `uploadProgressBody.get()?.discard()` with `cancel()`. Require the focused test
   to RED at the bounded transport-completion assertion, restore the source
   exactly, and rerun GREEN. Do not commit the mutation.
 
 ### Task 2: Verify, review, and integrate
 
-- [ ] Run the focused test at least 30 sequential times with JDK 17, no Gradle
+- [x] Run the focused test at least 30 sequential times with JDK 17, no Gradle
   daemon, Kotlin in-process, and adequate heap/metaspace.
-- [ ] Run `successful response reports late raw progress fatal exactly once`,
+- [x] Run `successful response reports late raw progress fatal exactly once`,
   the full `OkHttpTransportTest`, nested `test --rerun-tasks`,
   `requiredNetworkTests`, and `check`.
-- [ ] Verify `git diff --check`, a clean production-source diff, and exact
+- [x] Verify `git diff --check`, a clean production-source diff, and exact
   test-only nested commit scope; commit the nested module.
-- [ ] Generate a nested review package and require independent runtime/test
+- [x] Generate a nested review package and require independent runtime/test
   reviewers to return `0 Critical / 0 Important / 0 Minor`.
-- [ ] Advance the Android parent gitlink to the reviewed nested commit and
+- [x] Advance the Android parent gitlink to the reviewed nested commit and
   commit only that gitlink.
-- [ ] Update the issue, this plan, the final integration plan, and the task
+- [x] Update the issue, this plan, the final integration plan, and the task
   report with RED/GREEN counts, commit SHAs, review results, and clean status.
+
+## Completion evidence
+
+- Nested `ddd8010..3780d01`: deterministic latch fixture, test-only scope.
+- Mutation RED at `transportCompleted.await(5, ...)`; restored focused GREEN.
+- Focused `30/30`, transport class `97/97`, nested `673` with one existing skip,
+  required `73/73`, and `check` GREEN.
+- Two independent reviews approved with `0/0/0` findings.
+- Parent `967725f` records gitlink `3780d01`; both Android repositories are clean.
