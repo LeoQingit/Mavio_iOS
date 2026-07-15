@@ -16,6 +16,7 @@ actor AnalysisExecutionScheduler {
     private var cancelling: AnalysisExecutionLease?
     private var failedHoldingPriority: UUID?
     private var failedRetryRequested: UUID?
+    private var cameraReservationToken: UUID?
 
     var activeLease: AnalysisExecutionLease? {
         active
@@ -45,6 +46,36 @@ actor AnalysisExecutionScheduler {
         guard cancelling == nil else { return [] }
         cancelling = active
         return [.cancel(active)]
+    }
+
+    func beginCameraReservation() -> (
+        token: UUID,
+        directives: [AnalysisSchedulerDirective]
+    ) {
+        if let cameraReservationToken {
+            return (cameraReservationToken, [])
+        }
+
+        let token = UUID()
+        cameraReservationToken = token
+        guard let active, cancelling == nil else { return (token, []) }
+        cancelling = active
+        return (token, [.cancel(active)])
+    }
+
+    func cancelCameraReservation(token: UUID) -> [AnalysisSchedulerDirective] {
+        guard cameraReservationToken == token else { return [] }
+        cameraReservationToken = nil
+        return startHighestPriority()
+    }
+
+    func promoteCameraReservation(
+        token: UUID,
+        to sessionID: UUID
+    ) -> [AnalysisSchedulerDirective] {
+        guard cameraReservationToken == token else { return [] }
+        cameraReservationToken = nil
+        return enter(sessionID)
     }
 
     func enterFailedPriority(_ sessionID: UUID) -> [AnalysisSchedulerDirective] {
@@ -130,6 +161,7 @@ actor AnalysisExecutionScheduler {
         cancelling = nil
         failedHoldingPriority = nil
         failedRetryRequested = nil
+        cameraReservationToken = nil
         return directives
     }
 
@@ -152,6 +184,7 @@ actor AnalysisExecutionScheduler {
     private func startHighestPriority() -> [AnalysisSchedulerDirective] {
         guard active == nil,
               cancelling == nil,
+              cameraReservationToken == nil,
               failedHoldingPriority == nil,
               let sessionID = stack.last else { return [] }
 

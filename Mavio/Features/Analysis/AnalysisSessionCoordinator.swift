@@ -145,6 +145,11 @@ enum SessionLeaveDestination: Sendable, Equatable {
     case home
 }
 
+struct AnalysisCameraReservation: Equatable, Sendable {
+    let token: UUID
+    let identity: UserSessionIdentity
+}
+
 @MainActor
 @Observable
 final class AnalysisSessionCoordinator {
@@ -199,6 +204,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private var activeWorker: ActiveWorker?
     @ObservationIgnored private var pendingStartLease: AnalysisExecutionLease?
     @ObservationIgnored private var schedulerCommandTask: Task<Void, Never>?
+    @ObservationIgnored private var cameraReservation: AnalysisCameraReservation?
     @ObservationIgnored private var visibleSessionID: UUID?
     @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
 
@@ -456,6 +462,67 @@ final class AnalysisSessionCoordinator {
         }
     }
 
+    func beginCameraReservation() async -> AnalysisCameraReservation? {
+        guard let identity = await userCore.currentIdentity() else { return nil }
+        var result: AnalysisCameraReservation?
+        let task = enqueueSchedulerOperation { coordinator in
+            guard await coordinator.userCore.currentIdentity() == identity else { return }
+            if let current = coordinator.cameraReservation,
+               current.identity != identity {
+                coordinator.cameraReservation = nil
+                await coordinator.apply(await coordinator.scheduler.logout())
+            }
+            let start = await coordinator.scheduler.beginCameraReservation()
+            let reservation = AnalysisCameraReservation(
+                token: start.token,
+                identity: identity
+            )
+            coordinator.cameraReservation = reservation
+            result = reservation
+            await coordinator.apply(start.directives)
+        }
+        await task.value
+        return result
+    }
+
+    func cancelCameraReservation(_ reservation: AnalysisCameraReservation) {
+        enqueueSchedulerOperation { coordinator in
+            guard coordinator.cameraReservation == reservation else { return }
+            coordinator.cameraReservation = nil
+            guard await coordinator.userCore.currentIdentity() == reservation.identity else {
+                await coordinator.apply(await coordinator.scheduler.logout())
+                return
+            }
+            await coordinator.apply(
+                await coordinator.scheduler.cancelCameraReservation(token: reservation.token)
+            )
+        }
+    }
+
+    func promoteCameraReservation(
+        _ reservation: AnalysisCameraReservation,
+        to sessionID: UUID
+    ) {
+        enqueueSchedulerOperation { coordinator in
+            guard coordinator.cameraReservation == reservation else { return }
+            guard await coordinator.userCore.currentIdentity() == reservation.identity else {
+                coordinator.cameraReservation = nil
+                await coordinator.apply(await coordinator.scheduler.logout())
+                return
+            }
+            guard let session = coordinator.session(id: sessionID),
+                  session.ownerUserID == reservation.identity.userID,
+                  session.state != .completed else { return }
+            coordinator.cameraReservation = nil
+            await coordinator.apply(
+                await coordinator.scheduler.promoteCameraReservation(
+                    token: reservation.token,
+                    to: sessionID
+                )
+            )
+        }
+    }
+
     func enterSession(_ id: UUID) {
         visibleSessionID = id
         enqueueSchedulerOperation { coordinator in
@@ -631,6 +698,7 @@ final class AnalysisSessionCoordinator {
                 lease: worker.lease
             )
         }
+        cameraReservation = nil
         let directives = await scheduler.logout()
         pendingStartLease = nil
         await apply(directives)

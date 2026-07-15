@@ -59,6 +59,139 @@ final class AnalysisExecutionSchedulerTests: XCTestCase {
         XCTAssertEqual(directives, [])
     }
 
+    func testCameraReservationStopsActiveWorkerAndCancellationResumesIt() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let sessionID = UUID()
+        let start = await scheduler.enter(sessionID)
+        let lease = try XCTUnwrap(start.startedLease)
+
+        let reservation = await scheduler.beginCameraReservation()
+        let whileStopping = await scheduler.cancelCameraReservation(
+            token: reservation.token
+        )
+        let resumed = await scheduler.workerStopped(lease)
+
+        XCTAssertEqual(reservation.directives, [.cancel(lease)])
+        XCTAssertEqual(whileStopping, [])
+        XCTAssertEqual(resumed.startedSessionID, sessionID)
+        XCTAssertNotEqual(resumed.startedLease, lease)
+    }
+
+    func testCameraPromotionAfterWorkerStopsRunsRecordedSessionThenRestoresPriorSession() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let priorSessionID = UUID()
+        let recordedSessionID = UUID()
+        let priorStart = await scheduler.enter(priorSessionID)
+        let priorLease = try XCTUnwrap(priorStart.startedLease)
+        let reservation = await scheduler.beginCameraReservation()
+
+        let whileReserved = await scheduler.workerStopped(priorLease)
+        let recordedStart = await scheduler.promoteCameraReservation(
+            token: reservation.token,
+            to: recordedSessionID
+        )
+        let recordedLease = try XCTUnwrap(recordedStart.startedLease)
+        let restored = await scheduler.completed(recordedLease)
+
+        XCTAssertEqual(reservation.directives, [.cancel(priorLease)])
+        XCTAssertEqual(whileReserved, [])
+        XCTAssertEqual(recordedLease.sessionID, recordedSessionID)
+        XCTAssertEqual(restored.startedSessionID, priorSessionID)
+    }
+
+    func testDuplicateCameraBeginAndCancelAreIdempotent() async {
+        let scheduler = AnalysisExecutionScheduler()
+
+        let first = await scheduler.beginCameraReservation()
+        let duplicate = await scheduler.beginCameraReservation()
+        let firstCancel = await scheduler.cancelCameraReservation(token: first.token)
+        let duplicateCancel = await scheduler.cancelCameraReservation(token: first.token)
+
+        XCTAssertEqual(duplicate.token, first.token)
+        XCTAssertEqual(duplicate.directives, [])
+        XCTAssertEqual(firstCancel, [])
+        XCTAssertEqual(duplicateCancel, [])
+    }
+
+    func testStaleCameraTokenCannotCancelOrPromoteNewReservation() async {
+        let scheduler = AnalysisExecutionScheduler()
+        let stale = await scheduler.beginCameraReservation()
+        _ = await scheduler.cancelCameraReservation(token: stale.token)
+        let current = await scheduler.beginCameraReservation()
+
+        let staleCancel = await scheduler.cancelCameraReservation(token: stale.token)
+        let stalePromote = await scheduler.promoteCameraReservation(
+            token: stale.token,
+            to: UUID()
+        )
+        let pendingSessionID = UUID()
+        let pendingEntry = await scheduler.enter(pendingSessionID)
+        let currentCancel = await scheduler.cancelCameraReservation(token: current.token)
+
+        XCTAssertNotEqual(current.token, stale.token)
+        XCTAssertEqual(staleCancel, [])
+        XCTAssertEqual(stalePromote, [])
+        XCTAssertEqual(pendingEntry, [])
+        XCTAssertEqual(currentCancel.startedSessionID, pendingSessionID)
+    }
+
+    func testPromotionBeforePriorWorkerStopsWaitsWithoutConcurrentLease() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let priorSessionID = UUID()
+        let recordedSessionID = UUID()
+        let priorStart = await scheduler.enter(priorSessionID)
+        let priorLease = try XCTUnwrap(priorStart.startedLease)
+        let reservation = await scheduler.beginCameraReservation()
+
+        let earlyPromotion = await scheduler.promoteCameraReservation(
+            token: reservation.token,
+            to: recordedSessionID
+        )
+        let leaseBeforeStop = await scheduler.activeLease
+        let recordedStart = await scheduler.workerStopped(priorLease)
+
+        XCTAssertEqual(earlyPromotion, [])
+        XCTAssertEqual(leaseBeforeStop, priorLease)
+        XCTAssertEqual(recordedStart.startedSessionID, recordedSessionID)
+    }
+
+    func testPromotedSessionFailureRestoresPriorSession() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let priorSessionID = UUID()
+        let recordedSessionID = UUID()
+        let priorStart = await scheduler.enter(priorSessionID)
+        let priorLease = try XCTUnwrap(priorStart.startedLease)
+        let reservation = await scheduler.beginCameraReservation()
+        _ = await scheduler.workerStopped(priorLease)
+        let recordedStart = await scheduler.promoteCameraReservation(
+            token: reservation.token,
+            to: recordedSessionID
+        )
+        let recordedLease = try XCTUnwrap(recordedStart.startedLease)
+
+        let restored = await scheduler.failed(recordedLease, pageVisible: false)
+
+        XCTAssertEqual(restored.startedSessionID, priorSessionID)
+    }
+
+    func testLogoutInvalidatesCameraReservationToken() async {
+        let scheduler = AnalysisExecutionScheduler()
+        let reservation = await scheduler.beginCameraReservation()
+
+        let logout = await scheduler.logout()
+        let staleCancel = await scheduler.cancelCameraReservation(token: reservation.token)
+        let stalePromote = await scheduler.promoteCameraReservation(
+            token: reservation.token,
+            to: UUID()
+        )
+        let freshEntry = await scheduler.enter(UUID())
+
+        XCTAssertEqual(logout, [])
+        XCTAssertEqual(staleCancel, [])
+        XCTAssertEqual(stalePromote, [])
+        XCTAssertNotNil(freshEntry.startedLease)
+    }
+
     func testVisibleFailureHoldsUntilHomeRelease() async throws {
         let scheduler = AnalysisExecutionScheduler()
         let start = await scheduler.enter(UUID())
