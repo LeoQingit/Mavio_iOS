@@ -367,7 +367,7 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
     }
 
-    func testDraftManifestRemovalFailureRollsFinalSourceBackToRecoverableOutput() async throws {
+    func testDraftManifestRemovalFailureCanResumeFinalizationFromMovedSource() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let fileManager = RecordingManifestRemovalFailingFileManager()
@@ -384,14 +384,38 @@ final class AnalysisSessionStoreTests: XCTestCase {
                 for: session,
                 expectedOwnerUserID: identity.userID
             )
-            XCTFail("Manifest removal failure must not leave a half-finalized source")
+            XCTFail("The first manifest removal attempt should fail")
         } catch {
             XCTAssertEqual(error as? RecordingManifestRemovalFailure, .expected)
         }
 
-        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.output.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
+        XCTAssertEqual(try Data(contentsOf: paths.source), Data([4, 5, 6]))
+
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                root.appendingPathComponent("missing-external.mov"),
+                for: session,
+                expectedOwnerUserID: identity.userID
+            )
+            XCTFail("A resumed finalization must still require the exact Draft output path")
+        } catch {
+            XCTAssertEqual(
+                error as? AnalysisSessionStoreError,
+                .invalidRecordedSourceLocation
+            )
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
+
+        try await store.finalizeRecordedSourceByMoving(
+            draft.output,
+            for: session,
+            expectedOwnerUserID: identity.userID
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.manifest.path))
+        XCTAssertEqual(try Data(contentsOf: paths.source), Data([4, 5, 6]))
     }
 
     func testOrphanCleanupRemovesOnlyRecordingArtifactsWithoutValidManifest() async throws {
@@ -899,8 +923,19 @@ private enum RecordingManifestRemovalFailure: Error, Equatable {
 }
 
 private final class RecordingManifestRemovalFailingFileManager: FileManager, @unchecked Sendable {
+    private let lock = NSLock()
+    private var shouldFailManifestRemoval = true
+
     override func removeItem(at URL: URL) throws {
-        if URL.lastPathComponent == ".recording-draft.json" {
+        let shouldFail = lock.withLock {
+            guard URL.lastPathComponent == ".recording-draft.json",
+                  shouldFailManifestRemoval else {
+                return false
+            }
+            shouldFailManifestRemoval = false
+            return true
+        }
+        if shouldFail {
             throw RecordingManifestRemovalFailure.expected
         }
         try super.removeItem(at: URL)

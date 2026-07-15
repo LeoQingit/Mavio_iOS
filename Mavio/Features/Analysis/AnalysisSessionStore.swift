@@ -286,28 +286,38 @@ actor AnalysisSessionStore {
         let expectedInput = paths.directory.appendingPathComponent(draft.outputFileName)
             .standardizedFileURL
         let standardizedInput = input.standardizedFileURL
+        guard input.isFileURL, standardizedInput == expectedInput else {
+            throw AnalysisSessionStoreError.invalidRecordedSourceLocation
+        }
+        let inputExists = fileManager.fileExists(atPath: standardizedInput.path)
+        let sourceExists = fileManager.fileExists(atPath: paths.source.path)
+        if !inputExists, sourceExists {
+            let sourceValues = try paths.source.resourceValues(
+                forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+            )
+            guard sourceValues.isRegularFile == true,
+                  sourceValues.isSymbolicLink != true else {
+                throw AnalysisSessionStoreError.invalidRecordedSourceLocation
+            }
+            try fileManager.removeItem(at: manifest)
+            return
+        }
+
         let inputValues = try standardizedInput.resourceValues(
             forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
         )
-        guard input.isFileURL,
-              standardizedInput == expectedInput,
+        guard inputExists,
               inputValues.isRegularFile == true,
               inputValues.isSymbolicLink != true,
               standardizedInput.resolvingSymlinksInPath().deletingLastPathComponent()
                 == paths.directory.standardizedFileURL.resolvingSymlinksInPath(),
-              !fileManager.fileExists(atPath: paths.source.path) else {
+              !sourceExists else {
             throw AnalysisSessionStoreError.invalidRecordedSourceLocation
         }
 
         try applyRecordingOutputPolicy(to: standardizedInput)
         try recordedSourceMove(fileManager, standardizedInput, paths.source)
-        do {
-            try fileManager.removeItem(at: manifest)
-        } catch {
-            let manifestRemovalError = error
-            try fileManager.moveItem(at: paths.source, to: standardizedInput)
-            throw manifestRemovalError
-        }
+        try fileManager.removeItem(at: manifest)
     }
 
     func load(id: UUID, ownerUserID: String) throws -> AnalysisSession {
