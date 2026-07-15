@@ -28,37 +28,49 @@ last running completion.
 
 ### Task 1: Establish a deterministic deep-queue RED
 
-- [ ] Add an internal owned-test factory without widening public API.
-- [ ] Use a controlled executor and real Dispatcher with one admitted slot to
+- [x] Add an internal owned-test factory without widening public API.
+- [x] Use a controlled executor and real Dispatcher with one admitted slot to
   build a deep ready queue behind a held first call.
-- [ ] Prove the old shutdown order recursively rejects promotions; bound and
+- [x] Prove the old shutdown order recursively rejects promotions; bound and
   clean the probe so no executor, request, or coroutine survives the test.
 
 ### Task 2: Defer owned executor shutdown until Dispatcher idle
 
-- [ ] Arm one one-shot idle callback before active-call cancellation and compose
+- [x] Arm one one-shot idle callback before active-call cancellation and compose
   rather than silently discard a prior callback.
-- [ ] Cancel transport calls and Dispatcher calls using the existing paths.
-- [ ] After cancellation, atomically check both queued and running counts and
+- [x] Cancel transport calls and Dispatcher calls using the existing paths.
+- [x] After cancellation, atomically check both queued and running counts and
   trigger cleanup immediately when already idle.
-- [ ] Preserve immediate connection-pool eviction/cache close and borrowed
+- [x] Preserve immediate connection-pool eviction/cache close and borrowed
   client behavior unless the RED proves a lifecycle conflict.
 
 ### Task 3: Lock lifecycle behavior and governance
 
-- [ ] Assert deep close has bounded stack, all request completions settle once,
+- [x] Assert deep close has bounded stack, all request completions settle once,
   Dispatcher reaches zero, and owned executor eventually shuts down.
-- [ ] Retain/extend empty-close, active-close, idempotent-close, and borrowed
+- [x] Retain/extend empty-close, active-close, idempotent-close, and borrowed
   executor ownership tests.
-- [ ] Register one exact regression identity in the authoritative required-test
+- [x] Register one exact regression identity in the authoritative required-test
   set and all validators that mirror it.
 
 ### Task 4: Verify, review, and integrate
 
-- [ ] Run focused RED/GREEN tests, `OkHttpTransportTest`, required runtime gate,
+- [x] Run focused RED/GREEN tests, `OkHttpTransportTest`, required runtime gate,
   full `:mavio-network:check`, and release/source gates that cover this module.
-- [ ] Run independent production-runtime, test-quality, and governance reviews;
+- [x] Run independent production-runtime, test-quality, and governance reviews;
   resolve every confirmed finding.
-- [ ] Commit the nested Android module, advance the Android parent gitlink, then
+- [x] Commit the nested Android module, advance the Android parent gitlink, then
   close this issue/plan with exact evidence and commit IDs.
 
+## Completion evidence
+
+- RED probes reached real `StackOverflowError` at deep queue sizes. The durable
+  regression was then reduced to 64 calls and a direct pre-shutdown invariant,
+  eliminating stack-size dependence and O(n^2) test allocation.
+- GREEN: focused regression, 103 transport tests, 78 required tests, and full
+  `check` with 691 tests all passed; there were no failures/errors and one
+  pre-existing skip.
+- Reviews first found an overlarge recovery fixture and unbounded waits. After
+  replacing it with a standard `ThreadPoolExecutor`, rejection counter, idle
+  latch, and bounded coroutine cleanup, all review tracks returned 0 findings.
+- Commits: Android module `d9098f6`; Android parent `7dcc4fb`.
