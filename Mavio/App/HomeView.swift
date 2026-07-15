@@ -87,6 +87,18 @@ struct HomeView: View {
 
     let coordinator: AnalysisSessionCoordinator
     let flow: HomeAnalysisFlow
+    let onRecord: () -> Void
+
+    @MainActor
+    init(
+        coordinator: AnalysisSessionCoordinator,
+        flow: HomeAnalysisFlow,
+        onRecord: @escaping () -> Void = {}
+    ) {
+        self.coordinator = coordinator
+        self.flow = flow
+        self.onRecord = onRecord
+    }
 
     private var sessions: [AnalysisSession] {
         coordinator.sessions
@@ -135,8 +147,9 @@ struct HomeView: View {
                             iconSize: Metrics.buttonIconSize,
                             iconTextSpacing: Metrics.buttonIconTextSpacing,
                             height: Metrics.buttonHeight,
-                            cornerRadius: Metrics.secondaryButtonCornerRadius
-                        ) {}
+                            cornerRadius: Metrics.secondaryButtonCornerRadius,
+                            action: onRecord
+                        )
                         .padding(.horizontal, Metrics.horizontalPadding)
                         .padding(.top, Metrics.buttonSpacing)
 

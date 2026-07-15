@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 
 struct MainTabView: View {
+    @Environment(\.scenePhase) private var scenePhase
+
     enum Metrics {
         static let tabBarHeight: CGFloat = 56
         static let tabIconSize: CGFloat = 18
@@ -29,13 +31,21 @@ struct MainTabView: View {
     @State private var selectedTab: Tab = .home
     @State private var coordinator = AnalysisSessionCoordinator()
     @State private var flow = HomeAnalysisFlow()
+    @State private var recordingFlow = RecordingFlow()
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .bottom) {
-                TabView(selection: $selectedTab) {
-                    NavigationStack(path: $flow.path) {
-                        HomeView(coordinator: coordinator, flow: flow)
+        ZStack {
+            GeometryReader { geometry in
+                ZStack(alignment: .bottom) {
+                    TabView(selection: $selectedTab) {
+                        NavigationStack(path: $flow.path) {
+                            HomeView(
+                                coordinator: coordinator,
+                                flow: flow,
+                                onRecord: {
+                                    Task { await recordingFlow.start(source: .home) }
+                                }
+                            )
                             .navigationDestination(for: HomeRoute.self) { route in
                                 switch route {
                                 case .videoPicker:
@@ -54,22 +64,33 @@ struct MainTabView: View {
                                     )
                                 }
                             }
-                    }
-                    .tag(Tab.home)
-                    .toolbar(.hidden, for: .tabBar)
+                        }
+                        .tag(Tab.home)
+                        .toolbar(.hidden, for: .tabBar)
 
-                    NavigationStack {
-                        ProfileRootView(coordinator: coordinator)
+                        NavigationStack {
+                            ProfileRootView(
+                                coordinator: coordinator,
+                                onRecordingTips: {
+                                    Task { await recordingFlow.start(source: .profile) }
+                                }
+                            )
+                        }
+                        .tag(Tab.profile)
+                        .toolbar(.hidden, for: .tabBar)
                     }
-                    .tag(Tab.profile)
-                    .toolbar(.hidden, for: .tabBar)
+                    if flow.path.isEmpty {
+                        tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
+                    }
                 }
-                if flow.path.isEmpty {
-                    tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
-                }
+                .ignoresSafeArea(.container, edges: .bottom)
+                .background(MavioUI.Colors.background.ignoresSafeArea())
             }
-            .ignoresSafeArea(.container, edges: .bottom)
-            .background(MavioUI.Colors.background.ignoresSafeArea())
+
+            if recordingFlow.isFullscreenPresented {
+                RecordingFlowView(flow: recordingFlow)
+                    .zIndex(1)
+            }
         }
         .task {
             #if DEBUG
@@ -100,7 +121,53 @@ struct MainTabView: View {
         }
         .onChange(of: flow.path) { previous, current in
             handleRouteTransition(from: previous, to: current)
+            updateSupportedOrientation(for: current)
         }
+        .onChange(of: recordingFlow.output) { _, output in
+            guard case let .returned(source) = output else { return }
+            selectedTab = source == .home ? .home : .profile
+            _ = recordingFlow.consumeOutput()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await recordingFlow.resumeAfterSettings() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            recordCurrentLandscapeOrientation()
+        }
+        .onAppear {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            recordCurrentLandscapeOrientation()
+        }
+        .onDisappear {
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        }
+        .alert(
+            recordingFlow.permissionAlert?.title ?? "",
+            isPresented: Binding(
+                get: { recordingFlow.permissionAlert != nil },
+                set: { _ in }
+            ),
+            presenting: recordingFlow.permissionAlert
+        ) { alert in
+            Button(alert.cancelButtonTitle, role: .cancel) {
+                Task { await recordingFlow.respondToPermissionAlert(.cancel) }
+            }
+            Button(alert.settingsButtonTitle) {
+                Task { await recordingFlow.respondToPermissionAlert(.openSettings) }
+            }
+        } message: { alert in
+            Text(alert.message)
+        }
+    }
+
+    private func recordCurrentLandscapeOrientation() {
+        guard let orientation = RecordingLandscapeOrientation(
+            deviceOrientation: UIDevice.current.orientation
+        ) else {
+            return
+        }
+        recordingFlow.recordRecentLandscape(orientation)
     }
 
     private func handleRouteTransition(from previous: [HomeRoute], to current: [HomeRoute]) {
@@ -113,6 +180,14 @@ struct MainTabView: View {
         }
         if let previousID {
             coordinator.leaveSession(previousID, destination: .home)
+        }
+    }
+
+    private func updateSupportedOrientation(for path: [HomeRoute]) {
+        if case .clips? = path.last {
+            RecordingSupportedOrientationLock.mask = nil
+        } else if !recordingFlow.isFullscreenPresented {
+            RecordingSupportedOrientationLock.mask = .portrait
         }
     }
 
@@ -180,24 +255,34 @@ struct MainTabView: View {
 
 private struct ProfileRootView: View {
     let coordinator: AnalysisSessionCoordinator
+    let onRecordingTips: () -> Void
 
     var body: some View {
-        ProfileView(coordinator: coordinator)
+        ProfileView(
+            coordinator: coordinator,
+            onRecordingTips: onRecordingTips
+        )
     }
 }
 
 struct ProfileView: View {
     private let coordinator: AnalysisSessionCoordinator
+    private let onRecordingTips: () -> Void
     @State private var isLoggingOut = false
 
     @MainActor
-    init(coordinator: AnalysisSessionCoordinator) {
+    init(
+        coordinator: AnalysisSessionCoordinator,
+        onRecordingTips: @escaping () -> Void = {}
+    ) {
         self.coordinator = coordinator
+        self.onRecordingTips = onRecordingTips
     }
 
     @MainActor
-    init() {
+    init(onRecordingTips: @escaping () -> Void = {}) {
         coordinator = AnalysisSessionCoordinator()
+        self.onRecordingTips = onRecordingTips
     }
 
     enum Metrics {
@@ -534,10 +619,13 @@ struct ProfileView: View {
     private var settingsCard: some View {
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
-                ProfileSettingsRow(
-                    iconName: MavioUI.Assets.iconRecordingTips,
-                    title: Copy.recordingTips
-                )
+                Button(action: onRecordingTips) {
+                    ProfileSettingsRow(
+                        iconName: MavioUI.Assets.iconRecordingTips,
+                        title: Copy.recordingTips
+                    )
+                }
+                .buttonStyle(.plain)
 
                 ProfileSettingsRow(
                     iconName: MavioUI.Assets.iconAboutInfo,
