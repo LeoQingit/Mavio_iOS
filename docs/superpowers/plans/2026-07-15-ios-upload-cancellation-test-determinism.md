@@ -40,7 +40,7 @@
   awaits the task, and asserts `CancellationError` plus no recorded `1.0`.
 - [x] Remove `MainActorBlockingGate` if `rg` confirms no remaining reference.
 - [x] Run the focused rewritten test and record GREEN on current production code.
-- [ ] Temporarily remove `uploadTask.cancel()` from the rewritten test; release
+- [x] Temporarily remove `uploadTask.cancel()` from the rewritten test; release
   the protocol and require deterministic RED because the task succeeds and
   records terminal `1.0`; restore the cancellation call exactly and rerun GREEN.
   Do not commit the mutation.
@@ -52,7 +52,7 @@
   `testUploadProgressReporterDoesNotFinishAfterCancel`.
 - [x] Update all three historical references from the old XCTest name to the new
   exact name.
-- [ ] Run `swift test --package-path Packages/MavioNetwork`, then
+- [x] Run `swift test --package-path Packages/MavioNetwork`, then
   `MAVIO_SKIP_ANDROID=1 Scripts/run-network-unit-tests.sh`; record package,
   required-filter, backend-smoke, and Simulator counts.
 - [x] Commit the package test change, advance the iOS parent gitlink with the
@@ -60,20 +60,30 @@
 - [ ] Generate task review packages for both repositories and require an
   independent reviewer to approve spec compliance and test quality.
 
-## 2026-07-15 evidence and open requirement
+## 2026-07-15 completion evidence
 
 - Package commit `3ac1b63` rewrites the test at the observable protocol boundary
   and removes the unused `MainActorBlockingGate`; production source diff is
   empty.
-- Focused GREEN passed, the focused `--skip-build` loop passed `30/30`, adjacent
-  controls passed `3/3`, and the full package passed `646/646`.
+- Focused GREEN passed before mutation and after exact restoration, the focused
+  `--skip-build` loop passed `30/30`, adjacent controls passed `3/3`, and the
+  corrected full-package invocation passed `646/646` with exit 0.
 - The superseded `reporter.finish()`-before-cancellation-check mutation compiled
   and passed because cancellation at the selected URLProtocol boundary stops the
   active collector before either ordering can be reached. The accepted proof is
-  now a pure-test mutation that temporarily omits `uploadTask.cancel()` and must
-  fail with successful completion plus terminal progress `1.0`.
-- `MAVIO_SKIP_ANDROID=1 Scripts/run-network-unit-tests.sh` passed package
-  `646/646`, all `38` required filters, and backend smoke `26/26`, then failed
-  before any Simulator test executed because the simulator test runner launch
-  returned Mach error `-308`. The mutation requirement, the Simulator gate, and
-  independent review remain open.
+  now a pure-test mutation that temporarily omits `uploadTask.cancel()`. That
+  mutation exited 1 because the upload succeeded (`Expected cancellation`) and
+  exact terminal progress `1.0` was present
+  (`XCTAssertFalse(recorder.values.contains(1))` failed). The cancellation call
+  was restored with `apply_patch`; the package worktree and production source
+  diff were empty before restored GREEN verification.
+- `MAVIO_SKIP_ANDROID=1 Scripts/run-network-unit-tests.sh` exited 0 and passed
+  package `646/646`, all `38/38` required filters, BackendSmoke `26/26`, and the
+  dedicated Simulator gate `201/201` (`183` NetworkWiring plus `18`
+  RealBackendConfiguration); Android was intentionally skipped. Logs:
+  `.network-test-logs/unit/20260715-112244-95816/`.
+- A first full-package logging wrapper used zsh's read-only `status` variable and
+  exited 1 after the underlying test run logged `646/646`. The mistake was
+  disclosed and corrected; the fresh rerun exited 0 with `646/646`.
+- All implementation and verification steps are complete. Independent review
+  remains pending and is the only open plan item.
