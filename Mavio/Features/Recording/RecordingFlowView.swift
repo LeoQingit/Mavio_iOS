@@ -11,6 +11,8 @@ struct RecordingFlowView: View {
     let flow: RecordingFlow
     let onAction: (RecordingFlowViewAction) -> Void
 
+    @Environment(\.displayScale) private var displayScale
+
     init(
         flow: RecordingFlow,
         onAction: @escaping (RecordingFlowViewAction) -> Void
@@ -20,16 +22,28 @@ struct RecordingFlowView: View {
     }
 
     var body: some View {
-        ZStack {
-            Color(red: 12 / 255, green: 12 / 255, blue: 16 / 255)
+        GeometryReader { geometry in
+            ZStack {
+                Color(red: 12 / 255, green: 12 / 255, blue: 16 / 255)
+                    .ignoresSafeArea()
 
-            if flow.isContentVisible {
-                routeContent
-                    .id(contentIdentity)
-                    .transition(.opacity)
+                if flow.isContentVisible {
+                    routeContent
+                        .id(contentIdentity)
+                        .transition(.opacity)
+                }
             }
+            .environment(\.recordingGuideViewportOverride, RecordingGuideViewport(
+                size: geometry.size,
+                safeArea: RecordingGuideSafeArea(
+                    top: geometry.safeAreaInsets.top,
+                    leading: geometry.safeAreaInsets.leading,
+                    bottom: geometry.safeAreaInsets.bottom,
+                    trailing: geometry.safeAreaInsets.trailing
+                ),
+                displayScale: displayScale
+            ))
         }
-        .ignoresSafeArea()
         .preferredColorScheme(.dark)
         .animation(.easeInOut(duration: 0.2), value: flow.isContentVisible)
         .animation(.easeInOut(duration: 0.2), value: contentIdentity)
@@ -63,47 +77,11 @@ struct RecordingFlowView: View {
     }
 
     private func guideShell(_ page: RecordingGuidePage) -> some View {
-        VStack(spacing: 24) {
-            HStack {
-                Button("Close") {
-                    perform(.closeGuide)
-                }
-
-                Spacer()
-
-                if page != .reminders {
-                    Button("Skip") {
-                        perform(.skipGuide)
-                    }
-                }
-            }
-
-            Spacer()
-
-            Text(page.title)
-                .font(.headline)
-                .foregroundStyle(.white)
-
-            Spacer()
-
-            HStack {
-                if page != .tripod {
-                    Button("Back") {
-                        perform(.backGuide)
-                    }
-                }
-
-                Spacer()
-
-                Button(page == .reminders ? "Camera" : "Next") {
-                    perform(.advanceGuide)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .padding(32)
-        .disabled(flow.isTransitioning)
+        RecordingGuideView(
+            page: page,
+            isTransitioning: flow.isTransitioning,
+            onAction: perform
+        )
     }
 
     private var contentIdentity: RecordingFlowContentIdentity {
@@ -128,8 +106,9 @@ private enum RecordingFlowContentIdentity: Hashable {
     case other
 }
 
-private struct RecordingDirectionalGuideTransition<Content: View>: View {
+struct RecordingDirectionalGuideTransition<Content: View>: View {
     let transition: RecordingGuideTransition
+    let progressOverride: Double?
     let onCompletion: () -> Void
     let content: (RecordingGuidePage) -> Content
 
@@ -137,17 +116,19 @@ private struct RecordingDirectionalGuideTransition<Content: View>: View {
 
     init(
         transition: RecordingGuideTransition,
+        progressOverride: Double? = nil,
         onCompletion: @escaping () -> Void,
         @ViewBuilder content: @escaping (RecordingGuidePage) -> Content
     ) {
         self.transition = transition
+        self.progressOverride = progressOverride
         self.onCompletion = onCompletion
         self.content = content
     }
 
     var body: some View {
         GeometryReader { geometry in
-            let offsets = transition.horizontalOffsets(at: progress)
+            let offsets = transition.horizontalOffsets(at: progressOverride ?? progress)
             ZStack {
                 content(transition.fromPage)
                     .offset(x: geometry.size.width * CGFloat(offsets.outgoing))
@@ -157,22 +138,12 @@ private struct RecordingDirectionalGuideTransition<Content: View>: View {
         }
         .clipped()
         .onAppear {
+            guard progressOverride == nil else { return }
             withAnimation(.easeInOut(duration: transition.duration)) {
                 progress = 1
             } completion: {
                 onCompletion()
             }
-        }
-    }
-}
-
-private extension RecordingGuidePage {
-    var title: String {
-        switch self {
-        case .tripod: "Tripod Setup"
-        case .height: "Height Guidelines"
-        case .zoom: "Zoom Guidelines"
-        case .reminders: "Reminders"
         }
     }
 }

@@ -680,6 +680,26 @@ final class MavioUITests: XCTestCase {
         XCTAssertNotNil(UIHostingController(rootView: ProfileView()).view)
     }
 
+    @MainActor
+    func testRecordingGuidePagesLoadInHostingController() {
+        for page in RecordingGuidePage.allCases {
+            let controller = UIHostingController(
+                rootView: RecordingGuideView(
+                    page: page,
+                    isTransitioning: false,
+                    onAction: { _ in }
+                )
+            )
+            controller.loadViewIfNeeded()
+            XCTAssertNotNil(controller.view)
+            XCTAssertFalse(containsScrollView(controller.view))
+        }
+    }
+
+    private func containsScrollView(_ view: UIView) -> Bool {
+        view is UIScrollView || view.subviews.contains(where: containsScrollView)
+    }
+
     func testAppFontsAreRegisteredInInfoPlist() throws {
         let plistURL = try XCTUnwrap(Bundle.main.url(forResource: "Info", withExtension: "plist"))
         let data = try Data(contentsOf: plistURL)
