@@ -1,11 +1,17 @@
 import Foundation
 
+enum RecordingDraftFinalizationState: String, Codable, Equatable, Sendable {
+    case recording
+    case sourceMovePrepared
+}
+
 struct RecordingDraft: Codable, Equatable, Sendable {
     let sessionID: UUID
     let ownerUserID: String
     let userSessionGeneration: UInt64
     let startedAt: Date
     let outputFileName: String
+    let finalizationState: RecordingDraftFinalizationState
 
     init(
         sessionID: UUID,
@@ -18,6 +24,45 @@ struct RecordingDraft: Codable, Equatable, Sendable {
         self.userSessionGeneration = userSessionGeneration
         self.startedAt = startedAt
         outputFileName = Self.canonicalOutputFileName(for: sessionID)
+        finalizationState = .recording
+    }
+
+    private init(
+        sessionID: UUID,
+        ownerUserID: String,
+        userSessionGeneration: UInt64,
+        startedAt: Date,
+        outputFileName: String,
+        finalizationState: RecordingDraftFinalizationState
+    ) {
+        self.sessionID = sessionID
+        self.ownerUserID = ownerUserID
+        self.userSessionGeneration = userSessionGeneration
+        self.startedAt = startedAt
+        self.outputFileName = outputFileName
+        self.finalizationState = finalizationState
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID
+        case ownerUserID
+        case userSessionGeneration
+        case startedAt
+        case outputFileName
+        case finalizationState
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try container.decode(UUID.self, forKey: .sessionID)
+        ownerUserID = try container.decode(String.self, forKey: .ownerUserID)
+        userSessionGeneration = try container.decode(UInt64.self, forKey: .userSessionGeneration)
+        startedAt = try container.decode(Date.self, forKey: .startedAt)
+        outputFileName = try container.decode(String.self, forKey: .outputFileName)
+        finalizationState = try container.decodeIfPresent(
+            RecordingDraftFinalizationState.self,
+            forKey: .finalizationState
+        ) ?? .recording
     }
 
     static func canonicalOutputFileName(for sessionID: UUID) -> String {
@@ -28,6 +73,17 @@ struct RecordingDraft: Codable, Equatable, Sendable {
         self.sessionID == sessionID
             && self.ownerUserID == ownerUserID
             && outputFileName == Self.canonicalOutputFileName(for: sessionID)
+    }
+
+    func preparingSourceMove() -> RecordingDraft {
+        RecordingDraft(
+            sessionID: sessionID,
+            ownerUserID: ownerUserID,
+            userSessionGeneration: userSessionGeneration,
+            startedAt: startedAt,
+            outputFileName: outputFileName,
+            finalizationState: .sourceMovePrepared
+        )
     }
 }
 

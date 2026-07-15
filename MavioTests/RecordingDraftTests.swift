@@ -21,6 +21,34 @@ final class RecordingDraftTests: XCTestCase {
 
         XCTAssertEqual(decoded, draft)
         XCTAssertEqual(decoded.outputFileName, "recording_a16bbd9a-061f-4eae-a41c-eb80df65777f.mov")
+        XCTAssertEqual(decoded.finalizationState, .recording)
+    }
+
+    func testLegacyManifestDefaultsToRecordingAndPreparedMovePreservesIdentity() throws {
+        let sessionID = UUID(uuidString: "A16BBD9A-061F-4EAE-A41C-EB80DF65777F")!
+        let draft = RecordingDraft(
+            sessionID: sessionID,
+            ownerUserID: "user-a",
+            userSessionGeneration: 42,
+            startedAt: Date(timeIntervalSince1970: 1_000)
+        )
+        var legacyObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(draft)) as? [String: Any]
+        )
+        legacyObject.removeValue(forKey: "finalizationState")
+        let legacy = try JSONDecoder().decode(
+            RecordingDraft.self,
+            from: JSONSerialization.data(withJSONObject: legacyObject)
+        )
+        let prepared = legacy.preparingSourceMove()
+
+        XCTAssertEqual(legacy.finalizationState, .recording)
+        XCTAssertEqual(prepared.finalizationState, .sourceMovePrepared)
+        XCTAssertEqual(prepared.sessionID, legacy.sessionID)
+        XCTAssertEqual(prepared.ownerUserID, legacy.ownerUserID)
+        XCTAssertEqual(prepared.userSessionGeneration, legacy.userSessionGeneration)
+        XCTAssertEqual(prepared.startedAt, legacy.startedAt)
+        XCTAssertEqual(prepared.outputFileName, legacy.outputFileName)
     }
 
     func testCanonicalOutputNameAndValidationRejectTamperedManifest() throws {

@@ -392,6 +392,13 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: draft.output.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
         XCTAssertEqual(try Data(contentsOf: paths.source), Data([4, 5, 6]))
+        XCTAssertEqual(
+            try JSONDecoder().decode(
+                RecordingDraft.self,
+                from: Data(contentsOf: draft.manifest)
+            ).finalizationState,
+            .sourceMovePrepared
+        )
 
         do {
             try await store.finalizeRecordedSourceByMoving(
@@ -416,6 +423,41 @@ final class AnalysisSessionStoreTests: XCTestCase {
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: draft.manifest.path))
         XCTAssertEqual(try Data(contentsOf: paths.source), Data([4, 5, 6]))
+    }
+
+    func testRecordingDraftCannotConsumeSourceInstalledByPhotoCopyPath() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 9)
+        let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let session = makeSession(owner: identity.userID, id: draft.draft.sessionID)
+        let paths = try await store.createProvisional(session)
+        let external = root.appendingPathComponent("photo-import.mov")
+        try Data([9, 8, 7]).write(to: external)
+        try await store.installSource(
+            external,
+            for: session,
+            expectedOwnerUserID: identity.userID
+        )
+
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                draft.output,
+                for: session,
+                expectedOwnerUserID: identity.userID
+            )
+            XCTFail("An unprepared Draft must not claim a source installed by copying")
+        } catch {
+            XCTAssertEqual(
+                error as? AnalysisSessionStoreError,
+                .invalidRecordedSourceLocation
+            )
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: external.path))
+        XCTAssertEqual(try Data(contentsOf: paths.source), Data([9, 8, 7]))
     }
 
     func testOrphanCleanupRemovesOnlyRecordingArtifactsWithoutValidManifest() async throws {
@@ -466,7 +508,7 @@ final class AnalysisSessionStoreTests: XCTestCase {
         let formalPartial = formalPaths.directory.appendingPathComponent("recording_retry.temp")
         try Data([6]).write(to: formalPartial)
 
-        try await store.removeOrphanRecordingFiles(ownerUserID: identity.userID)
+        try await store.removeOrphanRecordingTemporaryFiles(ownerUserID: identity.userID)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))

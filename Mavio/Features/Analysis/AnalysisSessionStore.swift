@@ -120,10 +120,7 @@ actor AnalysisSessionStore {
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             try applyRecordingOutputPolicy(to: directory)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            try encoder.encode(draft).write(to: manifest, options: .atomic)
-            try applyStoragePolicy(to: manifest)
+            try writeRecordingDraft(draft, to: manifest)
             return RecordingDraftPaths(
                 draft: draft,
                 directory: directory,
@@ -278,7 +275,7 @@ actor AnalysisSessionStore {
 
         let manifest = paths.directory.appendingPathComponent(".recording-draft.json")
         guard let data = try? Data(contentsOf: manifest),
-              let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
+              var draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
               draft.isValid(sessionID: session.id, ownerUserID: expectedOwnerUserID) else {
             throw AnalysisSessionStoreError.invalidRecordingDraft
         }
@@ -289,30 +286,25 @@ actor AnalysisSessionStore {
         guard input.isFileURL, standardizedInput == expectedInput else {
             throw AnalysisSessionStoreError.invalidRecordedSourceLocation
         }
-        let inputExists = fileManager.fileExists(atPath: standardizedInput.path)
-        let sourceExists = fileManager.fileExists(atPath: paths.source.path)
-        if !inputExists, sourceExists {
-            let sourceValues = try paths.source.resourceValues(
-                forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
-            )
-            guard sourceValues.isRegularFile == true,
-                  sourceValues.isSymbolicLink != true else {
-                throw AnalysisSessionStoreError.invalidRecordedSourceLocation
-            }
+        let inputType = try fileType(at: standardizedInput)
+        let sourceType = try fileType(at: paths.source)
+        if draft.finalizationState == .sourceMovePrepared,
+           inputType == nil,
+           sourceType == .typeRegular {
             try fileManager.removeItem(at: manifest)
             return
         }
 
-        let inputValues = try standardizedInput.resourceValues(
-            forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
-        )
-        guard inputExists,
-              inputValues.isRegularFile == true,
-              inputValues.isSymbolicLink != true,
+        guard inputType == .typeRegular,
+              sourceType == nil,
               standardizedInput.resolvingSymlinksInPath().deletingLastPathComponent()
-                == paths.directory.standardizedFileURL.resolvingSymlinksInPath(),
-              !sourceExists else {
+                == paths.directory.standardizedFileURL.resolvingSymlinksInPath() else {
             throw AnalysisSessionStoreError.invalidRecordedSourceLocation
+        }
+
+        if draft.finalizationState == .recording {
+            draft = draft.preparingSourceMove()
+            try writeRecordingDraft(draft, to: manifest)
         }
 
         try applyRecordingOutputPolicy(to: standardizedInput)
@@ -401,7 +393,7 @@ actor AnalysisSessionStore {
         }
     }
 
-    func removeOrphanRecordingFiles(ownerUserID: String) throws {
+    func removeOrphanRecordingTemporaryFiles(ownerUserID: String) throws {
         let sessionsDirectory = userDirectory(ownerUserID: ownerUserID)
             .appendingPathComponent("sessions", isDirectory: true)
         guard fileManager.fileExists(atPath: sessionsDirectory.path) else { return }
@@ -483,6 +475,27 @@ actor AnalysisSessionStore {
         userDirectory(ownerUserID: ownerUserID)
             .appendingPathComponent("sessions", isDirectory: true)
             .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
+    }
+
+    private func writeRecordingDraft(_ draft: RecordingDraft, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(draft).write(to: url, options: .atomic)
+        try applyStoragePolicy(to: url)
+    }
+
+    private func fileType(at url: URL) throws -> FileAttributeType? {
+        do {
+            return try fileManager.attributesOfItem(atPath: url.path)[.type]
+                as? FileAttributeType
+        } catch {
+            let cocoaError = error as NSError
+            guard cocoaError.domain == NSCocoaErrorDomain,
+                  [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(cocoaError.code) else {
+                throw error
+            }
+            return nil
+        }
     }
 
     private func write(_ session: AnalysisSession, to url: URL) throws {
