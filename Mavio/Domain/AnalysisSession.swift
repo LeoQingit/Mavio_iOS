@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 
 enum AnalysisSessionState: String, Codable, Sendable {
@@ -108,5 +109,45 @@ struct AnalysisSession: Codable, Equatable, Identifiable, Sendable {
     var clipCount: Int { state == .completed ? clips.count : detectedClipCount }
     var maximumClipOrdinal: Int {
         originalMaximumClipOrdinal ?? clips.map(\.displayOrder).max() ?? 0
+    }
+
+    func correctedSourceMetadata(
+        byteCount: Int64,
+        modificationDate: Date,
+        duration: CMTime
+    ) -> AnalysisSession {
+        AnalysisSession(
+            id: id,
+            ownerUserID: ownerUserID,
+            title: title,
+            createdAt: createdAt,
+            sourceFileName: sourceFileName,
+            cardThumbnailFileName: cardThumbnailFileName,
+            sourceByteCount: byteCount,
+            sourceModificationDate: modificationDate,
+            originalDuration: PersistedMediaTime(duration),
+            analysisOptionsVersion: analysisOptionsVersion,
+            state: state,
+            phase: phase,
+            failureKind: failureKind,
+            sourceAvailability: sourceAvailability,
+            sourceAssetIdentifier: sourceAssetIdentifier,
+            stageName: stageName,
+            stageFraction: stageFraction,
+            overallFraction: overallFraction,
+            detectedHitCount: detectedHitCount,
+            detectedClipCount: detectedClipCount,
+            hits: hits,
+            clips: clips,
+            keepRanges: keepRanges,
+            removedRanges: removedRanges,
+            activeDuration: activeDuration,
+            deadDuration: deadDuration,
+            reviewReductionFraction: reviewReductionFraction,
+            errorMessage: errorMessage,
+            selectedClipID: selectedClipID,
+            selectedPlaybackPosition: selectedPlaybackPosition,
+            originalMaximumClipOrdinal: originalMaximumClipOrdinal
+        )
     }
 }

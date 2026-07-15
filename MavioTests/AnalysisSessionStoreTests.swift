@@ -8,6 +8,29 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertEqual(PersistedMediaTime(time).cmTime, time)
     }
 
+    func testCorrectedSourceMetadataReplacesOnlyFinalFileFacts() throws {
+        var original = makeSession(owner: "user-a")
+        original.state = .failed
+        original.failureKind = .preparing
+        original.errorMessage = "Retry manually"
+        let modificationDate = Date(timeIntervalSince1970: 4_000)
+        let duration = CMTime(value: 18_018, timescale: 600)
+
+        let corrected = original.correctedSourceMetadata(
+            byteCount: 9_876,
+            modificationDate: modificationDate,
+            duration: duration
+        )
+
+        XCTAssertEqual(corrected.sourceByteCount, 9_876)
+        XCTAssertEqual(corrected.sourceModificationDate, modificationDate)
+        XCTAssertEqual(corrected.originalDuration.cmTime, duration)
+        XCTAssertEqual(
+            try manifestWithoutSourceMetadata(corrected),
+            try manifestWithoutSourceMetadata(original)
+        )
+    }
+
     func testUsersCannotLoadEachOthersSessions() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -74,6 +97,157 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: paths.source), Data([4, 5, 6]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: incoming.path))
         XCTAssertTrue(try partialFiles(in: paths.directory).isEmpty)
+    }
+
+    func testRecordedSourceFinalizationRenamesDraftOutputDirectlyWithoutCopying() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 7)
+        let draftPaths = try await store.createRecordingDraft(
+            startedAt: Date(timeIntervalSince1970: 3_000),
+            identity: identity
+        )
+        let session = makeSession(owner: identity.userID, id: draftPaths.draft.sessionID)
+        let sessionPaths = try await store.createProvisional(session)
+        try Data([7, 8, 9]).write(to: draftPaths.output)
+        let inputFileNumber = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: draftPaths.output.path)[.systemFileNumber]
+                as? NSNumber
+        )
+
+        try await store.finalizeRecordedSourceByMoving(
+            draftPaths.output,
+            for: session,
+            expectedOwnerUserID: identity.userID
+        )
+
+        XCTAssertEqual(try Data(contentsOf: sessionPaths.source), Data([7, 8, 9]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draftPaths.output.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draftPaths.manifest.path))
+        XCTAssertEqual(
+            try FileManager.default.attributesOfItem(atPath: sessionPaths.source.path)[
+                .systemFileNumber
+            ] as? NSNumber,
+            inputFileNumber
+        )
+    }
+
+    func testRecordedSourceFinalizationRejectsExternalCrossSessionAndWrongOwnerInputs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 7)
+        let first = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let firstSession = makeSession(owner: identity.userID, id: first.draft.sessionID)
+        _ = try await store.createProvisional(firstSession)
+        try Data([1]).write(to: first.output)
+        let second = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        try Data([2]).write(to: second.output)
+        let external = root.appendingPathComponent("external.mov")
+        try Data([3]).write(to: external)
+
+        for input in [external, second.output] {
+            do {
+                try await store.finalizeRecordedSourceByMoving(
+                    input,
+                    for: firstSession,
+                    expectedOwnerUserID: identity.userID
+                )
+                XCTFail("Recorded finalization must reject non-Draft input")
+            } catch {
+                XCTAssertEqual(
+                    error as? AnalysisSessionStoreError,
+                    .invalidRecordedSourceLocation
+                )
+            }
+        }
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                first.output,
+                for: firstSession,
+                expectedOwnerUserID: "user-b"
+            )
+            XCTFail("Recorded finalization must reject an owner mismatch")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .ownerMismatch)
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first.manifest.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: external.path))
+    }
+
+    func testRecordedMoveFailurePreservesRecoverableDraftWithoutCopyFallback() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            recordedSourceMove: { _, _, _ in throw RecordingMoveFailure.expected }
+        )
+        let identity = UserSessionIdentity(userID: "user-a", generation: 9)
+        let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let session = makeSession(owner: identity.userID, id: draft.draft.sessionID)
+        let paths = try await store.createProvisional(session)
+        try Data([4, 5, 6]).write(to: draft.output)
+
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                draft.output,
+                for: session,
+                expectedOwnerUserID: identity.userID
+            )
+            XCTFail("The injected rename failure should fail formalization")
+        } catch {
+            XCTAssertEqual(error as? RecordingMoveFailure, .expected)
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
+    }
+
+    func testOrphanCleanupRemovesOnlyRecordingArtifactsWithoutValidManifest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 11)
+        let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        try Data([1]).write(to: draft.output)
+        let recoverablePartial = draft.directory.appendingPathComponent("recording_trim.partial")
+        try Data([2]).write(to: recoverablePartial)
+
+        let sessionsDirectory = draft.directory.deletingLastPathComponent()
+        let orphanDirectory = sessionsDirectory
+            .appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: orphanDirectory,
+            withIntermediateDirectories: true
+        )
+        let orphanOutput = orphanDirectory.appendingPathComponent("recording_orphan.mov")
+        let orphanPartial = orphanDirectory.appendingPathComponent("recording_orphan.tmp")
+        let unrelated = orphanDirectory.appendingPathComponent("notes.txt")
+        let corruptManifest = orphanDirectory.appendingPathComponent(".recording-draft.json")
+        try Data([3]).write(to: orphanOutput)
+        try Data([4]).write(to: orphanPartial)
+        try Data([5]).write(to: unrelated)
+        try Data("not-json".utf8).write(to: corruptManifest)
+
+        let formalSession = makeSession(owner: identity.userID)
+        let formalPaths = try await store.createProvisional(formalSession)
+        let formalPartial = formalPaths.directory.appendingPathComponent("recording_retry.temp")
+        try Data([6]).write(to: formalPartial)
+
+        try await store.removeOrphanRecordingFiles(ownerUserID: identity.userID)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recoverablePartial.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanOutput.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanPartial.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: formalPartial.path))
     }
 
     func testFailedSourceInstallRemovesPartialFile() async throws {
@@ -445,9 +619,9 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertEqual(decoded.selectedPlaybackPosition, session.selectedPlaybackPosition)
     }
 
-    private func makeSession(owner: String) -> AnalysisSession {
+    private func makeSession(owner: String, id: UUID = UUID()) -> AnalysisSession {
         AnalysisSession(
-            id: UUID(),
+            id: id,
             ownerUserID: owner,
             title: "Morning Session",
             createdAt: Date(timeIntervalSince1970: 1_000),
@@ -499,6 +673,19 @@ final class AnalysisSessionStoreTests: XCTestCase {
             $0.lastPathComponent.hasPrefix(".analysis-manifest-")
         }
     }
+
+    private func manifestWithoutSourceMetadata(_ session: AnalysisSession) throws -> NSDictionary {
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any]
+        )
+        ["sourceByteCount", "sourceModificationDate", "originalDuration"]
+            .forEach { object.removeValue(forKey: $0) }
+        return object as NSDictionary
+    }
+}
+
+private enum RecordingMoveFailure: Error, Equatable {
+    case expected
 }
 
 private final class PartialPolicyFailingFileManager: FileManager {

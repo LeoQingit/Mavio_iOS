@@ -454,6 +454,21 @@ final class AnalysisSessionCoordinator {
         enterSession(sessionID)
     }
 
+    func createRecordingDraft(
+        startedAt: Date,
+        identity: UserSessionIdentity
+    ) async throws -> RecordingDraftPaths {
+        guard await userCore.currentIdentity() == identity else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+        let paths = try await store.createRecordingDraft(startedAt: startedAt, identity: identity)
+        guard await userCore.currentIdentity() == identity else {
+            try? await store.removeRecordingDraft(paths.draft, expectedIdentity: identity)
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+        return paths
+    }
+
     func resumeAnalysis(sessionID: UUID) {
         if session(id: sessionID)?.state == .failed {
             retrySession(sessionID)

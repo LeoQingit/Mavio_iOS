@@ -703,6 +703,73 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertNotNil(fixture.coordinator.analysisTaskToken(sessionID: newSession.id))
     }
 
+    func testCreateRecordingDraftRequiresCurrentCapturedIdentity() async throws {
+        let fixture = try await makeProvisionalFixture()
+        let startedAt = Date(timeIntervalSince1970: 2_500)
+        let capturedValue = await fixture.userCore.currentIdentity()
+        let captured = try XCTUnwrap(capturedValue)
+
+        let paths = try await fixture.coordinator.createRecordingDraft(
+            startedAt: startedAt,
+            identity: captured
+        )
+
+        XCTAssertEqual(paths.draft.ownerUserID, captured.userID)
+        XCTAssertEqual(paths.draft.userSessionGeneration, captured.generation)
+        XCTAssertEqual(paths.draft.startedAt, startedAt)
+
+        await fixture.userCore.clearSession()
+        await fixture.userCore.update(user: User(id: captured.userID))
+        do {
+            _ = try await fixture.coordinator.createRecordingDraft(
+                startedAt: startedAt,
+                identity: captured
+            )
+            XCTFail("A stale camera identity must not create a recording Draft")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionCoordinatorError, .staleUser)
+        }
+    }
+
+    func testIdentityChangeDuringDraftCreationRemovesStaleDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gate = RecordingDraftCreationGate()
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            recordingOutputPolicy: { fileManager, url, protection in
+                try gate.apply(fileManager: fileManager, url: url, protection: protection)
+            }
+        )
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let identityValue = await userCore.currentIdentity()
+        let identity = try XCTUnwrap(identityValue)
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            analysisRunner: { _, _, _, _ in }
+        )
+        let creation = Task { @MainActor in
+            try await coordinator.createRecordingDraft(startedAt: Date(), identity: identity)
+        }
+        await gate.waitUntilStarted()
+
+        await userCore.clearSession()
+        await userCore.update(user: User(id: identity.userID))
+        gate.release()
+
+        do {
+            _ = try await creation.value
+            XCTFail("A Draft created after the identity changed must be rejected")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionCoordinatorError, .staleUser)
+        }
+        let names = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
+            .compactMap { ($0 as? URL)?.lastPathComponent } ?? []
+        XCTAssertFalse(names.contains(".recording-draft.json"))
+    }
+
     func testCreateProvisionalSessionPersistsManifestBeforeSourceExists() async throws {
         let fixture = try await makeProvisionalFixture()
         let asset = PhotoLibraryVideo(
@@ -2490,6 +2557,41 @@ private actor ThumbnailDataGate {
     func release() {
         releaseWaiter?.resume()
         releaseWaiter = nil
+    }
+}
+
+private final class RecordingDraftCreationGate: @unchecked Sendable {
+    private let starts: AsyncStream<Void>
+    private let startsContinuation: AsyncStream<Void>.Continuation
+    private let releaseSemaphore = DispatchSemaphore(value: 0)
+
+    init() {
+        (starts, startsContinuation) = AsyncStream.makeStream()
+    }
+
+    func apply(
+        fileManager: FileManager,
+        url: URL,
+        protection: FileProtectionType
+    ) throws {
+        startsContinuation.yield()
+        releaseSemaphore.wait()
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableURL = url
+        try mutableURL.setResourceValues(values)
+        try fileManager.setAttributes(
+            [.protectionKey: protection],
+            ofItemAtPath: url.path
+        )
+    }
+
+    func waitUntilStarted() async {
+        for await _ in starts { return }
+    }
+
+    func release() {
+        releaseSemaphore.signal()
     }
 }
 

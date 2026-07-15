@@ -5,6 +5,8 @@ enum AnalysisSessionStoreError: Error, Equatable {
     case ownerMismatch
     case missingSession
     case staleWrite
+    case invalidRecordingDraft
+    case invalidRecordedSourceLocation
 }
 
 struct AnalysisSessionPaths: Sendable {
@@ -24,11 +26,19 @@ actor AnalysisSessionStore {
         String
     ) throws -> Void
     typealias ManifestReplacement = SourceReplacement
+    typealias RecordedSourceMove = @Sendable (FileManager, URL, URL) throws -> Void
+    typealias RecordingOutputPolicy = @Sendable (
+        FileManager,
+        URL,
+        FileProtectionType
+    ) throws -> Void
 
     private let rootURL: URL
     private let fileManager: FileManager
     private let sourceReplacement: SourceReplacement
     private let manifestReplacement: ManifestReplacement
+    private let recordedSourceMove: RecordedSourceMove
+    private let recordingOutputPolicy: RecordingOutputPolicy
 
     init(
         rootURL: URL? = nil,
@@ -49,11 +59,26 @@ actor AnalysisSessionStore {
                 backupItemName: backup,
                 options: .withoutDeletingBackupItem
             )
+        },
+        recordedSourceMove: @escaping RecordedSourceMove = { fileManager, input, source in
+            try fileManager.moveItem(at: input, to: source)
+        },
+        recordingOutputPolicy: @escaping RecordingOutputPolicy = { fileManager, url, protection in
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var mutableURL = url
+            try mutableURL.setResourceValues(values)
+            try fileManager.setAttributes(
+                [.protectionKey: protection],
+                ofItemAtPath: url.path
+            )
         }
     ) {
         self.fileManager = fileManager
         self.sourceReplacement = sourceReplacement
         self.manifestReplacement = manifestReplacement
+        self.recordedSourceMove = recordedSourceMove
+        self.recordingOutputPolicy = recordingOutputPolicy
         if let rootURL {
             self.rootURL = rootURL
         } else {
@@ -76,6 +101,62 @@ actor AnalysisSessionStore {
             try? fileManager.removeItem(at: paths.directory)
             throw error
         }
+    }
+
+    func createRecordingDraft(
+        startedAt: Date,
+        identity: UserSessionIdentity
+    ) throws -> RecordingDraftPaths {
+        let draft = RecordingDraft(
+            sessionID: UUID(),
+            ownerUserID: identity.userID,
+            userSessionGeneration: identity.generation,
+            startedAt: startedAt
+        )
+        let directory = sessionDirectory(id: draft.sessionID, ownerUserID: identity.userID)
+        let manifest = directory.appendingPathComponent(".recording-draft.json")
+        let output = directory.appendingPathComponent(draft.outputFileName)
+
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try applyRecordingOutputPolicy(to: directory)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            try encoder.encode(draft).write(to: manifest, options: .atomic)
+            try applyStoragePolicy(to: manifest)
+            return RecordingDraftPaths(
+                draft: draft,
+                directory: directory,
+                manifest: manifest,
+                output: output
+            )
+        } catch {
+            try? fileManager.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    func removeRecordingDraft(
+        _ draft: RecordingDraft,
+        expectedIdentity: UserSessionIdentity
+    ) throws {
+        guard draft.ownerUserID == expectedIdentity.userID,
+              draft.userSessionGeneration == expectedIdentity.generation else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let directory = sessionDirectory(
+            id: draft.sessionID,
+            ownerUserID: expectedIdentity.userID
+        )
+        let manifest = directory.appendingPathComponent(".recording-draft.json")
+        let sessionManifest = directory.appendingPathComponent("analysis.json")
+        guard !fileManager.fileExists(atPath: sessionManifest.path),
+              let data = try? Data(contentsOf: manifest),
+              let persisted = try? JSONDecoder().decode(RecordingDraft.self, from: data),
+              persisted == draft else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+        try fileManager.removeItem(at: directory)
     }
 
     func createProvisional(_ session: AnalysisSession) throws -> AnalysisSessionPaths {
@@ -162,6 +243,44 @@ actor AnalysisSessionStore {
         }
     }
 
+    func finalizeRecordedSourceByMoving(
+        _ input: URL,
+        for session: AnalysisSession,
+        expectedOwnerUserID: String
+    ) throws {
+        guard session.ownerUserID == expectedOwnerUserID else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let paths = try paths(id: session.id, ownerUserID: expectedOwnerUserID)
+        guard session.sourceFileName == "source.mov" else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+
+        let manifest = paths.directory.appendingPathComponent(".recording-draft.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
+              draft.sessionID == session.id,
+              draft.ownerUserID == expectedOwnerUserID,
+              draft.outputFileName == "recording_\(session.id.uuidString.lowercased()).mov" else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+
+        let expectedInput = paths.directory.appendingPathComponent(draft.outputFileName)
+            .standardizedFileURL
+        let standardizedInput = input.standardizedFileURL
+        guard input.isFileURL,
+              standardizedInput == expectedInput,
+              standardizedInput.resolvingSymlinksInPath().deletingLastPathComponent()
+                == paths.directory.standardizedFileURL.resolvingSymlinksInPath(),
+              !fileManager.fileExists(atPath: paths.source.path) else {
+            throw AnalysisSessionStoreError.invalidRecordedSourceLocation
+        }
+
+        try applyRecordingOutputPolicy(to: standardizedInput)
+        try recordedSourceMove(fileManager, standardizedInput, paths.source)
+        try? fileManager.removeItem(at: manifest)
+    }
+
     func load(id: UUID, ownerUserID: String) throws -> AnalysisSession {
         let directory = sessionDirectory(id: id, ownerUserID: ownerUserID)
         let manifest = directory.appendingPathComponent("analysis.json")
@@ -240,6 +359,34 @@ actor AnalysisSessionStore {
         let directory = userDirectory(ownerUserID: ownerUserID)
         if fileManager.fileExists(atPath: directory.path) {
             try fileManager.removeItem(at: directory)
+        }
+    }
+
+    func removeOrphanRecordingFiles(ownerUserID: String) throws {
+        let sessionsDirectory = userDirectory(ownerUserID: ownerUserID)
+            .appendingPathComponent("sessions", isDirectory: true)
+        guard fileManager.fileExists(atPath: sessionsDirectory.path) else { return }
+
+        let directories = try fileManager.contentsOfDirectory(
+            at: sessionsDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        )
+        for directory in directories {
+            let values = try directory.resourceValues(forKeys: [
+                .isDirectoryKey,
+                .isSymbolicLinkKey
+            ])
+            guard values.isDirectory == true, values.isSymbolicLink != true,
+                  !hasValidManifest(in: directory, ownerUserID: ownerUserID) else {
+                continue
+            }
+            for entry in try fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil
+            ) where Self.isRecordingArtifact(entry) {
+                try fileManager.removeItem(at: entry)
+            }
         }
     }
 
@@ -335,6 +482,33 @@ actor AnalysisSessionStore {
         }
     }
 
+    private func hasValidManifest(in directory: URL, ownerUserID: String) -> Bool {
+        guard let sessionID = UUID(uuidString: directory.lastPathComponent) else { return false }
+        let sessionManifest = directory.appendingPathComponent("analysis.json")
+        if let data = try? Data(contentsOf: sessionManifest),
+           let session = try? JSONDecoder().decode(AnalysisSession.self, from: data),
+           session.id == sessionID,
+           session.ownerUserID == ownerUserID {
+            return true
+        }
+
+        let draftManifest = directory.appendingPathComponent(".recording-draft.json")
+        if let data = try? Data(contentsOf: draftManifest),
+           let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
+           draft.sessionID == sessionID,
+           draft.ownerUserID == ownerUserID,
+           draft.outputFileName == "recording_\(sessionID.uuidString.lowercased()).mov" {
+            return true
+        }
+        return false
+    }
+
+    private static func isRecordingArtifact(_ url: URL) -> Bool {
+        let name = url.lastPathComponent.drop(while: { $0 == "." })
+        return name.hasPrefix("recording_")
+            && ["mov", "partial", "tmp", "temp"].contains(url.pathExtension.lowercased())
+    }
+
     private func applyStoragePolicy(to url: URL) throws {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -343,6 +517,14 @@ actor AnalysisSessionStore {
         try fileManager.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
             ofItemAtPath: url.path
+        )
+    }
+
+    private func applyRecordingOutputPolicy(to url: URL) throws {
+        try recordingOutputPolicy(
+            fileManager,
+            url,
+            .completeUnlessOpen
         )
     }
 }
