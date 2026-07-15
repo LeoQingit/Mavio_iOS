@@ -469,9 +469,9 @@ private actor RecordingEntryGateProbe: RecordingCapacityReading,
     private var capability: RecordingCapabilityResult
     private var hasSeenGuideValue: Bool
     private var calls: [String] = []
-    private var suspendedCall: String?
-    private var startedSuspendedCall: String?
-    private var suspendedCallContinuation: CheckedContinuation<Void, Never>?
+    private var suspendedCalls: Set<String> = []
+    private var startedSuspendedCalls: Set<String> = []
+    private var suspendedCallContinuations: [String: CheckedContinuation<Void, Never>] = [:]
 
     init(
         capacity: Capacity,
@@ -486,7 +486,9 @@ private actor RecordingEntryGateProbe: RecordingCapacityReading,
         self.requestResults = requestResults
         self.capability = capability
         hasSeenGuideValue = hasSeenGuide
-        suspendedCall = suspendCall
+        if let suspendCall {
+            suspendedCalls.insert(suspendCall)
+        }
     }
 
     func availableCapacityForImportantUsage() async throws -> Int64? {
@@ -538,25 +540,23 @@ private actor RecordingEntryGateProbe: RecordingCapacityReading,
     }
 
     func suspendNextCall(_ call: String) {
-        suspendedCall = call
+        suspendedCalls.insert(call)
     }
 
     func waitUntilCallStarts(_ call: String) async {
-        while startedSuspendedCall != call { await Task.yield() }
+        while !startedSuspendedCalls.contains(call) { await Task.yield() }
     }
 
     func releaseCall(_ call: String) {
-        guard startedSuspendedCall == call else { return }
-        suspendedCall = nil
-        startedSuspendedCall = nil
-        suspendedCallContinuation?.resume()
-        suspendedCallContinuation = nil
+        guard startedSuspendedCalls.remove(call) != nil else { return }
+        suspendedCalls.remove(call)
+        suspendedCallContinuations.removeValue(forKey: call)?.resume()
     }
 
     private func suspendIfNeeded(_ call: String) async {
-        guard suspendedCall == call else { return }
-        startedSuspendedCall = call
-        await withCheckedContinuation { suspendedCallContinuation = $0 }
+        guard suspendedCalls.contains(call) else { return }
+        startedSuspendedCalls.insert(call)
+        await withCheckedContinuation { suspendedCallContinuations[call] = $0 }
     }
 
     private enum CapacityFailure: Error {
