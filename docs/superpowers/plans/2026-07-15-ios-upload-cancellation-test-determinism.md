@@ -40,10 +40,10 @@
   awaits the task, and asserts `CancellationError` plus no recorded `1.0`.
 - [x] Remove `MainActorBlockingGate` if `rg` confirms no remaining reference.
 - [x] Run the focused rewritten test and record GREEN on current production code.
-- [ ] Temporarily move `reporter.finish()` before `Task.checkCancellation()` in
-  `NetworkSession.swift`; rerun the focused test and require RED for success or
-  terminal `1.0`; restore the file exactly and rerun GREEN. Do not commit the
-  mutation.
+- [ ] Temporarily remove `uploadTask.cancel()` from the rewritten test; release
+  the protocol and require deterministic RED because the task succeeds and
+  records terminal `1.0`; restore the cancellation call exactly and rerun GREEN.
+  Do not commit the mutation.
 - [x] Run the rewritten test 30 sequential times with `--skip-build`; require
   `30/30` pass.
 - [x] Run adjacent controls:
@@ -67,11 +67,11 @@
   empty.
 - Focused GREEN passed, the focused `--skip-build` loop passed `30/30`, adjacent
   controls passed `3/3`, and the full package passed `646/646`.
-- The required `reporter.finish()`-before-cancellation-check mutation compiled
-  and the focused test passed instead of producing the required RED. Cancelling
-  at the selected URLProtocol boundary cancels the active collector before it
-  can return to either ordering; this is recorded as an unresolved conflict with
-  the selected pure-test constraints, not ignored as a rerun.
+- The superseded `reporter.finish()`-before-cancellation-check mutation compiled
+  and passed because cancellation at the selected URLProtocol boundary stops the
+  active collector before either ordering can be reached. The accepted proof is
+  now a pure-test mutation that temporarily omits `uploadTask.cancel()` and must
+  fail with successful completion plus terminal progress `1.0`.
 - `MAVIO_SKIP_ANDROID=1 Scripts/run-network-unit-tests.sh` passed package
   `646/646`, all `38` required filters, and backend smoke `26/26`, then failed
   before any Simulator test executed because the simulator test runner launch

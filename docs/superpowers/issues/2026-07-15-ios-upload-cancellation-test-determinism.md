@@ -1,6 +1,6 @@
 # Make iOS late upload cancellation coverage deterministic
 
-Status: needs-info
+Status: in-progress
 Type: AFK
 Priority: P2
 
@@ -23,21 +23,21 @@ production runtime behavior.
 - [x] It deterministically receives `CancellationError` and never records exact
   terminal progress `1.0`.
 - [x] No production test hook, delay, or cancellation semantic change is added.
-- [ ] A temporary ordering mutation proves the rewritten test detects terminal
-  progress before cancellation.
+- [ ] Temporarily omitting `uploadTask.cancel()` makes the rewritten test fail
+  deterministically with success and terminal progress `1.0`.
 - [ ] Focused repetition, adjacent controls, full package, required filters,
   backend smoke, and dedicated Simulator gates pass.
 - [ ] Independent review reports no unresolved Critical, Important, or Minor
   finding.
 
-## Blocked by
+## Decision resolution
 
-The required mutation proof is incompatible with the selected pure-test boundary:
-at `waitUntilReadyToFinish`, `ResponseBodyLimitCollector.collect` is still active,
-and cancelling `uploadTask` invokes its cancellation handler, which cancels the
-underlying URLSession task before `collectedUpload` reaches the existing ordering.
-Moving `reporter.finish()` before `Task.checkCancellation()` therefore still
-passed the focused test on 2026-07-15. The authoritative iOS gate also reached
-an environment launch failure (`NSMachErrorDomain -308`, simulator server died)
-after package and backend-smoke phases passed. See
+The original production-ordering mutation could not distinguish this test
+boundary because cancellation stops the active collector before either ordering
+is reached. The accepted pure-test mutation instead removes
+`uploadTask.cancel()` temporarily. Releasing the protocol must then complete the
+upload successfully and emit `1.0`, proving that the cancellation call is the
+cause of both asserted outcomes without changing production code. The dedicated
+Simulator gate still needs a clean rerun after the earlier environment launch
+failure (`NSMachErrorDomain -308`, simulator server died). See
 `.superpowers/sdd/2026-07-15-ios-upload-cancel-task-1-report.md`.

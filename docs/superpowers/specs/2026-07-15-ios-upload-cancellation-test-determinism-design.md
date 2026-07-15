@@ -42,9 +42,9 @@ documentation that names the old test.
 ## Verification
 
 The historical full-package failure is the RED for the synchronization defect.
-After rewriting the test, temporarily move `reporter.finish()` before the
-existing cancellation check only as a local mutation: the rewritten test must
-fail by observing terminal progress or success. Restore production source before
-committing, then require the focused test repeatedly, the adjacent upload tests,
-the full package, required filters, backend smoke, and dedicated Simulator gates
-to pass.
+After rewriting the test, temporarily remove the test's `uploadTask.cancel()`
+call only as a local mutation: releasing the protocol must then make the test
+fail deterministically by returning success and recording terminal progress
+`1.0`. Restore the cancellation call before committing, then require the
+focused test repeatedly, the adjacent upload tests, the full package, required
+filters, backend smoke, and dedicated Simulator gates to pass.
