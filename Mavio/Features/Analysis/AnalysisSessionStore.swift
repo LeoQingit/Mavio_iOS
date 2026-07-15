@@ -261,10 +261,20 @@ actor AnalysisSessionStore {
         guard session.ownerUserID == expectedOwnerUserID else {
             throw AnalysisSessionStoreError.ownerMismatch
         }
-        let paths = try paths(id: session.id, ownerUserID: expectedOwnerUserID)
-        guard session.sourceFileName == "source.mov" else {
+        let persistedSession = try load(
+            id: session.id,
+            ownerUserID: expectedOwnerUserID
+        )
+        guard session.sourceFileName == "source.mov",
+              persistedSession.sourceFileName == "source.mov" else {
             throw AnalysisSessionStoreError.invalidRecordingDraft
         }
+        let paths = try makePaths(
+            id: session.id,
+            ownerUserID: expectedOwnerUserID,
+            sourceFileName: "source.mov",
+            createDirectories: false
+        )
 
         let manifest = paths.directory.appendingPathComponent(".recording-draft.json")
         guard let data = try? Data(contentsOf: manifest),
@@ -276,8 +286,13 @@ actor AnalysisSessionStore {
         let expectedInput = paths.directory.appendingPathComponent(draft.outputFileName)
             .standardizedFileURL
         let standardizedInput = input.standardizedFileURL
+        let inputValues = try standardizedInput.resourceValues(
+            forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+        )
         guard input.isFileURL,
               standardizedInput == expectedInput,
+              inputValues.isRegularFile == true,
+              inputValues.isSymbolicLink != true,
               standardizedInput.resolvingSymlinksInPath().deletingLastPathComponent()
                 == paths.directory.standardizedFileURL.resolvingSymlinksInPath(),
               !fileManager.fileExists(atPath: paths.source.path) else {

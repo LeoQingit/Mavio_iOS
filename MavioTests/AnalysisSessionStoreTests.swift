@@ -266,6 +266,78 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: external.path))
     }
 
+    func testRecordedSourceFinalizationRejectsSymbolicLinkOutput() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 7)
+        let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let session = makeSession(owner: identity.userID, id: draft.draft.sessionID)
+        let paths = try await store.createProvisional(session)
+        let target = draft.directory.appendingPathComponent("recording-target.mov")
+        try Data([1, 2, 3]).write(to: target)
+        try FileManager.default.createSymbolicLink(at: draft.output, withDestinationURL: target)
+
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                draft.output,
+                for: session,
+                expectedOwnerUserID: identity.userID
+            )
+            XCTFail("Recorded finalization must reject symbolic links")
+        } catch {
+            XCTAssertEqual(
+                error as? AnalysisSessionStoreError,
+                .invalidRecordedSourceLocation
+            )
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
+    }
+
+    func testRecordedSourceFinalizationRejectsNoncanonicalPersistedDestination() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 7)
+        let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        var persistedObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(
+                    makeSession(owner: identity.userID, id: draft.draft.sessionID)
+                )
+            ) as? [String: Any]
+        )
+        persistedObject["sourceFileName"] = "alternate.mov"
+        let persisted = try JSONDecoder().decode(
+            AnalysisSession.self,
+            from: JSONSerialization.data(withJSONObject: persistedObject)
+        )
+        _ = try await store.createProvisional(persisted)
+        let canonical = makeSession(owner: identity.userID, id: draft.draft.sessionID)
+        try Data([1, 2, 3]).write(to: draft.output)
+
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                draft.output,
+                for: canonical,
+                expectedOwnerUserID: identity.userID
+            )
+            XCTFail("Recorded finalization must require a canonical persisted destination")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .invalidRecordingDraft)
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: draft.directory.appendingPathComponent("alternate.mov").path
+            )
+        )
+    }
+
     func testRecordedMoveFailurePreservesRecoverableDraftWithoutCopyFallback() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
