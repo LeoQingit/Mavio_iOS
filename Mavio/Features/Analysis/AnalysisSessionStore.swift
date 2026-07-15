@@ -301,7 +301,13 @@ actor AnalysisSessionStore {
 
         try applyRecordingOutputPolicy(to: standardizedInput)
         try recordedSourceMove(fileManager, standardizedInput, paths.source)
-        try? fileManager.removeItem(at: manifest)
+        do {
+            try fileManager.removeItem(at: manifest)
+        } catch {
+            let manifestRemovalError = error
+            try fileManager.moveItem(at: paths.source, to: standardizedInput)
+            throw manifestRemovalError
+        }
     }
 
     func load(id: UUID, ownerUserID: String) throws -> AnalysisSession {
@@ -406,8 +412,16 @@ actor AnalysisSessionStore {
             }
             for entry in try fileManager.contentsOfDirectory(
                 at: directory,
-                includingPropertiesForKeys: nil
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
             ) where Self.isRecordingArtifact(entry) {
+                let entryValues = try entry.resourceValues(forKeys: [
+                    .isRegularFileKey,
+                    .isSymbolicLinkKey
+                ])
+                guard entryValues.isRegularFile == true,
+                      entryValues.isSymbolicLink != true else {
+                    continue
+                }
                 try fileManager.removeItem(at: entry)
             }
         }

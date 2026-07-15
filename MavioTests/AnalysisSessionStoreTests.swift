@@ -367,6 +367,33 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
     }
 
+    func testDraftManifestRemovalFailureRollsFinalSourceBackToRecoverableOutput() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = RecordingManifestRemovalFailingFileManager()
+        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 9)
+        let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let session = makeSession(owner: identity.userID, id: draft.draft.sessionID)
+        let paths = try await store.createProvisional(session)
+        try Data([4, 5, 6]).write(to: draft.output)
+
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                draft.output,
+                for: session,
+                expectedOwnerUserID: identity.userID
+            )
+            XCTFail("Manifest removal failure must not leave a half-finalized source")
+        } catch {
+            XCTAssertEqual(error as? RecordingManifestRemovalFailure, .expected)
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
+    }
+
     func testOrphanCleanupRemovesOnlyRecordingArtifactsWithoutValidManifest() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -388,10 +415,27 @@ final class AnalysisSessionStoreTests: XCTestCase {
         let orphanPartial = orphanDirectory.appendingPathComponent("recording_orphan.tmp")
         let unrelated = orphanDirectory.appendingPathComponent("notes.txt")
         let corruptManifest = orphanDirectory.appendingPathComponent(".recording-draft.json")
+        let artifactDirectory = orphanDirectory.appendingPathComponent(
+            "recording_cache.tmp",
+            isDirectory: true
+        )
+        let artifactDirectoryContents = artifactDirectory.appendingPathComponent("keep.txt")
+        let symlinkTarget = orphanDirectory.appendingPathComponent("keep-target.txt")
+        let artifactSymlink = orphanDirectory.appendingPathComponent("recording_link.temp")
         try Data([3]).write(to: orphanOutput)
         try Data([4]).write(to: orphanPartial)
         try Data([5]).write(to: unrelated)
         try Data("not-json".utf8).write(to: corruptManifest)
+        try FileManager.default.createDirectory(
+            at: artifactDirectory,
+            withIntermediateDirectories: true
+        )
+        try Data([7]).write(to: artifactDirectoryContents)
+        try Data([8]).write(to: symlinkTarget)
+        try FileManager.default.createSymbolicLink(
+            at: artifactSymlink,
+            withDestinationURL: symlinkTarget
+        )
 
         let formalSession = makeSession(owner: identity.userID)
         let formalPaths = try await store.createProvisional(formalSession)
@@ -406,6 +450,9 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: orphanOutput.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: orphanPartial.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: artifactDirectoryContents.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: artifactSymlink.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: symlinkTarget.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: formalPartial.path))
     }
 
@@ -845,6 +892,19 @@ final class AnalysisSessionStoreTests: XCTestCase {
 
 private enum RecordingMoveFailure: Error, Equatable {
     case expected
+}
+
+private enum RecordingManifestRemovalFailure: Error, Equatable {
+    case expected
+}
+
+private final class RecordingManifestRemovalFailingFileManager: FileManager, @unchecked Sendable {
+    override func removeItem(at URL: URL) throws {
+        if URL.lastPathComponent == ".recording-draft.json" {
+            throw RecordingManifestRemovalFailure.expected
+        }
+        try super.removeItem(at: URL)
+    }
 }
 
 private final class RecordedOutputPolicyProbe: @unchecked Sendable {
