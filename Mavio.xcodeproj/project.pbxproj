@@ -396,6 +396,8 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Mavio;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Volosophy uses your camera to record tennis sessions for analysis.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Volosophy uses your microphone to detect ball hits and create clips from your tennis sessions.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Mavio saves the clips you export to your photo library.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Mavio needs access to select tennis videos for on-device analysis.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

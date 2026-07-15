@@ -66,6 +66,22 @@ enum MavioUI {
         static let iconAlbumSelected = "icon_album_selected"
         static let iconAlbumCloud = "icon_album_cloud"
         static let iconPlaybackSpeedSelected = "icon_playback_speed_selected"
+        static let recordingGuideClose = "recording_guide_close"
+        static let recordingGuideNext = "recording_guide_next"
+        static let recordingGuideBack = "recording_guide_back"
+        static let recordingTripod = "recording_tripod"
+        static let recordingHeightGood = "recording_height_good"
+        static let recordingHeightBetter = "recording_height_better"
+        static let recordingHeightOptimal = "recording_height_optimal"
+        static let recordingHeightSuboptimal = "recording_height_suboptimal"
+        static let recordingZoomGood = "recording_zoom_good"
+        static let recordingZoomBetter = "recording_zoom_better"
+        static let recordingZoomOptimal = "recording_zoom_optimal"
+        static let recordingZoomSuboptimal = "recording_zoom_suboptimal"
+        static let recordingReminderShade = "recording_reminder_shade"
+        static let recordingReminderFitnessFocus = "recording_reminder_fitness_focus"
+        static let recordingReminderLowPower = "recording_reminder_low_power"
+        static let recordingGuideCamera = "recording_guide_camera"
     }
 
     enum Colors {
@@ -135,6 +151,60 @@ enum MavioUI {
         static func sansation(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
             Font.custom(FontName.sansation, size: size).weight(weight)
         }
+    }
+}
+
+enum RecordingDesign {
+    enum Color {
+        static let backgroundHex: UInt32 = 0x0C0C10
+        static let reminderCardHex: UInt32 = 0x131317
+        static let secondaryTextOpacity = 0.8
+        static let controlBackgroundOpacity = 0.1
+        static let controlPressedBackgroundOpacity = 0.18
+        static let goodHex: UInt32 = 0xFFCC00
+        static let betterHex: UInt32 = 0xFF9500
+        static let optimalHex: UInt32 = 0x34C759
+        static let suboptimalHex: UInt32 = 0x93E003
+    }
+
+    enum Typography {
+        static let titleSize: CGFloat = 16
+        static let titleLineHeight: CGFloat = 19
+        static let skipSize: CGFloat = 14
+        static let skipLineHeight: CGFloat = 17
+        static let bodySize: CGFloat = 12
+        static let bodyLineHeight: CGFloat = 15
+        static let labelLineHeight: CGFloat = 16
+    }
+
+    enum Size {
+        static let navigationControlDiameter: CGFloat = 56
+        static let navigationIcon: CGFloat = 32
+        static let tripod = CGSize(width: 300, height: 200)
+        static let guidelineImage = CGSize(width: 142, height: 110)
+        static let reminderCard = CGSize(width: 360, height: 218)
+        static let reminderIcon: CGFloat = 40
+        static let finalActionDiameter: CGFloat = 80
+    }
+
+    enum Spacing {
+        static let titleTopSafeArea: CGFloat = 38
+        static let skipTopSafeArea: CGFloat = 70
+        static let navigationHorizontalSafeEdge: CGFloat = 32
+        static let guidelineImage: CGFloat = 7
+        static let tripodCaptionTop: CGFloat = 24
+        static let guidelineDescriptionTop: CGFloat = 23
+        static let reminderCardCornerRadius: CGFloat = 16
+        static let reminderIconLeading: CGFloat = 24
+        static let reminderRowCenterSpacing: CGFloat = 62
+        static let reminderIconTextGap: CGFloat = 24
+    }
+
+    enum Motion {
+        static let controlPressedDuration = 0.1
+        static let guideTransitionDuration = 0.25
+        static let guideEnterFadeDuration = 0.2
+        static let guideExitFadeDuration = 0.2
     }
 }
 

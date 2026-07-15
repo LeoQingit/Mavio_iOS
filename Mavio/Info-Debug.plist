@@ -37,6 +37,10 @@
 	<string>Mavio needs access to select tennis videos for on-device analysis.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Mavio saves the clips you export to your photo library.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Volosophy uses your camera to record tennis sessions for analysis.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Volosophy uses your microphone to detect ball hits and create clips from your tennis sessions.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
