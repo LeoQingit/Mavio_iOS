@@ -464,6 +464,13 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ProfileView.Metrics.creditsHorizontalContentPadding, 16)
         XCTAssertEqual(ProfileView.Metrics.creditsInfoIconSize, 14)
         XCTAssertEqual(ProfileView.Metrics.creditsSparklesIconSize, 16)
+        XCTAssertEqual(ProfileView.Metrics.creditsValueHeight, 27)
+        XCTAssertEqual(ProfileView.Metrics.creditsHitHeight, 44)
+        XCTAssertEqual(
+            ProfileView.Metrics.creditsHitHorizontalExpansion,
+            10
+        )
+        XCTAssertEqual(ProfileView.Metrics.creditsHitVerticalExpansion, 8.5)
         XCTAssertEqual(ProfileView.Metrics.inviteCardHeight, 68)
         XCTAssertEqual(ProfileView.Metrics.inviteCardCornerRadius, 12)
         XCTAssertEqual(ProfileView.Metrics.inviteIconSize, 16)
@@ -521,6 +528,10 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(HomeView.Metrics.betaBadgeWidth, 58)
         XCTAssertEqual(HomeView.Metrics.betaBadgeHeight, 16)
         XCTAssertEqual(HomeView.Metrics.betaBadgeCornerRadius, 9)
+        XCTAssertEqual(HomeView.Metrics.creditIconSize, 14)
+        XCTAssertEqual(HomeView.Metrics.creditIconTextSpacing, 4)
+        XCTAssertEqual(HomeView.Metrics.creditHitHeight, 22)
+        XCTAssertEqual(HomeView.Metrics.creditHitHorizontalExpansion, 10)
         XCTAssertEqual(HomeView.Metrics.creditFontSize, 14)
         XCTAssertEqual(HomeView.Metrics.heroAspectRatio, 168.0 / 375.0)
         XCTAssertEqual(HomeView.Metrics.titleFontSize, 26)
@@ -650,6 +661,38 @@ final class MavioUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeCreditsRouteAppendsDestination() {
+        let flow = HomeAnalysisFlow()
+
+        flow.showCredits()
+
+        XCTAssertEqual(flow.path, [.credits])
+    }
+
+    func testTabBarVisibilityUsesOnlyTheSelectedPath() {
+        XCTAssertTrue(MainTabView.shouldShowTabBar(
+            selectedTab: .home,
+            homePathIsEmpty: true,
+            profilePathIsEmpty: false
+        ))
+        XCTAssertFalse(MainTabView.shouldShowTabBar(
+            selectedTab: .home,
+            homePathIsEmpty: false,
+            profilePathIsEmpty: true
+        ))
+        XCTAssertTrue(MainTabView.shouldShowTabBar(
+            selectedTab: .profile,
+            homePathIsEmpty: false,
+            profilePathIsEmpty: true
+        ))
+        XCTAssertFalse(MainTabView.shouldShowTabBar(
+            selectedTab: .profile,
+            homePathIsEmpty: true,
+            profilePathIsEmpty: false
+        ))
+    }
+
+    @MainActor
     func testCompletionNavigationRequiresExactVisibleUploadRoute() {
         let completedSessionID = UUID()
         let otherSessionID = UUID()
@@ -663,6 +706,10 @@ final class MavioUITests: XCTestCase {
         XCTAssertFalse(flow.showClipsAfterCompletion(completedSessionID))
         XCTAssertTrue(flow.path.isEmpty)
 
+        flow.path = [.credits]
+        XCTAssertFalse(flow.showClipsAfterCompletion(completedSessionID))
+        XCTAssertEqual(flow.path, [.credits])
+
         flow.path = [.analysis(completedSessionID)]
         XCTAssertTrue(flow.showClipsAfterCompletion(completedSessionID))
         XCTAssertEqual(flow.path, [.clips(completedSessionID)])
@@ -672,12 +719,33 @@ final class MavioUITests: XCTestCase {
     func testMainViewsLoadInHostingController() {
         XCTAssertNotNil(UIHostingController(rootView: MainTabView()).view)
         XCTAssertNotNil(UIHostingController(
-            rootView: HomeView(
-                coordinator: AnalysisSessionCoordinator(),
-                flow: HomeAnalysisFlow()
-            )
+            rootView: NavigationStack {
+                HomeView(
+                    coordinator: AnalysisSessionCoordinator(),
+                    flow: HomeAnalysisFlow()
+                )
+            }
         ).view)
-        XCTAssertNotNil(UIHostingController(rootView: ProfileView()).view)
+        XCTAssertNotNil(UIHostingController(
+            rootView: NavigationStack(
+                path: .constant([ProfileRoute.credits])
+            ) {
+                ProfileView()
+                    .navigationDestination(
+                        for: ProfileRoute.self
+                    ) { route in
+                        switch route {
+                        case .credits:
+                            CreditsView()
+                        }
+                    }
+            }
+        ).view)
+        XCTAssertNotNil(UIHostingController(
+            rootView: NavigationStack {
+                CreditsView()
+            }
+        ).view)
     }
 
     func testAppFontsAreRegisteredInInfoPlist() throws {
