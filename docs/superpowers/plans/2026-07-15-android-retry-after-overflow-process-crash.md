@@ -33,39 +33,53 @@ Gradle, JDK 17.
 
 ### Task 1: Prove the crash and define the transport contract
 
-- [ ] Replace the zero-only transport test with a table covering `0`, `1`,
+- [x] Replace the zero-only transport test with a table covering `0`, `1`,
   `2147483647`, `2147483648`, malformed text, and HTTP-date values.
-- [ ] Install and restore a bounded default uncaught-exception recorder around
+- [x] Install and restore a bounded default uncaught-exception recorder around
   each real request. Before the production change, require the overflow row to
   fail because OkHttp reports `NumberFormatException` on its dispatcher thread.
-- [ ] Assert status 503, exact header values, body bytes, exactly one server
+- [x] Assert status 503, exact header values, body bytes, exactly one server
   request, and no uncaught exception for every row after the fix.
-- [ ] Add focused cases for ordered duplicate values, an injected private
+- [x] Add focused cases for ordered duplicate values, an injected private
   marker, and a non-503 control.
-- [ ] Register the primary regression identity in `requiredNetworkTests` and
+- [x] Register the primary regression identity in `requiredNetworkTests` and
   keep the smoke registry exact.
 
 ### Task 2: Contain Retry-After below OkHttp follow-up
 
-- [ ] Generalize the zero-only interceptors to all 503 `Retry-After` values.
-- [ ] At the network layer, remove both public and private marker fields, then
+- [x] Generalize the zero-only interceptors to all 503 `Retry-After` values.
+- [x] At the network layer, remove both public and private marker fields, then
   add one private marker field per original public value.
-- [ ] At the outer layer, remove the private marker and restore one public field
+- [x] At the outer layer, remove the private marker and restore one public field
   per preserved value. Responses without preserved values must not gain a
   public header.
-- [ ] Remove the obsolete integer parser so no dependency-containment decision
+- [x] Remove the obsolete integer parser so no dependency-containment decision
   depends on value syntax.
-- [ ] Run the RED test again and require GREEN without changing its assertions.
+- [x] Run the RED test again and require GREEN without changing its assertions.
 
 ### Task 3: Verify, review, and integrate
 
-- [ ] Run the primary regression repeatedly, all focused controls, the complete
+- [x] Run the primary regression repeatedly, all focused controls, the complete
   `OkHttpTransportTest`, nested `test --rerun-tasks`, `requiredNetworkTests`, and
   `check` under JDK 17 with the standard deterministic Gradle settings.
-- [ ] Verify `git diff --check`, production scope, exact required-test registry,
+- [x] Verify `git diff --check`, production scope, exact required-test registry,
   and a clean nested commit; commit the nested module.
-- [ ] Dispatch independent runtime and test-quality reviews. Resolve every
+- [x] Dispatch independent runtime and test-quality reviews. Resolve every
   confirmed finding and rerun affected tests.
-- [ ] Advance and commit only the Android parent gitlink.
-- [ ] Close the issue and this plan with RED/GREEN evidence, gate counts, review
+- [x] Advance and commit only the Android parent gitlink.
+- [x] Close the issue and this plan with RED/GREEN evidence, gate counts, review
   results, and commit SHAs without staging unrelated iOS closure documents.
+
+## Completion evidence
+
+- First RED: uncaught dispatcher `NumberFormatException` for decimal overflow.
+- Review-driven RED: uncaught `IllegalArgumentException` while strictly moving
+  a lenient obs-text response value.
+- Final implementation treats parsed remote header values as opaque and moves
+  them through `Headers.newBuilder()` plus `addUnsafeNonAscii` below and above
+  OkHttp follow-up processing.
+- Final gates: primary regression GREEN; transport 101/101; nested 677/677;
+  required 74/74; `check` and `git diff --check` GREEN.
+- Reviews: initial runtime review found one Important item; after correction,
+  runtime and test-quality reviewers both returned `0/0/0`.
+- Commits: nested `b21c236`; Android parent `16d4f84`.
