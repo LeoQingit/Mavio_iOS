@@ -413,6 +413,52 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
     }
 
+    func testDeleteAccountDataClearsPersistedGuideState() async throws {
+        let suiteName = "AnalysisSessionCoordinatorTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        let guideStore = RecordingGuideStore(defaults: defaults)
+        await guideStore.markSeen(userID: "user-a")
+        let fixture = try await makeFixture(
+            guideStateClearing: { await guideStore.clear(userID: $0) }
+        ) { _, _, _, _ in }
+        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+
+        try await fixture.coordinator.deleteAccountData(userID: "user-a")
+
+        let hasSeenGuide = await guideStore.hasSeenGuide(userID: "user-a")
+        XCTAssertFalse(hasSeenGuide)
+        XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
+    }
+
+    func testDeleteAccountDataRemovesVisibleSessionBeforeAwaitingGuideClear() async throws {
+        let guideClear = BlockingGuideStateClear()
+        let fixture = try await makeFixture(
+            guideStateClearing: { await guideClear.clear(userID: $0) }
+        ) { _, _, _, _ in }
+
+        let deletion = Task {
+            try await fixture.coordinator.deleteAccountData(userID: "user-a")
+        }
+        await guideClear.waitUntilStarted()
+
+        XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
+        await guideClear.release()
+        try await deletion.value
+    }
+
+    func testPauseForLogoutDoesNotClearGuideState() async throws {
+        let guideClear = GuideStateClearingProbe()
+        let fixture = try await makeFixture(
+            guideStateClearing: { await guideClear.clear(userID: $0) }
+        ) { _, _, _, _ in }
+
+        await fixture.coordinator.pauseForLogout()
+
+        let clearedUserIDs = await guideClear.clearedUserIDs
+        XCTAssertEqual(clearedUserIDs, [])
+    }
+
     func testNewLoginEntryWaitsForLoggedOutWorkerThenStarts() async throws {
         let fixture = try await makePriorityFixture(count: 2)
         let oldSession = fixture.sessions[0]
@@ -1714,6 +1760,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         persistencePreparation: @escaping AnalysisSessionCoordinator.PersistencePreparation = {
             _, _ in
         },
+        guideStateClearing: @escaping AnalysisSessionCoordinator.GuideStateClearing = { _ in },
         runner: @escaping AnalysisSessionCoordinator.AnalysisRunner
     ) async throws -> (
         coordinator: AnalysisSessionCoordinator,
@@ -1744,6 +1791,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             store: store,
             userCore: userCore,
             persistencePreparation: persistencePreparation,
+            guideStateClearing: guideStateClearing,
             fileManager: fileManager,
             analysisRunner: runner
         )
@@ -2506,6 +2554,43 @@ private final class OneShotPausedManifestPolicyFileManager: FileManager {
         lock.unlock()
         if shouldFail { throw ManifestPolicyFailure.expected }
         try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+}
+
+private actor GuideStateClearingProbe {
+    private(set) var clearedUserIDs: [String] = []
+
+    func clear(userID: String) {
+        clearedUserIDs.append(userID)
+    }
+}
+
+private actor BlockingGuideStateClear {
+    private let starts: AsyncStream<Void>
+    private let startsContinuation: AsyncStream<Void>.Continuation
+    private let releases: AsyncStream<Void>
+    private let releasesContinuation: AsyncStream<Void>.Continuation
+
+    init() {
+        let startsPair = AsyncStream<Void>.makeStream()
+        starts = startsPair.stream
+        startsContinuation = startsPair.continuation
+        let releasesPair = AsyncStream<Void>.makeStream()
+        releases = releasesPair.stream
+        releasesContinuation = releasesPair.continuation
+    }
+
+    func clear(userID: String) async {
+        startsContinuation.yield()
+        for await _ in releases { return }
+    }
+
+    func waitUntilStarted() async {
+        for await _ in starts { return }
+    }
+
+    func release() {
+        releasesContinuation.yield()
     }
 }
 

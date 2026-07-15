@@ -165,6 +165,7 @@ final class AnalysisSessionCoordinator {
         AnalysisSession,
         AnalysisSession
     ) async -> Void
+    typealias GuideStateClearing = @Sendable (String) async -> Void
     typealias PhotoLibraryAuthorizationLookup = @MainActor () -> PhotoLibraryAuthorization
     typealias SettingsURLOpener = @MainActor (URL) -> Void
 
@@ -189,6 +190,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let sourcePreparationService: VideoSourcePreparationService
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
+    @ObservationIgnored private let guideStateClearing: GuideStateClearing
     @ObservationIgnored private let fileManager: FileManager
     @ObservationIgnored private let analysisRunner: AnalysisRunner
     @ObservationIgnored private let photoLibraryAuthorization: PhotoLibraryAuthorizationLookup
@@ -209,6 +211,9 @@ final class AnalysisSessionCoordinator {
         ),
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
         persistencePreparation: @escaping PersistencePreparation = { _, _ in },
+        guideStateClearing: @escaping GuideStateClearing = { userID in
+            RecordingGuideStore().clear(userID: userID)
+        },
         fileManager: FileManager = .default,
         scheduler: AnalysisExecutionScheduler = AnalysisExecutionScheduler(),
         analysisRunner: @escaping AnalysisRunner = { source, checkpoint, artifacts, callbacks in
@@ -230,6 +235,7 @@ final class AnalysisSessionCoordinator {
         self.sourcePreparationService = sourcePreparationService
         self.thumbnailDataPreparation = thumbnailDataPreparation
         self.persistencePreparation = persistencePreparation
+        self.guideStateClearing = guideStateClearing
         self.fileManager = fileManager
         self.scheduler = scheduler
         self.analysisRunner = analysisRunner
@@ -559,6 +565,7 @@ final class AnalysisSessionCoordinator {
         sessions.removeAll { $0.ownerUserID == userID }
         let remainingIDs = Set(sessions.map(\.id))
         pathsBySessionID = pathsBySessionID.filter { remainingIDs.contains($0.key) }
+        await guideStateClearing(userID)
     }
 
     @discardableResult
