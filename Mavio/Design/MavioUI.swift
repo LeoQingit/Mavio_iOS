@@ -69,6 +69,7 @@ enum MavioUI {
         static let recordingGuideClose = "recording_guide_close"
         static let recordingGuideNext = "recording_guide_next"
         static let recordingGuideBack = "recording_guide_back"
+        static let recordingTripodNext = "recording_tripod_next"
         static let recordingTripod = "recording_tripod"
         static let recordingHeightGood = "recording_height_good"
         static let recordingHeightBetter = "recording_height_better"

@@ -7,23 +7,24 @@ final class RecordingProjectConfigurationTests: XCTestCase {
     private let cameraPurpose = "Volosophy uses your camera to record tennis sessions for analysis."
     private let microphonePurpose = "Volosophy uses your microphone to detect ball hits and create clips from your tennis sessions."
 
-    private let assets = [
-        MavioUI.Assets.recordingGuideClose,
-        MavioUI.Assets.recordingGuideNext,
-        MavioUI.Assets.recordingGuideBack,
-        MavioUI.Assets.recordingTripod,
-        MavioUI.Assets.recordingHeightGood,
-        MavioUI.Assets.recordingHeightBetter,
-        MavioUI.Assets.recordingHeightOptimal,
-        MavioUI.Assets.recordingHeightSuboptimal,
-        MavioUI.Assets.recordingZoomGood,
-        MavioUI.Assets.recordingZoomBetter,
-        MavioUI.Assets.recordingZoomOptimal,
-        MavioUI.Assets.recordingZoomSuboptimal,
-        MavioUI.Assets.recordingReminderShade,
-        MavioUI.Assets.recordingReminderFitnessFocus,
-        MavioUI.Assets.recordingReminderLowPower,
-        MavioUI.Assets.recordingGuideCamera
+    private let assets: [(name: String, logicalSize: CGSize)] = [
+        (MavioUI.Assets.recordingGuideClose, CGSize(width: 18, height: 18)),
+        (MavioUI.Assets.recordingGuideNext, CGSize(width: 32, height: 32)),
+        (MavioUI.Assets.recordingGuideBack, CGSize(width: 32, height: 32)),
+        (MavioUI.Assets.recordingTripodNext, CGSize(width: 32, height: 32)),
+        (MavioUI.Assets.recordingTripod, CGSize(width: 300, height: 200)),
+        (MavioUI.Assets.recordingHeightGood, CGSize(width: 142, height: 110)),
+        (MavioUI.Assets.recordingHeightBetter, CGSize(width: 142, height: 110)),
+        (MavioUI.Assets.recordingHeightOptimal, CGSize(width: 142, height: 110)),
+        (MavioUI.Assets.recordingHeightSuboptimal, CGSize(width: 142, height: 110)),
+        (MavioUI.Assets.recordingZoomGood, CGSize(width: 142, height: 110)),
+        (MavioUI.Assets.recordingZoomBetter, CGSize(width: 142, height: 110)),
+        (MavioUI.Assets.recordingZoomOptimal, CGSize(width: 142, height: 110)),
+        (MavioUI.Assets.recordingZoomSuboptimal, CGSize(width: 142, height: 110)),
+        (MavioUI.Assets.recordingReminderShade, CGSize(width: 40, height: 40)),
+        (MavioUI.Assets.recordingReminderFitnessFocus, CGSize(width: 40, height: 40)),
+        (MavioUI.Assets.recordingReminderLowPower, CGSize(width: 40, height: 40)),
+        (MavioUI.Assets.recordingGuideCamera, CGSize(width: 40, height: 40))
     ]
 
     func testCameraAndMicrophonePurposeStringsAreBundled() {
@@ -35,6 +36,7 @@ final class RecordingProjectConfigurationTests: XCTestCase {
         XCTAssertEqual(MavioUI.Assets.recordingGuideClose, "recording_guide_close")
         XCTAssertEqual(MavioUI.Assets.recordingGuideNext, "recording_guide_next")
         XCTAssertEqual(MavioUI.Assets.recordingGuideBack, "recording_guide_back")
+        XCTAssertEqual(MavioUI.Assets.recordingTripodNext, "recording_tripod_next")
         XCTAssertEqual(MavioUI.Assets.recordingTripod, "recording_tripod")
         XCTAssertEqual(MavioUI.Assets.recordingHeightGood, "recording_height_good")
         XCTAssertEqual(MavioUI.Assets.recordingHeightBetter, "recording_height_better")
@@ -50,7 +52,7 @@ final class RecordingProjectConfigurationTests: XCTestCase {
         XCTAssertEqual(MavioUI.Assets.recordingGuideCamera, "recording_guide_camera")
 
         for asset in assets {
-            XCTAssertNotNil(UIImage(named: asset), "\(asset) should be available in Assets.xcassets")
+            XCTAssertNotNil(UIImage(named: asset.name), "\(asset.name) should be available in Assets.xcassets")
         }
     }
 
@@ -58,16 +60,25 @@ final class RecordingProjectConfigurationTests: XCTestCase {
         let assetCatalog = repositoryRoot.appendingPathComponent("Mavio/Assets.xcassets")
 
         for asset in assets {
-            let imageSet = assetCatalog.appendingPathComponent("\(asset).imageset")
+            let imageSet = assetCatalog.appendingPathComponent("\(asset.name).imageset")
             let contentsURL = imageSet.appendingPathComponent("Contents.json")
             let contentsData = try Data(contentsOf: contentsURL)
             let catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: contentsData) as? [String: Any])
             let images = try XCTUnwrap(catalog["images"] as? [[String: String]])
-            let scales = Set(images.compactMap { $0["scale"] })
 
-            for (suffix, scale) in [(".png", "1x"), ("@2x.png", "2x"), ("@3x.png", "3x")] {
-                XCTAssertTrue(scales.contains(scale))
-                XCTAssertTrue(FileManager.default.fileExists(atPath: imageSet.appendingPathComponent("\(asset)\(suffix)").path))
+            for (suffix, scale) in [(".png", 1), ("@2x.png", 2), ("@3x.png", 3)] {
+                let scaleLabel = "\(scale)x"
+                let expectedFilename = "\(asset.name)\(suffix)"
+                let catalogImage = try XCTUnwrap(images.first { $0["scale"] == scaleLabel })
+                let filename = try XCTUnwrap(catalogImage["filename"])
+                XCTAssertEqual(filename, expectedFilename, "\(asset.name) \(scaleLabel) must use its matching rendition")
+
+                let imageURL = imageSet.appendingPathComponent(filename)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: imageURL.path))
+                let image = try XCTUnwrap(UIImage(data: Data(contentsOf: imageURL)))
+                let cgImage = try XCTUnwrap(image.cgImage)
+                XCTAssertEqual(cgImage.width, Int(asset.logicalSize.width) * scale, "\(asset.name) \(scaleLabel) width")
+                XCTAssertEqual(cgImage.height, Int(asset.logicalSize.height) * scale, "\(asset.name) \(scaleLabel) height")
             }
         }
     }
