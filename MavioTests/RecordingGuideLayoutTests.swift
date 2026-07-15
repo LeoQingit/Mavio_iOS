@@ -113,11 +113,19 @@ final class RecordingGuideLayoutTests: XCTestCase {
         let labels = RecordingGuideLayout.guidelineLabelFrames(in: viewport)
 
         XCTAssertEqual(frames.count, 4)
-        XCTAssertEqual(frames[0], CGRect(x: 111.5, y: 132.5, width: 142, height: 110))
+        XCTAssertEqual(
+            frames[0],
+            CGRect(
+                x: 111.5,
+                y: 136.83333333333334,
+                width: 131,
+                height: 101.33333333333333
+            )
+        )
         XCTAssertEqual(frames[1].minX - frames[0].maxX, 7)
         XCTAssertEqual(frames[2].minX - frames[1].maxX, 7)
         XCTAssertEqual(frames[3].minX - frames[2].maxX, 7)
-        XCTAssertEqual(frames[3].maxX, 700.5)
+        XCTAssertEqual(frames[3].maxX, 656.5)
         XCTAssertEqual(labels.map(\.midX), frames.map(\.midX))
         XCTAssertTrue(zip(labels, frames).allSatisfy { label, image in
             label.minY - image.maxY == 12 && label.height == 16
@@ -152,10 +160,16 @@ final class RecordingGuideLayoutTests: XCTestCase {
         )
 
         let heightDescription = RecordingGuideLayout.guidelineDescriptionFrame(for: .height, in: viewport)
-        XCTAssertEqual(heightDescription, CGRect(x: 217.5, y: 293.5, width: 377, height: 30))
+        XCTAssertEqual(
+            heightDescription,
+            CGRect(x: 217.5, y: 289.1666666666667, width: 377, height: 30)
+        )
         XCTAssertEqual(heightDescription.minY - labels[0].maxY, 23)
         let zoomDescription = RecordingGuideLayout.guidelineDescriptionFrame(for: .zoom, in: viewport)
-        XCTAssertEqual(zoomDescription, CGRect(x: 217, y: 293.5, width: 378, height: 30))
+        XCTAssertEqual(
+            zoomDescription,
+            CGRect(x: 217, y: 289.1666666666667, width: 378, height: 30)
+        )
     }
 
     func testCompactGuidelineFramesPreserveControlGapsAndAlignBothAxesToPixels() {
@@ -165,7 +179,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
         let leftNavigation = RecordingGuideLayout.backControlFrame(in: viewport)
         let rightNavigation = RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport)
 
-        XCTAssertEqual(RecordingGuideLayout.compactOuterImageGap, 23)
+        XCTAssertEqual(RecordingGuideLayout.guidelineOuterImageGap, 23)
         XCTAssertEqual(frames.map(\.width), [106, 106, 106, 106])
         XCTAssertEqual(frames.map(\.height), [82, 82, 82, 82])
         XCTAssertEqual(frames[0].minX - leftNavigation.maxX, 23)
@@ -252,6 +266,34 @@ final class RecordingGuideLayoutTests: XCTestCase {
             RecordingGuideLayout.primaryControlFrame(for: .reminders, in: right),
             CGRect(x: 656, y: 147.5, width: 80, height: 80)
         )
+    }
+
+    func testLandscapeDirectionsKeepGuidelineImagesOutsideNavigationControls() {
+        for orientation in [
+            RecordingLandscapeOrientation.landscapeLeft,
+            .landscapeRight
+        ] {
+            let viewport = regularViewport(orientation: orientation)
+            let frames = RecordingGuideLayout.guidelineImageFrames(in: viewport)
+            let back = RecordingGuideLayout.backControlFrame(in: viewport)
+            let primary = RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport)
+
+            XCTAssertGreaterThanOrEqual(
+                frames[0].minX - back.maxX,
+                RecordingGuideLayout.guidelineOuterImageGap
+            )
+            XCTAssertGreaterThanOrEqual(
+                primary.minX - frames[3].maxX,
+                RecordingGuideLayout.guidelineOuterImageGap
+            )
+            XCTAssertLessThanOrEqual(
+                abs(
+                    (frames[0].minX - back.maxX)
+                        - (primary.minX - frames[3].maxX)
+                ),
+                1 / viewport.displayScale
+            )
+        }
     }
 
     func testReminderCardRowsAndFinalActionGeometry() {
@@ -459,6 +501,19 @@ final class RecordingGuideLayoutTests: XCTestCase {
 
     #if DEBUG
     func testDebugLaunchFixtureRequiresExplicitPageCanvasAndOrientation() throws {
+        XCTAssertEqual(
+            RecordingGuideDebugFixtureConfiguration.landscapeCanvas(
+                forScreenSize: CGSize(width: 375, height: 812)
+            ),
+            RecordingGuideLayout.referenceCanvas
+        )
+        XCTAssertEqual(
+            RecordingGuideDebugFixtureConfiguration.landscapeCanvas(
+                forScreenSize: CGSize(width: 667, height: 375)
+            ),
+            RecordingGuideLayout.compactCanvas
+        )
+
         for page in RecordingGuidePage.allCases {
             for (canvasName, canvas) in [
                 ("812x375", RecordingGuideLayout.referenceCanvas),

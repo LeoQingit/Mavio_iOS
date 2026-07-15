@@ -90,7 +90,7 @@ enum RecordingGuideLayout {
 
     static let guidelineMaximumSize = RecordingDesign.Size.guidelineImage
     static let guidelineImageGap = RecordingDesign.Spacing.guidelineImage
-    static let compactOuterImageGap: CGFloat = 23
+    static let guidelineOuterImageGap: CGFloat = 23
     static let guidelineLabelTop: CGFloat = 12
     static let guidelineLabelFontSize = RecordingDesign.Typography.bodySize
     static let guidelineLabelLineHeight = RecordingDesign.Typography.labelLineHeight
@@ -212,10 +212,20 @@ enum RecordingGuideLayout {
         let reservedEdges = 2 * (
             navigationOuterScreenEdge +
             navigationControlDiameter +
-            compactOuterImageGap
+            guidelineOuterImageGap
         )
+        return guidelineImageSize(
+            availableRowWidth: contentWidth - reservedEdges,
+            displayScale: displayScale
+        )
+    }
+
+    private static func guidelineImageSize(
+        availableRowWidth: CGFloat,
+        displayScale: CGFloat
+    ) -> CGSize {
         let reservedGaps = 3 * guidelineImageGap
-        let unconstrainedWidth = (contentWidth - reservedEdges - reservedGaps) / 4
+        let unconstrainedWidth = (availableRowWidth - reservedGaps) / 4
         let scale = max(displayScale, 1)
         let pixelAlignedWidth = floor(unconstrainedWidth * scale) / scale
         let width = min(guidelineMaximumSize.width, pixelAlignedWidth)
@@ -230,13 +240,22 @@ enum RecordingGuideLayout {
     }
 
     static func guidelineImageFrames(in viewport: RecordingGuideViewport) -> [CGRect] {
+        let back = backControlFrame(in: viewport)
+        let primary = primaryControlFrame(for: .height, in: viewport)
+        let corridor = CGRect(
+            x: back.maxX + guidelineOuterImageGap,
+            y: 0,
+            width: primary.minX - guidelineOuterImageGap
+                - (back.maxX + guidelineOuterImageGap),
+            height: viewport.size.height
+        )
         let imageSize = guidelineImageSize(
-            contentWidth: viewport.size.width,
+            availableRowWidth: corridor.width,
             displayScale: viewport.displayScale
         )
         let rowWidth = (4 * imageSize.width) + (3 * guidelineImageGap)
         let rowOrigin = CGPoint(
-            x: (viewport.size.width - rowWidth) / 2,
+            x: corridor.midX - (rowWidth / 2),
             y: (viewport.size.height - imageSize.height) / 2
         )
         return (0..<4).map { index in

@@ -36,6 +36,10 @@ struct RecordingGuideDebugFixtureConfiguration: Equatable, Sendable {
         return "guide-\(page)-\(orientationName)-\(Int(canvas.width))x\(Int(canvas.height)).png"
     }
 
+    static func landscapeCanvas(forScreenSize size: CGSize) -> CGSize {
+        CGSize(width: max(size.width, size.height), height: min(size.width, size.height))
+    }
+
     func matches(
         currentOrientation: RecordingLandscapeOrientation?,
         canvas currentCanvas: CGSize
@@ -95,37 +99,42 @@ struct RecordingGuideDebugFixtureView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                Color.recordingGuide(hex: RecordingGuideLayout.backgroundHex)
-
-                if configuration.matches(
-                    currentOrientation: currentLandscapeOrientation,
-                    canvas: geometry.size
-                ) {
-                    RecordingFlowView(flow: flow, onAction: { _ in })
-                        .modifier(RecordingGuideFixtureReadyAccessibility(
-                            isReady: configuration.isReady(
-                                route: flow.route,
-                                isContentVisible: flow.isContentVisible,
-                                hasTransition: flow.guideTransition != nil
-                            ),
-                            value: configuration.screenshotName
-                        ))
-                }
-            }
-        }
-        .ignoresSafeArea()
+        RecordingFlowView(flow: flow, onAction: { _ in })
+            .modifier(RecordingGuideFixtureReadyAccessibility(
+                isReady: fixtureIsReady,
+                value: configuration.screenshotName
+            ))
         .task {
             await prepareRequestedPage()
         }
     }
 
-    private var currentLandscapeOrientation: RecordingLandscapeOrientation? {
+    private var fixtureIsReady: Bool {
+        guard let currentLandscapeOrientation, let currentLandscapeCanvas else {
+            return false
+        }
+        return configuration.matches(
+            currentOrientation: currentLandscapeOrientation,
+            canvas: currentLandscapeCanvas
+        ) && configuration.isReady(
+            route: flow.route,
+            isContentVisible: flow.isContentVisible,
+            hasTransition: flow.guideTransition != nil
+        )
+    }
+
+    private var currentWindowScene: UIWindowScene? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let orientation = scenes.first(where: { $0.activationState == .foregroundActive })?
-            .interfaceOrientation ?? scenes.first?.interfaceOrientation
-        else { return nil }
+        return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+    }
+
+    private var currentLandscapeCanvas: CGSize? {
+        guard let screenSize = currentWindowScene?.screen.bounds.size else { return nil }
+        return RecordingGuideDebugFixtureConfiguration.landscapeCanvas(forScreenSize: screenSize)
+    }
+
+    private var currentLandscapeOrientation: RecordingLandscapeOrientation? {
+        guard let orientation = currentWindowScene?.interfaceOrientation else { return nil }
         switch orientation {
         case .landscapeLeft: return .landscapeLeft
         case .landscapeRight: return .landscapeRight
