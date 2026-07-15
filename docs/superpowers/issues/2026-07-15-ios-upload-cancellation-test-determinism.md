@@ -51,3 +51,9 @@ wrapper disclosed a zsh-only mistake (`status` is read-only) after its underlyin
 646/646 run; the corrected wrapper reran the package and exited 0 at 646/646.
 Independent review is the only remaining acceptance criterion. See
 `.superpowers/sdd/2026-07-15-ios-upload-cancel-task-1-report.md`.
+
+The earlier root commit `1a1d53c` used the premature subject
+`docs: close deterministic upload cancellation test` while this issue still had
+open verification criteria. Its scoped payload was valid, but the subject was
+not authoritative. History is intentionally retained; commits `1031f60` and
+`a199f55` record the corrected decision and completed verification state.

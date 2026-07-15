@@ -87,3 +87,6 @@
   disclosed and corrected; the fresh rerun exited 0 with `646/646`.
 - All implementation and verification steps are complete. Independent review
   remains pending and is the only open plan item.
+- Root commit `1a1d53c` had a premature `docs: close ...` subject even though
+  verification remained open. Its payload is valid, so history is not rewritten;
+  `1031f60` and `a199f55` are the authoritative correction and evidence commits.
