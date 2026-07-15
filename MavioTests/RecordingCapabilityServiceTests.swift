@@ -104,11 +104,12 @@ final class RecordingCapabilityServiceTests: XCTestCase {
 
     func testProbeRejectsWritableWriterCompatibleModesWhenExactValidatorRejects() throws {
         let validator = HEVCExactModeValidatorSpy(result: false)
+        let capabilities = try encoderCapabilities()
         let probe = AVRecordingCapabilityProbe(
             formatSource: RecordingCaptureFormatSourceStub(
                 formats: [validCaptureFormat(frameRateRange: 30...60)]
             ),
-            encoderCapabilities: { try! self.encoderCapabilities() },
+            encoderCapabilities: { capabilities },
             exactModeValidator: validator,
             writerSettingsValidator: { _, _ in true }
         )
@@ -135,6 +136,69 @@ final class RecordingCapabilityServiceTests: XCTestCase {
                 )
             ]
         )
+    }
+
+    func testProbeIsSendableWithSendableInjectedClosures() throws {
+        let capabilities = try encoderCapabilities()
+        let probe = AVRecordingCapabilityProbe(
+            formatSource: RecordingCaptureFormatSourceStub(
+                formats: [validCaptureFormat(frameRateRange: 60...60)]
+            ),
+            encoderCapabilities: { capabilities },
+            exactModeValidator: HEVCExactModeValidatorSpy(result: true),
+            writerSettingsValidator: { _, _ in true }
+        )
+
+        assertSendable(probe)
+        XCTAssertEqual(probe.capabilitySnapshot().supportedVideoModes, [.hevc1080p60CBR])
+    }
+
+    func testProbeStopsAfterFirstFullySupportedFallbackMode() throws {
+        let capabilities = try encoderCapabilities()
+        let session = VTCompressionSessionStub()
+        let sessionFactory = VTCompressionSessionFactoryStub(session: session)
+        let writerValidator = WriterSettingsValidatorSpy(result: true)
+        let probe = AVRecordingCapabilityProbe(
+            formatSource: RecordingCaptureFormatSourceStub(
+                formats: [validCaptureFormat(frameRateRange: 30...60)]
+            ),
+            encoderCapabilities: { capabilities },
+            exactModeValidator: VTCompressionSessionExactModeValidator(
+                sessionFactory: sessionFactory
+            ),
+            writerSettingsValidator: writerValidator.validate
+        )
+
+        let result = probe.capabilitySnapshot()
+
+        XCTAssertEqual(result.supportedVideoModes, [.hevc1080p60CBR])
+        XCTAssertEqual(sessionFactory.requests.map(\.mode), [.hevc1080p60CBR])
+        XCTAssertEqual(session.prepareCallCount, 1)
+        XCTAssertEqual(writerValidator.mediaTypes.filter { $0 == .video }.count, 1)
+        XCTAssertEqual(writerValidator.mediaTypes.filter { $0 == .audio }.count, 1)
+    }
+
+    func testProbeDoesNotValidateModesBelowFirstSuccessfulFallback() throws {
+        let capabilities = try encoderCapabilities()
+        let validator = HEVCExactModeValidatorSpy(results: [false, true, true])
+        let writerValidator = WriterSettingsValidatorSpy(result: true)
+        let probe = AVRecordingCapabilityProbe(
+            formatSource: RecordingCaptureFormatSourceStub(
+                formats: [validCaptureFormat(frameRateRange: 30...60)]
+            ),
+            encoderCapabilities: { capabilities },
+            exactModeValidator: validator,
+            writerSettingsValidator: writerValidator.validate
+        )
+
+        let result = probe.capabilitySnapshot()
+
+        XCTAssertEqual(result.supportedVideoModes, [.hevc1080p60VBR])
+        XCTAssertEqual(
+            validator.requests.map(\.mode),
+            [.hevc1080p60CBR, .hevc1080p60VBR]
+        )
+        XCTAssertEqual(writerValidator.mediaTypes.filter { $0 == .video }.count, 2)
     }
 
     func testSelectedEncoderExplicitlyDisablingFrameReorderingRejectsEveryMode() throws {
@@ -191,9 +255,38 @@ final class RecordingCapabilityServiceTests: XCTestCase {
 
         XCTAssertEqual(
             result.supportedVideoModes,
-            [.hevc1080p60CBR, .hevc1080p60VBR]
+            [.hevc1080p60CBR]
         )
-        XCTAssertEqual(validator.requests.map(\.frameRate), [60, 60])
+        XCTAssertEqual(validator.requests.map(\.frameRate), [60])
+    }
+
+    func testFrameReorderingMetadataRejectsNSNumberThatIsNotCFBoolean() {
+        for malformedValue in [NSNumber(value: 0), NSNumber(value: 1)] {
+            XCTAssertNil(
+                makeEncoderCapabilities(
+                    selectedFrameReorderingValue: malformedValue,
+                    otherFrameReorderingValue: kCFBooleanTrue!
+                )
+            )
+        }
+    }
+
+    func testSelectedEncoderIDAloneDeterminesFrameReorderingSupport() throws {
+        let selectedTrue = try XCTUnwrap(
+            makeEncoderCapabilities(
+                selectedFrameReorderingValue: kCFBooleanTrue!,
+                otherFrameReorderingValue: kCFBooleanFalse!
+            )
+        )
+        let selectedFalse = try XCTUnwrap(
+            makeEncoderCapabilities(
+                selectedFrameReorderingValue: kCFBooleanFalse!,
+                otherFrameReorderingValue: kCFBooleanTrue!
+            )
+        )
+
+        XCTAssertTrue(selectedTrue.supportsFrameReordering)
+        XCTAssertFalse(selectedFalse.supportsFrameReordering)
     }
 
     func testRearWideFormatRequiresVideoRangeNV12SRGBAndRequestedFixedRate() throws {
@@ -241,10 +334,43 @@ final class RecordingCapabilityServiceTests: XCTestCase {
                 width: 1_920,
                 height: 1_080,
                 mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                colorSpace: .sRGB,
+                automaticallyAdjustsVideoHDREnabled: false,
+                videoHDREnabled: false,
+                automaticallyConfiguresCaptureDeviceForWideColor: false,
+                activeColorSpace: .sRGB,
                 frameRate: 60
             )
         )
+        XCTAssertFalse(configuration.automaticallyAdjustsVideoHDREnabled)
+        XCTAssertFalse(configuration.videoHDREnabled)
+        XCTAssertFalse(configuration.automaticallyConfiguresCaptureDeviceForWideColor)
+        XCTAssertEqual(configuration.activeColorSpace, .sRGB)
+    }
+
+    func testSystemVTFactoryProvidesNonNilNoOpOutputCallback() {
+        let creator = VTCompressionSessionCreatorSpy(
+            status: kVTVideoEncoderNotAvailableNowErr
+        )
+        let factory = SystemVTCompressionSessionFactory(
+            sessionCreator: creator.createSession
+        )
+
+        _ = factory.makeSession(for: validationRequest())
+
+        let request = creator.onlyRequest
+        XCTAssertNotNil(request.outputCallback as VTCompressionOutputCallback?)
+        request.outputCallback(nil, nil, noErr, [], nil)
+    }
+
+    func testSystemWriterCompatibilityUsesQuickTimeContentTypeWithoutTemporaryURL() throws {
+        let source = try String(
+            contentsOf: task3ProductionSourceURLs[0],
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(source.contains("AVAssetWriter(contentType: .quickTimeMovie)"))
+        XCTAssertFalse(source.contains("temporaryDirectory"))
+        XCTAssertFalse(source.contains("AVAssetWriter(outputURL:"))
     }
 
     func testExactModeValidatorRejectsCreateSetAndReadStatuses() {
@@ -501,7 +627,10 @@ final class RecordingCapabilityServiceTests: XCTestCase {
                             width: 1_920,
                             height: 1_080,
                             mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                            colorSpace: .sRGB,
+                            automaticallyAdjustsVideoHDREnabled: false,
+                            videoHDREnabled: false,
+                            automaticallyConfiguresCaptureDeviceForWideColor: false,
+                            activeColorSpace: .sRGB,
                             frameRate: mode.frameRate
                         )
                     )
@@ -539,19 +668,38 @@ final class RecordingCapabilityServiceTests: XCTestCase {
     private func encoderCapabilities(
         supportsFrameReordering: Bool? = true
     ) throws -> HEVCEncoderCapabilities {
-        var encoder: [String: Any] = [
+        try XCTUnwrap(
+            makeEncoderCapabilities(
+                selectedFrameReorderingValue: supportsFrameReordering.map {
+                    $0 ? kCFBooleanTrue! : kCFBooleanFalse!
+                },
+                otherFrameReorderingValue: kCFBooleanFalse!
+            )
+        )
+    }
+
+    private func makeEncoderCapabilities(
+        selectedFrameReorderingValue: Any?,
+        otherFrameReorderingValue: Any
+    ) -> HEVCEncoderCapabilities? {
+        var selectedEncoder: [String: Any] = [
             kVTVideoEncoderList_EncoderID as String: "test.hevc",
             kVTVideoEncoderList_CodecType as String: NSNumber(value: kCMVideoCodecType_HEVC)
         ]
-        if let supportsFrameReordering {
-            encoder[kVTVideoEncoderList_SupportsFrameReordering as String] = supportsFrameReordering
+        if let selectedFrameReorderingValue {
+            selectedEncoder[kVTVideoEncoderList_SupportsFrameReordering as String] =
+                selectedFrameReorderingValue
         }
-        return try XCTUnwrap(
-            HEVCEncoderCapabilities(
-                encoderID: "test.hevc",
-                supportedProperties: writableEncoderPropertyMetadata(),
-                encoderList: [encoder as NSDictionary]
-            )
+        let otherEncoder: [String: Any] = [
+            kVTVideoEncoderList_EncoderID as String: "other.hevc",
+            kVTVideoEncoderList_CodecType as String: NSNumber(value: kCMVideoCodecType_HEVC),
+            kVTVideoEncoderList_SupportsFrameReordering as String:
+                otherFrameReorderingValue
+        ]
+        return HEVCEncoderCapabilities(
+            encoderID: "test.hevc",
+            supportedProperties: writableEncoderPropertyMetadata(),
+            encoderList: [otherEncoder as NSDictionary, selectedEncoder as NSDictionary]
         )
     }
 
@@ -590,13 +738,18 @@ final class RecordingCapabilityServiceTests: XCTestCase {
     ) -> HEVCEncoderValidationRequest {
         HEVCEncoderValidationRequest(
             encoderID: "test.hevc",
-            mode: mode,
-            captureFormat: RecordingCaptureFormatCriteria(
-                width: 1_920,
-                height: 1_080,
-                mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                colorSpace: .sRGB,
-                frameRate: mode.frameRate
+            configuration: RecordingConfiguration(
+                videoMode: mode,
+                captureFormat: RecordingCaptureFormatCriteria(
+                    width: 1_920,
+                    height: 1_080,
+                    mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                    automaticallyAdjustsVideoHDREnabled: false,
+                    videoHDREnabled: false,
+                    automaticallyConfiguresCaptureDeviceForWideColor: false,
+                    activeColorSpace: .sRGB,
+                    frameRate: mode.frameRate
+                )
             )
         )
     }
@@ -691,6 +844,8 @@ final class RecordingCapabilityServiceTests: XCTestCase {
         }
     }
 
+    private func assertSendable<T: Sendable>(_: T) {}
+
     private var task3ProductionSourceURLs: [URL] {
         let recordingDirectory = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -726,15 +881,69 @@ private struct RecordingCaptureFormatSourceStub: RecordingCaptureFormatSourcing 
 
 private final class HEVCExactModeValidatorSpy: HEVCExactModeValidating, @unchecked Sendable {
     private(set) var requests: [HEVCEncoderValidationRequest] = []
-    let result: Bool
+    private let results: [Bool]
+
+    init(result: Bool) {
+        results = [result]
+    }
+
+    init(results: [Bool]) {
+        precondition(!results.isEmpty)
+        self.results = results
+    }
+
+    func validate(_ request: HEVCEncoderValidationRequest) -> Bool {
+        requests.append(request)
+        return results[min(requests.count - 1, results.count - 1)]
+    }
+}
+
+private final class WriterSettingsValidatorSpy: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedMediaTypes: [AVMediaType] = []
+    private let result: Bool
 
     init(result: Bool) {
         self.result = result
     }
 
-    func validate(_ request: HEVCEncoderValidationRequest) -> Bool {
-        requests.append(request)
+    var mediaTypes: [AVMediaType] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedMediaTypes
+    }
+
+    func validate(_ outputSettings: [String: Any], for mediaType: AVMediaType) -> Bool {
+        lock.lock()
+        storedMediaTypes.append(mediaType)
+        lock.unlock()
         return result
+    }
+}
+
+private final class VTCompressionSessionCreatorSpy: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [VTCompressionSessionCreationRequest] = []
+    private let status: OSStatus
+
+    init(status: OSStatus) {
+        self.status = status
+    }
+
+    var onlyRequest: VTCompressionSessionCreationRequest {
+        lock.lock()
+        defer { lock.unlock() }
+        precondition(requests.count == 1)
+        return requests[0]
+    }
+
+    func createSession(
+        _ request: VTCompressionSessionCreationRequest
+    ) -> (status: OSStatus, session: VTCompressionSession?) {
+        lock.lock()
+        requests.append(request)
+        lock.unlock()
+        return (status, nil)
     }
 }
 
@@ -787,6 +996,7 @@ private final class VTCompressionSessionStub: VTCompressionSessionControlling {
 private final class VTCompressionSessionFactoryStub: VTCompressionSessionCreating, @unchecked Sendable {
     let status: OSStatus
     let session: (any VTCompressionSessionControlling)?
+    private(set) var requests: [HEVCEncoderValidationRequest] = []
 
     init(
         status: OSStatus = noErr,
@@ -799,6 +1009,7 @@ private final class VTCompressionSessionFactoryStub: VTCompressionSessionCreatin
     func makeSession(
         for request: HEVCEncoderValidationRequest
     ) -> (status: OSStatus, session: (any VTCompressionSessionControlling)?) {
-        (status, status == noErr ? session : nil)
+        requests.append(request)
+        return (status, status == noErr ? session : nil)
     }
 }

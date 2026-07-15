@@ -9,6 +9,8 @@ enum RecordingVideoMode: CaseIterable, Hashable, Sendable {
     case hevc1080p30CBR
     case hevc1080p30VBR
 
+    static let fallbackOrder = allCases
+
     var is60FPS: Bool {
         switch self {
         case .hevc1080p60CBR, .hevc1080p60VBR:
@@ -57,11 +59,14 @@ struct RecordingCaptureFormatCriteria: Equatable, Hashable, Sendable {
     let width: Int32
     let height: Int32
     let mediaSubtype: OSType
-    let colorSpace: AVCaptureColorSpace
+    let automaticallyAdjustsVideoHDREnabled: Bool
+    let videoHDREnabled: Bool
+    let automaticallyConfiguresCaptureDeviceForWideColor: Bool
+    let activeColorSpace: AVCaptureColorSpace
     let frameRate: Int
 }
 
-struct RecordingConfiguration {
+struct RecordingConfiguration: Sendable {
     let videoMode: RecordingVideoMode
     let captureFormat: RecordingCaptureFormatCriteria
 
@@ -79,6 +84,22 @@ struct RecordingConfiguration {
 
     var frameDuration: CMTime {
         CMTime(value: 1, timescale: CMTimeScale(videoMode.frameRate))
+    }
+
+    var automaticallyAdjustsVideoHDREnabled: Bool {
+        captureFormat.automaticallyAdjustsVideoHDREnabled
+    }
+
+    var videoHDREnabled: Bool {
+        captureFormat.videoHDREnabled
+    }
+
+    var automaticallyConfiguresCaptureDeviceForWideColor: Bool {
+        captureFormat.automaticallyConfiguresCaptureDeviceForWideColor
+    }
+
+    var activeColorSpace: AVCaptureColorSpace {
+        captureFormat.activeColorSpace
     }
 
     let videoInputExpectsMediaDataInRealTime = true
@@ -109,8 +130,8 @@ struct RecordingConfiguration {
     var videoOutputSettings: [String: Any] {
         [
             AVVideoCodecKey: AVVideoCodecType.hevc,
-            AVVideoWidthKey: 1_920,
-            AVVideoHeightKey: 1_080,
+            AVVideoWidthKey: Int(captureFormat.width),
+            AVVideoHeightKey: Int(captureFormat.height),
             AVVideoAllowWideColorKey: false,
             AVVideoColorPropertiesKey: [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
@@ -119,6 +140,29 @@ struct RecordingConfiguration {
             ],
             AVVideoCompressionPropertiesKey: videoCompressionProperties
         ]
+    }
+
+    var videoEncoderProperties: [(VTCompressionProperty, VTCompressionPropertyValue)] {
+        var properties: [(VTCompressionProperty, VTCompressionPropertyValue)] = [
+            (.profileLevel, .string(kVTProfileLevel_HEVC_Main_AutoLevel as String)),
+            (.realTime, .boolean(true)),
+            (.allowFrameReordering, .boolean(true)),
+            (.expectedFrameRate, .integer(videoMode.frameRate)),
+            (.maxKeyFrameIntervalDuration, .integer(1))
+        ]
+        switch rateControl {
+        case let .constant(bitRate):
+            properties.append((.constantBitRate, .integer(bitRate)))
+        case let .constrainedVariable(averageBitRate, maximumBitRate, windowSeconds):
+            properties.append((.averageBitRate, .integer(averageBitRate)))
+            properties.append(
+                (
+                    .dataRateLimits,
+                    .integerArray([maximumBitRate / 8, windowSeconds])
+                )
+            )
+        }
+        return properties
     }
 
     var audioOutputSettings: [String: Any] {
@@ -132,25 +176,11 @@ struct RecordingConfiguration {
     }
 
     private var videoCompressionProperties: [String: Any] {
-        var properties: [String: Any] = [
-            AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main_AutoLevel as String,
-            AVVideoExpectedSourceFrameRateKey: videoMode.frameRate,
-            AVVideoAllowFrameReorderingKey: true,
-            kVTCompressionPropertyKey_RealTime as String: true,
-            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration as String: 1
-        ]
-
-        switch rateControl {
-        case let .constant(bitRate):
-            properties[kVTCompressionPropertyKey_ConstantBitRate as String] = bitRate
-        case let .constrainedVariable(averageBitRate, maximumBitRate, windowSeconds):
-            properties[AVVideoAverageBitRateKey] = averageBitRate
-            properties[kVTCompressionPropertyKey_DataRateLimits as String] = [
-                maximumBitRate / 8,
-                windowSeconds
-            ]
-        }
-        return properties
+        Dictionary(
+            uniqueKeysWithValues: videoEncoderProperties.map { property, value in
+                (property.key as String, value.writerValue)
+            }
+        )
     }
 }
 
@@ -170,17 +200,12 @@ enum RecordingConfigurationSelection {
 }
 
 enum RecordingConfigurationSelector {
-    private static let fallbackOrder = [
-        RecordingVideoMode.hevc1080p60CBR,
-        .hevc1080p60VBR,
-        .hevc1080p30CBR,
-        .hevc1080p30VBR
-    ]
-
     static func select(
         from snapshot: RecordingCapabilitySnapshot
     ) -> RecordingConfigurationSelection {
-        guard let videoMode = fallbackOrder.first(where: snapshot.supportedVideoModes.contains),
+        guard let videoMode = RecordingVideoMode.fallbackOrder.first(
+            where: snapshot.supportedVideoModes.contains
+        ),
               let captureFormat = snapshot.videoFormatsByMode[videoMode] else {
             return .unavailable(.cameraUnavailable)
         }
