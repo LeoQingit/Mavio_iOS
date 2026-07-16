@@ -209,6 +209,39 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ClipsMetrics.backIconSize, 20)
     }
 
+    func testAuthenticationBackButtonsKeepSafeAreaSpacingAndCircularFill() throws {
+        for path in [
+            "Mavio/App/SignUpView.swift",
+            "Mavio/App/LoginView.swift",
+            "Mavio/App/ForgotPasswordView.swift"
+        ] {
+            let source = try source(at: path)
+
+            XCTAssertTrue(
+                source.contains(".padding(.top, geometry.safeAreaInsets.top + Metrics.backButtonTopPadding)"),
+                "\(path) must keep its safe-area-aware top padding"
+            )
+            XCTAssertTrue(
+                source.contains(".background(MavioUI.Colors.inputFill, in: Circle())"),
+                "\(path) must keep the circular back-button fill"
+            )
+        }
+    }
+
+    func testNonAuthenticationBackButtonsUseNavigationAsset() throws {
+        for path in [
+            "Mavio/Features/Analysis/VideoPickerView.swift",
+            "Mavio/Features/Analysis/UploadAnalysisView.swift",
+            "Mavio/Features/Clips/ClipsView.swift",
+            "Mavio/Features/Recording/RecordingGuideView.swift"
+        ] {
+            XCTAssertTrue(
+                try source(at: path).contains("Image(MavioUI.Assets.iconNavBackNavigation)"),
+                "\(path) must use the non-authentication back asset"
+            )
+        }
+    }
+
     @MainActor
     func testAlbumDependenciesAreLazyAndStableAcrossViewReconstruction() async throws {
         let counter = MavioUIFactoryCounter()
@@ -895,6 +928,16 @@ final class MavioUITests: XCTestCase {
 
     private func containsScrollView(_ view: UIView) -> Bool {
         view is UIScrollView || view.subviews.contains(where: containsScrollView)
+    }
+
+    private func source(at relativePath: String) throws -> String {
+        let repositoryRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return try String(
+            contentsOf: repositoryRoot.appendingPathComponent(relativePath),
+            encoding: .utf8
+        )
     }
 
     @MainActor
