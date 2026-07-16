@@ -350,6 +350,7 @@ ios_package_required_swift_test_filters() {
 	NetworkRequestEpochLeaseTests/testSendSuccessAcquiresAndFinishesLease
 	NetworkRequestEpochLeaseTests/testPreCancelledSendDoesNotAdmitEpochOperationAuthOrTransport
 	NetworkRequestEpochLeaseTests/testRefreshSuccessFinishesLease
+	NetworkRequestEpochLeaseTests/testRefreshSuccessIsRejectedWhenLeaseRetiresSynchronouslyFromFinish
 	NetworkRequestEpochLeaseTests/testRefreshFailureFinishesLease
 	NetworkRequestEpochLeaseTests/testRefreshCallerCancellationFinishesLease
 	NetworkRequestEpochLeaseTests/testCallerCancellationWinsOverConsumablePublishedFailureAfterLeaseSelfRetirement
@@ -447,6 +448,7 @@ assert_ios_app_xctest_executed() {
           "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequiredAndCancelsRetiredCaller()" => false,
           "testBeginTransitionRetiresLeaseAndClosesAdmission()" => false,
           "testTransitionLinearizesBeforeConcurrentLeaseFinish()" => false,
+          "testLosingLeaseFinishPublishesRetirementBeforeTransitionCancellationLoop()" => false,
           "testLeaseFinishLinearizesBeforeLaterTransition()" => false,
           "testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken()" => false,
           "testAppAPIClientSignOutSendsRetiredATokenAndPreservesNewerBLogin()" => false,

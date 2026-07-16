@@ -673,6 +673,7 @@ assert_ios_app_coverage_xctest_executed() {
           "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequiredAndCancelsRetiredCaller()" => false,
           "testBeginTransitionRetiresLeaseAndClosesAdmission()" => false,
           "testTransitionLinearizesBeforeConcurrentLeaseFinish()" => false,
+          "testLosingLeaseFinishPublishesRetirementBeforeTransitionCancellationLoop()" => false,
           "testLeaseFinishLinearizesBeforeLaterTransition()" => false,
           "testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken()" => false,
           "testAppAPIClientSignOutSendsRetiredATokenAndPreservesNewerBLogin()" => false,
