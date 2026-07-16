@@ -584,6 +584,22 @@ actor AnalysisSessionStore {
                   !hasValidManifest(in: directory, ownerUserID: ownerUserID) else {
                 continue
             }
+            guard let sessionID = UUID(uuidString: directory.lastPathComponent) else { continue }
+            let draftManifest = directory.appendingPathComponent(".recording-draft.json")
+            if try fileType(at: draftManifest) == .typeRegular,
+               let draft = try? JSONDecoder().decode(
+                    RecordingDraft.self,
+                    from: Data(contentsOf: draftManifest)
+               ),
+               draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID),
+               !hasRecoverableRecordingDraft(
+                    in: directory,
+                    sessionID: sessionID,
+                    ownerUserID: ownerUserID
+               ) {
+                try fileManager.removeItem(at: directory)
+                continue
+            }
             for entry in try fileManager.contentsOfDirectory(
                 at: directory,
                 includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
@@ -601,14 +617,6 @@ actor AnalysisSessionStore {
                 }
                 try fileManager.removeItem(at: entry)
             }
-            guard let sessionID = UUID(uuidString: directory.lastPathComponent) else { continue }
-            let canonicalOutput = directory.appendingPathComponent(
-                RecordingDraft.canonicalOutputFileName(for: sessionID)
-            )
-            if try fileType(at: canonicalOutput) == .typeSymbolicLink {
-                try fileManager.removeItem(at: canonicalOutput)
-            }
-            let draftManifest = directory.appendingPathComponent(".recording-draft.json")
             if try fileType(at: draftManifest) == .typeRegular,
                !hasRecoverableRecordingDraft(
                     in: directory,

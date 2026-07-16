@@ -619,6 +619,52 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertTrue(drafts.isEmpty)
     }
 
+    func testOrphanCleanupRemovesInvalidDraftWithDirectoryOutputAndStructuralChildren() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 11)
+        let directoryOutputDraft = try await store.createRecordingDraft(
+            startedAt: Date(),
+            identity: identity
+        )
+        try FileManager.default.createDirectory(
+            at: directoryOutputDraft.output,
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: directoryOutputDraft.directory.appendingPathComponent("thumbnails"),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: directoryOutputDraft.directory.appendingPathComponent("exports"),
+            withIntermediateDirectories: true
+        )
+
+        let missingOutputDraft = try await store.createRecordingDraft(
+            startedAt: Date().addingTimeInterval(1),
+            identity: identity
+        )
+        try FileManager.default.createDirectory(
+            at: missingOutputDraft.directory.appendingPathComponent("thumbnails"),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: missingOutputDraft.directory.appendingPathComponent("exports"),
+            withIntermediateDirectories: true
+        )
+
+        try await store.removeOrphanRecordingTemporaryFiles(
+            ownerUserID: identity.userID,
+            includingUncommittedOutputs: true
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directoryOutputDraft.directory.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingOutputDraft.directory.path))
+        let drafts = try await store.listRecordingDrafts(ownerUserID: identity.userID)
+        XCTAssertTrue(drafts.isEmpty)
+    }
+
     func testOrphanCleanupRejectsSymlinkAndWrongOwnerDraftOutputsWithoutFollowingTargets() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -97,10 +97,7 @@ struct MainTabView: View {
                                     UploadAnalysisView(
                                         sessionID: id,
                                         coordinator: coordinator,
-                                        flow: flow,
-                                        onRecordingPresentation: {
-                                            recordingIntegration.present($0)
-                                        }
+                                        flow: flow
                                     )
                                 case .clips(let id):
                                     ClipsView(
@@ -170,6 +167,11 @@ struct MainTabView: View {
             }
             #endif
             await coordinator.reload()
+            await MainTabRecordingPresentationAction.perform(
+                coordinator: coordinator,
+                flow: flow,
+                present: { recordingIntegration.present($0) }
+            )
             #if DEBUG
             if let rawID = ProcessInfo.processInfo.environment["MAVIO_DEBUG_CLIPS_SESSION_ID"],
                let sessionID = UUID(uuidString: rawID),
@@ -189,6 +191,15 @@ struct MainTabView: View {
                     return
                 }
                 flow.showClipsAfterCompletion(sessionID)
+            }
+        }
+        .onChange(of: coordinator.recordingPresentationSessionID) { _, _ in
+            Task { @MainActor in
+                await MainTabRecordingPresentationAction.perform(
+                    coordinator: coordinator,
+                    flow: flow,
+                    present: { recordingIntegration.present($0) }
+                )
             }
         }
         .onChange(of: flow.path) { previous, current in
@@ -497,6 +508,24 @@ enum MainTabLogoutAction {
         await coordinator.pauseForLogout()
         await clearSession()
         onLogout()
+    }
+}
+
+@MainActor
+enum MainTabRecordingPresentationAction {
+    static func perform(
+        coordinator: AnalysisSessionCoordinator,
+        flow: HomeAnalysisFlow,
+        present: @MainActor (CameraToast) -> Void
+    ) async {
+        guard let sessionID = coordinator.recordingPresentationSessionID,
+              let presentation = await coordinator.consumeRecordingPresentation(
+                for: sessionID
+              ) else {
+            return
+        }
+        if presentation == .recordingFailed { flow.showHome() }
+        present(presentation)
     }
 }
 

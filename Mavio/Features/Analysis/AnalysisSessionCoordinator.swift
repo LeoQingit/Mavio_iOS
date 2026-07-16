@@ -40,18 +40,31 @@ private final class RecordingFinalizationBackgroundWait {
     }
 
     func start(using backgroundTasks: RecordingFinalizationBackgroundTasks) {
-        end = backgroundTasks.begin { [weak self] in
-            guard let self else { return }
-            expired = true
-            task.cancel()
-            finish()
+        let acquiredEnd = backgroundTasks.begin { [weak self] in
+            self?.expire()
         }
+        guard let acquiredEnd else {
+            expire()
+            return
+        }
+        guard !expired else {
+            acquiredEnd()
+            return
+        }
+        end = acquiredEnd
     }
 
     func finish() {
         let end = end
         self.end = nil
         end?()
+    }
+
+    private func expire() {
+        guard !expired else { return }
+        expired = true
+        task.cancel()
+        finish()
     }
 }
 
@@ -282,6 +295,7 @@ final class AnalysisSessionCoordinator {
 
     private(set) var recordingPresentationSessionID: UUID?
     private var recordingPresentationToast: CameraToast?
+    private var recordingPresentationIdentity: UserSessionIdentity?
 
     var recordingFailureSessionID: UUID? {
         recordingPresentationToast == .recordingFailed
@@ -862,14 +876,29 @@ final class AnalysisSessionCoordinator {
         }
     }
 
-    func consumeRecordingFailurePresentation(for sessionID: UUID) -> CameraToast? {
+    func consumeRecordingFailurePresentation(for sessionID: UUID) async -> CameraToast? {
         guard recordingFailureSessionID == sessionID else { return nil }
-        return consumeRecordingPresentation(for: sessionID)
+        return await consumeRecordingPresentation(for: sessionID)
     }
 
-    func consumeRecordingPresentation(for sessionID: UUID) -> CameraToast? {
+    func consumeRecordingPresentation(for sessionID: UUID) async -> CameraToast? {
         guard recordingPresentationSessionID == sessionID,
-              let toast = recordingPresentationToast else { return nil }
+              let toast = recordingPresentationToast,
+              let identity = recordingPresentationIdentity else { return nil }
+        let currentIdentity = await userCore.currentIdentity()
+        let isCurrentEvent = recordingPresentationSessionID == sessionID
+            && recordingPresentationToast == toast
+            && recordingPresentationIdentity == identity
+        guard isCurrentEvent, currentIdentity == identity else {
+            if isCurrentEvent { clearRecordingPresentation() }
+            return nil
+        }
+        if toast != .recordingFailed {
+            guard self.session(id: sessionID)?.ownerUserID == identity.userID else {
+                clearRecordingPresentation()
+                return nil
+            }
+        }
         clearRecordingPresentation()
         return toast
     }
@@ -1380,32 +1409,36 @@ final class AnalysisSessionCoordinator {
         outputURL: URL,
         handle: RecordingFinalizationHandle
     ) async throws -> PreparedRecordedSource {
-        let outcome: RecordingFinalizationOutcome
-        if handle.isCompleted {
-            outcome = try await recordedSourcePreparationService.awaitFinalization(handle)
-        } else {
-            let task = Task {
-                try await recordedSourcePreparationService.awaitFinalization(handle)
-            }
-            let wait = RecordingFinalizationBackgroundWait(task: task)
-            wait.start(using: recordingFinalizationBackgroundTasks)
-            defer { wait.finish() }
-            do {
-                outcome = try await withTaskCancellationHandler {
-                    try await task.value
-                } onCancel: {
-                    task.cancel()
-                }
-            } catch is CancellationError where wait.expired {
-                throw RecordedSourcePreparationError.writerFinalizationExpired
-            } catch {
-                throw error
-            }
-        }
+        let outcome = try await awaitRecordedFinalization(handle)
         return try await recordedSourcePreparationService.prepare(
             outputURL: outputURL,
             finalizationOutcome: outcome
         )
+    }
+
+    private func awaitRecordedFinalization(
+        _ handle: RecordingFinalizationHandle
+    ) async throws -> RecordingFinalizationOutcome {
+        if handle.isCompleted {
+            return try await recordedSourcePreparationService.awaitFinalization(handle)
+        }
+        let task = Task {
+            try await recordedSourcePreparationService.awaitFinalization(handle)
+        }
+        let wait = RecordingFinalizationBackgroundWait(task: task)
+        wait.start(using: recordingFinalizationBackgroundTasks)
+        defer { wait.finish() }
+        do {
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } catch is CancellationError where wait.expired {
+            throw RecordedSourcePreparationError.writerFinalizationExpired
+        } catch {
+            throw error
+        }
     }
 
     private func formalizeRecordedSource(
@@ -1518,13 +1551,15 @@ final class AnalysisSessionCoordinator {
               session(id: expectedSession.id) == expectedSession else {
             throw AnalysisSessionCoordinatorError.staleUser
         }
-        recordingPresentationSessionID = expectedSession.id
         recordingPresentationToast = .recordingStopped
+        recordingPresentationIdentity = capturedIdentity
+        recordingPresentationSessionID = expectedSession.id
     }
 
     private func clearRecordingPresentation() {
         recordingPresentationSessionID = nil
         recordingPresentationToast = nil
+        recordingPresentationIdentity = nil
     }
 
     private func waitForRecordedAnalysisStart(
@@ -1571,8 +1606,9 @@ final class AnalysisSessionCoordinator {
         sessions.removeAll { $0.id == sessionID }
         pathsBySessionID[sessionID] = nil
         if visibleSessionID == sessionID { visibleSessionID = nil }
-        recordingPresentationSessionID = sessionID
         recordingPresentationToast = .recordingFailed
+        recordingPresentationIdentity = capturedIdentity
+        recordingPresentationSessionID = sessionID
     }
 
     private func unresolvedRecordingDraft(

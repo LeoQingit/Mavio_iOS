@@ -32,19 +32,16 @@ struct UploadAnalysisView: View {
     let sessionID: UUID
     let coordinator: AnalysisSessionCoordinator
     let flow: HomeAnalysisFlow
-    let onRecordingPresentation: (CameraToast) -> Void
     @State private var isPermissionAlertVisible = false
 
     init(
         sessionID: UUID,
         coordinator: AnalysisSessionCoordinator,
-        flow: HomeAnalysisFlow,
-        onRecordingPresentation: @escaping (CameraToast) -> Void = { _ in }
+        flow: HomeAnalysisFlow
     ) {
         self.sessionID = sessionID
         self.coordinator = coordinator
         self.flow = flow
-        self.onRecordingPresentation = onRecordingPresentation
     }
 
     var body: some View {
@@ -97,10 +94,6 @@ struct UploadAnalysisView: View {
             )
         } message: {
             Text("Allow photo library access in Settings to choose videos.")
-        }
-        .onAppear(perform: handleRecordingPresentation)
-        .onChange(of: coordinator.recordingPresentationSessionID) { _, _ in
-            handleRecordingPresentation()
         }
     }
 
@@ -170,17 +163,6 @@ struct UploadAnalysisView: View {
         coordinator.retrySession(session.id)
     }
 
-    func handleUnrecoverableRecordingFailure() {
-        handleRecordingPresentation()
-    }
-
-    func handleRecordingPresentation() {
-        guard let presentation = coordinator.consumeRecordingPresentation(for: sessionID) else {
-            return
-        }
-        if presentation == .recordingFailed { flow.showHome() }
-        onRecordingPresentation(presentation)
-    }
 }
 
 struct UploadPermissionAlertActions: View {

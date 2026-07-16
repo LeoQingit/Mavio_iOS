@@ -6,6 +6,61 @@ import XCTest
 
 @MainActor
 final class AnalysisSessionCoordinatorTests: XCTestCase {
+    func testRejectedFinalizationBackgroundTaskBecomesManualRetryWithoutCancellingWriter() async throws {
+        let backgroundTasks = RecordingFinalizationBackgroundTaskProbe()
+        backgroundTasks.rejectNextAcquisition()
+        let inspection = RecordedInspectionCountProbe()
+        let registry = RecordingFinalizationRegistry()
+        let runner = NonblockingAnalysisProbe()
+        let fixture = try await makeRecordedPreparationFixture(
+            sourceInspection: { _ in inspection.inspect() },
+            finalizationRegistry: registry,
+            finalizationBackgroundTasks: backgroundTasks.dependencies,
+            runner: { source, _, _, _ in await runner.run(sourceURL: source) }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3)
+        )
+
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+        await backgroundTasks.waitUntilStarted()
+        for _ in 0..<200 where fixture.coordinator.analysisTaskToken(sessionID: sessionID) != nil {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(backgroundTasks.beginCount, 1)
+        XCTAssertEqual(backgroundTasks.endCount, 0)
+        XCTAssertEqual(inspection.invocationCount, 0)
+        XCTAssertFalse(finalization.handle.isCompleted)
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: sessionID))
+        XCTAssertEqual(fixture.coordinator.session(id: sessionID)?.state, .failed)
+        XCTAssertEqual(fixture.coordinator.session(id: sessionID)?.failureKind, .preparing)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.output.path))
+        let invocationCount = await runner.invocationCount
+        XCTAssertEqual(invocationCount, 0)
+        let identity = preparation.reservation.identity
+        let retained = await registry.handle(
+            sessionID: sessionID,
+            recordingIdentity: UserSessionIdentity(
+                userID: identity.userID,
+                generation: preparation.draftPaths.draft.finalizationOwnerGeneration
+            ),
+            requestingIdentity: identity
+        )
+        XCTAssertNotNil(retained)
+
+        await finalization.succeed()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+
+        XCTAssertEqual(backgroundTasks.endCount, 0)
+        XCTAssertEqual(inspection.invocationCount, 0)
+        XCTAssertEqual(fixture.coordinator.session(id: sessionID)?.state, .failed)
+    }
+
     func testFinalizationBackgroundTaskExpirationLeavesManualRetryWithoutCancellingWriter() async throws {
         let backgroundTasks = RecordingFinalizationBackgroundTaskProbe()
         let inspection = RecordedInspectionCountProbe()
@@ -64,10 +119,10 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
     func testFinalizationBackgroundTaskEndsBeforeInspectionAfterWriterSettles() async throws {
         let backgroundTasks = RecordingFinalizationBackgroundTaskProbe()
-        let inspection = RecordedInspectionCountProbe()
+        let inspection = SuspendedRecordedInspectionProbe()
         let runner = AnalysisStartProbe()
         let fixture = try await makeRecordedPreparationFixture(
-            sourceInspection: { _ in inspection.inspect() },
+            sourceInspection: { _ in try await inspection.inspect() },
             finalizationBackgroundTasks: backgroundTasks.dependencies,
             runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
         )
@@ -81,12 +136,17 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
         await backgroundTasks.waitUntilStarted()
         await finalization.succeed()
-        await runner.waitUntilStarted()
+        await inspection.waitUntilStarted()
 
         XCTAssertEqual(backgroundTasks.beginCount, 1)
         XCTAssertEqual(backgroundTasks.endCount, 1)
-        XCTAssertEqual(inspection.invocationCount, 1)
+        let inspectionCount = await inspection.invocationCount
+        XCTAssertEqual(inspectionCount, 1)
+        let analysisCount = await runner.invocationCount
+        XCTAssertEqual(analysisCount, 0)
 
+        await inspection.release()
+        await runner.waitUntilStarted()
         await runner.release()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
     }
@@ -140,7 +200,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
     }
 
-    func testConditionalRecordingStoppedPresentationWaitsForValidatedPartial() async throws {
+    func testRootRecordingPresentationDeliversValidatedPartialOnceAfterBack() async throws {
         let runner = AnalysisStartProbe()
         let fixture = try await makeRecordedPreparationFixture(
             runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
@@ -153,6 +213,10 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             terminalEvent: RecordingTerminalEvent(reason: .runtimeError)
         )
         let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+        let flow = HomeAnalysisFlow()
+        flow.showAnalysis(sessionID)
+        fixture.coordinator.leaveSession(sessionID, destination: .home)
+        flow.showHome()
 
         XCTAssertNil(fixture.coordinator.recordingPresentationSessionID)
 
@@ -160,26 +224,28 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await runner.waitUntilStarted()
 
         XCTAssertEqual(fixture.coordinator.recordingPresentationSessionID, sessionID)
-        let flow = HomeAnalysisFlow()
-        flow.showAnalysis(sessionID)
         var presentations: [CameraToast] = []
-        let upload = UploadAnalysisView(
-            sessionID: sessionID,
+        await MainTabRecordingPresentationAction.perform(
             coordinator: fixture.coordinator,
             flow: flow,
-            onRecordingPresentation: { presentations.append($0) }
+            present: { presentations.append($0) }
         )
-        upload.handleRecordingPresentation()
+        await MainTabRecordingPresentationAction.perform(
+            coordinator: fixture.coordinator,
+            flow: flow,
+            present: { presentations.append($0) }
+        )
 
-        XCTAssertEqual(flow.path, [.analysis(sessionID)])
+        XCTAssertTrue(flow.path.isEmpty)
         XCTAssertEqual(presentations, [.recordingStopped])
-        XCTAssertNil(fixture.coordinator.consumeRecordingPresentation(for: sessionID))
+        let consumedAgain = await fixture.coordinator.consumeRecordingPresentation(for: sessionID)
+        XCTAssertNil(consumedAgain)
 
         await runner.release()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
     }
 
-    func testConditionalRecordingPresentationIsSuppressedForStaleIdentity() async throws {
+    func testRootRecordingPresentationSuppressesPublishedResultAfterIdentityBecomesStale() async throws {
         let runner = AnalysisStartProbe()
         let fixture = try await makeRecordedPreparationFixture(
             runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
@@ -193,13 +259,94 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
         let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
 
-        await fixture.userCore.update(user: User(id: "user-b"))
         await finalization.succeed()
-        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+        await runner.waitUntilStarted()
+        XCTAssertEqual(fixture.coordinator.recordingPresentationSessionID, sessionID)
+        await fixture.userCore.update(user: User(id: "user-b"))
+        let flow = HomeAnalysisFlow()
+        flow.showHome()
+        var presentations: [CameraToast] = []
+
+        await MainTabRecordingPresentationAction.perform(
+            coordinator: fixture.coordinator,
+            flow: flow,
+            present: { presentations.append($0) }
+        )
 
         XCTAssertNil(fixture.coordinator.recordingPresentationSessionID)
-        let invocationCount = await runner.invocationCount
-        XCTAssertEqual(invocationCount, 0)
+        XCTAssertTrue(presentations.isEmpty)
+        XCTAssertTrue(flow.path.isEmpty)
+        await runner.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+    }
+
+    func testRootRecordingPresentationForcesHomeAfterBackBeforeUnrecoverableResult() async throws {
+        let fixture = try await makeRecordedPreparationFixture(
+            inspection: RecordedSourceInspection(
+                videoTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(3))],
+                audioTimeRanges: [],
+                byteCount: 3,
+                modificationDate: Date()
+            )
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3),
+            terminalEvent: RecordingTerminalEvent(reason: .writerFailure)
+        )
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+        let flow = HomeAnalysisFlow()
+        flow.showAnalysis(sessionID)
+        fixture.coordinator.leaveSession(sessionID, destination: .home)
+        flow.showHome()
+
+        await finalization.succeed()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+        var presentations: [CameraToast] = []
+
+        await MainTabRecordingPresentationAction.perform(
+            coordinator: fixture.coordinator,
+            flow: flow,
+            present: { presentations.append($0) }
+        )
+
+        XCTAssertTrue(flow.path.isEmpty)
+        XCTAssertEqual(presentations, [.recordingFailed])
+        XCTAssertNil(fixture.coordinator.session(id: sessionID))
+    }
+
+    func testRootRecordingPresentationEmitsNothingForRecoverablePreparationFailureAfterBack() async throws {
+        let fixture = try await makeRecordedPreparationFixture(
+            sourceInspection: { _ in throw RecordedSourceInspectionFailure.temporarilyUnavailable }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3),
+            terminalEvent: RecordingTerminalEvent(reason: .runtimeError)
+        )
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+        let flow = HomeAnalysisFlow()
+        flow.showAnalysis(sessionID)
+        fixture.coordinator.leaveSession(sessionID, destination: .home)
+        flow.showHome()
+
+        await finalization.succeed()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+        var presentations: [CameraToast] = []
+
+        await MainTabRecordingPresentationAction.perform(
+            coordinator: fixture.coordinator,
+            flow: flow,
+            present: { presentations.append($0) }
+        )
+
+        XCTAssertTrue(presentations.isEmpty)
+        XCTAssertTrue(flow.path.isEmpty)
+        XCTAssertEqual(fixture.coordinator.session(id: sessionID)?.failureKind, .preparing)
     }
 
     func testRecordedPreparationMovesSourceCorrectsManifestAndStartsThumbnailAsynchronously() async throws {
@@ -943,19 +1090,20 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         coordinator.retrySession(draft.draft.sessionID)
         await coordinator.waitForAnalysisWorker(sessionID: draft.draft.sessionID)
-        let upload = UploadAnalysisView(
-            sessionID: draft.draft.sessionID,
+        await MainTabRecordingPresentationAction.perform(
             coordinator: coordinator,
             flow: flow,
-            onRecordingPresentation: { presentations.append($0) }
+            present: { presentations.append($0) }
         )
-        upload.handleUnrecoverableRecordingFailure()
 
         XCTAssertNil(coordinator.session(id: draft.draft.sessionID))
         XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.path))
         XCTAssertEqual(flow.path, [])
         XCTAssertEqual(presentations, [.recordingFailed])
-        XCTAssertNil(coordinator.consumeRecordingFailurePresentation(for: draft.draft.sessionID))
+        let consumedAgain = await coordinator.consumeRecordingFailurePresentation(
+            for: draft.draft.sessionID
+        )
+        XCTAssertNil(consumedAgain)
     }
 
     func testRecordedProvisionalPostCreateIdentityRaceRollsBackCapturedOwnerDirectory() async throws {
@@ -1381,8 +1529,12 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
     }
 
     func testPendingWriterLogoutReleasesWorkerSlotBeforeFinalizationSettles() async throws {
+        let backgroundTasks = RecordingFinalizationBackgroundTaskProbe()
+        let inspection = RecordedInspectionCountProbe()
         let runner = NonblockingAnalysisProbe()
         let fixture = try await makeRecordedPreparationFixture(
+            sourceInspection: { _ in inspection.inspect() },
+            finalizationBackgroundTasks: backgroundTasks.dependencies,
             runner: { source, _, _, _ in await runner.run(sourceURL: source) }
         )
         let unrelated = makeSession(owner: "user-a")
@@ -1401,6 +1553,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             provisionalDuration: recordedTime(3)
         )
         let recordedID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+        await backgroundTasks.waitUntilStarted()
 
         await fixture.coordinator.pauseForLogout()
         await fixture.coordinator.reload()
@@ -1414,8 +1567,14 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let invocationCountBeforeSettlement = await runner.invocationCount
         XCTAssertEqual(invocationCountBeforeSettlement, 1)
         XCTAssertFalse(finalization.handle.isCompleted)
+        XCTAssertEqual(backgroundTasks.beginCount, 1)
+        XCTAssertEqual(backgroundTasks.endCount, 1)
+        XCTAssertEqual(inspection.invocationCount, 0)
 
         await finalization.succeed()
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertEqual(backgroundTasks.endCount, 1)
+        XCTAssertEqual(inspection.invocationCount, 0)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: recordedID)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: unrelated.id)
     }
@@ -4270,6 +4429,7 @@ private final class RecordingFinalizationBackgroundTaskProbe {
     private(set) var endCount = 0
     private var expiration: (@MainActor @Sendable () -> Void)?
     private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var rejectsNextAcquisition = false
 
     var dependencies: RecordingFinalizationBackgroundTasks {
         RecordingFinalizationBackgroundTasks { [weak self] expiration in
@@ -4279,6 +4439,11 @@ private final class RecordingFinalizationBackgroundTaskProbe {
             let waiters = startWaiters
             startWaiters.removeAll()
             waiters.forEach { $0.resume() }
+            if rejectsNextAcquisition {
+                rejectsNextAcquisition = false
+                self.expiration = nil
+                return nil
+            }
             return { [weak self] in self?.endCount += 1 }
         }
     }
@@ -4291,6 +4456,41 @@ private final class RecordingFinalizationBackgroundTaskProbe {
     func expire() {
         expiration?()
         expiration = nil
+    }
+
+    func rejectNextAcquisition() {
+        rejectsNextAcquisition = true
+    }
+}
+
+private actor SuspendedRecordedInspectionProbe {
+    private(set) var invocationCount = 0
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func inspect() async throws -> RecordedSourceInspection {
+        invocationCount += 1
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+        await withCheckedContinuation { continuation = $0 }
+        try Task.checkCancellation()
+        return RecordedSourceInspection(
+            videoTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(3))],
+            audioTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(3))],
+            byteCount: 3,
+            modificationDate: Date(timeIntervalSince1970: 3_000)
+        )
+    }
+
+    func waitUntilStarted() async {
+        if invocationCount > 0 { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
     }
 }
 
