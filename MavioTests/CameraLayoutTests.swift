@@ -132,25 +132,145 @@ final class CameraLayoutTests: XCTestCase {
             )
 
             let previewImage = render(previewHosted.window)
-            assertPatchContains(
+            assertPixel(
                 image: previewImage,
-                around: CGPoint(x: previewRender.alignmentFrame.midX, y: previewRender.alignmentFrame.minY),
-                color: RGB(147, 224, 3),
+                at: CGPoint(
+                    x: previewRender.alignmentFrame.midX,
+                    y: floor(previewRender.alignmentFrame.minY)
+                ),
+                equals: RGB(147, 224, 3),
                 tolerance: 55
             )
-            assertPatchContains(
+            assertPixel(
                 image: previewImage,
-                around: CGPoint(x: previewRender.recordFrame.midX, y: previewRender.recordFrame.midY),
-                color: RGB(255, 255, 255),
+                at: CGPoint(
+                    x: previewRender.alignmentFrame.midX,
+                    y: floor(previewRender.alignmentFrame.minY) - 1
+                ),
+                equals: RGB(2, 2, 3),
+                tolerance: 3
+            )
+            assertPixel(
+                image: previewImage,
+                at: CGPoint(
+                    x: previewRender.alignmentFrame.midX,
+                    y: floor(previewRender.alignmentFrame.minY) + 4
+                ),
+                equals: RGB(17, 24, 3),
+                tolerance: 4
+            )
+            for x in [
+                floor(previewRender.alignmentFrame.minX) - 1,
+                ceil(previewRender.alignmentFrame.maxX),
+            ] {
+                assertPixel(
+                    image: previewImage,
+                    at: CGPoint(x: x, y: floor(previewRender.alignmentFrame.midY)),
+                    equals: RGB(147, 224, 3),
+                    tolerance: 55
+                )
+            }
+            for x in [
+                floor(previewRender.alignmentFrame.minX) - 2,
+                ceil(previewRender.alignmentFrame.maxX) + 1,
+            ] {
+                assertPixel(
+                    image: previewImage,
+                    at: CGPoint(x: x, y: floor(previewRender.alignmentFrame.midY)),
+                    equals: RGB(2, 2, 3),
+                    tolerance: 3
+                )
+            }
+            assertPixel(
+                image: previewImage,
+                at: CGPoint(
+                    x: previewRender.recordFrame.midX,
+                    y: floor(previewRender.recordFrame.minY)
+                ),
+                equals: RGB(255, 255, 255),
+                tolerance: 3
+            )
+            assertPixel(
+                image: previewImage,
+                at: CGPoint(
+                    x: previewRender.recordFrame.midX,
+                    y: floor(previewRender.recordFrame.minY) - 2
+                ),
+                equals: RGB(2, 2, 3),
+                tolerance: 3
+            )
+            for x in [
+                floor(previewRender.recordFrame.minX),
+                ceil(previewRender.recordFrame.maxX) - 1,
+            ] {
+                assertPixel(
+                    image: previewImage,
+                    at: CGPoint(x: x, y: previewRender.recordFrame.midY),
+                    equals: RGB(255, 255, 255),
+                    tolerance: 3
+                )
+            }
+            for x in [
+                floor(previewRender.recordFrame.minX) - 2,
+                ceil(previewRender.recordFrame.maxX) + 1,
+            ] {
+                assertPixel(
+                    image: previewImage,
+                    at: CGPoint(x: x, y: previewRender.recordFrame.midY),
+                    equals: RGB(2, 2, 3),
+                    tolerance: 3
+                )
+            }
+            assertPixel(
+                image: previewImage,
+                at: CGPoint(
+                    x: previewRender.closeFrame.minX,
+                    y: previewRender.closeFrame.midY
+                ),
+                equals: RGB(23, 23, 24),
+                tolerance: 3
+            )
+            assertPixel(
+                image: previewImage,
+                at: CGPoint(
+                    x: previewRender.closeFrame.minX - 1,
+                    y: previewRender.closeFrame.midY
+                ),
+                equals: RGB(2, 2, 3),
+                tolerance: 3
+            )
+            assertPixel(
+                image: previewImage,
+                at: CGPoint(
+                    x: previewRender.closeFrame.maxX - 1,
+                    y: previewRender.closeFrame.midY
+                ),
+                equals: RGB(23, 23, 24),
+                tolerance: 3
+            )
+            assertPixel(
+                image: previewImage,
+                at: CGPoint(
+                    x: previewRender.closeFrame.maxX,
+                    y: previewRender.closeFrame.midY
+                ),
+                equals: RGB(2, 2, 3),
+                tolerance: 3
+            )
+            assertPixel(
+                image: previewImage,
+                at: CGPoint(x: previewRender.recordFrame.midX, y: previewRender.recordFrame.midY),
+                equals: RGB(255, 255, 255),
                 tolerance: 20
             )
-            assertPatchContains(
-                image: previewImage,
-                around: CGPoint(x: previewRender.closeFrame.midX, y: previewRender.closeFrame.midY),
-                color: RGB(255, 255, 255),
-                tolerance: 40
+            let previewPixels = try XCTUnwrap(RenderedImagePixels(image: previewImage))
+            XCTAssertGreaterThan(
+                previewPixels.count(in: previewRender.captionFrame) { color in
+                    color.red > 180 && color.green > 180 && color.blue > 180
+                },
+                80,
+                "Caption glyphs must be rendered for \(orientation)"
             )
-            XCTAssertEqual(previewRender.caption, CameraLayout.caption)
 
             fixture.model.recordButtonTapped()
             await fixture.waitForCaptureStart()
@@ -162,10 +282,10 @@ final class CameraLayoutTests: XCTestCase {
                 visualState: fixture.model.visualState
             )
             let startingImage = render(startingHosted.window)
-            assertPatchContains(
+            assertPixel(
                 image: startingImage,
-                around: CGPoint(x: startingRender.recordFrame.midX, y: startingRender.recordFrame.midY),
-                color: RGB(255, 59, 48),
+                at: CGPoint(x: startingRender.recordFrame.midX, y: startingRender.recordFrame.midY),
+                equals: RGB(255, 59, 48),
                 tolerance: 20
             )
 
@@ -192,70 +312,100 @@ final class CameraLayoutTests: XCTestCase {
     }
 
     func testHostedInitializationRecordingAndUploadExitVisibilityEndpoints() async {
-        let initializing = CameraLayoutFixture()
-        initializing.capture.suspendPreparation = true
-        initializing.analysis.suspendReservation = true
-        let initHosted = hostCamera(initializing, orientation: .landscapeRight)
-        await initializing.capture.waitUntilPreparationStarted()
-        await settle(initHosted)
-        let viewport = viewport(for: .landscapeRight)
-        let initRender = CameraLayout.renderModel(
-            in: viewport,
-            visualState: initializing.model.visualState
-        )
-        XCTAssertTrue(initRender.visualState.showsInitializationSpinner)
-        XCTAssertTrue(initRender.visualState.showsClose)
-        XCTAssertEqual(initRender.visualState.recordControl, .hidden)
-        assertPixel(
-            image: render(initHosted.window),
-            at: CGPoint(x: initRender.recordFrame.midX, y: initRender.recordFrame.midY),
-            equals: RGB(12, 12, 16),
-            tolerance: 3
-        )
-        initializing.model.close()
-        initializing.capture.finishPreparation()
-        initializing.analysis.finishReservation()
-        initHosted.window.isHidden = true
+        for orientation in [
+            RecordingLandscapeOrientation.landscapeLeft,
+            .landscapeRight,
+        ] {
+            let initializing = CameraLayoutFixture(orientation: orientation)
+            initializing.capture.suspendPreparation = true
+            initializing.analysis.suspendReservation = true
+            let initHosted = hostCamera(initializing, orientation: orientation)
+            await initializing.capture.waitUntilPreparationStarted()
+            await settle(initHosted)
+            let viewport = viewport(for: orientation)
+            let initRender = CameraLayout.renderModel(
+                in: viewport,
+                visualState: initializing.model.visualState
+            )
+            XCTAssertTrue(initRender.visualState.showsInitializationSpinner)
+            XCTAssertTrue(initRender.visualState.showsClose)
+            XCTAssertEqual(initRender.visualState.recordControl, .hidden)
+            let initImage = render(initHosted.window)
+            let initializationSpinnerFrame = CGRect(
+                x: (viewport.size.width - initRender.spinnerSize) / 2,
+                y: (viewport.size.height - initRender.spinnerSize) / 2,
+                width: initRender.spinnerSize,
+                height: initRender.spinnerSize
+            )
+            XCTAssertGreaterThan(
+                RenderedImagePixels(image: initImage)?.count(in: initializationSpinnerFrame) {
+                    $0.distance(to: RGB(12, 12, 16)) > 12
+                } ?? 0,
+                12,
+                "The initialization spinner region must contain spinner-specific pixels"
+            )
+            assertPixel(
+                image: initImage,
+                at: CGPoint(x: initRender.recordFrame.midX, y: initRender.recordFrame.midY),
+                equals: RGB(12, 12, 16),
+                tolerance: 3
+            )
+            initializing.model.close()
+            initializing.capture.finishPreparation()
+            initializing.analysis.finishReservation()
+            initHosted.window.isHidden = true
 
-        let recording = CameraLayoutFixture()
-        await recording.enterPreview()
-        recording.model.recordButtonTapped()
-        await recording.waitForCaptureStart()
-        recording.capture.emit(.recordingStarted(time(10.25)))
-        await recording.waitForState(.recording)
-        let recordingHosted = hostCamera(recording, orientation: .landscapeRight)
-        await settle(recordingHosted)
-        let recordingRender = CameraLayout.renderModel(
-            in: viewport,
-            visualState: recording.model.visualState
-        )
-        XCTAssertEqual(recordingRender.visualState.recordControl, .active)
-        assertPatchContains(
-            image: render(recordingHosted.window),
-            around: CGPoint(x: recordingRender.recordFrame.midX, y: recordingRender.recordFrame.midY),
-            color: RGB(255, 59, 48),
-            tolerance: 20
-        )
+            let recording = CameraLayoutFixture(orientation: orientation)
+            await recording.enterPreview()
+            recording.model.recordButtonTapped()
+            await recording.waitForCaptureStart()
+            recording.capture.emit(.recordingStarted(time(10.25)))
+            await recording.waitForState(.recording)
+            let recordingHosted = hostCamera(recording, orientation: orientation)
+            await settle(recordingHosted)
+            let recordingRender = CameraLayout.renderModel(
+                in: viewport,
+                visualState: recording.model.visualState
+            )
+            XCTAssertEqual(recordingRender.visualState.recordControl, .active)
+            assertPixel(
+                image: render(recordingHosted.window),
+                at: CGPoint(
+                    x: recordingRender.recordFrame.midX,
+                    y: recordingRender.recordFrame.midY
+                ),
+                equals: RGB(255, 59, 48),
+                tolerance: 20
+            )
 
-        recording.clock.hostTime = time(12)
-        recording.model.recordButtonTapped()
-        let exitHosted = hostCamera(recording, orientation: .landscapeRight)
-        await settle(exitHosted)
-        let exitRender = CameraLayout.renderModel(
-            in: viewport,
-            visualState: recording.model.visualState
-        )
-        XCTAssertEqual(exitRender.visualState.recordControl, .stoppingSpinner)
-        XCTAssertEqual(exitRender.visualState.previewOpacity, 0)
-        XCTAssertFalse(exitRender.visualState.showsClose)
-        assertPatchContains(
-            image: render(exitHosted.window),
-            around: CGPoint(x: exitRender.recordFrame.midX, y: exitRender.recordFrame.minY),
-            color: RGB(255, 255, 255),
-            tolerance: 30
-        )
-        recordingHosted.window.isHidden = true
-        exitHosted.window.isHidden = true
+            recording.clock.hostTime = time(12)
+            recording.model.recordButtonTapped()
+            let exitHosted = hostCamera(recording, orientation: orientation)
+            await settle(exitHosted)
+            let exitRender = CameraLayout.renderModel(
+                in: viewport,
+                visualState: recording.model.visualState
+            )
+            XCTAssertEqual(exitRender.visualState.recordControl, .stoppingSpinner)
+            XCTAssertEqual(exitRender.visualState.previewOpacity, 0)
+            XCTAssertFalse(exitRender.visualState.showsClose)
+            let exitPixels = RenderedImagePixels(image: render(exitHosted.window))
+            let spinnerFrame = CGRect(
+                x: exitRender.recordFrame.midX - exitRender.spinnerSize / 2,
+                y: exitRender.recordFrame.midY - exitRender.spinnerSize / 2,
+                width: exitRender.spinnerSize,
+                height: exitRender.spinnerSize
+            )
+            XCTAssertGreaterThan(
+                exitPixels?.count(in: spinnerFrame) {
+                    $0.distance(to: RGB(12, 12, 16)) > 12
+                } ?? 0,
+                12,
+                "The central spinner region must contain spinner-specific pixels"
+            )
+            recordingHosted.window.isHidden = true
+            exitHosted.window.isHidden = true
+        }
     }
 
     func testCameraViewDisappearCleansInitPreviewStartAndRecordingExactlyOnce() async {
@@ -264,13 +414,17 @@ final class CameraLayoutTests: XCTestCase {
             await fixture.enter(phase)
             let hosted = hostCamera(fixture, orientation: .landscapeRight)
             await settle(hosted)
+            let cleanup = expectation(description: "host disappearance cleans \(phase)")
+            fixture.capture.onCleanup = { cleanup.fulfill() }
 
             hosted.host.rootView = AnyView(Color.clear)
-            await settle(hosted)
-            fixture.model.hostDidDisappear()
+            await fulfillment(of: [cleanup], timeout: 1)
 
             XCTAssertEqual(fixture.capture.cleanupCount, 1, "\(phase)")
             XCTAssertEqual(fixture.resources.idleTimerReleaseCount, 1, "\(phase)")
+            fixture.model.hostDidDisappear()
+            XCTAssertEqual(fixture.capture.cleanupCount, 1, "\(phase) idempotency")
+            XCTAssertEqual(fixture.resources.idleTimerReleaseCount, 1, "\(phase) idempotency")
             if phase == .initializing {
                 fixture.capture.finishPreparation()
                 fixture.analysis.finishReservation()
@@ -398,27 +552,6 @@ final class CameraLayoutTests: XCTestCase {
         }
     }
 
-    private func assertPatchContains(
-        image: UIImage,
-        around point: CGPoint,
-        color: RGB,
-        tolerance: Int,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let colors = (-3...3).flatMap { y in
-            (-3...3).compactMap { x in
-                image.rgb(at: CGPoint(x: Int(point.x) + x, y: Int(point.y) + y))
-            }
-        }
-        XCTAssertTrue(
-            colors.contains { $0.distance(to: color) <= tolerance },
-            "Missing \(color) near \(point); sampled \(colors)",
-            file: file,
-            line: line
-        )
-    }
-
     private func assertPixel(
         image: UIImage,
         at point: CGPoint,
@@ -526,6 +659,7 @@ private final class CameraLayoutCaptureFake: CameraCaptureControlling {
     var isRecording = false
     var currentZoom: CGFloat = 1
     var suspendPreparation = false
+    var onCleanup: (() -> Void)?
     private(set) var startedDrafts: [RecordingDraft] = []
     private(set) var cleanupCount = 0
     private(set) var discardCount = 0
@@ -561,7 +695,10 @@ private final class CameraLayoutCaptureFake: CameraCaptureControlling {
     func beginZoomGesture() {}
     func updateZoomGesture(scale: CGFloat) throws {}
     func endZoomGesture() {}
-    func cleanup() async { cleanupCount += 1 }
+    func cleanup() async {
+        cleanupCount += 1
+        onCleanup?()
+    }
     func emit(_ event: CameraCaptureRuntimeEvent) { runtimeEventHandler?(event) }
 
     func waitUntilPreparationStarted() async {
@@ -700,6 +837,53 @@ private struct RGB: Equatable, CustomStringConvertible {
 
     func distance(to other: RGB) -> Int {
         max(abs(red - other.red), abs(green - other.green), abs(blue - other.blue))
+    }
+}
+
+private struct RenderedImagePixels {
+    private let width: Int
+    private let height: Int
+    private let values: [UInt8]
+
+    init?(image: UIImage) {
+        guard let cgImage = image.cgImage else { return nil }
+        width = cgImage.width
+        height = cgImage.height
+        var values = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &values,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        self.values = values
+    }
+
+    func count(in frame: CGRect, where predicate: (RGB) -> Bool) -> Int {
+        let minX = max(0, Int(ceil(frame.minX)))
+        let maxX = min(width, Int(floor(frame.maxX)))
+        let minY = max(0, Int(ceil(frame.minY)))
+        let maxY = min(height, Int(floor(frame.maxY)))
+        var count = 0
+        for y in minY..<maxY {
+            for x in minX..<maxX where predicate(color(x: x, y: y)) {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private func color(x: Int, y: Int) -> RGB {
+        let index = ((y * width) + x) * 4
+        return RGB(
+            Int(values[index]),
+            Int(values[index + 1]),
+            Int(values[index + 2])
+        )
     }
 }
 

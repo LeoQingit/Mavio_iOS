@@ -392,7 +392,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     private var timeline: RecordingTimeline?
     private var finalizationHandle: RecordingFinalizationHandle?
     private var requiresActivationReset = false
-    private var discardFinalizationPending = false
+    private var finalizingDiscardURLs: Set<URL> = []
     private var hasPreviewFrame = false
     private var hasMicrophoneWarmup = false
     private var hasBegunWriterSession = false
@@ -431,9 +431,6 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
 
     func ensureCanResetForActivation() throws {
         try withQueue {
-            guard !discardFinalizationPending else {
-                throw CameraCaptureGraphError.recordingAlreadyStarted
-            }
             if let finalizationHandle, !finalizationHandle.isCompleted {
                 throw CameraCaptureGraphError.recordingAlreadyStarted
             }
@@ -442,9 +439,6 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
 
     func resetForActivation(masterClock: CMClock?) throws {
         try withQueue {
-            guard !discardFinalizationPending else {
-                throw CameraCaptureGraphError.recordingAlreadyStarted
-            }
             if let finalizationHandle, !finalizationHandle.isCompleted {
                 throw CameraCaptureGraphError.recordingAlreadyStarted
             }
@@ -454,7 +448,6 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             timeline = nil
             finalizationHandle = nil
             requiresActivationReset = false
-            discardFinalizationPending = false
             hasPreviewFrame = false
             hasMicrophoneWarmup = false
             hasBegunWriterSession = false
@@ -475,7 +468,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             guard writer == nil,
                   finalizationHandle == nil,
                   !requiresActivationReset,
-                  !discardFinalizationPending else {
+                  !finalizingDiscardURLs.contains(outputURL) else {
                 throw CameraCaptureGraphError.recordingAlreadyStarted
             }
             if FileManager.default.fileExists(atPath: outputURL.path) {
@@ -531,7 +524,6 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             timeline = nil
             finalizationHandle = handle
             requiresActivationReset = true
-            discardFinalizationPending = false
             stopBoundaryGate.finishRecording()
             return handle
         }
@@ -551,10 +543,9 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             )
             writer.completeAcceptedVideoFlush()
             self.writer = nil
+            self.outputURL = nil
             timeline = nil
-            finalizationHandle = handle
-            requiresActivationReset = true
-            discardFinalizationPending = true
+            finalizingDiscardURLs.insert(outputURL)
             stopBoundaryGate.finishRecording()
             return (handle, outputURL)
         }
@@ -563,12 +554,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             _ = try? await discarded.0.value()
             try? FileManager.default.removeItem(at: discarded.1)
             self?.queue.async { [weak self] in
-                if self?.outputURL == discarded.1 {
-                    self?.outputURL = nil
-                }
-                self?.finalizationHandle = nil
-                self?.requiresActivationReset = false
-                self?.discardFinalizationPending = false
+                self?.finalizingDiscardURLs.remove(discarded.1)
             }
         }
     }

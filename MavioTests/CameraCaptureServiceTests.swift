@@ -752,13 +752,18 @@ final class CameraCaptureServiceTests: XCTestCase {
         let converter = CameraHostTimeConverterProbe(offset: time(90))
         let writer = CameraSampleWriterProbe()
         let events = CameraGraphEventProbe()
+        let allEventsDelivered = expectation(description: "all graph events delivered")
+        allEventsDelivered.expectedFulfillmentCount = 5
         let pipeline = CameraCaptureSamplePipeline(
             hostTimeConverter: CameraCaptureHostTimeConverter { sourceTime, _ in
                 converter.convert(sourceTime)
             },
             writerFactory: { _, _ in writer.makeWriter() }
         )
-        pipeline.setEventHandler { event in events.append(event) }
+        pipeline.setEventHandler { event in
+            events.append(event)
+            allEventsDelivered.fulfill()
+        }
         try pipeline.resetForActivation(masterClock: nil)
         try pipeline.startRecording(
             outputURL: URL(fileURLWithPath: "/tmp/camera-retiming.mov"),
@@ -796,7 +801,7 @@ final class CameraCaptureServiceTests: XCTestCase {
                 track: .video
             )
         )
-        for _ in 0..<100 where events.values.count < 3 { await Task.yield() }
+        await fulfillment(of: [allEventsDelivered], timeout: 1)
 
         XCTAssertEqual(writer.startSessionTime, .zero)
         XCTAssertEqual(writer.videoSamples.count, 1)
@@ -1710,43 +1715,111 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: outputURL.path))
     }
 
-    func testSamplePipelineDiscardReturnsToIdleOnlyAfterFinalizationAndDeletion() async throws {
-        let writer = CameraSampleWriterProbe(finishesImmediately: false)
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("camera-discard-\(UUID().uuidString).mov")
+    func testSamplePipelineDiscardReservesOldURLButAllowsDifferentOutputImmediately() async throws {
+        let discardedWriter = CameraSampleWriterProbe(finishesImmediately: false)
+        let replacementWriter = CameraSampleWriterProbe(finishesImmediately: false)
+        let discardedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camera-discard-old-\(UUID().uuidString).mov")
+        let replacementURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camera-discard-new-\(UUID().uuidString).mov")
         let pipeline = CameraCaptureSamplePipeline(
             hostTimeConverter: .identity,
-            writerFactory: { _, _ in writer.makeWriter() }
+            writerFactory: { outputURL, _ in
+                outputURL == discardedURL
+                    ? discardedWriter.makeWriter()
+                    : replacementWriter.makeWriter()
+            }
         )
         try pipeline.resetForActivation(masterClock: nil)
         try pipeline.startRecording(
-            outputURL: outputURL,
+            outputURL: discardedURL,
             configuration: makeConfiguration(),
             createdAt: Date()
         )
-        try Data("discard".utf8).write(to: outputURL)
+        try Data("discarded".utf8).write(to: discardedURL)
 
         pipeline.discard(boundary: time(5))
 
         XCTAssertThrowsError(
             try pipeline.startRecording(
-                outputURL: outputURL,
+                outputURL: discardedURL,
                 configuration: makeConfiguration(),
                 createdAt: Date()
             )
         )
-        for _ in 0..<100 where writer.finishWritingCallCount == 0 { await Task.yield() }
-        writer.completeSuccessfully()
-        for _ in 0..<100 where FileManager.default.fileExists(atPath: outputURL.path) {
+        XCTAssertNoThrow(
+            try pipeline.startRecording(
+                outputURL: replacementURL,
+                configuration: makeConfiguration(),
+                createdAt: Date()
+            )
+        )
+        try Data("replacement".utf8).write(to: replacementURL)
+
+        for _ in 0..<100 where discardedWriter.finishWritingCallCount == 0 { await Task.yield() }
+        discardedWriter.completeSuccessfully()
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: discardedURL.path) {
             await Task.yield()
         }
 
-        XCTAssertFalse(FileManager.default.fileExists(atPath: outputURL.path))
-        try pipeline.startRecording(
-            outputURL: outputURL,
-            configuration: makeConfiguration(),
-            createdAt: Date()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: discardedURL.path))
+        XCTAssertEqual(try Data(contentsOf: replacementURL), Data("replacement".utf8))
+        try? FileManager.default.removeItem(at: replacementURL)
+    }
+
+    func testServiceImmediatelyStartsDifferentDraftWhileDiscardFinalizationIsSuspended() async throws {
+        let discardedWriter = CameraSampleWriterProbe(finishesImmediately: false)
+        let replacementWriter = CameraSampleWriterProbe(finishesImmediately: false)
+        let discardedDraft = makeDraft()
+        let replacementDraft = RecordingDraft(
+            sessionID: UUID(),
+            ownerUserID: discardedDraft.ownerUserID,
+            userSessionGeneration: discardedDraft.userSessionGeneration,
+            startedAt: discardedDraft.startedAt.addingTimeInterval(1)
         )
+        let discardedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camera-service-discard-old-\(UUID().uuidString).mov")
+        let replacementURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camera-service-discard-new-\(UUID().uuidString).mov")
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { outputURL, _ in
+                outputURL == discardedURL
+                    ? discardedWriter.makeWriter()
+                    : replacementWriter.makeWriter()
+            }
+        )
+        let graph = PipelineBackedCameraCaptureGraph(
+            pipeline: pipeline,
+            outputURLForDraft: { draft in
+                draft.sessionID == discardedDraft.sessionID ? discardedURL : replacementURL
+            }
+        )
+        let service = CameraCaptureService(graph: graph)
+        try await service.prepare(
+            configuration: makeConfiguration(),
+            orientation: .landscapeRight
+        )
+
+        XCTAssertTrue(try service.startRecording(draft: discardedDraft))
+        try Data("discarded".utf8).write(to: discardedURL)
+        service.discard()
+
+        XCTAssertTrue(service.isReady)
+        XCTAssertTrue(try service.startRecording(draft: replacementDraft))
+        XCTAssertEqual(graph.activationCount, 1)
+        XCTAssertEqual(graph.rebuildCount, 0)
+        try Data("replacement".utf8).write(to: replacementURL)
+
+        for _ in 0..<100 where discardedWriter.finishWritingCallCount == 0 { await Task.yield() }
+        discardedWriter.completeSuccessfully()
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: discardedURL.path) {
+            await Task.yield()
+        }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: discardedURL.path))
+        XCTAssertEqual(try Data(contentsOf: replacementURL), Data("replacement".utf8))
+        try? FileManager.default.removeItem(at: replacementURL)
     }
 
     func testDiscardDeletesOutputAfterPipelineDeallocatesDuringFinalization() async throws {
@@ -1965,6 +2038,66 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
     func releaseRebuild() {
         rebuildContinuation?.resume()
         rebuildContinuation = nil
+    }
+}
+
+@MainActor
+private final class PipelineBackedCameraCaptureGraph: CameraCaptureGraphing {
+    var eventHandler: ((CameraCaptureGraphEvent) -> Void)?
+    private(set) var activationCount = 0
+    private(set) var rebuildCount = 0
+
+    private let pipeline: CameraCaptureSamplePipeline
+    private let outputURLForDraft: (RecordingDraft) -> URL
+    private var configuration: CameraCaptureGraphConfiguration?
+
+    init(
+        pipeline: CameraCaptureSamplePipeline,
+        outputURLForDraft: @escaping (RecordingDraft) -> URL
+    ) {
+        self.pipeline = pipeline
+        self.outputURLForDraft = outputURLForDraft
+    }
+
+    func activate(configuration: CameraCaptureGraphConfiguration) async throws {
+        activationCount += 1
+        self.configuration = configuration
+        try pipeline.resetForActivation(masterClock: nil)
+        eventHandler?(.previewFrame)
+        eventHandler?(.microphoneWarm)
+        eventHandler?(.encoderReady)
+    }
+
+    func startRecording(draft: RecordingDraft) throws {
+        let configuration = try XCTUnwrap(configuration)
+        try pipeline.startRecording(
+            outputURL: outputURLForDraft(draft),
+            configuration: configuration.recording,
+            createdAt: draft.startedAt
+        )
+    }
+
+    func requestStop(boundary: CMTime) -> RecordingFinalizationHandle? {
+        pipeline.requestStop(boundary: boundary)
+    }
+
+    func discard() {
+        pipeline.discard(boundary: .zero)
+    }
+
+    func rebuild(configuration: CameraCaptureGraphConfiguration) async throws {
+        rebuildCount += 1
+        self.configuration = configuration
+        try pipeline.resetForActivation(masterClock: nil)
+        eventHandler?(.previewFrame)
+        eventHandler?(.microphoneWarm)
+        eventHandler?(.encoderReady)
+    }
+
+    func setZoom(_ zoom: CGFloat) throws {}
+
+    func cleanup() async {
+        pipeline.discard(boundary: .zero)
     }
 }
 

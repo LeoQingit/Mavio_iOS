@@ -1,5 +1,13 @@
 import CoreGraphics
 
+enum CameraAccessibilityIdentifier {
+    static let caption = "camera.caption"
+    static let close = "camera.close"
+    static let record = "camera.record"
+    static let initializationSpinner = "camera.initialization-spinner"
+    static let stoppingSpinner = "camera.stopping-spinner"
+}
+
 enum CameraRecordControlVisual: Equatable, Sendable {
     case hidden
     case idle

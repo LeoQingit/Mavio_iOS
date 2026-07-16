@@ -42,6 +42,11 @@ struct CameraView: View {
                             width: render.spinnerSize,
                             height: render.spinnerSize
                         )
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Initializing camera")
+                        .accessibilityIdentifier(
+                            CameraAccessibilityIdentifier.initializationSpinner
+                        )
                 }
 
                 if render.visualState.showsClose {
@@ -155,6 +160,7 @@ struct CameraView: View {
                 .multilineTextAlignment(.center)
                 .frame(width: render.captionFrame.width, height: render.captionFrame.height)
                 .position(x: render.captionFrame.midX, y: render.captionFrame.midY)
+                .accessibilityIdentifier(CameraAccessibilityIdentifier.caption)
         }
         .allowsHitTesting(false)
     }
@@ -182,6 +188,7 @@ struct CameraView: View {
         .buttonStyle(.plain)
         .allowsHitTesting(model.controlsEnabled)
         .accessibilityLabel("Close camera")
+        .accessibilityIdentifier(CameraAccessibilityIdentifier.close)
         .position(x: render.closeFrame.midX, y: render.closeFrame.midY)
     }
 
@@ -203,6 +210,8 @@ struct CameraView: View {
                             height: render.spinnerSize
                         )
                         .transition(.opacity)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityIdentifier(CameraAccessibilityIdentifier.stoppingSpinner)
                 } else {
                     Circle()
                         .fill(Color.camera(hex: render.recordOuterHex))
@@ -229,6 +238,7 @@ struct CameraView: View {
         .buttonStyle(.plain)
         .allowsHitTesting(model.recordControlIsEnabled)
         .accessibilityLabel(model.recordControlIsActive ? "Stop recording" : "Start recording")
+        .accessibilityIdentifier(CameraAccessibilityIdentifier.record)
         .position(x: render.recordFrame.midX, y: render.recordFrame.midY)
     }
 
