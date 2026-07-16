@@ -604,7 +604,11 @@ private final class CameraLayoutFixture {
             identity: analysis.identity,
             storage: CameraLayoutStorageFake(),
             analysis: analysis.operations,
-            timing: immediateExit ? CameraTiming { _ in } : CameraTiming { duration in
+            timing: immediateExit ? CameraTiming { duration in
+                if duration != .milliseconds(200) {
+                    try await Task.sleep(for: duration)
+                }
+            } : CameraTiming { duration in
                 try await Task.sleep(for: duration == .milliseconds(200) ? .seconds(60) : duration)
             },
             clock: clock.dependencies,
