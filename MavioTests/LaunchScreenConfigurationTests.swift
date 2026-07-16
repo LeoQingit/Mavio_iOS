@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ImageIO
 import XCTest
@@ -17,6 +18,11 @@ final class LaunchScreenConfigurationTests: XCTestCase {
             (LogoRendition(filename: "launch_volosophy_logo@2x.png", idiom: "universal", scale: "2x"), 308, 224),
             (LogoRendition(filename: "launch_volosophy_logo@3x.png", idiom: "universal", scale: "3x"), 462, 336)
         ]
+        let approvedSHA256ByFilename = [
+            "launch_volosophy_logo.png": "2b66ad7f56c6660c336ae85a2b3aee0451c903ad641fe8e7ff0db7fc95c2bd35",
+            "launch_volosophy_logo@2x.png": "c9a11928b17fc10c8db6e216306c93e4fd1435819494b486b075556dc1d225e9",
+            "launch_volosophy_logo@3x.png": "f307ef3f02e66b4a61d84761d9317755f2024cc8e34195ba394163fcb136536e"
+        ]
         let actual = try images.map {
             LogoRendition(
                 filename: try XCTUnwrap($0["filename"]),
@@ -27,11 +33,15 @@ final class LaunchScreenConfigurationTests: XCTestCase {
 
         XCTAssertEqual(images.count, 3)
         XCTAssertEqual(Set(actual), Set(expected.map(\.rendition)))
+        XCTAssertEqual(Set(approvedSHA256ByFilename.keys), Set(expected.map(\.rendition.filename)))
 
         for (rendition, width, height) in expected {
-            let source = try XCTUnwrap(
-                CGImageSourceCreateWithURL(imageSet.appendingPathComponent(rendition.filename) as CFURL, nil)
-            )
+            let file = imageSet.appendingPathComponent(rendition.filename)
+            let data = try Data(contentsOf: file)
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            XCTAssertEqual(digest, approvedSHA256ByFilename[rendition.filename], rendition.filename)
+
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(file as CFURL, nil))
             let properties = try XCTUnwrap(
                 CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
             )

@@ -117,4 +117,3 @@ Visual verification must include:
 - Startup is not artificially delayed, foreground resume does not replay the launch layer, and routing is unchanged.
 - The implementation contains no remote Lanhu URL, duplicate background asset, network behavior, or unrelated platform work.
 - Automated checks and independent reviews pass before human visual acceptance is requested.
-
