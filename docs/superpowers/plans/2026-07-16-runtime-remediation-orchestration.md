@@ -99,7 +99,7 @@ printf '%s\n' \
   docs/superpowers/plans/2026-07-15-android-final-runtime-governance-followup.md \
   > "$ARTIFACTS/user-owned-documents.txt"
 test "$(wc -l < "$ARTIFACTS/user-owned-documents.txt" | tr -d ' ')" = 18
-while IFS= read -r path; do shasum -a 256 "$path"; done \
+while IFS= read -r doc_path; do shasum -a 256 "$doc_path"; done \
   < "$ARTIFACTS/user-owned-documents.txt" \
   > "$ARTIFACTS/user-owned-documents.before.sha256"
 test "$(wc -l < "$ARTIFACTS/user-owned-documents.before.sha256" | tr -d ' ')" = 18
@@ -328,7 +328,7 @@ git -C /Users/leoqin/Developer/Mavio/mavio_android/mavio-network status --porcel
 test ! -s "$ARTIFACTS/ios-package.status"
 test ! -s "$ARTIFACTS/android-root.status"
 test ! -s "$ARTIFACTS/android-network.status"
-while IFS= read -r path; do shasum -a 256 "$path"; done \
+while IFS= read -r doc_path; do shasum -a 256 "$doc_path"; done \
   < "$ARTIFACTS/user-owned-documents.txt" \
   > "$ARTIFACTS/user-owned-documents.after.sha256"
 cmp "$ARTIFACTS/user-owned-documents.before.sha256" "$ARTIFACTS/user-owned-documents.after.sha256"
