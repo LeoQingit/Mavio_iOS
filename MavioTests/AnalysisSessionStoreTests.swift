@@ -619,6 +619,81 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertTrue(drafts.isEmpty)
     }
 
+    func testDiscardTombstoneSurvivesCrashAndColdCleanupRemovesLateValidOutput() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 11)
+        let paths = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+
+        let tombstone = try await store.markRecordingDraftDiscarded(
+            paths.draft,
+            expectedIdentity: identity
+        )
+        try Data([1, 2, 3]).write(to: paths.output)
+
+        XCTAssertEqual(tombstone.finalizationState, .discarded)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.manifest.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.output.path))
+
+        try await store.removeOrphanRecordingTemporaryFiles(
+            ownerUserID: identity.userID,
+            includingUncommittedOutputs: true
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.directory.path))
+        let recovered = try await store.listRecordingDrafts(ownerUserID: identity.userID)
+        XCTAssertTrue(recovered.isEmpty)
+    }
+
+    func testDiscardTombstoneRejectsDifferentOwnerWithoutDeletingEitherDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let original = UserSessionIdentity(userID: "user-a", generation: 11)
+        let other = UserSessionIdentity(userID: "user-b", generation: 12)
+        let paths = try await store.createRecordingDraft(startedAt: Date(), identity: original)
+
+        do {
+            _ = try await store.markRecordingDraftDiscarded(
+                paths.draft,
+                expectedIdentity: other
+            )
+            XCTFail("A different owner must not tombstone the Draft")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .ownerMismatch)
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.directory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.manifest.path))
+    }
+
+    func testDiscardTombstoneCleanupDoesNotFollowCanonicalOutputSymlink() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 11)
+        let paths = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let outside = root.appendingPathComponent("outside.mov")
+        try Data([9, 8, 7]).write(to: outside)
+        try FileManager.default.createSymbolicLink(
+            at: paths.output,
+            withDestinationURL: outside
+        )
+        _ = try await store.markRecordingDraftDiscarded(
+            paths.draft,
+            expectedIdentity: identity
+        )
+
+        try await store.removeOrphanRecordingTemporaryFiles(
+            ownerUserID: identity.userID,
+            includingUncommittedOutputs: true
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.directory.path))
+        XCTAssertEqual(try Data(contentsOf: outside), Data([9, 8, 7]))
+    }
+
     func testOrphanCleanupRemovesInvalidDraftWithDirectoryOutputAndStructuralChildren() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -448,6 +448,23 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
         terminalEventArbiter.resolve(candidate)
     }
 
+    func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
+        withQueue {
+            let candidate = RecordingTerminalEvent(reason: .userStop)
+            let state = terminalEventArbiter.resolveUserStopAfterCommonStart(candidate)
+            guard state.terminalEvent == candidate else {
+                return RecordingCaptureUserStopResult(
+                    boundaryState: state,
+                    finalizationHandle: nil
+                )
+            }
+            return RecordingCaptureUserStopResult(
+                boundaryState: state,
+                finalizationHandle: requestStopOnQueue(boundary: boundary)
+            )
+        }
+    }
+
     func invalidateReadinessGeneration() {
         withQueue {
             acceptsSamplesForActivation = false
@@ -548,24 +565,33 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     func requestStop(boundary: CMTime) -> RecordingFinalizationHandle? {
         guard stopBoundaryGate.publish(boundary) else { return nil }
         return withQueue { () -> RecordingFinalizationHandle? in
-            cancelStartupDeadline()
-            guard let writer else {
-                stopBoundaryGate.reset()
-                return nil
-            }
-            let maximumSourceTime = timeline?.provisionalDuration(stoppingAt: boundary)
-            let handle = writer.requestStop(
-                boundary: boundary,
-                maximumSourceTime: maximumSourceTime
-            )
-            writer.completeAcceptedVideoFlush()
-            self.writer = nil
-            timeline = nil
-            finalizationHandle = handle
-            requiresActivationReset = true
-            stopBoundaryGate.finishRecording()
-            return handle
+            requestStopOnQueue(boundary: boundary, boundaryWasPublished: true)
         }
+    }
+
+    private func requestStopOnQueue(
+        boundary: CMTime,
+        boundaryWasPublished: Bool = false
+    ) -> RecordingFinalizationHandle? {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard boundaryWasPublished || stopBoundaryGate.publish(boundary) else { return nil }
+        cancelStartupDeadline()
+        guard let writer else {
+            stopBoundaryGate.reset()
+            return nil
+        }
+        let maximumSourceTime = timeline?.provisionalDuration(stoppingAt: boundary)
+        let handle = writer.requestStop(
+            boundary: boundary,
+            maximumSourceTime: maximumSourceTime
+        )
+        writer.completeAcceptedVideoFlush()
+        self.writer = nil
+        timeline = nil
+        finalizationHandle = handle
+        requiresActivationReset = true
+        stopBoundaryGate.finishRecording()
+        return handle
     }
 
     func discard(boundary: CMTime) {
@@ -894,6 +920,7 @@ protocol CameraCaptureGraphing: AnyObject {
     func startRecording(draft: RecordingDraft) throws
     func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent
     func resolveTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingCaptureBoundaryState
+    func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult
     func invalidateReadinessGeneration()
     func requestStop(boundary: CMTime) -> RecordingFinalizationHandle?
     func discard()
@@ -915,6 +942,17 @@ extension CameraCaptureGraphing {
         _ candidate: RecordingTerminalEvent
     ) -> RecordingCaptureBoundaryState {
         RecordingCaptureBoundaryState(terminalEvent: candidate)
+    }
+
+    func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
+        let candidate = RecordingTerminalEvent(reason: .userStop)
+        let state = resolveTerminalEvent(candidate)
+        return RecordingCaptureUserStopResult(
+            boundaryState: state,
+            finalizationHandle: state.commonStartHostTime == nil ? nil : requestStop(
+                boundary: boundary
+            )
+        )
     }
 
     func invalidateReadinessGeneration() {}
@@ -1763,6 +1801,10 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
         _ candidate: RecordingTerminalEvent
     ) -> RecordingCaptureBoundaryState {
         samplePipeline.resolveTerminalEvent(candidate)
+    }
+
+    func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
+        samplePipeline.requestUserStop(boundary: boundary)
     }
 
     func invalidateReadinessGeneration() {

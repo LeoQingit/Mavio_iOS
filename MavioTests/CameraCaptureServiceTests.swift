@@ -1037,6 +1037,49 @@ final class CameraCaptureServiceTests: XCTestCase {
         pipeline.discard(boundary: time(11))
     }
 
+    func testSamplePipelineUserStopRejectsPreCommonTapAndPublishesPostCommonBoundary() throws {
+        let writer = CameraSampleWriterProbe()
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in writer.makeWriter() }
+        )
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-user-stop-boundary.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+
+        let early = pipeline.requestUserStop(boundary: time(10))
+        XCTAssertNil(early.boundaryState.commonStartHostTime)
+        XCTAssertNil(early.boundaryState.terminalEvent)
+        XCTAssertNil(early.finalizationHandle)
+        XCTAssertNil(pipeline.publishedStopBoundary)
+
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(10)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(10.25)),
+            track: .audio
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(10.25)),
+            track: .video
+        )
+        let boundary = time(11)
+        let accepted = pipeline.requestUserStop(boundary: boundary)
+
+        XCTAssertEqual(accepted.boundaryState.commonStartHostTime, time(10.25))
+        XCTAssertEqual(
+            accepted.boundaryState.terminalEvent,
+            RecordingTerminalEvent(reason: .userStop)
+        )
+        XCTAssertNotNil(accepted.finalizationHandle)
+        XCTAssertEqual(pipeline.publishedStopBoundary, boundary)
+    }
+
     func testSamplePipelineStartupDeadlineExpiresWithoutAnotherSample() async throws {
         let sleeper = CameraCaptureStartupSleeper()
         let writer = CameraSampleWriterProbe()

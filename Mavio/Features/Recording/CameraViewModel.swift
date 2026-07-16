@@ -25,10 +25,40 @@ enum CameraToast: String, Equatable, Sendable {
 struct CameraUploadPreparation: Sendable {
     let draftPaths: RecordingDraftPaths
     let finalizationHandle: RecordingFinalizationHandle
+    let finalizationLease: RecordingFinalizationBackgroundLease?
     let reservation: AnalysisCameraReservation
     let terminalEvent: RecordingTerminalEvent
     let stopBoundary: CMTime
     let provisionalDuration: CMTime
+
+    init(
+        draftPaths: RecordingDraftPaths,
+        finalizationHandle: RecordingFinalizationHandle,
+        finalizationLease: RecordingFinalizationBackgroundLease? = nil,
+        reservation: AnalysisCameraReservation,
+        terminalEvent: RecordingTerminalEvent,
+        stopBoundary: CMTime,
+        provisionalDuration: CMTime
+    ) {
+        self.draftPaths = draftPaths
+        self.finalizationHandle = finalizationHandle
+        self.finalizationLease = finalizationLease
+        self.reservation = reservation
+        self.terminalEvent = terminalEvent
+        self.stopBoundary = stopBoundary
+        self.provisionalDuration = provisionalDuration
+    }
+
+    func withoutFinalizationLease() -> CameraUploadPreparation {
+        CameraUploadPreparation(
+            draftPaths: draftPaths,
+            finalizationHandle: finalizationHandle,
+            reservation: reservation,
+            terminalEvent: terminalEvent,
+            stopBoundary: stopBoundary,
+            provisionalDuration: provisionalDuration
+        )
+    }
 }
 
 enum CameraNavigationOutput {
@@ -77,6 +107,33 @@ struct CameraAnalysisOperations {
         RecordingDraftPaths,
         UserSessionIdentity
     ) async -> Void
+    let discardDraft: @MainActor @Sendable (
+        RecordingDraftPaths,
+        UserSessionIdentity
+    ) async -> Bool
+
+    init(
+        beginReservation: @escaping @MainActor @Sendable () async -> AnalysisCameraReservation?,
+        cancelReservation: @escaping @MainActor @Sendable (AnalysisCameraReservation) -> Void,
+        createDraft: @escaping @MainActor @Sendable (
+            Date,
+            UserSessionIdentity
+        ) async throws -> RecordingDraftPaths,
+        removeDraft: @escaping @MainActor @Sendable (
+            RecordingDraftPaths,
+            UserSessionIdentity
+        ) async -> Void,
+        discardDraft: @escaping @MainActor @Sendable (
+            RecordingDraftPaths,
+            UserSessionIdentity
+        ) async -> Bool
+    ) {
+        self.beginReservation = beginReservation
+        self.cancelReservation = cancelReservation
+        self.createDraft = createDraft
+        self.removeDraft = removeDraft
+        self.discardDraft = discardDraft
+    }
 }
 
 @MainActor
@@ -95,6 +152,7 @@ protocol CameraCaptureControlling: AnyObject {
     func startRecording(draft: RecordingDraft) throws -> Bool
     func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent
     func resolveTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingCaptureBoundaryState
+    func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult
     func stop(boundary: CMTime) -> RecordingFinalizationHandle?
     func discard()
     func beginZoomGesture()
@@ -116,6 +174,15 @@ extension CameraCaptureControlling {
         _ candidate: RecordingTerminalEvent
     ) -> RecordingCaptureBoundaryState {
         RecordingCaptureBoundaryState(terminalEvent: candidate)
+    }
+
+    func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
+        let candidate = RecordingTerminalEvent(reason: .userStop)
+        let state = resolveTerminalEvent(candidate)
+        return RecordingCaptureUserStopResult(
+            boundaryState: state,
+            finalizationHandle: state.commonStartHostTime == nil ? nil : stop(boundary: boundary)
+        )
     }
 }
 
@@ -179,6 +246,10 @@ final class CameraCaptureController: CameraCaptureControlling {
         service.resolveTerminalEvent(candidate)
     }
 
+    func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
+        service.requestUserStop(boundary: boundary)
+    }
+
     func stop(boundary: CMTime) -> RecordingFinalizationHandle? {
         return service.stop(boundary: boundary)
     }
@@ -240,6 +311,7 @@ final class CameraViewModel {
     private let timing: CameraTiming
     private let clock: CameraClock
     private let haptics: CameraHaptics
+    private let finalizationBackgroundTasks: RecordingFinalizationBackgroundTasks
     private let releaseIdleTimer: @MainActor () -> Void
 
     private var hasEntered = false
@@ -265,6 +337,7 @@ final class CameraViewModel {
     private var capturePreparationTask: Task<Void, Never>?
     private var reservationTask: Task<Void, Never>?
     private var draftTask: Task<Void, Never>?
+    private var discardTask: Task<Void, Never>?
     private var storageTask: Task<Void, Never>?
     private var exitTask: Task<Void, Never>?
 
@@ -326,7 +399,9 @@ final class CameraViewModel {
     var showsRecordControl: Bool { visualState.recordControl != .hidden }
     var showsStoppingSpinner: Bool { visualState.recordControl == .stoppingSpinner }
     var recordControlIsActive: Bool { visualState.recordControl == .active }
-    var recordControlIsEnabled: Bool { state == .preview || state == .recording }
+    var recordControlIsEnabled: Bool {
+        state == .preview || state == .starting || state == .recording
+    }
     var hasConsumableOutput: Bool { output != nil && !outputWasConsumed }
 
     init(
@@ -339,6 +414,7 @@ final class CameraViewModel {
         timing: CameraTiming = .live,
         clock: CameraClock = .live,
         haptics: CameraHaptics = .live,
+        finalizationBackgroundTasks: RecordingFinalizationBackgroundTasks = .live,
         releaseIdleTimer: @escaping @MainActor () -> Void
     ) {
         self.capture = capture
@@ -350,6 +426,7 @@ final class CameraViewModel {
         self.timing = timing
         self.clock = clock
         self.haptics = haptics
+        self.finalizationBackgroundTasks = finalizationBackgroundTasks
         self.releaseIdleTimer = releaseIdleTimer
         capture.runtimeEventHandler = { [weak self] event in
             self?.receiveCaptureEvent(event)
@@ -400,9 +477,7 @@ final class CameraViewModel {
             beginExit(output: .home(toast: nil), preservingDraft: false)
         case .starting, .recording:
             handleTerminalAtBoundary(RecordingTerminalEvent(reason: .closeDiscard)) {
-                self.capture.discard()
-                self.invalidateStart()
-                self.beginExit(output: .home(toast: nil), preservingDraft: false)
+                self.beginDurableDiscard()
             }
         case .exiting, .terminal:
             break
@@ -413,9 +488,9 @@ final class CameraViewModel {
         switch state {
         case .preview:
             beginRecordingStart()
-        case .recording:
-            stopRecording(RecordingTerminalEvent(reason: .userStop))
-        case .initializing, .starting, .exiting, .terminal:
+        case .starting, .recording:
+            stopForUser(boundary: clock.hostTime())
+        case .initializing, .exiting, .terminal:
             break
         }
     }
@@ -475,8 +550,7 @@ final class CameraViewModel {
             beginExit(output: .home(toast: nil), preservingDraft: false)
         case .starting, .recording:
             handleTerminalAtBoundary(RecordingTerminalEvent(reason: .closeDiscard)) {
-                self.cancelPendingStart()
-                self.beginExit(output: .home(toast: nil), preservingDraft: false)
+                self.beginDurableDiscard()
             }
         case .exiting, .terminal:
             break
@@ -721,9 +795,33 @@ final class CameraViewModel {
     private func stopRecording(_ event: RecordingTerminalEvent) {
         guard state == .recording else { return }
         guard let event = capture.resolveTerminalEvent(event).terminalEvent else { return }
-        if event.haptic == .light { haptics.light() }
         let boundary = clock.hostTime()
         let handle = capture.stop(boundary: boundary)
+        finishRecordingStop(event, boundary: boundary, handle: handle)
+    }
+
+    private func stopForUser(boundary: CMTime) {
+        let result = capture.requestUserStop(boundary: boundary)
+        if state == .starting,
+           let commonStartHostTime = result.boundaryState.commonStartHostTime {
+            recordingDidStart(at: commonStartHostTime)
+        }
+        let candidate = RecordingTerminalEvent(reason: .userStop)
+        guard state == .recording,
+              result.boundaryState.terminalEvent == candidate else { return }
+        finishRecordingStop(
+            candidate,
+            boundary: boundary,
+            handle: result.finalizationHandle
+        )
+    }
+
+    private func finishRecordingStop(
+        _ event: RecordingTerminalEvent,
+        boundary: CMTime,
+        handle: RecordingFinalizationHandle?
+    ) {
+        if event.haptic == .light { haptics.light() }
 
         guard let handle,
               let draftPaths = currentDraftPaths,
@@ -737,10 +835,15 @@ final class CameraViewModel {
             return
         }
 
+        let finalizationLease = handle.isCompleted ? nil : RecordingFinalizationBackgroundLease(
+            handle: handle,
+            backgroundTasks: finalizationBackgroundTasks
+        )
         let duration = provisionalDuration(stoppingAt: boundary)
         let preparation = CameraUploadPreparation(
             draftPaths: draftPaths,
             finalizationHandle: handle,
+            finalizationLease: finalizationLease,
             reservation: reservation,
             terminalEvent: event,
             stopBoundary: boundary,
@@ -763,8 +866,7 @@ final class CameraViewModel {
         guard let accepted = boundary.terminalEvent else { return }
         if state == .recording {
             if accepted.reason == .closeDiscard {
-                capture.discard()
-                beginExit(output: .home(toast: nil), preservingDraft: false)
+                beginDurableDiscard()
             } else {
                 stopRecording(accepted)
             }
@@ -775,6 +877,35 @@ final class CameraViewModel {
                 capture.discard()
                 beginExit(output: .home(toast: .recordingFailed), preservingDraft: false)
             }
+        }
+    }
+
+    private func beginDurableDiscard() {
+        guard discardTask == nil else { return }
+        guard let paths = currentDraftPaths else {
+            cancelPendingStart()
+            beginExit(output: .home(toast: nil), preservingDraft: false)
+            return
+        }
+        let previousState = state
+        endActivePinch()
+        exitVisualDisposition = .hiddenControls
+        state = .exiting
+        storageTask?.cancel()
+        storageTask = nil
+        invalidateStart()
+        discardTask = Task { @MainActor [self, analysis, identity] in
+            guard await analysis.discardDraft(paths, identity) else {
+                state = previousState
+                discardTask = nil
+                return
+            }
+            guard state == .exiting else { return }
+            capture.discard()
+            currentDraftPaths = nil
+            state = previousState
+            beginExit(output: .home(toast: nil), preservingDraft: false)
+            discardTask = nil
         }
     }
 

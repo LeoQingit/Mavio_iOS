@@ -3,6 +3,7 @@ import Foundation
 enum RecordingDraftFinalizationState: String, Codable, Equatable, Sendable {
     case recording
     case sourceMovePrepared
+    case discarded
 }
 
 struct RecordingDraft: Codable, Equatable, Sendable {
@@ -105,6 +106,18 @@ struct RecordingDraft: Codable, Equatable, Sendable {
             startedAt: startedAt,
             outputFileName: outputFileName,
             finalizationState: finalizationState
+        )
+    }
+
+    func discarding() -> RecordingDraft {
+        RecordingDraft(
+            sessionID: sessionID,
+            ownerUserID: ownerUserID,
+            userSessionGeneration: userSessionGeneration,
+            finalizationOwnerGeneration: finalizationOwnerGeneration,
+            startedAt: startedAt,
+            outputFileName: outputFileName,
+            finalizationState: .discarded
         )
     }
 }

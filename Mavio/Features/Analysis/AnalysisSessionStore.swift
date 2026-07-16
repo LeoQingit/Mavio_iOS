@@ -27,6 +27,7 @@ actor AnalysisSessionStore {
     ) throws -> Void
     typealias ManifestReplacement = SourceReplacement
     typealias RecordedSourceMove = @Sendable (FileManager, URL, URL) throws -> Void
+    typealias RecordingDraftWrite = @Sendable (Data, URL) throws -> Void
     typealias RecordingOutputPolicy = @Sendable (
         FileManager,
         URL,
@@ -38,6 +39,7 @@ actor AnalysisSessionStore {
     private let sourceReplacement: SourceReplacement
     private let manifestReplacement: ManifestReplacement
     private let recordedSourceMove: RecordedSourceMove
+    private let recordingDraftWrite: RecordingDraftWrite
     private let recordingOutputPolicy: RecordingOutputPolicy
 
     init(
@@ -63,6 +65,9 @@ actor AnalysisSessionStore {
         recordedSourceMove: @escaping RecordedSourceMove = { fileManager, input, source in
             try fileManager.moveItem(at: input, to: source)
         },
+        recordingDraftWrite: @escaping RecordingDraftWrite = { data, url in
+            try data.write(to: url, options: .atomic)
+        },
         recordingOutputPolicy: @escaping RecordingOutputPolicy = { fileManager, url, protection in
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
@@ -78,6 +83,7 @@ actor AnalysisSessionStore {
         self.sourceReplacement = sourceReplacement
         self.manifestReplacement = manifestReplacement
         self.recordedSourceMove = recordedSourceMove
+        self.recordingDraftWrite = recordingDraftWrite
         self.recordingOutputPolicy = recordingOutputPolicy
         if let rootURL {
             self.rootURL = rootURL
@@ -158,6 +164,41 @@ actor AnalysisSessionStore {
             throw AnalysisSessionStoreError.invalidRecordingDraft
         }
         try fileManager.removeItem(at: directory)
+    }
+
+    func markRecordingDraftDiscarded(
+        _ draft: RecordingDraft,
+        expectedIdentity: UserSessionIdentity
+    ) throws -> RecordingDraft {
+        guard draft.ownerUserID == expectedIdentity.userID,
+              draft.userSessionGeneration == expectedIdentity.generation else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let directory = sessionDirectory(
+            id: draft.sessionID,
+            ownerUserID: expectedIdentity.userID
+        )
+        let manifest = directory.appendingPathComponent(".recording-draft.json")
+        let sessionManifest = directory.appendingPathComponent("analysis.json")
+        guard try fileType(at: directory) == .typeDirectory,
+              !fileManager.fileExists(atPath: sessionManifest.path),
+              try fileType(at: manifest) == .typeRegular,
+              let persisted = try? JSONDecoder().decode(
+                RecordingDraft.self,
+                from: Data(contentsOf: manifest)
+              ),
+              (persisted == draft || persisted == draft.discarding()),
+              persisted.isValid(
+                sessionID: draft.sessionID,
+                ownerUserID: expectedIdentity.userID
+              ) else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+        let tombstone = persisted.discarding()
+        if persisted != tombstone {
+            try writeRecordingDraft(tombstone, to: manifest)
+        }
+        return tombstone
     }
 
     func adoptRecordingDraft(
@@ -481,6 +522,7 @@ actor AnalysisSessionStore {
                     from: Data(contentsOf: manifest)
                   ),
                   draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID),
+                  draft.finalizationState != .discarded,
                   try fileType(
                     at: directory.appendingPathComponent(draft.outputFileName)
                   ) == .typeRegular else {
@@ -688,7 +730,7 @@ actor AnalysisSessionStore {
     private func writeRecordingDraft(_ draft: RecordingDraft, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(draft).write(to: url, options: .atomic)
+        try recordingDraftWrite(encoder.encode(draft), url)
         try applyStoragePolicy(to: url)
     }
 
@@ -792,6 +834,7 @@ actor AnalysisSessionStore {
             return false
         }
         return draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID)
+            && draft.finalizationState != .discarded
     }
 
     private func hasRecoverableRecordingDraft(
@@ -803,7 +846,8 @@ actor AnalysisSessionStore {
         guard (try? fileType(at: manifest)) == .typeRegular,
               let data = try? Data(contentsOf: manifest),
               let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
-              draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID) else {
+              draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID),
+              draft.finalizationState != .discarded else {
             return false
         }
         let output = directory.appendingPathComponent(draft.outputFileName)

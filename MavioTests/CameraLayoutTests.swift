@@ -662,6 +662,7 @@ private final class CameraLayoutCaptureFake: CameraCaptureControlling {
     var isReady = false
     var isRecording = false
     var currentZoom: CGFloat = 1
+    var recordingBoundaryState = RecordingCaptureBoundaryState()
     var suspendPreparation = false
     var onCleanup: (() -> Void)?
     private(set) var startedDrafts: [RecordingDraft] = []
@@ -703,7 +704,27 @@ private final class CameraLayoutCaptureFake: CameraCaptureControlling {
         cleanupCount += 1
         onCleanup?()
     }
-    func emit(_ event: CameraCaptureRuntimeEvent) { runtimeEventHandler?(event) }
+    func resolveTerminalEvent(
+        _ candidate: RecordingTerminalEvent
+    ) -> RecordingCaptureBoundaryState {
+        if recordingBoundaryState.terminalEvent == nil {
+            recordingBoundaryState = RecordingCaptureBoundaryState(
+                commonStartHostTime: recordingBoundaryState.commonStartHostTime,
+                terminalEvent: candidate
+            )
+        }
+        return recordingBoundaryState
+    }
+
+    func emit(_ event: CameraCaptureRuntimeEvent) {
+        if case let .recordingStarted(hostTime) = event {
+            isRecording = true
+            recordingBoundaryState = RecordingCaptureBoundaryState(
+                commonStartHostTime: hostTime
+            )
+        }
+        runtimeEventHandler?(event)
+    }
 
     func waitUntilPreparationStarted() async {
         for _ in 0..<500 where !preparationStarted { await Task.yield() }
@@ -752,7 +773,8 @@ private final class CameraLayoutAnalysisFake {
                     output: directory.appendingPathComponent(draft.outputFileName)
                 )
             },
-            removeDraft: { _, _ in }
+            removeDraft: { _, _ in },
+            discardDraft: { _, _ in true }
         )
     }
 

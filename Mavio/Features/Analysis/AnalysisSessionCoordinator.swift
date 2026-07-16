@@ -30,16 +30,17 @@ struct RecordingFinalizationBackgroundTasks {
 }
 
 @MainActor
-private final class RecordingFinalizationBackgroundWait {
-    let task: Task<RecordingFinalizationOutcome, any Error>
-    private(set) var expired = false
+final class RecordingFinalizationBackgroundLease: @unchecked Sendable {
+    private(set) var isExpired = false
+    private var isSettled = false
     private var end: RecordingFinalizationBackgroundTasks.End?
+    private var expirationHandler: (@MainActor () -> Void)?
+    private var settlementTask: Task<Void, Never>?
 
-    init(task: Task<RecordingFinalizationOutcome, any Error>) {
-        self.task = task
-    }
-
-    func start(using backgroundTasks: RecordingFinalizationBackgroundTasks) {
+    init(
+        handle: RecordingFinalizationHandle,
+        backgroundTasks: RecordingFinalizationBackgroundTasks
+    ) {
         let acquiredEnd = backgroundTasks.begin { [weak self] in
             self?.expire()
         }
@@ -47,24 +48,52 @@ private final class RecordingFinalizationBackgroundWait {
             expire()
             return
         }
-        guard !expired else {
+        guard !isExpired else {
             acquiredEnd()
             return
         }
         end = acquiredEnd
+        settlementTask = Task { @MainActor [handle, self] in
+            _ = try? await handle.value()
+            writerSettled()
+        }
     }
 
-    func finish() {
-        let end = end
-        self.end = nil
-        end?()
+    func attachExpirationHandler(_ handler: @escaping @MainActor () -> Void) -> Bool {
+        guard !isExpired else {
+            handler()
+            return false
+        }
+        if !isSettled { expirationHandler = handler }
+        return true
+    }
+
+    func detachExpirationHandler() {
+        expirationHandler = nil
+    }
+
+    func writerSettled() {
+        guard !isSettled else { return }
+        isSettled = true
+        expirationHandler = nil
+        settlementTask = nil
+        finish()
     }
 
     private func expire() {
-        guard !expired else { return }
-        expired = true
-        task.cancel()
+        guard !isExpired, !isSettled else { return }
+        isExpired = true
+        expirationHandler?()
+        expirationHandler = nil
+        settlementTask?.cancel()
+        settlementTask = nil
         finish()
+    }
+
+    private func finish() {
+        let end = end
+        self.end = nil
+        end?()
     }
 }
 
@@ -666,6 +695,35 @@ final class AnalysisSessionCoordinator {
             paths.draft,
             expectedIdentity: expectedIdentity
         )
+    }
+
+    func discardRecordingDraft(
+        _ paths: RecordingDraftPaths,
+        expectedIdentity: UserSessionIdentity
+    ) async -> Bool {
+        guard paths.draft.ownerUserID == expectedIdentity.userID,
+              paths.draft.userSessionGeneration == expectedIdentity.generation else {
+            return false
+        }
+        while true {
+            do {
+                let tombstone = try await store.markRecordingDraftDiscarded(
+                    paths.draft,
+                    expectedIdentity: expectedIdentity
+                )
+                try await store.removeRecordingDraft(
+                    tombstone,
+                    expectedIdentity: expectedIdentity
+                )
+                return true
+            } catch AnalysisSessionStoreError.ownerMismatch {
+                return false
+            } catch AnalysisSessionStoreError.invalidRecordingDraft {
+                return !fileManager.fileExists(atPath: paths.directory.path)
+            } catch {
+                await Task.yield()
+            }
+        }
     }
 
     func beginRecordedSourcePreparation(
@@ -1270,6 +1328,10 @@ final class AnalysisSessionCoordinator {
             if workerError as? RecordedSourcePreparationError == .writerFinalizationFailed {
                 recordedPreparations[sessionID] = nil
             }
+            if workerError as? RecordedSourcePreparationError == .writerFinalizationExpired,
+               let preparation = recordedPreparations[sessionID] {
+                recordedPreparations[sessionID] = preparation.withoutFinalizationLease()
+            }
             if workerError as? AnalysisSessionCoordinatorError == .staleUser
                 || workerError as? AnalysisSessionStoreError == .staleWrite
                 || workerError as? AnalysisSessionPersistenceError == .candidateRestored {
@@ -1343,7 +1405,8 @@ final class AnalysisSessionCoordinator {
             : paths.source
         let prepared = try await prepareRecordedFinalization(
             outputURL: validationURL,
-            handle: preparation.finalizationHandle
+            handle: preparation.finalizationHandle,
+            transferredLease: preparation.finalizationLease
         )
         let updated = try await formalizeRecordedSource(
             prepared,
@@ -1387,7 +1450,8 @@ final class AnalysisSessionCoordinator {
         ) {
             prepared = try await prepareRecordedFinalization(
                 outputURL: validationURL,
-                handle: handle
+                handle: handle,
+                transferredLease: nil
             )
         } else {
             prepared = try await recordedSourcePreparationService.prepareFinalizedFile(
@@ -1407,9 +1471,13 @@ final class AnalysisSessionCoordinator {
 
     private func prepareRecordedFinalization(
         outputURL: URL,
-        handle: RecordingFinalizationHandle
+        handle: RecordingFinalizationHandle,
+        transferredLease: RecordingFinalizationBackgroundLease?
     ) async throws -> PreparedRecordedSource {
-        let outcome = try await awaitRecordedFinalization(handle)
+        let outcome = try await awaitRecordedFinalization(
+            handle,
+            transferredLease: transferredLease
+        )
         return try await recordedSourcePreparationService.prepare(
             outputURL: outputURL,
             finalizationOutcome: outcome
@@ -1417,24 +1485,37 @@ final class AnalysisSessionCoordinator {
     }
 
     private func awaitRecordedFinalization(
-        _ handle: RecordingFinalizationHandle
+        _ handle: RecordingFinalizationHandle,
+        transferredLease: RecordingFinalizationBackgroundLease?
     ) async throws -> RecordingFinalizationOutcome {
         if handle.isCompleted {
+            if transferredLease?.isExpired == true {
+                throw RecordedSourcePreparationError.writerFinalizationExpired
+            }
+            transferredLease?.writerSettled()
             return try await recordedSourcePreparationService.awaitFinalization(handle)
         }
         let task = Task {
             try await recordedSourcePreparationService.awaitFinalization(handle)
         }
-        let wait = RecordingFinalizationBackgroundWait(task: task)
-        wait.start(using: recordingFinalizationBackgroundTasks)
-        defer { wait.finish() }
+        let lease = transferredLease ?? RecordingFinalizationBackgroundLease(
+            handle: handle,
+            backgroundTasks: recordingFinalizationBackgroundTasks
+        )
+        let attached = lease.attachExpirationHandler { task.cancel() }
+        defer { lease.detachExpirationHandler() }
+        guard attached else {
+            throw RecordedSourcePreparationError.writerFinalizationExpired
+        }
         do {
-            return try await withTaskCancellationHandler {
+            let outcome = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
                 task.cancel()
             }
-        } catch is CancellationError where wait.expired {
+            lease.writerSettled()
+            return outcome
+        } catch is CancellationError where lease.isExpired {
             throw RecordedSourcePreparationError.writerFinalizationExpired
         } catch {
             throw error

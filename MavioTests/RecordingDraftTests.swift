@@ -51,6 +51,27 @@ final class RecordingDraftTests: XCTestCase {
         XCTAssertEqual(prepared.outputFileName, legacy.outputFileName)
     }
 
+    func testDiscardTombstonePreservesImmutableDraftOwnership() {
+        let draft = RecordingDraft(
+            sessionID: UUID(),
+            ownerUserID: "user-a",
+            userSessionGeneration: 42,
+            startedAt: Date(timeIntervalSince1970: 1_000)
+        )
+
+        let discarded = draft.discarding()
+
+        XCTAssertEqual(discarded.finalizationState, .discarded)
+        XCTAssertEqual(discarded.sessionID, draft.sessionID)
+        XCTAssertEqual(discarded.ownerUserID, draft.ownerUserID)
+        XCTAssertEqual(discarded.userSessionGeneration, draft.userSessionGeneration)
+        XCTAssertEqual(
+            discarded.finalizationOwnerGeneration,
+            draft.finalizationOwnerGeneration
+        )
+        XCTAssertEqual(discarded.outputFileName, draft.outputFileName)
+    }
+
     func testLegacyManifestDefaultsImmutableFinalizationOwnerAndAdoptionPreservesIt() throws {
         let sessionID = UUID(uuidString: "A16BBD9A-061F-4EAE-A41C-EB80DF65777F")!
         let original = RecordingDraft(

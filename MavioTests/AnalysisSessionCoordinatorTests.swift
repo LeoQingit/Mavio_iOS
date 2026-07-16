@@ -151,6 +151,98 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
     }
 
+    func testTransferredLeaseExpirationBeforeCoordinatorAttachmentRequiresManualRetry() async throws {
+        let backgroundTasks = RecordingFinalizationBackgroundTaskProbe()
+        let inspection = RecordedInspectionCountProbe()
+        let runner = AnalysisStartProbe()
+        let fixture = try await makeRecordedPreparationFixture(
+            sourceInspection: { _ in inspection.inspect() },
+            finalizationBackgroundTasks: backgroundTasks.dependencies,
+            runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let base = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3)
+        )
+        let transferred = CameraUploadPreparation(
+            draftPaths: base.draftPaths,
+            finalizationHandle: base.finalizationHandle,
+            finalizationLease: RecordingFinalizationBackgroundLease(
+                handle: base.finalizationHandle,
+                backgroundTasks: backgroundTasks.dependencies
+            ),
+            reservation: base.reservation,
+            terminalEvent: base.terminalEvent,
+            stopBoundary: base.stopBoundary,
+            provisionalDuration: base.provisionalDuration
+        )
+        backgroundTasks.expire()
+
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(transferred)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+
+        XCTAssertEqual(backgroundTasks.beginCount, 1)
+        XCTAssertEqual(backgroundTasks.endCount, 1)
+        XCTAssertEqual(inspection.invocationCount, 0)
+        XCTAssertEqual(fixture.coordinator.session(id: sessionID)?.state, .failed)
+        XCTAssertFalse(finalization.handle.isCompleted)
+
+        fixture.coordinator.retrySession(sessionID)
+        for _ in 0..<500 where backgroundTasks.beginCount < 2 { await Task.yield() }
+
+        XCTAssertEqual(backgroundTasks.beginCount, 2)
+        XCTAssertEqual(backgroundTasks.endCount, 1)
+        await finalization.succeed()
+        await runner.waitUntilStarted()
+        XCTAssertEqual(backgroundTasks.endCount, 2)
+        XCTAssertEqual(inspection.invocationCount, 1)
+        await runner.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+    }
+
+    func testTransferredLeaseSettlesBeforeCoordinatorAttachmentWithoutSecondLease() async throws {
+        let backgroundTasks = RecordingFinalizationBackgroundTaskProbe()
+        let inspection = RecordedInspectionCountProbe()
+        let runner = AnalysisStartProbe()
+        let fixture = try await makeRecordedPreparationFixture(
+            sourceInspection: { _ in inspection.inspect() },
+            finalizationBackgroundTasks: backgroundTasks.dependencies,
+            runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let base = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3)
+        )
+        let lease = RecordingFinalizationBackgroundLease(
+            handle: base.finalizationHandle,
+            backgroundTasks: backgroundTasks.dependencies
+        )
+        let transferred = CameraUploadPreparation(
+            draftPaths: base.draftPaths,
+            finalizationHandle: base.finalizationHandle,
+            finalizationLease: lease,
+            reservation: base.reservation,
+            terminalEvent: base.terminalEvent,
+            stopBoundary: base.stopBoundary,
+            provisionalDuration: base.provisionalDuration
+        )
+
+        await finalization.succeed()
+        for _ in 0..<500 where backgroundTasks.endCount == 0 { await Task.yield() }
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(transferred)
+        await runner.waitUntilStarted()
+
+        XCTAssertEqual(backgroundTasks.beginCount, 1)
+        XCTAssertEqual(backgroundTasks.endCount, 1)
+        XCTAssertEqual(inspection.invocationCount, 1)
+        await runner.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+    }
+
     func testRecordedPreparationCreatesImmediateZeroPercentUploadBeforeWriterCompletes() async throws {
         let runner = AnalysisStartProbe()
         let fixture = try await makeRecordedPreparationFixture(
@@ -1113,7 +1205,12 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
-        let coordinator = AnalysisSessionCoordinator(store: store, userCore: userCore)
+        let backgroundTasks = RecordingFinalizationBackgroundTaskProbe()
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            recordingFinalizationBackgroundTasks: backgroundTasks.dependencies
+        )
         let identityValue = await userCore.currentIdentity()
         let identity = try XCTUnwrap(identityValue)
         let draft = try await coordinator.createRecordingDraft(startedAt: Date(), identity: identity)
@@ -1124,6 +1221,10 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let preparation = CameraUploadPreparation(
             draftPaths: draft,
             finalizationHandle: finalization.handle,
+            finalizationLease: RecordingFinalizationBackgroundLease(
+                handle: finalization.handle,
+                backgroundTasks: backgroundTasks.dependencies
+            ),
             reservation: reservation,
             terminalEvent: RecordingTerminalEvent(reason: .userStop),
             stopBoundary: recordedTime(3),
@@ -1133,6 +1234,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         let begin = Task { try await coordinator.beginRecordedSourcePreparation(preparation) }
         await fileManager.waitUntilProvisionalManifestCreated()
+        XCTAssertEqual(backgroundTasks.beginCount, 1)
+        XCTAssertEqual(backgroundTasks.endCount, 0)
         await userCore.update(user: User(id: "user-b"))
         fileManager.releaseProvisionalCreation()
 
@@ -1143,6 +1246,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             XCTAssertEqual(error as? AnalysisSessionCoordinatorError, .staleUser)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.path))
+        backgroundTasks.expire()
+        XCTAssertEqual(backgroundTasks.endCount, 1)
     }
 
     func testRecordedProvisionalCreationFailureReleasesReservationAndRetainsRecoverableDraft() async throws {
@@ -1547,10 +1652,22 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         _ = try await fixture.store.create(unrelated, sourceURL: unrelatedSource)
         await fixture.coordinator.reload()
         let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
-        let preparation = try await makeRecordedPreparation(
+        let basePreparation = try await makeRecordedPreparation(
             fixture: fixture,
             finalization: finalization,
             provisionalDuration: recordedTime(3)
+        )
+        let preparation = CameraUploadPreparation(
+            draftPaths: basePreparation.draftPaths,
+            finalizationHandle: basePreparation.finalizationHandle,
+            finalizationLease: RecordingFinalizationBackgroundLease(
+                handle: basePreparation.finalizationHandle,
+                backgroundTasks: backgroundTasks.dependencies
+            ),
+            reservation: basePreparation.reservation,
+            terminalEvent: basePreparation.terminalEvent,
+            stopBoundary: basePreparation.stopBoundary,
+            provisionalDuration: basePreparation.provisionalDuration
         )
         let recordedID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
         await backgroundTasks.waitUntilStarted()
@@ -1568,7 +1685,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(invocationCountBeforeSettlement, 1)
         XCTAssertFalse(finalization.handle.isCompleted)
         XCTAssertEqual(backgroundTasks.beginCount, 1)
-        XCTAssertEqual(backgroundTasks.endCount, 1)
+        XCTAssertEqual(backgroundTasks.endCount, 0)
         XCTAssertEqual(inspection.invocationCount, 0)
 
         await finalization.succeed()
@@ -2302,6 +2419,78 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? AnalysisSessionCoordinatorError, .staleUser)
         }
+    }
+
+    func testDiscardCleanupUsesCapturedDraftOwnerAfterIdentityChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let originalIdentity = await userCore.currentIdentity()
+        let original = try XCTUnwrap(originalIdentity)
+        let coordinator = AnalysisSessionCoordinator(store: store, userCore: userCore)
+        let paths = try await coordinator.createRecordingDraft(
+            startedAt: Date(),
+            identity: original
+        )
+        try Data([1, 2, 3]).write(to: paths.output)
+        await userCore.update(user: User(id: "user-b"))
+
+        await coordinator.discardRecordingDraft(paths, expectedIdentity: original)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.directory.path))
+    }
+
+    func testDiscardRetriesTransientTombstonePersistenceBeforeCaptureCleanupReturns() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let writer = RecordingDraftWriteFailOnceProbe()
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            recordingDraftWrite: { data, url in try writer.write(data, to: url) }
+        )
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let identityValue = await userCore.currentIdentity()
+        let identity = try XCTUnwrap(identityValue)
+        let coordinator = AnalysisSessionCoordinator(store: store, userCore: userCore)
+        let paths = try await coordinator.createRecordingDraft(
+            startedAt: Date(),
+            identity: identity
+        )
+        writer.failNextWrite()
+
+        let discarded = await coordinator.discardRecordingDraft(
+            paths,
+            expectedIdentity: identity
+        )
+
+        XCTAssertTrue(discarded)
+        XCTAssertEqual(writer.failureCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.directory.path))
+    }
+
+    func testColdReloadDeletesTombstonedDraftAndNeverExposesSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let identityValue = await userCore.currentIdentity()
+        let identity = try XCTUnwrap(identityValue)
+        let paths = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        _ = try await store.markRecordingDraftDiscarded(
+            paths.draft,
+            expectedIdentity: identity
+        )
+        try Data([1, 2, 3]).write(to: paths.output)
+        let coordinator = AnalysisSessionCoordinator(store: store, userCore: userCore)
+
+        await coordinator.reload()
+
+        XCTAssertNil(coordinator.session(id: paths.draft.sessionID))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.directory.path))
     }
 
     func testIdentityChangeDuringDraftCreationRemovesStaleDraft() async throws {
@@ -4460,6 +4649,27 @@ private final class RecordingFinalizationBackgroundTaskProbe {
 
     func rejectNextAcquisition() {
         rejectsNextAcquisition = true
+    }
+}
+
+private final class RecordingDraftWriteFailOnceProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var shouldFail = false
+    private(set) var failureCount = 0
+
+    func failNextWrite() {
+        lock.withLock { shouldFail = true }
+    }
+
+    func write(_ data: Data, to url: URL) throws {
+        let fails = lock.withLock { () -> Bool in
+            guard shouldFail else { return false }
+            shouldFail = false
+            failureCount += 1
+            return true
+        }
+        if fails { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: url, options: .atomic)
     }
 }
 

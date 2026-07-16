@@ -188,6 +188,19 @@ final class CameraCaptureService {
             return nil
         }
         let handle = graph.requestStop(boundary: boundary)
+        resetAfterRecordingStop()
+        return handle
+    }
+
+    func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
+        let result = graph.requestUserStop(boundary: boundary)
+        if result.finalizationHandle != nil {
+            resetAfterRecordingStop()
+        }
+        return result
+    }
+
+    private func resetAfterRecordingStop() {
         startRequested = false
         hasStartedVideoTrack = false
         hasStartedAudioTrack = false
@@ -195,7 +208,6 @@ final class CameraCaptureService {
         zoomGestureStart = nil
         readiness = CameraCaptureReadiness()
         isPreparedForRecording = false
-        return handle
     }
 
     func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent {

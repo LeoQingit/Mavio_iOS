@@ -207,7 +207,8 @@ final class CameraViewModelTests: XCTestCase {
 
         assertHome(starting.model.output, toast: nil)
         XCTAssertEqual(starting.capture.discardCount, 1)
-        XCTAssertEqual(starting.analysis.removedDrafts.count, 1)
+        XCTAssertEqual(starting.analysis.removedDrafts.count, 0)
+        XCTAssertEqual(starting.analysis.discardedDrafts.count, 1)
         XCTAssertEqual(starting.analysis.cancelledReservations, [starting.analysis.reservation])
     }
 
@@ -223,6 +224,66 @@ final class CameraViewModelTests: XCTestCase {
         XCTAssertEqual(fixture.capture.startedDrafts.count, 1)
         XCTAssertTrue(fixture.capture.stopBoundaries.isEmpty)
         XCTAssertEqual(fixture.haptics.lightCount, 1)
+    }
+
+    func testSecondRecordTapAfterCaptureCommonStartStopsBeforeStartedDeliveryExactlyOnce() async {
+        let fixture = CameraViewModelFixture()
+        await fixture.enterPreview()
+        fixture.clock.hostTime = CMTime(seconds: 10, preferredTimescale: 600)
+        fixture.model.recordButtonTapped()
+        await fixture.waitForCaptureStart()
+        fixture.capture.establishCommonStart(at: fixture.clock.hostTime)
+        fixture.clock.hostTime = CMTime(seconds: 13, preferredTimescale: 600)
+
+        fixture.model.recordButtonTapped()
+        await fixture.waitForExitSleep()
+        fixture.capture.markRecordingStarted(at: CMTime(seconds: 10, preferredTimescale: 600))
+
+        XCTAssertEqual(fixture.capture.stopBoundaries, [fixture.clock.hostTime])
+        XCTAssertEqual(fixture.model.state, .exiting)
+        XCTAssertEqual(fixture.haptics.lightCount, 2)
+    }
+
+    func testUserStopSamplesBoundaryBeforeTerminalArbitrationAndHaptic() async {
+        let fixture = CameraViewModelFixture()
+        await fixture.enterRecording()
+        let tapBoundary = CMTime(seconds: 13, preferredTimescale: 600)
+        let afterHaptic = CMTime(seconds: 14, preferredTimescale: 600)
+        fixture.clock.hostTime = tapBoundary
+        fixture.haptics.onLight = { fixture.clock.hostTime = afterHaptic }
+
+        fixture.model.recordButtonTapped()
+        await fixture.waitForExitSleep()
+
+        XCTAssertEqual(fixture.capture.stopBoundaries, [tapBoundary])
+        let preparation = try? await assertUploadAfterExit(fixture)
+        XCTAssertEqual(preparation?.stopBoundary, tapBoundary)
+    }
+
+    func testEarlierCaptureTerminalWinsOverPostCommonUserTap() async throws {
+        let fixture = CameraViewModelFixture()
+        await fixture.enterPreview()
+        fixture.clock.hostTime = CMTime(seconds: 10, preferredTimescale: 600)
+        fixture.model.recordButtonTapped()
+        await fixture.waitForCaptureStart()
+        let earlier = RecordingTerminalEvent(reason: .writerFailure)
+        fixture.capture.recordingBoundaryState = RecordingCaptureBoundaryState(
+            commonStartHostTime: fixture.clock.hostTime,
+            terminalEvent: earlier
+        )
+
+        fixture.model.recordButtonTapped()
+
+        XCTAssertTrue(fixture.capture.stopBoundaries.isEmpty)
+        XCTAssertEqual(fixture.haptics.lightCount, 1)
+
+        fixture.capture.emit(.terminal(earlier))
+        await fixture.waitForExitSleep()
+        XCTAssertEqual(fixture.capture.stopBoundaries, [fixture.clock.hostTime])
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+        let preparation = try assertUpload(fixture.model.output, toast: nil)
+        XCTAssertEqual(preparation.terminalEvent, earlier)
     }
 
     func testUserStopTransfersIncompleteFinalizationHandleWithoutAwaitingWriter() async throws {
@@ -333,6 +394,20 @@ final class CameraViewModelTests: XCTestCase {
         }
     }
 
+    func testBackgroundStopAcquiresFinalizationLeaseBeforeExitDelay() async throws {
+        let fixture = CameraViewModelFixture()
+        await fixture.enterRecording()
+
+        fixture.model.sceneDidEnterBackground()
+        await fixture.waitForExitSleep()
+
+        XCTAssertEqual(fixture.backgroundTasks.beginCount, 1)
+        XCTAssertEqual(fixture.backgroundTasks.endCount, 0)
+        XCTAssertNil(fixture.model.output)
+        fixture.backgroundTasks.expire()
+        XCTAssertEqual(fixture.backgroundTasks.endCount, 1)
+    }
+
     func testRuntimeInvalidPartialReturnsHomeAndValidPartialTransfersToUpload() async throws {
         let invalid = CameraViewModelFixture()
         invalid.capture.stopReturnsHandle = false
@@ -394,7 +469,8 @@ final class CameraViewModelTests: XCTestCase {
         assertHome(fixture.model.output, toast: nil)
         XCTAssertEqual(fixture.capture.discardCount, 1)
         XCTAssertTrue(fixture.capture.stopBoundaries.isEmpty)
-        XCTAssertEqual(fixture.analysis.removedDrafts.count, 1)
+        XCTAssertEqual(fixture.analysis.removedDrafts.count, 0)
+        XCTAssertEqual(fixture.analysis.discardedDrafts.count, 1)
         XCTAssertEqual(fixture.analysis.cancelledReservations, [fixture.analysis.reservation])
         XCTAssertEqual(fixture.haptics.lightCount, 1)
     }
@@ -735,6 +811,27 @@ final class CameraViewModelTests: XCTestCase {
         }
     }
 
+    func testDuplicateCloseAndHostDisappearWaitForDurableDiscardExactlyOnce() async {
+        let fixture = CameraViewModelFixture()
+        fixture.analysis.suspendDiscard = true
+        await fixture.enterRecording()
+
+        fixture.model.close()
+        fixture.model.hostDidDisappear()
+        await fixture.analysis.waitUntilDiscardStarted()
+
+        XCTAssertEqual(fixture.model.state, .exiting)
+        XCTAssertEqual(fixture.analysis.discardedDrafts.count, 1)
+        XCTAssertEqual(fixture.capture.discardCount, 0)
+        XCTAssertFalse(fixture.timing.exitSleepIsPending)
+
+        fixture.analysis.finishDiscard()
+        await fixture.waitForExitSleep()
+
+        XCTAssertEqual(fixture.analysis.discardedDrafts.count, 1)
+        XCTAssertEqual(fixture.capture.discardCount, 1)
+    }
+
     func testOutputCanBeConsumedOnlyOnceAndTransferredTerminalDisappearIsNoOp() async {
         let fixture = CameraViewModelFixture()
         await fixture.enterPreview()
@@ -803,6 +900,21 @@ final class CameraViewModelTests: XCTestCase {
         XCTAssertEqual(toast, expectedToast, file: file, line: line)
         return preparation
     }
+
+    private func assertUploadAfterExit(
+        _ fixture: CameraViewModelFixture,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws -> CameraUploadPreparation {
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+        guard case let .upload(preparation, toast) = fixture.model.output else {
+            XCTFail("Expected Upload output", file: file, line: line)
+            throw CameraViewModelTestError.missingUpload
+        }
+        XCTAssertNil(toast, file: file, line: line)
+        return preparation
+    }
 }
 
 private enum CameraViewModelTestError: Error {
@@ -854,6 +966,7 @@ private final class CameraViewModelFixture {
     let clock = CameraClockFake()
     let haptics = CameraHapticsFake()
     let resources = CameraResourceFake()
+    let backgroundTasks = CameraFinalizationBackgroundTaskFake()
     private(set) var model: CameraViewModel!
 
     init() {
@@ -867,6 +980,7 @@ private final class CameraViewModelFixture {
             timing: timing.dependencies,
             clock: clock.dependencies,
             haptics: haptics.dependencies,
+            finalizationBackgroundTasks: backgroundTasks.dependencies,
             releaseIdleTimer: { [resources] in resources.releaseIdleTimer() }
         )
     }
@@ -1030,6 +1144,27 @@ private final class CameraCaptureFake: CameraCaptureControlling {
         return recordingBoundaryState
     }
 
+    func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
+        let candidate = RecordingTerminalEvent(reason: .userStop)
+        guard recordingBoundaryState.commonStartHostTime != nil else {
+            return RecordingCaptureUserStopResult(
+                boundaryState: recordingBoundaryState,
+                finalizationHandle: nil
+            )
+        }
+        _ = acceptTerminalEvent(candidate)
+        guard recordingBoundaryState.terminalEvent == candidate else {
+            return RecordingCaptureUserStopResult(
+                boundaryState: recordingBoundaryState,
+                finalizationHandle: nil
+            )
+        }
+        return RecordingCaptureUserStopResult(
+            boundaryState: recordingBoundaryState,
+            finalizationHandle: stop(boundary: boundary)
+        )
+    }
+
     func establishCommonStart(at hostTime: CMTime) {
         recordingBoundaryState = RecordingCaptureBoundaryState(
             commonStartHostTime: hostTime,
@@ -1066,6 +1201,7 @@ private final class CameraCaptureFake: CameraCaptureControlling {
 
     func markRecordingStarted(at hostTime: CMTime) {
         isRecording = true
+        establishCommonStart(at: hostTime)
         runtimeEventHandler?(.recordingStarted(hostTime))
     }
 
@@ -1087,14 +1223,18 @@ private final class CameraAnalysisFake {
     let reservation: AnalysisCameraReservation
     var suspendReservation = false
     var suspendDraft = false
+    var suspendDiscard = false
     private(set) var beginReservationCount = 0
     private(set) var cancelledReservations: [AnalysisCameraReservation] = []
     private(set) var createdDrafts: [RecordingDraftPaths] = []
     private(set) var removedDrafts: [RecordingDraftPaths] = []
+    private(set) var discardedDrafts: [RecordingDraftPaths] = []
     private var reservationStarted = false
     private var reservationContinuation: CheckedContinuation<Void, Never>?
     private var draftStarted = false
     private var draftContinuation: CheckedContinuation<Void, Never>?
+    private var discardStarted = false
+    private var discardContinuation: CheckedContinuation<Void, Never>?
 
     init() {
         reservation = AnalysisCameraReservation(
@@ -1139,6 +1279,14 @@ private final class CameraAnalysisFake {
             },
             removeDraft: { [self] paths, _ in
                 removedDrafts.append(paths)
+            },
+            discardDraft: { [self] paths, _ in
+                discardedDrafts.append(paths)
+                discardStarted = true
+                if suspendDiscard {
+                    await withCheckedContinuation { discardContinuation = $0 }
+                }
+                return true
             }
         )
     }
@@ -1163,6 +1311,18 @@ private final class CameraAnalysisFake {
         suspendDraft = false
         draftContinuation?.resume()
         draftContinuation = nil
+    }
+
+
+    func waitUntilDiscardStarted() async {
+        for _ in 0..<500 where !discardStarted { await Task.yield() }
+        XCTAssertTrue(discardStarted)
+    }
+
+    func finishDiscard() {
+        suspendDiscard = false
+        discardContinuation?.resume()
+        discardContinuation = nil
     }
 }
 
@@ -1259,9 +1419,34 @@ private final class CameraClockFake {
 @MainActor
 private final class CameraHapticsFake {
     private(set) var lightCount = 0
+    var onLight: (() -> Void)?
 
     var dependencies: CameraHaptics {
-        CameraHaptics(light: { [self] in lightCount += 1 })
+        CameraHaptics(light: { [self] in
+            lightCount += 1
+            onLight?()
+        })
+    }
+}
+
+@MainActor
+private final class CameraFinalizationBackgroundTaskFake {
+    private(set) var beginCount = 0
+    private(set) var endCount = 0
+    private var expiration: RecordingFinalizationBackgroundTasks.Expiration?
+
+    var dependencies: RecordingFinalizationBackgroundTasks {
+        RecordingFinalizationBackgroundTasks { [weak self] expiration in
+            guard let self else { return nil }
+            beginCount += 1
+            self.expiration = expiration
+            return { [weak self] in self?.endCount += 1 }
+        }
+    }
+
+    func expire() {
+        expiration?()
+        expiration = nil
     }
 }
 

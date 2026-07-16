@@ -177,6 +177,18 @@ final class RecordingTerminalEventArbiter: @unchecked Sendable {
         }
     }
 
+    func resolveUserStopAfterCommonStart(
+        _ candidate: RecordingTerminalEvent
+    ) -> RecordingCaptureBoundaryState {
+        lock.withLock {
+            if commonStartHostTime != nil, event == nil { event = candidate }
+            return RecordingCaptureBoundaryState(
+                commonStartHostTime: commonStartHostTime,
+                terminalEvent: event
+            )
+        }
+    }
+
     @discardableResult
     func establishCommonStart(at hostTime: CMTime) -> Bool {
         lock.withLock {
@@ -205,4 +217,9 @@ struct RecordingCaptureBoundaryState: Equatable, Sendable {
         self.commonStartHostTime = commonStartHostTime
         self.terminalEvent = terminalEvent
     }
+}
+
+struct RecordingCaptureUserStopResult: Sendable {
+    let boundaryState: RecordingCaptureBoundaryState
+    let finalizationHandle: RecordingFinalizationHandle?
 }

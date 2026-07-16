@@ -25,6 +25,8 @@ struct UploadAnalysisView: View {
 
     enum Copy {
         static let title = "Upload a video"
+        static let recordedVideo = "Recorded video"
+        static let preparingVideo = "Preparing video"
         static let ballHits = "BALL HITS"
         static let clips = "CLIPS"
     }
@@ -82,6 +84,8 @@ struct UploadAnalysisView: View {
                     }
                     .padding(.horizontal, Metrics.horizontalPadding)
                 }
+            } else {
+                preparingPlaceholder
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -94,6 +98,46 @@ struct UploadAnalysisView: View {
             )
         } message: {
             Text("Allow photo library access in Settings to choose videos.")
+        }
+    }
+
+    private var preparingPlaceholder: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    MavioUI.Colors.cardBackground
+                        .frame(width: 68, height: 50)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(Copy.recordedVideo)
+                            .font(MavioUI.Typography.inter(15, weight: .medium))
+                            .foregroundStyle(MavioUI.Colors.textPrimary)
+                        Text("0:00  |  \(Copy.preparingVideo)")
+                            .font(MavioUI.Typography.inter(12))
+                            .foregroundStyle(MavioUI.Colors.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    AnalysisSessionSpinner()
+                        .padding(.trailing, 16)
+                }
+                .padding(.leading, 6)
+                .frame(height: Metrics.sessionHeight)
+                .background {
+                    RoundedRectangle(cornerRadius: Metrics.sessionCornerRadius)
+                        .fill(MavioUI.Colors.cardBackground)
+                }
+                .padding(.top, Metrics.sessionTopPadding)
+
+                AnalysisProgressRing(fraction: 0, isComplete: false)
+                    .padding(.top, Metrics.progressTopPadding)
+
+                HStack(spacing: Metrics.statsSpacing) {
+                    statCard(value: 0, title: Copy.ballHits)
+                    statCard(value: 0, title: Copy.clips)
+                }
+                .padding(.top, Metrics.statsTopPadding)
+            }
+            .padding(.horizontal, Metrics.horizontalPadding)
         }
     }
 

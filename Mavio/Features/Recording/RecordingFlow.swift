@@ -804,35 +804,40 @@ final class RecordingIntegrationController {
                 await finishStaleOutput()
                 return
             }
+            let sessionID = preparation.draftPaths.draft.sessionID
+            await flow.completeCameraTransition()
+            guard model === cameraViewModel,
+                  cameraAttemptID == attemptID,
+                  cameraIdentity == capturedIdentity,
+                  await identityProvider() == capturedIdentity else {
+                clearCamera()
+                showHome()
+                return
+            }
+            showUpload(sessionID)
+            if let toast { present(toast) }
+            await Task.yield()
             do {
-                let sessionID = try await beginRecordedPreparation(preparation)
-                guard await identityProvider() == capturedIdentity,
-                      flow.cameraAttemptID == attemptID else {
-                    await finishStaleOutput()
-                    return
-                }
-                await flow.completeCameraTransition()
-                guard model === cameraViewModel,
+                let preparedSessionID = try await beginRecordedPreparation(preparation)
+                guard preparedSessionID == sessionID,
+                      model === cameraViewModel,
                       cameraAttemptID == attemptID,
                       cameraIdentity == capturedIdentity,
-                      await identityProvider() == capturedIdentity else {
+                      await identityProvider() == capturedIdentity,
+                      flow.cameraAttemptID == attemptID else {
                     clearCamera()
-                    showHome()
                     return
                 }
                 clearCamera()
-                showUpload(sessionID)
-                if let toast { present(toast) }
             } catch {
-                await flow.completeCameraTransition()
                 let currentIdentity = await identityProvider()
                 let remainsCurrent = model === cameraViewModel
                     && cameraAttemptID == attemptID
                     && cameraIdentity == capturedIdentity
                     && currentIdentity == capturedIdentity
                 clearCamera()
-                showHome()
-                if remainsCurrent, !(error is AnalysisSessionCoordinatorError) {
+                if remainsCurrent {
+                    showHome()
                     present(CameraToast.recordingFailed)
                 }
             }
@@ -964,6 +969,12 @@ struct ProductionCameraViewModelFactory {
                 },
                 removeDraft: { [coordinator] paths, identity in
                     await coordinator.removeRecordingDraft(
+                        paths,
+                        expectedIdentity: identity
+                    )
+                },
+                discardDraft: { [coordinator] paths, identity in
+                    await coordinator.discardRecordingDraft(
                         paths,
                         expectedIdentity: identity
                     )
