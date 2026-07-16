@@ -384,6 +384,107 @@ final class RecordingIntegrationTests: XCTestCase {
         await finalization.fail()
     }
 
+    func testPriorAttemptPreparationFailureDoesNotReplaceNewRecordingAttempt() async throws {
+        let identity = UserSessionIdentity(userID: "user-a", generation: 1)
+        let events = RecordingIntegrationEventProbe()
+        let gate = RecordingIntegrationPreparationGate()
+        let harness = makeHarness(
+            identity: identity,
+            decision: .enterCamera,
+            configuration: integrationConfiguration(.hevc1080p60CBR),
+            events: events,
+            beginRecordedPreparation: { preparation in
+                events.record(.beginPreparation(preparation.draftPaths.draft.sessionID))
+                await gate.suspend()
+                throw RecordingIntegrationError.unexpectedDraft
+            }
+        )
+        await harness.flow.start(source: .home)
+        await harness.integration.synchronizeCameraRoute()
+        let model = try XCTUnwrap(harness.integration.cameraViewModel)
+        let finalization = RecordingFinalizationTestDriver(commonEnd: integrationTime(3))
+        let paths = try integrationDraftPaths(identity: identity)
+        defer { try? FileManager.default.removeItem(at: paths.directory) }
+        let preparation = CameraUploadPreparation(
+            draftPaths: paths,
+            finalizationHandle: finalization.handle,
+            reservation: AnalysisCameraReservation(token: UUID(), identity: identity),
+            terminalEvent: RecordingTerminalEvent(reason: .userStop),
+            stopBoundary: integrationTime(3),
+            provisionalDuration: integrationTime(3)
+        )
+        let handling = Task {
+            await harness.integration.handleCameraOutput(.upload(preparation, toast: nil), from: model)
+        }
+        await gate.waitUntilSuspended()
+
+        harness.flow.cancel()
+        await harness.flow.start(source: .home)
+        await harness.integration.synchronizeCameraRoute()
+        let replacementModel = try XCTUnwrap(harness.integration.cameraViewModel)
+        XCTAssertFalse(replacementModel === model)
+        XCTAssertNotNil(harness.flow.cameraAttemptID)
+        events.reset()
+
+        gate.release()
+        await handling.value
+
+        XCTAssertFalse(events.events.contains(.showHome))
+        XCTAssertFalse(events.events.contains(.presentToast(.recordingFailed)))
+        XCTAssertNotNil(harness.flow.cameraAttemptID)
+        XCTAssertTrue(harness.integration.cameraViewModel === replacementModel)
+        await finalization.fail()
+    }
+
+    func testNewAttemptDuringPostTransitionIdentityCheckSuppressesOldUploadRoute() async throws {
+        let identity = UserSessionIdentity(userID: "user-a", generation: 1)
+        let identityProbe = RecordingIntegrationIdentityProbe(identity)
+        let events = RecordingIntegrationEventProbe()
+        let harness = makeHarness(
+            identity: identity,
+            identityProbe: identityProbe,
+            decision: .enterCamera,
+            configuration: integrationConfiguration(.hevc1080p60CBR),
+            events: events
+        )
+        await harness.flow.start(source: .home)
+        await harness.integration.synchronizeCameraRoute()
+        let model = try XCTUnwrap(harness.integration.cameraViewModel)
+        let finalization = RecordingFinalizationTestDriver(commonEnd: integrationTime(3))
+        let paths = try integrationDraftPaths(identity: identity)
+        defer { try? FileManager.default.removeItem(at: paths.directory) }
+        let preparation = CameraUploadPreparation(
+            draftPaths: paths,
+            finalizationHandle: finalization.handle,
+            reservation: AnalysisCameraReservation(token: UUID(), identity: identity),
+            terminalEvent: RecordingTerminalEvent(reason: .userStop),
+            stopBoundary: integrationTime(3),
+            provisionalDuration: integrationTime(3)
+        )
+        harness.orientation.suspendNextPortraitRestore()
+        let handling = Task {
+            await harness.integration.handleCameraOutput(.upload(preparation, toast: nil), from: model)
+        }
+        await harness.orientation.waitUntilPortraitRestoreIsSuspended()
+        await identityProbe.suspendNextCurrent()
+        harness.orientation.releasePortraitRestore()
+        await identityProbe.waitUntilCurrentIsSuspended()
+
+        await harness.flow.start(source: .home)
+        await harness.integration.synchronizeCameraRoute()
+        let replacementModel = try XCTUnwrap(harness.integration.cameraViewModel)
+        XCTAssertFalse(replacementModel === model)
+        events.reset()
+
+        await identityProbe.releaseCurrent()
+        await handling.value
+
+        XCTAssertFalse(events.events.contains(.showUpload(paths.draft.sessionID)))
+        XCTAssertFalse(events.events.contains(.beginPreparation(paths.draft.sessionID)))
+        XCTAssertTrue(harness.integration.cameraViewModel === replacementModel)
+        await finalization.fail()
+    }
+
     func testUploadIntegrationPromotesThroughCoordinatorBeforeWriterCompletion() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -178,6 +178,8 @@ final class RecordingFlow {
         return attemptGeneration
     }
 
+    var attemptVersion: UInt { attemptGeneration }
+
     var cameraIdentity: UserSessionIdentity? {
         guard case .camera = route else { return nil }
         return activeIdentity
@@ -805,13 +807,16 @@ final class RecordingIntegrationController {
                 return
             }
             let sessionID = preparation.draftPaths.draft.sessionID
+            let transitionedAttemptVersion = attemptID &+ 1
             await flow.completeCameraTransition()
             guard model === cameraViewModel,
                   cameraAttemptID == attemptID,
                   cameraIdentity == capturedIdentity,
-                  await identityProvider() == capturedIdentity else {
-                clearCamera()
-                showHome()
+                  await identityProvider() == capturedIdentity,
+                  flow.attemptVersion == transitionedAttemptVersion else {
+                let flowAttemptRemainsCurrent = flow.attemptVersion == transitionedAttemptVersion
+                if model === cameraViewModel { clearCamera() }
+                if flowAttemptRemainsCurrent { showHome() }
                 return
             }
             showUpload(sessionID)
@@ -824,8 +829,8 @@ final class RecordingIntegrationController {
                       cameraAttemptID == attemptID,
                       cameraIdentity == capturedIdentity,
                       await identityProvider() == capturedIdentity,
-                      flow.cameraAttemptID == attemptID else {
-                    clearCamera()
+                      flow.attemptVersion == transitionedAttemptVersion else {
+                    if model === cameraViewModel { clearCamera() }
                     return
                 }
                 clearCamera()
@@ -835,7 +840,8 @@ final class RecordingIntegrationController {
                     && cameraAttemptID == attemptID
                     && cameraIdentity == capturedIdentity
                     && currentIdentity == capturedIdentity
-                clearCamera()
+                    && flow.attemptVersion == transitionedAttemptVersion
+                if model === cameraViewModel { clearCamera() }
                 if remainsCurrent {
                     showHome()
                     present(CameraToast.recordingFailed)

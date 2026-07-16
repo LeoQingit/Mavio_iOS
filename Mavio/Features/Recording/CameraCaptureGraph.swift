@@ -449,20 +449,21 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     }
 
     func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
-        withQueue {
-            let candidate = RecordingTerminalEvent(reason: .userStop)
-            let state = terminalEventArbiter.resolveUserStopAfterCommonStart(candidate)
-            guard state.terminalEvent == candidate else {
-                return RecordingCaptureUserStopResult(
-                    boundaryState: state,
-                    finalizationHandle: nil
-                )
-            }
+        let candidate = RecordingTerminalEvent(reason: .userStop)
+        let state = terminalEventArbiter.resolveUserStopAfterCommonStart(candidate)
+        guard state.terminalEvent == candidate,
+              stopBoundaryGate.publish(boundary) else {
             return RecordingCaptureUserStopResult(
                 boundaryState: state,
-                finalizationHandle: requestStopOnQueue(boundary: boundary)
+                finalizationHandle: nil
             )
         }
+        return RecordingCaptureUserStopResult(
+            boundaryState: state,
+            finalizationHandle: withQueue {
+                requestStopOnQueue(boundary: boundary, boundaryWasPublished: true)
+            }
+        )
     }
 
     func invalidateReadinessGeneration() {

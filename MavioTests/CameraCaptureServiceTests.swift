@@ -1080,6 +1080,66 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertEqual(pipeline.publishedStopBoundary, boundary)
     }
 
+    func testUserStopPublishesTapBoundaryBeforeWaitingForBlockedSampleQueue() async throws {
+        let admission = BlockingSampleAdmissionProbe()
+        let writer = CameraSampleWriterProbe(finishesImmediately: false)
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in writer.makeWriter() },
+            beforeAppendAdmissionCheck: { admission.pauseIfArmed() }
+        )
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-user-stop-queue-race.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .audio
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .video
+        )
+        admission.arm()
+        let sample = CameraTestSampleBuffer(
+            value: try makeCameraSampleBuffer(presentationTime: time(3))
+        )
+        let processing = Task.detached {
+            pipeline.process(sample.value, track: .video)
+        }
+        for _ in 0..<200 where !admission.wasReached { await Task.yield() }
+        XCTAssertTrue(admission.wasReached)
+
+        let boundary = time(2)
+        let stopping = Task.detached {
+            pipeline.requestUserStop(boundary: boundary)
+        }
+        let userStop = RecordingTerminalEvent(reason: .userStop)
+        for _ in 0..<200 where pipeline.recordingBoundaryState.terminalEvent != userStop {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(pipeline.recordingBoundaryState.terminalEvent, userStop)
+        XCTAssertEqual(pipeline.publishedStopBoundary, boundary)
+        admission.release()
+
+        let processed = await processing.value
+        XCTAssertNil(processed)
+        let result = await stopping.value
+        let handle = try XCTUnwrap(result.finalizationHandle)
+        XCTAssertEqual(writer.videoSamples.count, 1)
+        XCTAssertEqual(writer.audioSamples.count, 1)
+        for _ in 0..<100 where writer.finishWritingCallCount == 0 { await Task.yield() }
+        writer.completeSuccessfully()
+        _ = try await handle.value()
+    }
+
     func testSamplePipelineStartupDeadlineExpiresWithoutAnotherSample() async throws {
         let sleeper = CameraCaptureStartupSleeper()
         let writer = CameraSampleWriterProbe()
