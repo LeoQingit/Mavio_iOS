@@ -89,6 +89,23 @@ struct RecordingAssetWriterAdapter: Sendable {
     let finishWriting: @Sendable (
         @escaping @Sendable (Result<Void, RecordingWriterFinalizationError>) -> Void
     ) -> Void
+    let whenFailedOrCancelled: @Sendable (@escaping @Sendable () -> Void) -> Void
+
+    init(
+        startSession: @escaping @Sendable (CMTime) -> Void,
+        endSession: @escaping @Sendable (CMTime) -> Void,
+        finishWriting: @escaping @Sendable (
+            @escaping @Sendable (Result<Void, RecordingWriterFinalizationError>) -> Void
+        ) -> Void,
+        whenFailedOrCancelled: @escaping @Sendable (
+            @escaping @Sendable () -> Void
+        ) -> Void = { _ in }
+    ) {
+        self.startSession = startSession
+        self.endSession = endSession
+        self.finishWriting = finishWriting
+        self.whenFailedOrCancelled = whenFailedOrCancelled
+    }
 
     static let immediateSuccess = RecordingAssetWriterAdapter(
         startSession: { _ in },
@@ -183,6 +200,7 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
     private var acceptedVideoFlushCompleted = false
     private var didFinishInputs = false
     private var finishWritingStarted = false
+    private var assetWriterFailedOrCancelled = false
     private var finalizationResolved = false
     private var finalizationHandle: RecordingFinalizationHandle?
     private var finalizationCompletion: RecordingFinalizationCompletion?
@@ -200,6 +218,11 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
         self.assetWriter = assetWriter
         self.prepareFirstVideoSample = prepareFirstVideoSample
         stateQueue.setSpecific(key: stateQueueKey, value: ())
+        assetWriter.whenFailedOrCancelled { [weak self] in
+            self?.stateQueue.async { [weak self] in
+                self?.assetWriterDidFailOrCancel()
+            }
+        }
     }
 
     var commonEndTime: CMTime? {
@@ -397,6 +420,14 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
         return .terminal(terminalFailure ?? failure)
     }
 
+    private func assetWriterDidFailOrCancel() {
+        guard !assetWriterFailedOrCancelled, !finalizationResolved else { return }
+        assetWriterFailedOrCancelled = true
+        if finalizationCompletion != nil {
+            resolveFinalization(.failure(.writerFailed))
+        }
+    }
+
     private func advanceFinalizationAsync() {
         stateQueue.async { [weak self] in
             self?.advanceFinalization()
@@ -409,7 +440,7 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
               !finishWritingStarted else {
             return
         }
-        if terminalFailure != nil {
+        if terminalFailure != nil || assetWriterFailedOrCancelled {
             resolveFinalization(.failure(.writerFailed))
             return
         }
@@ -557,6 +588,7 @@ private final class AVRecordingWriterInputBox: @unchecked Sendable {
 
 private final class AVRecordingAssetWriterBox: @unchecked Sendable {
     private let writer: AVAssetWriter
+    private var statusObservation: NSKeyValueObservation?
 
     init(writer: AVAssetWriter) {
         self.writer = writer
@@ -573,6 +605,14 @@ private final class AVRecordingAssetWriterBox: @unchecked Sendable {
                     } else {
                         completion(.failure(.writerFailed))
                     }
+                }
+            },
+            whenFailedOrCancelled: { [self] callback in
+                statusObservation = writer.observe(\.status, options: [.initial, .new]) {
+                    writer,
+                    _ in
+                    guard writer.status == .failed || writer.status == .cancelled else { return }
+                    callback()
                 }
             }
         )

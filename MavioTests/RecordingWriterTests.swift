@@ -453,6 +453,58 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertTrue(handle.isCompleted)
     }
 
+    func testPendingBufferedAudioFinalizationFailsWhenAssetWriterFailsAsynchronously() async {
+        let audio = WriterInputFake<Int>(isReady: false)
+        let finalizer = RecordingAssetWriterFake()
+        let writer = RecordingWriter(
+            videoInput: WriterInputFake<Int>().adapter,
+            audioInput: audio.adapter,
+            assetWriter: finalizer.adapter
+        )
+        XCTAssertEqual(writer.appendAudio(sample(1, source: 1, host: 1)), .buffered)
+        let handle = writer.requestStop(boundary: writerTime(25))
+        writer.completeAcceptedVideoFlush()
+
+        XCTAssertFalse(handle.isCompleted)
+        XCTAssertFalse(finalizer.hasStarted)
+        await Task.detached { finalizer.reportTerminalFailure() }.value
+
+        do {
+            _ = try await handle.value()
+            XCTFail("Expected asynchronous writer failure")
+        } catch {
+            XCTAssertEqual(error as? RecordingWriterFinalizationError, .writerFailed)
+        }
+        XCTAssertTrue(handle.isCompleted)
+        XCTAssertFalse(finalizer.hasStarted)
+        XCTAssertEqual(audio.markAsFinishedCount, 0)
+    }
+
+    func testLateDuplicateTerminalStatusCannotOverrideCompletedFinalization() async throws {
+        let finalizer = RecordingAssetWriterFake()
+        let writer = RecordingWriter(
+            videoInput: WriterInputFake<Int>().adapter,
+            audioInput: WriterInputFake<Int>().adapter,
+            assetWriter: finalizer.adapter
+        )
+        let handle = writer.requestStop(boundary: writerTime(25))
+        writer.completeAcceptedVideoFlush()
+        await finalizer.waitUntilStarted()
+        finalizer.completeSuccessfully()
+        let outcome = try await handle.value()
+
+        await Task.detached {
+            finalizer.reportTerminalFailure()
+            finalizer.reportTerminalFailure()
+        }.value
+        _ = writer.commonEndTime
+
+        let retainedOutcome = try await handle.value()
+        XCTAssertEqual(retainedOutcome, outcome)
+        XCTAssertTrue(handle.isCompleted)
+        XCTAssertEqual(finalizer.finishWritingCallCount, 1)
+    }
+
     func testFinalizationHandleRetainsWriterOnlyUntilCompletion() async throws {
         let finalizer = RecordingAssetWriterFake()
         var writer: RecordingWriter<Int>? = RecordingWriter(
@@ -638,6 +690,7 @@ private final class RecordingAssetWriterFake: @unchecked Sendable {
     private let startedStream: AsyncStream<Void>
     private let startedContinuation: AsyncStream<Void>.Continuation
     private var completion: (@Sendable (Result<Void, RecordingWriterFinalizationError>) -> Void)?
+    private var terminalStatusCallback: (@Sendable () -> Void)?
     private var storedStartSessionTime: CMTime?
     private var storedEndSessionTime: CMTime?
     private var storedFinishWritingCallCount = 0
@@ -660,6 +713,9 @@ private final class RecordingAssetWriterFake: @unchecked Sendable {
                     storedFinishWritingCallCount += 1
                 }
                 startedContinuation.yield()
+            },
+            whenFailedOrCancelled: { [self] callback in
+                lock.withLock { terminalStatusCallback = callback }
             }
         )
     }
@@ -693,6 +749,11 @@ private final class RecordingAssetWriterFake: @unchecked Sendable {
     func fail() {
         let callback = lock.withLock { completion }
         callback?(.failure(.writerFailed))
+    }
+
+    func reportTerminalFailure() {
+        let callback = lock.withLock { terminalStatusCallback }
+        callback?()
     }
 }
 
