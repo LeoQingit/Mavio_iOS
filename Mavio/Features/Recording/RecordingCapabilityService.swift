@@ -8,7 +8,7 @@ protocol RecordingCapabilityProbing: Sendable {
     func capabilitySnapshot() -> RecordingCapabilitySnapshot
 }
 
-struct RecordingCapabilityService: RecordingCapabilityChecking {
+struct RecordingCapabilityService: RecordingConfigurationChecking {
     private let probe: any RecordingCapabilityProbing
 
     init(probe: any RecordingCapabilityProbing = AVRecordingCapabilityProbe()) {
@@ -16,12 +16,16 @@ struct RecordingCapabilityService: RecordingCapabilityChecking {
     }
 
     func checkCapability() async -> RecordingCapabilityResult {
-        switch RecordingConfigurationSelector.select(from: probe.capabilitySnapshot()) {
+        switch await checkConfiguration() {
         case .supported:
             .supported
         case let .unavailable(result):
             result
         }
+    }
+
+    func checkConfiguration() async -> RecordingConfigurationSelection {
+        RecordingConfigurationSelector.select(from: probe.capabilitySnapshot())
     }
 }
 

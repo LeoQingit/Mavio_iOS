@@ -4,6 +4,7 @@ import UIKit
 
 struct CameraView: View {
     let model: CameraViewModel
+    let handlesScenePhase: Bool
     let onOutput: (CameraNavigationOutput) -> Void
 
     @Environment(\.scenePhase) private var scenePhase
@@ -11,9 +12,11 @@ struct CameraView: View {
 
     init(
         model: CameraViewModel,
+        handlesScenePhase: Bool = true,
         onOutput: @escaping (CameraNavigationOutput) -> Void = { _ in }
     ) {
         self.model = model
+        self.handlesScenePhase = handlesScenePhase
         self.onOutput = onOutput
     }
 
@@ -80,6 +83,7 @@ struct CameraView: View {
             deliverOutputIfAvailable()
         }
         .onChange(of: scenePhase) { _, phase in
+            guard handlesScenePhase else { return }
             if phase == .background {
                 model.sceneDidEnterBackground()
             } else if phase == .active {

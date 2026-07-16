@@ -32,8 +32,45 @@ struct MainTabView: View {
     @State private var coordinator = AnalysisSessionCoordinator()
     @State private var flow = HomeAnalysisFlow()
     @State private var recordingFlow = RecordingFlow()
+    @State private var recordingIntegration: RecordingIntegrationController
     @State private var recordingTaskOwner = MainTabRecordingTaskOwner()
     @State private var analysisCompletionTask: Task<Void, Never>?
+
+    init() {
+        let coordinator = AnalysisSessionCoordinator()
+        let flow = HomeAnalysisFlow()
+        let recordingFlow = RecordingFlow()
+        let cameraFactory = ProductionCameraViewModelFactory(
+            coordinator: coordinator,
+            releaseIdleTimer: { recordingFlow.releaseIdleTimer() }
+        )
+        let integration = RecordingIntegrationController(
+            flow: recordingFlow,
+            identityProvider: {
+                guard await UserCore.shared.currentUser() != nil else { return nil }
+                return await UserCore.shared.currentIdentity()
+            },
+            cameraFactory: { configuration, orientation, identity in
+                cameraFactory.make(
+                    configuration: configuration,
+                    orientation: orientation,
+                    identity: identity
+                )
+            },
+            beginRecordedPreparation: { preparation in
+                try await coordinator.beginRecordedSourcePreparation(preparation)
+            },
+            showHome: { flow.showHome() },
+            showUpload: { flow.showAnalysis($0) },
+            presentToast: { _ in },
+            coordinatorDidEnterBackground: { coordinator.pauseForBackground() },
+            coordinatorDidBecomeActive: { coordinator.resumeAfterBackground() }
+        )
+        _coordinator = State(initialValue: coordinator)
+        _flow = State(initialValue: flow)
+        _recordingFlow = State(initialValue: recordingFlow)
+        _recordingIntegration = State(initialValue: integration)
+    }
 
     var body: some View {
         ZStack {
@@ -58,7 +95,10 @@ struct MainTabView: View {
                                     UploadAnalysisView(
                                         sessionID: id,
                                         coordinator: coordinator,
-                                        flow: flow
+                                        flow: flow,
+                                        onRecordingFailurePresentation: {
+                                            recordingIntegration.present($0)
+                                        }
                                     )
                                 case .clips(let id):
                                     ClipsView(
@@ -96,9 +136,28 @@ struct MainTabView: View {
             if recordingFlow.isFullscreenPresented {
                 RecordingFlowView(
                     flow: recordingFlow,
-                    onAction: runRecordingViewAction
+                    cameraViewModel: recordingIntegration.cameraViewModel,
+                    cameraHandlesScenePhase: false,
+                    onAction: runRecordingViewAction,
+                    onCameraOutput: cameraOutputHandler(
+                        for: recordingIntegration.cameraViewModel
+                    )
                 )
                     .zIndex(1)
+            }
+
+            if let toast = recordingIntegration.presentedToast {
+                Text(toast.rawValue)
+                    .font(MavioUI.Typography.inter(12, weight: .medium))
+                    .foregroundStyle(MavioUI.Colors.textPrimary)
+                    .padding(.horizontal, 16)
+                    .frame(height: 40)
+                    .background(Color.black.opacity(0.82))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .padding(.top, 16)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .onTapGesture { recordingIntegration.dismissToast() }
+                    .zIndex(2)
             }
         }
         .task {
@@ -138,6 +197,9 @@ struct MainTabView: View {
         }
         .onChange(of: recordingFlow.route) {
             updateSupportedOrientation()
+            Task { @MainActor in
+                await recordingIntegration.synchronizeCameraRoute()
+            }
         }
         .onChange(of: recordingFlow.output) { _, output in
             guard case let .returned(source) = output else { return }
@@ -145,9 +207,10 @@ struct MainTabView: View {
             _ = recordingFlow.consumeOutput()
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            recordingTaskOwner.runAfterCurrent {
-                await recordingFlow.resumeAfterSettings()
+            Task { @MainActor in
+                await recordingIntegration.applicationPhaseChanged(
+                    recordingApplicationPhase(phase)
+                )
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
@@ -163,7 +226,7 @@ struct MainTabView: View {
             analysisCompletionTask?.cancel()
             analysisCompletionTask = nil
             recordingTaskOwner.cancel()
-            recordingFlow.cancel()
+            Task { @MainActor in await recordingIntegration.cancel() }
         }
         .alert(
             recordingFlow.permissionAlert?.title ?? "",
@@ -236,6 +299,26 @@ struct MainTabView: View {
             case .backGuide:
                 await recordingFlow.backGuide()
             }
+        }
+    }
+
+    private func cameraOutputHandler(
+        for model: CameraViewModel?
+    ) -> (CameraNavigationOutput) -> Void {
+        { output in
+            guard let model else { return }
+            Task { @MainActor in
+                await recordingIntegration.handleCameraOutput(output, from: model)
+            }
+        }
+    }
+
+    private func recordingApplicationPhase(_ phase: ScenePhase) -> RecordingApplicationPhase {
+        switch phase {
+        case .active: .active
+        case .inactive: .inactive
+        case .background: .background
+        @unknown default: .inactive
         }
     }
 

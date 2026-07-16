@@ -452,6 +452,47 @@ actor AnalysisSessionStore {
         .sorted { $0.createdAt > $1.createdAt }
     }
 
+    func listRecordingDrafts(ownerUserID: String) throws -> [RecordingDraftPaths] {
+        let sessionsURL = userDirectory(ownerUserID: ownerUserID)
+            .appendingPathComponent("sessions", isDirectory: true)
+        guard fileManager.fileExists(atPath: sessionsURL.path) else { return [] }
+
+        return try fileManager.contentsOfDirectory(
+            at: sessionsURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        )
+        .compactMap { directory in
+            let values = try directory.resourceValues(forKeys: [
+                .isDirectoryKey,
+                .isSymbolicLinkKey
+            ])
+            guard values.isDirectory == true,
+                  values.isSymbolicLink != true,
+                  let sessionID = UUID(uuidString: directory.lastPathComponent),
+                  try fileType(at: directory.appendingPathComponent("analysis.json")) == nil else {
+                return nil
+            }
+
+            let manifest = directory.appendingPathComponent(".recording-draft.json")
+            guard try fileType(at: manifest) == .typeRegular,
+                  let draft = try? JSONDecoder().decode(
+                    RecordingDraft.self,
+                    from: Data(contentsOf: manifest)
+                  ),
+                  draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID) else {
+                return nil
+            }
+            return RecordingDraftPaths(
+                draft: draft,
+                directory: directory,
+                manifest: manifest,
+                output: directory.appendingPathComponent(draft.outputFileName)
+            )
+        }
+        .sorted { $0.draft.startedAt > $1.draft.startedAt }
+    }
+
     func save(_ session: AnalysisSession, expectedOwnerUserID: String) throws {
         guard session.ownerUserID == expectedOwnerUserID else {
             throw AnalysisSessionStoreError.ownerMismatch
@@ -464,6 +505,26 @@ actor AnalysisSessionStore {
         let manifest = sessionDirectory(id: session.id, ownerUserID: expectedOwnerUserID)
             .appendingPathComponent("analysis.json")
         try write(session, to: manifest)
+    }
+
+    func rollbackRecoveredRecordingProvisional(
+        _ session: AnalysisSession,
+        expectedOwnerUserID: String
+    ) throws {
+        guard session.ownerUserID == expectedOwnerUserID else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let current = try load(id: session.id, ownerUserID: expectedOwnerUserID)
+        guard current == session else { throw AnalysisSessionStoreError.staleWrite }
+        let directory = sessionDirectory(id: session.id, ownerUserID: expectedOwnerUserID)
+        guard hasValidRecordingDraft(
+            in: directory,
+            sessionID: session.id,
+            ownerUserID: expectedOwnerUserID
+        ) else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+        try fileManager.removeItem(at: directory.appendingPathComponent("analysis.json"))
     }
 
     func save(
@@ -498,7 +559,10 @@ actor AnalysisSessionStore {
         }
     }
 
-    func removeOrphanRecordingTemporaryFiles(ownerUserID: String) throws {
+    func removeOrphanRecordingTemporaryFiles(
+        ownerUserID: String,
+        includingUncommittedOutputs: Bool = false
+    ) throws {
         let sessionsDirectory = userDirectory(ownerUserID: ownerUserID)
             .appendingPathComponent("sessions", isDirectory: true)
         guard fileManager.fileExists(atPath: sessionsDirectory.path) else { return }
@@ -520,7 +584,10 @@ actor AnalysisSessionStore {
             for entry in try fileManager.contentsOfDirectory(
                 at: directory,
                 includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
-            ) where Self.isRecordingArtifact(entry) {
+            ) where Self.isRecordingArtifact(
+                entry,
+                includingUncommittedOutputs: includingUncommittedOutputs
+            ) {
                 let entryValues = try entry.resourceValues(forKeys: [
                     .isRegularFileKey,
                     .isSymbolicLinkKey
@@ -666,10 +733,15 @@ actor AnalysisSessionStore {
         return false
     }
 
-    private static func isRecordingArtifact(_ url: URL) -> Bool {
+    private static func isRecordingArtifact(
+        _ url: URL,
+        includingUncommittedOutputs: Bool
+    ) -> Bool {
         let name = url.lastPathComponent.drop(while: { $0 == "." })
+        let fileExtension = url.pathExtension.lowercased()
         return name.hasPrefix("recording_")
-            && ["partial", "tmp", "temp"].contains(url.pathExtension.lowercased())
+            && (["partial", "tmp", "temp"].contains(fileExtension)
+                || (includingUncommittedOutputs && fileExtension == "mov"))
     }
 
     private func hasValidRecordingDraft(

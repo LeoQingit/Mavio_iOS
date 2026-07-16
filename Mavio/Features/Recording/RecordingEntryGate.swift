@@ -30,6 +30,10 @@ protocol RecordingCapabilityChecking: Sendable {
     func checkCapability() async -> RecordingCapabilityResult
 }
 
+protocol RecordingConfigurationChecking: RecordingCapabilityChecking {
+    func checkConfiguration() async -> RecordingConfigurationSelection
+}
+
 protocol RecordingGuideStateReading: Sendable {
     func hasSeenGuide(userID: String) async -> Bool
 }
@@ -88,6 +92,7 @@ actor RecordingEntryGate {
     private let guideStateReader: any RecordingGuideStateReading
     private let settingsOpener: any RecordingSettingsOpening
     private var state = State.idle
+    private var checkedConfiguration: RecordingConfiguration?
 
     init(
         userID: String,
@@ -107,6 +112,7 @@ actor RecordingEntryGate {
 
     func begin() async -> RecordingEntryDecision? {
         guard state == .idle else { return nil }
+        checkedConfiguration = nil
         let attempt = UUID()
         state = .checking(attempt)
 
@@ -177,8 +183,24 @@ actor RecordingEntryGate {
         return await capabilityAndGuideDecision(attempt: attempt)
     }
 
+    func selectedConfiguration() -> RecordingConfiguration? {
+        checkedConfiguration
+    }
+
     private func capabilityAndGuideDecision(attempt: UUID) async -> RecordingEntryDecision? {
-        let capability = await capabilityChecker.checkCapability()
+        let capability: RecordingCapabilityResult
+        if let checker = capabilityChecker as? any RecordingConfigurationChecking {
+            switch await checker.checkConfiguration() {
+            case let .supported(configuration):
+                checkedConfiguration = configuration
+                capability = .supported
+            case let .unavailable(unavailable):
+                checkedConfiguration = nil
+                capability = unavailable
+            }
+        } else {
+            capability = await capabilityChecker.checkCapability()
+        }
         guard continueChecking(attempt) else { return nil }
         switch capability {
         case .cameraUnavailable:

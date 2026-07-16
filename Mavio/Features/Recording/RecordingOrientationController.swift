@@ -51,12 +51,14 @@ protocol RecordingOrientationControlling: AnyObject {
     var lockedLandscape: RecordingLandscapeOrientation? { get }
     func prepareForPortraitEntry() async throws
     func enterLandscape() async throws
+    func releaseIdleTimer()
     func leaveForPortrait() async
     func recordRecentLandscape(_ orientation: RecordingLandscapeOrientation)
 }
 
 extension RecordingOrientationControlling {
     var lockedLandscape: RecordingLandscapeOrientation? { nil }
+    func releaseIdleTimer() {}
 }
 
 @MainActor
@@ -105,12 +107,15 @@ final class RecordingOrientationController: RecordingOrientationControlling {
 
     func leaveForPortrait() async {
         adapter.setSupportedInterfaceOrientation(.portrait)
-        if let originalIdleTimerDisabled {
-            adapter.isIdleTimerDisabled = originalIdleTimerDisabled
-        }
-        originalIdleTimerDisabled = nil
+        releaseIdleTimer()
         lockedLandscape = nil
         try? await adapter.requestGeometryUpdate(.portrait)
+    }
+
+    func releaseIdleTimer() {
+        guard let originalIdleTimerDisabled else { return }
+        adapter.isIdleTimerDisabled = originalIdleTimerDisabled
+        self.originalIdleTimerDisabled = nil
     }
 
     func recordRecentLandscape(_ orientation: RecordingLandscapeOrientation) {

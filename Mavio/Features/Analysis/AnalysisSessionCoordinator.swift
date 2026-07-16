@@ -177,6 +177,7 @@ final class AnalysisSessionCoordinator {
     ) async -> Void
     typealias RecordedPromotionApplicationPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedAnalysisStartPreparation = @MainActor @Sendable () async -> Void
+    typealias RecordedDraftRecoveryPostCreatePreparation = @MainActor @Sendable () async -> Void
     typealias GuideStateClearing = @Sendable (String) async -> Void
     typealias PhotoLibraryAuthorizationLookup = @MainActor () -> PhotoLibraryAuthorization
     typealias SettingsURLOpener = @MainActor (URL) -> Void
@@ -206,6 +207,8 @@ final class AnalysisSessionCoordinator {
         RecordedPromotionApplicationPreparation
     @ObservationIgnored private let recordedAnalysisStartPreparation:
         RecordedAnalysisStartPreparation
+    @ObservationIgnored private let recordedDraftRecoveryPostCreatePreparation:
+        RecordedDraftRecoveryPostCreatePreparation
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
     @ObservationIgnored private let recordedThumbnailGeneration: RecordedThumbnailGeneration
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
@@ -239,6 +242,8 @@ final class AnalysisSessionCoordinator {
         recordedPromotionApplicationPreparation: @escaping
             RecordedPromotionApplicationPreparation = {},
         recordedAnalysisStartPreparation: @escaping RecordedAnalysisStartPreparation = {},
+        recordedDraftRecoveryPostCreatePreparation: @escaping
+            RecordedDraftRecoveryPostCreatePreparation = {},
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
         recordedThumbnailGeneration: @escaping RecordedThumbnailGeneration = {
             sourceURL, destinationURL, requestedTime in
@@ -275,6 +280,8 @@ final class AnalysisSessionCoordinator {
         self.recordingFinalizationRegistry = recordingFinalizationRegistry
         self.recordedPromotionApplicationPreparation = recordedPromotionApplicationPreparation
         self.recordedAnalysisStartPreparation = recordedAnalysisStartPreparation
+        self.recordedDraftRecoveryPostCreatePreparation =
+            recordedDraftRecoveryPostCreatePreparation
         self.thumbnailDataPreparation = thumbnailDataPreparation
         self.recordedThumbnailGeneration = recordedThumbnailGeneration
         self.persistencePreparation = persistencePreparation
@@ -296,7 +303,17 @@ final class AnalysisSessionCoordinator {
         }
 
         do {
+            try await store.removeOrphanRecordingTemporaryFiles(
+                ownerUserID: identity.userID,
+                includingUncommittedOutputs: true
+            )
+            guard await userCore.currentIdentity() == identity else { return }
             let loaded = try await store.list(ownerUserID: identity.userID)
+            guard await userCore.currentIdentity() == identity else { return }
+            let recordingDrafts = try await store.listRecordingDrafts(
+                ownerUserID: identity.userID
+            )
+            guard await userCore.currentIdentity() == identity else { return }
             var recovered: [AnalysisSession] = []
             var paths: [UUID: AnalysisSessionPaths] = [:]
             for loadedSession in loaded {
@@ -332,8 +349,51 @@ final class AnalysisSessionCoordinator {
                 )
                 recovered.append(session)
             }
+            for draftPaths in recordingDrafts {
+                do {
+                    let prepared = try await recordedSourcePreparationService
+                        .prepareFinalizedFile(outputURL: draftPaths.output)
+                    guard await userCore.currentIdentity() == identity else { return }
+                    var session = AnalysisSession.provisionalRecorded(
+                        from: draftPaths.draft,
+                        duration: prepared.duration
+                    )
+                    session = session.correctedSourceMetadata(
+                        byteCount: prepared.byteCount,
+                        modificationDate: prepared.modificationDate,
+                        duration: prepared.duration
+                    )
+                    session = Self.recordedPreparationFailed(session)
+                    let sessionPaths = try await store.createProvisional(session)
+                    await recordedDraftRecoveryPostCreatePreparation()
+                    guard await userCore.currentIdentity() == identity else {
+                        try await store.rollbackRecoveredRecordingProvisional(
+                            session,
+                            expectedOwnerUserID: identity.userID
+                        )
+                        return
+                    }
+                    paths[session.id] = sessionPaths
+                    recovered.append(session)
+                } catch let error as RecordedSourcePreparationError where !error.isRecoverable {
+                    guard await userCore.currentIdentity() == identity else { return }
+                    let recordingIdentity = UserSessionIdentity(
+                        userID: draftPaths.draft.ownerUserID,
+                        generation: draftPaths.draft.userSessionGeneration
+                    )
+                    try? await store.removeRecordingDraft(
+                        draftPaths.draft,
+                        expectedIdentity: recordingIdentity
+                    )
+                    guard await userCore.currentIdentity() == identity else { return }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    continue
+                }
+            }
             guard await userCore.currentIdentity() == identity else { return }
-            sessions = recovered
+            sessions = recovered.sorted { $0.createdAt > $1.createdAt }
             pathsBySessionID = paths
         } catch {
             guard await userCore.currentIdentity() == identity else { return }
@@ -518,6 +578,21 @@ final class AnalysisSessionCoordinator {
         return paths
     }
 
+    func removeRecordingDraft(
+        _ paths: RecordingDraftPaths,
+        expectedIdentity: UserSessionIdentity
+    ) async {
+        guard paths.draft.ownerUserID == expectedIdentity.userID,
+              paths.draft.userSessionGeneration == expectedIdentity.generation,
+              await userCore.currentIdentity() == expectedIdentity else {
+            return
+        }
+        try? await store.removeRecordingDraft(
+            paths.draft,
+            expectedIdentity: expectedIdentity
+        )
+    }
+
     func beginRecordedSourcePreparation(
         _ preparation: CameraUploadPreparation
     ) async throws -> UUID {
@@ -578,6 +653,13 @@ final class AnalysisSessionCoordinator {
 
     func beginCameraReservation() async -> AnalysisCameraReservation? {
         guard let identity = await userCore.currentIdentity() else { return nil }
+        return await beginCameraReservation(expectedIdentity: identity)
+    }
+
+    func beginCameraReservation(
+        expectedIdentity identity: UserSessionIdentity
+    ) async -> AnalysisCameraReservation? {
+        guard await userCore.currentIdentity() == identity else { return nil }
         var result: AnalysisCameraReservation?
         let task = enqueueSchedulerOperation { coordinator in
             guard await coordinator.userCore.currentIdentity() == identity else { return }
@@ -592,8 +674,14 @@ final class AnalysisSessionCoordinator {
                 identity: identity
             )
             coordinator.cameraReservation = reservation
-            result = reservation
             await coordinator.apply(start.directives)
+            guard await coordinator.userCore.currentIdentity() == identity,
+                  coordinator.cameraReservation == reservation else {
+                coordinator.cameraReservation = nil
+                await coordinator.apply(await coordinator.scheduler.logout())
+                return
+            }
+            result = reservation
         }
         await task.value
         return result

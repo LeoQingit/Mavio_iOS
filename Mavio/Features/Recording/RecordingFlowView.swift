@@ -10,6 +10,7 @@ enum RecordingFlowViewAction {
 struct RecordingFlowView: View {
     let flow: RecordingFlow
     let cameraViewModel: CameraViewModel?
+    let cameraHandlesScenePhase: Bool
     let guideTransitionProgressOverride: Double?
     let onAction: (RecordingFlowViewAction) -> Void
     let onCameraOutput: (CameraNavigationOutput) -> Void
@@ -19,12 +20,14 @@ struct RecordingFlowView: View {
     init(
         flow: RecordingFlow,
         cameraViewModel: CameraViewModel? = nil,
+        cameraHandlesScenePhase: Bool = true,
         guideTransitionProgressOverride: Double? = nil,
         onAction: @escaping (RecordingFlowViewAction) -> Void,
         onCameraOutput: @escaping (CameraNavigationOutput) -> Void = { _ in }
     ) {
         self.flow = flow
         self.cameraViewModel = cameraViewModel
+        self.cameraHandlesScenePhase = cameraHandlesScenePhase
         self.guideTransitionProgressOverride = guideTransitionProgressOverride
         self.onAction = onAction
         self.onCameraOutput = onCameraOutput
@@ -85,7 +88,11 @@ struct RecordingFlowView: View {
             }
         case .camera:
             if let cameraViewModel {
-                CameraView(model: cameraViewModel, onOutput: onCameraOutput)
+                CameraView(
+                    model: cameraViewModel,
+                    handlesScenePhase: cameraHandlesScenePhase,
+                    onOutput: onCameraOutput
+                )
             } else if flow.route == .camera(.initializing) {
                 AnalysisSessionSpinner()
                     .frame(width: CameraLayout.spinnerSize, height: CameraLayout.spinnerSize)

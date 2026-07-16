@@ -886,6 +886,30 @@ final class RecordingOrientationControllerTests: XCTestCase {
         )
     }
 
+    func testIdleTimerReleaseKeepsLandscapeLockedAndLeaveIsIdempotent() async throws {
+        let adapter = RecordingOrientationSystemProbe(isIdleTimerDisabled: false)
+        let controller = RecordingOrientationController(adapter: adapter)
+        try await controller.enterLandscape()
+
+        controller.releaseIdleTimer()
+        controller.releaseIdleTimer()
+
+        XCTAssertEqual(controller.lockedLandscape, .landscapeRight)
+        XCTAssertEqual(Array(adapter.events.suffix(1)), [.setIdleTimer(false)])
+
+        await controller.leaveForPortrait()
+
+        XCTAssertNil(controller.lockedLandscape)
+        XCTAssertEqual(
+            Array(adapter.events.suffix(3)),
+            [
+                .setIdleTimer(false),
+                .setSupportedOrientation(.portrait),
+                .requestGeometry(.portrait)
+            ]
+        )
+    }
+
     func testOriginallyDisabledIdleTimerIsRestoredAndBrightnessIsUntouched() async throws {
         let adapter = RecordingOrientationSystemProbe(isIdleTimerDisabled: true)
         adapter.brightness = 0.37

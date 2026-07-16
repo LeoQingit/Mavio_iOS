@@ -79,6 +79,11 @@ protocol RecordingEntryGating: Sendable {
     func begin() async -> RecordingEntryDecision?
     func respondToPermissionAlert(_ action: RecordingPermissionAlertAction) async
     func resumeAfterSettings() async -> RecordingEntryDecision?
+    func selectedConfiguration() async -> RecordingConfiguration?
+}
+
+extension RecordingEntryGating {
+    func selectedConfiguration() async -> RecordingConfiguration? { nil }
 }
 
 protocol RecordingGuideMarking: Sendable {
@@ -102,10 +107,12 @@ struct SystemRecordingFlowSleeper: RecordingFlowSleeping {
 @Observable
 final class RecordingFlow {
     typealias UserIDProvider = @Sendable () async -> String?
+    typealias IdentityProvider = @Sendable () async -> UserSessionIdentity?
     typealias GateFactory = @Sendable (String) -> any RecordingEntryGating
 
     private static let contentFadeDuration = Duration.milliseconds(200)
     private let userIDProvider: UserIDProvider
+    private let identityProvider: IdentityProvider?
     private let gateFactory: GateFactory
     private let guideMarker: any RecordingGuideMarking
     private let orientationController: any RecordingOrientationControlling
@@ -113,6 +120,7 @@ final class RecordingFlow {
 
     private var source: RecordingSource?
     private var activeUserID: String?
+    private var activeIdentity: UserSessionIdentity?
     private var activeGate: (any RecordingEntryGating)?
     private var attemptGeneration: UInt = 0
     private var guideTransitionSequence: UInt = 0
@@ -125,6 +133,17 @@ final class RecordingFlow {
     private(set) var isPageTransitioning = false
     private(set) var isContentVisible = false
     private(set) var guideTransition: RecordingGuideTransition?
+    private(set) var cameraConfiguration: RecordingConfiguration?
+
+    var cameraAttemptID: UInt? {
+        guard case .camera = route else { return nil }
+        return attemptGeneration
+    }
+
+    var cameraIdentity: UserSessionIdentity? {
+        guard case .camera = route else { return nil }
+        return activeIdentity
+    }
 
     var isFullscreenPresented: Bool {
         switch route {
@@ -151,12 +170,14 @@ final class RecordingFlow {
 
     init(
         userIDProvider: @escaping UserIDProvider,
+        identityProvider: IdentityProvider? = nil,
         gateFactory: @escaping GateFactory,
         guideMarker: any RecordingGuideMarking,
         orientationController: any RecordingOrientationControlling,
         sleeper: any RecordingFlowSleeping
     ) {
         self.userIDProvider = userIDProvider
+        self.identityProvider = identityProvider
         self.gateFactory = gateFactory
         self.guideMarker = guideMarker
         self.orientationController = orientationController
@@ -168,6 +189,10 @@ final class RecordingFlow {
         self.init(
             userIDProvider: {
                 await UserCore.shared.currentIdentity()?.userID
+            },
+            identityProvider: {
+                guard await UserCore.shared.currentUser() != nil else { return nil }
+                return await UserCore.shared.currentIdentity()
             },
             gateFactory: { userID in
                 RecordingEntryGate(
@@ -204,7 +229,17 @@ final class RecordingFlow {
         }
         guard await continueCurrentAttempt(generation, source: source) else { return }
 
-        let userID = await userIDProvider()
+        let userID: String?
+        if let identityProvider {
+            guard let identity = await identityProvider() else {
+                await finishPortrait(with: .entryFailed(source), generation: generation)
+                return
+            }
+            activeIdentity = identity
+            userID = identity.userID
+        } else {
+            userID = await userIDProvider()
+        }
         guard await continueCurrentAttempt(generation, source: source) else { return }
         guard let userID else {
             await finishPortrait(with: .entryFailed(source), generation: generation)
@@ -359,6 +394,20 @@ final class RecordingFlow {
         teardownTask = nil
     }
 
+    func completeCameraTransition() async {
+        guard case .camera = route, let source else { return }
+        let generation = attemptGeneration
+        isContentVisible = false
+        await orientationController.leaveForPortrait()
+        guard isCurrent(generation), self.source == source else { return }
+        route = nil
+        completeAttempt()
+    }
+
+    func releaseIdleTimer() {
+        orientationController.releaseIdleTimer()
+    }
+
     func recordRecentLandscape(_ orientation: RecordingLandscapeOrientation) {
         orientationController.recordRecentLandscape(orientation)
     }
@@ -378,9 +427,13 @@ final class RecordingFlow {
         guard isCurrent(generation) else { return }
         switch decision {
         case .showGuide:
+            cameraConfiguration = await activeGate?.selectedConfiguration()
+            guard await continueCurrentAttempt(generation, source: source) else { return }
             activeGate = nil
             await enterFullscreen(.guide(.tripod), generation: generation, source: source)
         case .enterCamera:
+            cameraConfiguration = await activeGate?.selectedConfiguration()
+            guard await continueCurrentAttempt(generation, source: source) else { return }
             activeGate = nil
             await enterFullscreen(.camera(.initializing), generation: generation, source: source)
         case .notEnoughStorage:
@@ -502,6 +555,11 @@ final class RecordingFlow {
             await failCurrentAttempt(generation, source: source)
             return false
         }
+        if let activeIdentity, let identityProvider,
+           await identityProvider() != activeIdentity {
+            await failCurrentAttempt(generation, source: source)
+            return false
+        }
         return true
     }
 
@@ -532,11 +590,290 @@ final class RecordingFlow {
     private func clearAttempt() {
         source = nil
         activeUserID = nil
+        activeIdentity = nil
         activeGate = nil
+        cameraConfiguration = nil
         guideTransition = nil
         guideTransitionAttemptGeneration = nil
         isPageTransitioning = false
         isContentVisible = false
         isTransitioning = false
+    }
+}
+
+enum RecordingApplicationPhase: Equatable, Sendable {
+    case active
+    case inactive
+    case background
+}
+
+@MainActor
+@Observable
+final class RecordingIntegrationController {
+    typealias IdentityProvider = @Sendable () async -> UserSessionIdentity?
+    typealias CameraFactory = @MainActor (
+        RecordingConfiguration,
+        RecordingLandscapeOrientation,
+        UserSessionIdentity
+    ) -> CameraViewModel
+    typealias BeginRecordedPreparation = @MainActor (CameraUploadPreparation) async throws -> UUID
+    typealias ShowHome = @MainActor () -> Void
+    typealias ShowUpload = @MainActor (UUID) -> Void
+    typealias PresentToast = @MainActor (CameraToast) -> Void
+    typealias LifecycleAction = @MainActor () -> Void
+
+    private let flow: RecordingFlow
+    private let identityProvider: IdentityProvider
+    private let cameraFactory: CameraFactory
+    private let beginRecordedPreparation: BeginRecordedPreparation
+    private let showHome: ShowHome
+    private let showUpload: ShowUpload
+    private let presentToast: PresentToast
+    private let coordinatorDidEnterBackground: LifecycleAction
+    private let coordinatorDidBecomeActive: LifecycleAction
+
+    private var cameraAttemptID: UInt?
+    private var cameraIdentity: UserSessionIdentity?
+    private var handledCameraAttemptID: UInt?
+    private var applicationIsActive = true
+
+    private(set) var cameraViewModel: CameraViewModel?
+    private(set) var presentedToast: CameraToast?
+
+    init(
+        flow: RecordingFlow,
+        identityProvider: @escaping IdentityProvider,
+        cameraFactory: @escaping CameraFactory,
+        beginRecordedPreparation: @escaping BeginRecordedPreparation,
+        showHome: @escaping ShowHome,
+        showUpload: @escaping ShowUpload,
+        presentToast: @escaping PresentToast,
+        coordinatorDidEnterBackground: @escaping LifecycleAction,
+        coordinatorDidBecomeActive: @escaping LifecycleAction
+    ) {
+        self.flow = flow
+        self.identityProvider = identityProvider
+        self.cameraFactory = cameraFactory
+        self.beginRecordedPreparation = beginRecordedPreparation
+        self.showHome = showHome
+        self.showUpload = showUpload
+        self.presentToast = presentToast
+        self.coordinatorDidEnterBackground = coordinatorDidEnterBackground
+        self.coordinatorDidBecomeActive = coordinatorDidBecomeActive
+    }
+
+    func synchronizeCameraRoute() async {
+        guard let attemptID = flow.cameraAttemptID else { return }
+        if cameraAttemptID == attemptID, cameraViewModel != nil { return }
+        guard let configuration = flow.cameraConfiguration else {
+            await finishWithoutCamera(toast: .cameraUnavailable)
+            return
+        }
+        guard let identity = await identityProvider(),
+              flow.cameraIdentity.map({ $0 == identity }) ?? true,
+              flow.cameraAttemptID == attemptID else {
+            await finishStaleOutput()
+            return
+        }
+
+        let model = cameraFactory(configuration, flow.lockedLandscape, identity)
+        guard flow.cameraAttemptID == attemptID else {
+            model.hostDidDisappear()
+            return
+        }
+        cameraAttemptID = attemptID
+        cameraIdentity = identity
+        handledCameraAttemptID = nil
+        cameraViewModel = model
+        if !applicationIsActive {
+            model.sceneDidEnterBackground()
+        }
+    }
+
+    func handleCameraOutput(
+        _ output: CameraNavigationOutput,
+        from model: CameraViewModel
+    ) async {
+        guard model === cameraViewModel,
+              let attemptID = cameraAttemptID,
+              handledCameraAttemptID != attemptID,
+              let capturedIdentity = cameraIdentity else {
+            return
+        }
+        handledCameraAttemptID = attemptID
+
+        guard await identityProvider() == capturedIdentity,
+              flow.cameraAttemptID == attemptID else {
+            await finishStaleOutput()
+            return
+        }
+
+        switch output {
+        case let .home(toast):
+            await flow.completeCameraTransition()
+            guard model === cameraViewModel,
+                  cameraAttemptID == attemptID,
+                  cameraIdentity == capturedIdentity,
+                  await identityProvider() == capturedIdentity else {
+                clearCamera()
+                showHome()
+                return
+            }
+            clearCamera()
+            showHome()
+            if let toast { present(toast) }
+        case let .upload(preparation, toast):
+            guard preparation.reservation.identity == capturedIdentity else {
+                await finishStaleOutput()
+                return
+            }
+            do {
+                let sessionID = try await beginRecordedPreparation(preparation)
+                guard await identityProvider() == capturedIdentity,
+                      flow.cameraAttemptID == attemptID else {
+                    await finishStaleOutput()
+                    return
+                }
+                await flow.completeCameraTransition()
+                guard model === cameraViewModel,
+                      cameraAttemptID == attemptID,
+                      cameraIdentity == capturedIdentity,
+                      await identityProvider() == capturedIdentity else {
+                    clearCamera()
+                    showHome()
+                    return
+                }
+                clearCamera()
+                showUpload(sessionID)
+                if let toast { present(toast) }
+            } catch {
+                await flow.completeCameraTransition()
+                let currentIdentity = await identityProvider()
+                let remainsCurrent = model === cameraViewModel
+                    && cameraAttemptID == attemptID
+                    && cameraIdentity == capturedIdentity
+                    && currentIdentity == capturedIdentity
+                clearCamera()
+                showHome()
+                if remainsCurrent, !(error is AnalysisSessionCoordinatorError) {
+                    present(.recordingFailed)
+                }
+            }
+        }
+    }
+
+    func applicationPhaseChanged(_ phase: RecordingApplicationPhase) async {
+        switch phase {
+        case .active:
+            guard !applicationIsActive else { return }
+            applicationIsActive = true
+            coordinatorDidBecomeActive()
+            cameraViewModel?.sceneDidBecomeActive()
+            await flow.resumeAfterSettings()
+        case .inactive, .background:
+            guard applicationIsActive else { return }
+            applicationIsActive = false
+            cameraViewModel?.sceneDidEnterBackground()
+            coordinatorDidEnterBackground()
+        }
+    }
+
+    func cancel() async {
+        cameraViewModel?.hostDidDisappear()
+        clearCamera()
+        await flow.teardown()
+    }
+
+    func present(_ toast: CameraToast) {
+        presentedToast = toast
+        presentToast(toast)
+    }
+
+    func dismissToast() {
+        presentedToast = nil
+    }
+
+    private func finishWithoutCamera(toast: CameraToast) async {
+        await flow.completeCameraTransition()
+        clearCamera()
+        showHome()
+        present(toast)
+    }
+
+    private func finishStaleOutput() async {
+        await flow.completeCameraTransition()
+        clearCamera()
+        showHome()
+    }
+
+    private func clearCamera() {
+        cameraViewModel = nil
+        cameraAttemptID = nil
+        cameraIdentity = nil
+    }
+}
+
+@MainActor
+struct ProductionCameraViewModelFactory {
+    let coordinator: AnalysisSessionCoordinator
+    let releaseIdleTimer: @MainActor () -> Void
+
+    func make(
+        configuration: RecordingConfiguration,
+        orientation: RecordingLandscapeOrientation,
+        identity: UserSessionIdentity
+    ) -> CameraViewModel {
+        let outputResolver = RecordingDraftOutputResolver()
+        let graph = CameraCaptureGraph { draft in
+            outputResolver.outputURL(for: draft)
+        }
+        let capture = CameraCaptureController(graph: graph)
+        return CameraViewModel(
+            capture: capture,
+            configuration: configuration,
+            orientation: orientation,
+            identity: identity,
+            storage: SystemRecordingCapacityReader(),
+            analysis: CameraAnalysisOperations(
+                beginReservation: { [coordinator] in
+                    await coordinator.beginCameraReservation(expectedIdentity: identity)
+                },
+                cancelReservation: { [coordinator] reservation in
+                    coordinator.cancelCameraReservation(reservation)
+                },
+                createDraft: { [coordinator] startedAt, identity in
+                    let paths = try await coordinator.createRecordingDraft(
+                        startedAt: startedAt,
+                        identity: identity
+                    )
+                    outputResolver.register(paths)
+                    return paths
+                },
+                removeDraft: { [coordinator] paths, identity in
+                    await coordinator.removeRecordingDraft(
+                        paths,
+                        expectedIdentity: identity
+                    )
+                }
+            ),
+            releaseIdleTimer: releaseIdleTimer
+        )
+    }
+}
+
+@MainActor
+private final class RecordingDraftOutputResolver {
+    private var pathsBySessionID: [UUID: RecordingDraftPaths] = [:]
+
+    func register(_ paths: RecordingDraftPaths) {
+        pathsBySessionID[paths.draft.sessionID] = paths
+    }
+
+    func outputURL(for draft: RecordingDraft) -> URL {
+        guard let paths = pathsBySessionID[draft.sessionID],
+              paths.draft == draft else {
+            preconditionFailure("Recording Draft output was not registered")
+        }
+        return paths.output
     }
 }
