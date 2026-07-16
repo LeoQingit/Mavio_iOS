@@ -512,9 +512,14 @@ final class AnalysisSessionCoordinator {
             duration: preparation.provisionalDuration
         )
         let paths = try await store.createProvisional(session)
-        guard await userCore.currentIdentity() == identity,
-              cameraReservation == preparation.reservation else {
-            throw AnalysisSessionCoordinatorError.staleUser
+        do {
+            guard await userCore.currentIdentity() == identity,
+                  cameraReservation == preparation.reservation else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+        } catch {
+            try? await store.delete(id: session.id, ownerUserID: identity.userID)
+            throw error
         }
 
         sessions.insert(session, at: 0)
@@ -622,6 +627,12 @@ final class AnalysisSessionCoordinator {
             guard coordinator.session(id: id)?.state == .failed else { return }
             await coordinator.apply(await coordinator.scheduler.retryFailedPriority(id))
         }
+    }
+
+    func consumeRecordingFailurePresentation(for sessionID: UUID) -> CameraToast? {
+        guard recordingFailureSessionID == sessionID else { return nil }
+        recordingFailureSessionID = nil
+        return .recordingFailed
     }
 
     func currentPhotoLibraryAuthorization() -> PhotoLibraryAuthorization {
@@ -807,13 +818,19 @@ final class AnalysisSessionCoordinator {
         }
 
         let hasRecordedPreparation = recordedPreparations[sessionID] != nil
-        let hasInterruptedRecordedPreparation = !hasRecordedPreparation
-            && unresolvedRecordingDraft(for: session, paths: paths) != nil
+        let interruptedRecordingDraft = hasRecordedPreparation
+            ? nil
+            : unresolvedRecordingDraft(for: session, paths: paths)
+        let hasInterruptedRecordedPreparation = interruptedRecordingDraft != nil
         var analysisStarted = session.resolvedSourceAvailability == .localFile
             && !hasRecordedPreparation
             && !hasInterruptedRecordedPreparation
         var progressPipeline: OrderedAnalysisProgressPipeline?
         var commitGate: AnalysisCommitGate?
+        if let interruptedRecordingDraft,
+           interruptedRecordingDraft.userSessionGeneration != identity.generation {
+            return .released
+        }
         do {
             if session.state == .failed {
                 try cleanupCurrentAttemptArtifacts(sessionID: sessionID)
@@ -841,13 +858,18 @@ final class AnalysisSessionCoordinator {
                 capturedIdentity: identity,
                 lease: lease
             )
-            if hasInterruptedRecordedPreparation {
-                throw RecordedSourcePreparationError.writerFinalizationFailed
-            }
-
             if let recordedPreparation = recordedPreparations[sessionID] {
                 session = try await prepareRecordedSource(
                     preparation: recordedPreparation,
+                    session: session,
+                    paths: paths,
+                    identity: identity,
+                    lease: lease
+                )
+                try await waitUntilForeground()
+            } else if let interruptedRecordingDraft {
+                session = try await prepareInterruptedRecordedSource(
+                    draft: interruptedRecordingDraft,
                     session: session,
                     paths: paths,
                     identity: identity,
@@ -1018,6 +1040,54 @@ final class AnalysisSessionCoordinator {
             outputURL: validationURL,
             finalizationHandle: preparation.finalizationHandle
         )
+        return try await formalizeRecordedSource(
+            prepared,
+            draft: draftPaths.draft,
+            inputURL: draftPaths.output,
+            session: session,
+            paths: paths,
+            identity: identity,
+            lease: lease
+        )
+    }
+
+    private func prepareInterruptedRecordedSource(
+        draft: RecordingDraft,
+        session: AnalysisSession,
+        paths: AnalysisSessionPaths,
+        identity: UserSessionIdentity,
+        lease: AnalysisExecutionLease
+    ) async throws -> AnalysisSession {
+        guard draft.userSessionGeneration == identity.generation else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+        let inputURL = paths.directory.appendingPathComponent(draft.outputFileName)
+        let validationURL = fileManager.fileExists(atPath: inputURL.path)
+            ? inputURL
+            : paths.source
+        let prepared = try await recordedSourcePreparationService.prepareFinalizedFile(
+            outputURL: validationURL
+        )
+        return try await formalizeRecordedSource(
+            prepared,
+            draft: draft,
+            inputURL: inputURL,
+            session: session,
+            paths: paths,
+            identity: identity,
+            lease: lease
+        )
+    }
+
+    private func formalizeRecordedSource(
+        _ prepared: PreparedRecordedSource,
+        draft: RecordingDraft,
+        inputURL: URL,
+        session: AnalysisSession,
+        paths: AnalysisSessionPaths,
+        identity: UserSessionIdentity,
+        lease: AnalysisExecutionLease
+    ) async throws -> AnalysisSession {
         guard await userCore.currentIdentity() == identity,
               await isCurrentWorker(lease),
               let current = self.session(id: session.id),
@@ -1026,16 +1096,6 @@ final class AnalysisSessionCoordinator {
         }
 
         do {
-            if fileManager.fileExists(atPath: draftPaths.manifest.path) {
-                try await store.finalizeRecordedSourceByMoving(
-                    draftPaths.output,
-                    for: current,
-                    expectedOwnerUserID: identity.userID
-                )
-            } else if !fileManager.fileExists(atPath: paths.source.path) {
-                throw AnalysisSessionStoreError.invalidRecordingDraft
-            }
-
             let metadata = PreparedVideoSource(
                 temporaryURL: paths.source,
                 duration: prepared.duration,
@@ -1043,11 +1103,27 @@ final class AnalysisSessionCoordinator {
                 modificationDate: prepared.modificationDate
             )
             let updated = Self.installing(metadata, in: current, state: .active)
-            try await persistAndReplace(
-                updated,
-                capturedIdentity: identity,
-                lease: lease
+            await persistencePreparation(current, updated)
+            guard await userCore.currentIdentity() == identity,
+                  await isCurrentWorker(lease),
+                  !isWorkerCancelled(lease),
+                  self.session(id: session.id) == current,
+                  draft.userSessionGeneration == identity.generation else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+            try await store.finalizeRecordedSourceByMoving(
+                inputURL,
+                correctedSession: updated,
+                replacing: current,
+                expectedIdentity: identity
             )
+            guard await userCore.currentIdentity() == identity,
+                  await isCurrentWorker(lease),
+                  !isWorkerCancelled(lease),
+                  let index = sessions.firstIndex(where: { $0 == current }) else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+            sessions[index] = updated
             recordedPreparations[session.id] = nil
             startRecordedThumbnail(
                 session: updated,

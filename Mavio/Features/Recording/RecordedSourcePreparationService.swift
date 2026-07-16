@@ -68,6 +68,20 @@ struct RecordedSourcePreparationService: Sendable {
             throw RecordedSourcePreparationError.invalidDuration
         }
 
+        return try await prepareInspectedFile(
+            outputURL: outputURL,
+            writerCommonEnd: writerCommonEnd
+        )
+    }
+
+    func prepareFinalizedFile(outputURL: URL) async throws -> PreparedRecordedSource {
+        try await prepareInspectedFile(outputURL: outputURL, writerCommonEnd: nil)
+    }
+
+    private func prepareInspectedFile(
+        outputURL: URL,
+        writerCommonEnd: CMTime?
+    ) async throws -> PreparedRecordedSource {
         let inspection: RecordedSourceInspection
         do {
             inspection = try await inspectSource(outputURL)
@@ -92,7 +106,8 @@ struct RecordedSourcePreparationService: Sendable {
 
         let commonStart = Self.later(videoRange.start, audioRange.start)
         let trackCommonEnd = Self.earlier(videoRange.end, audioRange.end)
-        let commonEnd = Self.earlier(trackCommonEnd, writerCommonEnd)
+        let commonEnd = writerCommonEnd.map { Self.earlier(trackCommonEnd, $0) }
+            ?? trackCommonEnd
         let duration = CMTimeSubtract(commonEnd, commonStart)
         guard Self.isPositiveFinite(duration) else {
             throw RecordedSourcePreparationError.invalidDuration

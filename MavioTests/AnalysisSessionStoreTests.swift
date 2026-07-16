@@ -367,7 +367,7 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
     }
 
-    func testDraftManifestRemovalFailureCanResumeFinalizationFromMovedSource() async throws {
+    func testDraftManifestRemovalFailureKeepsCommittedManifestAndCanCleanJournalLater() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let fileManager = RecordingManifestRemovalFailingFileManager()
@@ -378,20 +378,17 @@ final class AnalysisSessionStoreTests: XCTestCase {
         let paths = try await store.createProvisional(session)
         try Data([4, 5, 6]).write(to: draft.output)
 
-        do {
-            try await store.finalizeRecordedSourceByMoving(
-                draft.output,
-                for: session,
-                expectedOwnerUserID: identity.userID
-            )
-            XCTFail("The first manifest removal attempt should fail")
-        } catch {
-            XCTAssertEqual(error as? RecordingManifestRemovalFailure, .expected)
-        }
+        try await store.finalizeRecordedSourceByMoving(
+            draft.output,
+            for: session,
+            expectedOwnerUserID: identity.userID
+        )
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: draft.output.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
         XCTAssertEqual(try Data(contentsOf: paths.source), Data([4, 5, 6]))
+        let committed = try await store.load(id: session.id, ownerUserID: identity.userID)
+        XCTAssertEqual(committed, session)
         XCTAssertEqual(
             try JSONDecoder().decode(
                 RecordingDraft.self,
@@ -423,6 +420,84 @@ final class AnalysisSessionStoreTests: XCTestCase {
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: draft.manifest.path))
         XCTAssertEqual(try Data(contentsOf: paths.source), Data([4, 5, 6]))
+    }
+
+    func testRecordedManifestFailureAfterMoveReloadsAndReconcilesTransaction() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let replacement = OneShotRecordedManifestReplacement()
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            manifestReplacement: { fileManager, final, staging, backupName in
+                try replacement.replace(
+                    fileManager: fileManager,
+                    final: final,
+                    staging: staging,
+                    backupName: backupName
+                )
+            }
+        )
+        let identity = UserSessionIdentity(userID: "user-a", generation: 13)
+        let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let session = makeSession(owner: identity.userID, id: draft.draft.sessionID)
+        let paths = try await store.createProvisional(session)
+        try Data([4, 5, 6, 7]).write(to: draft.output)
+        let corrected = session.correctedSourceMetadata(
+            byteCount: 4,
+            modificationDate: Date(timeIntervalSince1970: 4_000),
+            duration: CMTime(seconds: 4, preferredTimescale: 600)
+        )
+
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                draft.output,
+                correctedSession: corrected,
+                replacing: session,
+                expectedIdentity: UserSessionIdentity(
+                    userID: identity.userID,
+                    generation: identity.generation + 1
+                )
+            )
+            XCTFail("A stale account generation must not formalize the recording")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .ownerMismatch)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
+
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                draft.output,
+                correctedSession: corrected,
+                replacing: session,
+                expectedIdentity: identity
+            )
+            XCTFail("The injected manifest replacement failure should interrupt formalization")
+        } catch {
+            XCTAssertEqual(error as? RecordedManifestReplacementFailure, .expected)
+        }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.source.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
+        let interrupted = try await store.load(id: session.id, ownerUserID: identity.userID)
+        XCTAssertEqual(interrupted, session)
+
+        let reloadedStore = AnalysisSessionStore(rootURL: root)
+        let reloaded = try await reloadedStore.load(id: session.id, ownerUserID: identity.userID)
+        try await reloadedStore.finalizeRecordedSourceByMoving(
+            draft.output,
+            correctedSession: corrected,
+            replacing: reloaded,
+            expectedIdentity: identity
+        )
+
+        let reconciled = try await reloadedStore.load(
+            id: session.id,
+            ownerUserID: identity.userID
+        )
+        XCTAssertEqual(reconciled, corrected)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.manifest.path))
+        XCTAssertEqual(try Data(contentsOf: paths.source), Data([4, 5, 6, 7]))
     }
 
     func testRecordingDraftCannotConsumeSourceInstalledByPhotoCopyPath() async throws {
@@ -962,6 +1037,34 @@ private enum RecordingMoveFailure: Error, Equatable {
 
 private enum RecordingManifestRemovalFailure: Error, Equatable {
     case expected
+}
+
+private enum RecordedManifestReplacementFailure: Error, Equatable {
+    case expected
+}
+
+private final class OneShotRecordedManifestReplacement: @unchecked Sendable {
+    private let lock = NSLock()
+    private var shouldFail = true
+
+    func replace(
+        fileManager: FileManager,
+        final: URL,
+        staging: URL,
+        backupName: String
+    ) throws {
+        let fail = lock.withLock {
+            defer { shouldFail = false }
+            return shouldFail
+        }
+        if fail { throw RecordedManifestReplacementFailure.expected }
+        _ = try fileManager.replaceItemAt(
+            final,
+            withItemAt: staging,
+            backupItemName: backupName,
+            options: .withoutDeletingBackupItem
+        )
+    }
 }
 
 private final class RecordingManifestRemovalFailingFileManager: FileManager, @unchecked Sendable {

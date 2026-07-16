@@ -262,13 +262,48 @@ actor AnalysisSessionStore {
             id: session.id,
             ownerUserID: expectedOwnerUserID
         )
-        guard session.sourceFileName == "source.mov",
+        let directory = sessionDirectory(id: session.id, ownerUserID: expectedOwnerUserID)
+        let manifest = directory.appendingPathComponent(".recording-draft.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data) else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+        try finalizeRecordedSourceByMoving(
+            input,
+            correctedSession: session,
+            replacing: persistedSession,
+            expectedIdentity: UserSessionIdentity(
+                userID: expectedOwnerUserID,
+                generation: draft.userSessionGeneration
+            )
+        )
+    }
+
+    func finalizeRecordedSourceByMoving(
+        _ input: URL,
+        correctedSession: AnalysisSession,
+        replacing expectedSession: AnalysisSession,
+        expectedIdentity: UserSessionIdentity
+    ) throws {
+        guard correctedSession.ownerUserID == expectedIdentity.userID,
+              expectedSession.ownerUserID == expectedIdentity.userID,
+              correctedSession.id == expectedSession.id else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let persistedSession = try load(
+            id: correctedSession.id,
+            ownerUserID: expectedIdentity.userID
+        )
+        guard persistedSession == expectedSession else {
+            throw AnalysisSessionStoreError.staleWrite
+        }
+        guard correctedSession.sourceFileName == "source.mov",
               persistedSession.sourceFileName == "source.mov" else {
             throw AnalysisSessionStoreError.invalidRecordingDraft
         }
         let paths = try makePaths(
-            id: session.id,
-            ownerUserID: expectedOwnerUserID,
+            id: correctedSession.id,
+            ownerUserID: expectedIdentity.userID,
             sourceFileName: "source.mov",
             createDirectories: false
         )
@@ -276,8 +311,14 @@ actor AnalysisSessionStore {
         let manifest = paths.directory.appendingPathComponent(".recording-draft.json")
         guard let data = try? Data(contentsOf: manifest),
               var draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
-              draft.isValid(sessionID: session.id, ownerUserID: expectedOwnerUserID) else {
+              draft.isValid(
+                sessionID: correctedSession.id,
+                ownerUserID: expectedIdentity.userID
+              ) else {
             throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+        guard draft.userSessionGeneration == expectedIdentity.generation else {
+            throw AnalysisSessionStoreError.ownerMismatch
         }
 
         let expectedInput = paths.directory.appendingPathComponent(draft.outputFileName)
@@ -291,25 +332,26 @@ actor AnalysisSessionStore {
         if draft.finalizationState == .sourceMovePrepared,
            inputType == nil,
            sourceType == .typeRegular {
-            try fileManager.removeItem(at: manifest)
-            return
+            // The prior attempt completed the same-volume rename. Finish its journaled manifest.
+        } else {
+            guard inputType == .typeRegular,
+                  sourceType == nil,
+                  standardizedInput.resolvingSymlinksInPath().deletingLastPathComponent()
+                    == paths.directory.standardizedFileURL.resolvingSymlinksInPath() else {
+                throw AnalysisSessionStoreError.invalidRecordedSourceLocation
+            }
+
+            if draft.finalizationState == .recording {
+                draft = draft.preparingSourceMove()
+                try writeRecordingDraft(draft, to: manifest)
+            }
+
+            try applyRecordingOutputPolicy(to: standardizedInput)
+            try recordedSourceMove(fileManager, standardizedInput, paths.source)
         }
 
-        guard inputType == .typeRegular,
-              sourceType == nil,
-              standardizedInput.resolvingSymlinksInPath().deletingLastPathComponent()
-                == paths.directory.standardizedFileURL.resolvingSymlinksInPath() else {
-            throw AnalysisSessionStoreError.invalidRecordedSourceLocation
-        }
-
-        if draft.finalizationState == .recording {
-            draft = draft.preparingSourceMove()
-            try writeRecordingDraft(draft, to: manifest)
-        }
-
-        try applyRecordingOutputPolicy(to: standardizedInput)
-        try recordedSourceMove(fileManager, standardizedInput, paths.source)
-        try fileManager.removeItem(at: manifest)
+        try write(correctedSession, to: paths.manifest)
+        try? fileManager.removeItem(at: manifest)
     }
 
     func load(id: UUID, ownerUserID: String) throws -> AnalysisSession {

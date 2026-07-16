@@ -180,6 +180,45 @@ final class RecordedSourcePreparationServiceTests: XCTestCase {
         )
     }
 
+    func testColdRetryValidatesFinalizedFileWithoutWriterHandle() async throws {
+        let output = try makeOutput(bytes: Data([1, 2, 3, 4]))
+        defer { try? FileManager.default.removeItem(at: output.deletingLastPathComponent()) }
+        let modificationDate = Date(timeIntervalSince1970: 5_000)
+        let service = RecordedSourcePreparationService(inspectSource: { _ in
+            RecordedSourceInspection(
+                videoTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(8))],
+                audioTimeRanges: [CMTimeRange(start: recordedTime(1), duration: recordedTime(6))],
+                byteCount: 4,
+                modificationDate: modificationDate
+            )
+        })
+
+        let prepared = try await service.prepareFinalizedFile(outputURL: output)
+
+        XCTAssertEqual(prepared.duration, recordedTime(6))
+        XCTAssertEqual(prepared.byteCount, 4)
+        XCTAssertEqual(prepared.modificationDate, modificationDate)
+    }
+
+    func testColdRetryRejectsInvalidFinalizedFileAsUnrecoverable() async throws {
+        let output = try makeOutput()
+        defer { try? FileManager.default.removeItem(at: output.deletingLastPathComponent()) }
+        let service = RecordedSourcePreparationService(inspectSource: { _ in
+            RecordedSourceInspection(
+                videoTimeRanges: [
+                    CMTimeRange(start: .zero, duration: recordedTime(2))
+                ],
+                audioTimeRanges: [],
+                byteCount: 3,
+                modificationDate: Date()
+            )
+        })
+
+        await assertPreparationError(.noAudioTrack) {
+            _ = try await service.prepareFinalizedFile(outputURL: output)
+        }
+    }
+
     private func inspection(videoEnd: Double, audioEnd: Double) -> RecordedSourceInspection {
         RecordedSourceInspection(
             videoTimeRanges: [range(duration: videoEnd)],
