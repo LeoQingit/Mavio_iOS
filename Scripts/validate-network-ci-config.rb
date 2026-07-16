@@ -264,12 +264,14 @@ end
 
 def assert_g2a_failure(expected_stage, label, expected_message: nil)
   failure = capture_g2a_failure { yield }
-  assert(failure, "#{label} was accepted")
-  assert(failure.stage == expected_stage,
-         "#{label} failed at #{failure.stage.inspect}, expected #{expected_stage.inspect}: #{failure.message}")
-  if expected_message
-    assert(failure.message == expected_message,
-           "#{label} failed with #{failure.message.inspect}, expected #{expected_message.inspect}")
+  with_g2a_failure_stage(:expectation) do
+    assert(failure, "#{label} was accepted")
+    assert(failure.stage == expected_stage,
+           "#{label} failed at #{failure.stage.inspect}, expected #{expected_stage.inspect}: #{failure.message}")
+    if expected_message
+      assert(failure.message == expected_message,
+             "#{label} failed with #{failure.message.inspect}, expected #{expected_message.inspect}")
+    end
   end
   failure
 end
@@ -1497,6 +1499,13 @@ def required_test_registry_difference(label, expected, actual)
   "#{label} expected/live #{expected.length}/#{actual.length}; missing: #{missing_text}; extra: #{extra_text}"
 end
 
+def assert_commented_registry_difference(difference, label)
+  with_g2a_failure_stage(:comparison) do
+    assert(!difference.nil?, "#{label} commented registry probe unexpectedly matched the required registry")
+  end
+  difference
+end
+
 def assert_ios_required_test_registry_mirrors
   unit_runner = File.join(ROOT, "Scripts/run-network-unit-tests.sh")
   coverage_runner = File.join(ROOT, "Scripts/run-network-coverage.sh")
@@ -1857,8 +1866,10 @@ def assert_required_test_registry_mutation_behavior
       extra_text = extra.empty? ? "none" : extra.sort.join(", ")
       expected_difference = "#{package_label} expected/live #{IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS.length}/#{actual.length}; " \
         "missing: #{missing_text}; extra: #{extra_text}"
-      assert(difference == expected_difference,
-             "#{package_label} #{mutation} runtime mutation reported #{difference.inspect}")
+      with_g2a_failure_stage(:comparison) do
+        assert(difference == expected_difference,
+               "#{package_label} #{mutation} runtime mutation reported #{difference.inspect}")
+      end
     end
   end
   %i[malformed_token duplicate_display_name duplicate_declaration].each do |mutation|
@@ -2050,8 +2061,21 @@ def assert_required_test_registry_mutation_behavior
         env: profile_env
       )
     end
-    if required_test_registry_difference(registry.fetch(:label), registry.fetch(:expected), commented_actual).nil?
-      accepted_assignment_mutations << "#{registry.fetch(:label)} commented_registry_before_live"
+    commented_difference = required_test_registry_difference(
+      registry.fetch(:label),
+      registry.fetch(:expected),
+      commented_actual
+    )
+    assert_commented_registry_difference(commented_difference, registry.fetch(:label))
+    if profile_name == "clean local" && registry.fetch(:label).start_with?("iOS app unit")
+      fault_label = "#{registry.fetch(:label)} commented registry fault injection"
+      assert_g2a_failure(
+        :comparison,
+        fault_label,
+        expected_message: "#{registry.fetch(:label)} commented registry probe unexpectedly matched the required registry"
+      ) do
+        assert_commented_registry_difference(nil, registry.fetch(:label))
+      end
     end
     %i[missing_assignment multiple_assignments].each do |mutation|
       mutated = mutate_required_test_registry(
@@ -2107,8 +2131,10 @@ def assert_required_test_registry_mutation_behavior
       extra_text = extra.empty? ? "none" : extra.sort.join(", ")
       expected_difference = "#{registry.fetch(:label)} expected/live #{registry.fetch(:expected).length}/#{actual.length}; " \
         "missing: #{missing_text}; extra: #{extra_text}"
-      assert(difference == expected_difference,
-             "#{registry.fetch(:label)} #{mutation} mutation reported #{difference.inspect}")
+      with_g2a_failure_stage(:comparison) do
+        assert(difference == expected_difference,
+               "#{registry.fetch(:label)} #{mutation} mutation reported #{difference.inspect}")
+      end
     end
     parser_mutations = base_parser_mutations + %i[
       duplicate_suite_declaration
