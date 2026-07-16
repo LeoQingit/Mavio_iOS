@@ -1057,13 +1057,22 @@ def extract_braced_declaration(body, marker, label)
   assert(false, "unclosed body for #{label}")
 end
 
+def ripper_plain_string(node, label)
+  content = node&.length == 2 && node.first == :string_literal ? node.fetch(1) : nil
+  token = content&.length == 2 && content.first == :string_content ? content.fetch(1) : nil
+  position = token&.length == 3 && token.first == :@tstring_content ? token.fetch(2) : nil
+  valid_position = position.is_a?(Array) && position.length == 2 && position.all? { |value| value.is_a?(Integer) }
+  assert(valid_position && token.fetch(1).is_a?(String),
+         "#{label} must be a plain non-interpolated string literal")
+  token.fetch(1)
+end
+
 def ripper_hash_entries(node, label)
   assert(node&.first == :hash, "#{label} must be a Ruby hash literal")
   associations = node.dig(1, 1) || []
   entries = associations.map do |association|
     assert(association&.first == :assoc_new, "#{label} contains a malformed hash entry")
-    key = association.dig(1, 1, 1, 1)
-    assert(key.is_a?(String), "#{label} contains a non-string key")
+    key = ripper_plain_string(association.fetch(1), "#{label} key")
     [key, association.fetch(2)]
   end
   key_counts = entries.each_with_object(Hash.new(0)) { |(key, _value), counts| counts[key] += 1 }
@@ -1090,11 +1099,70 @@ def validate_required_test_identities(identities, label)
   identities
 end
 
+def embedded_ruby_program(source, label)
+  pattern = /^[ \t]*ruby -rjson -e '\n(?<program>.*?)^[ \t]*'\n/m
+  programs = source.to_enum(:scan, pattern).map { Regexp.last_match[:program] }
+  assert(programs.length == 1,
+         "#{label} must contain exactly one ruby -rjson -e program, found #{programs.length}")
+  programs.first
+end
+
+def walk_ripper_ast(node, &block)
+  return unless node.is_a?(Array)
+
+  yield node if node.first.is_a?(Symbol)
+  node.each { |child| walk_ripper_ast(child, &block) if child.is_a?(Array) }
+end
+
+def ripper_local_assignment?(node, name)
+  node&.first == :assign &&
+    node.dig(1, 0) == :var_field &&
+    node.dig(1, 1, 0) == :@ident &&
+    node.dig(1, 1, 1) == name
+end
+
+def ripper_ast_contains_identifier?(node, name)
+  return false unless node.is_a?(Array)
+  return true if node.first == :@ident && node.fetch(1) == name
+
+  node.any? { |child| child.is_a?(Array) && ripper_ast_contains_identifier?(child, name) }
+end
+
+def ripper_ast_without_positions(node)
+  return :position if node.is_a?(Array) && node.length == 2 && node.all? { |value| value.is_a?(Integer) }
+  return node unless node.is_a?(Array)
+
+  node.map { |child| ripper_ast_without_positions(child) }
+end
+
+def ripper_required_tests_seen_write?(node)
+  expected = nil
+  expected_program = Ripper.sexp(%q{required_tests = {}
+  lambda do |node, current_suite|
+    required_tests.fetch(current_suite)[node["name"]] = true
+  end})
+  walk_ripper_ast(expected_program) do |candidate|
+    expected = candidate if candidate.first == :assign && candidate.dig(1, 0) == :aref_field
+  end
+  ripper_ast_without_positions(node) == ripper_ast_without_positions(expected)
+end
+
+def ripper_unapproved_required_tests_call?(node)
+  return false unless node&.first == :call
+
+  method = node.dig(3, 1)
+  allowed_reads = %w[fetch flat_map key?]
+  ripper_ast_contains_identifier?(node.fetch(1), "required_tests") && !allowed_reads.include?(method)
+end
+
 def parse_required_test_registry(source, format:, label:)
   identities = case format
                when :shell_heredoc
-                 match = source.match(/cat <<'EOF'\n(?<entries>.*?)^EOF$/m)
-                 assert(match, "#{label} has an unterminated required-test heredoc")
+                 match = source.match(
+                   /\A[A-Za-z_]\w*\(\) \{\n[ \t]*cat <<'EOF'\n(?<entries>.*?)^EOF\n\}\z/m
+                 )
+                 assert(match,
+                        "#{label} must contain exactly one required-test heredoc and no other commands")
                  match[:entries].lines.each_with_object([]) do |line, entries|
                    identity = line.strip
                    next if identity.empty?
@@ -1104,33 +1172,28 @@ def parse_required_test_registry(source, format:, label:)
                    entries << identity
                  end
                when :ruby_map
-                 marker = source.index("required_tests =")
-                 assert(marker, "#{label} is missing required_tests")
-                 fragment = source[marker..]
-                 tokens = Ripper.lex(fragment)
-                 opening_index = tokens.index { |(_position, event, _token)| event == :on_lbrace }
-                 assert(opening_index, "#{label} is missing the required_tests map")
-                 depth = 0
-                 closing_token = nil
-                 tokens.drop(opening_index).each do |token|
-                   event = token.fetch(1)
-                   depth += 1 if event == :on_lbrace
-                   next unless event == :on_rbrace
-
-                   depth -= 1
-                   if depth.zero?
-                     closing_token = token
-                     break
+                 program = embedded_ruby_program(source, label)
+                 sexp = Ripper.sexp(program)
+                 assert(sexp, "#{label} contains malformed embedded Ruby")
+                 assignments = []
+                 writes = []
+                 unapproved_calls = []
+                 walk_ripper_ast(sexp) do |node|
+                   assignments << node if ripper_local_assignment?(node, "required_tests")
+                   if %i[assign opassign massign].include?(node.first) &&
+                       ripper_ast_contains_identifier?(node.fetch(1), "required_tests")
+                     writes << node
                    end
+                   unapproved_calls << node if ripper_unapproved_required_tests_call?(node)
                  end
-                 assert(closing_token, "#{label} has an unterminated required_tests map")
-                 closing_line, closing_column = closing_token.fetch(0)
-                 map_lines = fragment.lines.first(closing_line)
-                 map_source = map_lines.each_with_index.map do |line, index|
-                   index == closing_line - 1 ? line.byteslice(0, closing_column + 1) : line
-                 end.join
-                 sexp = Ripper.sexp(map_source)
-                 map = sexp&.dig(1, 0, 2)
+                 assert(assignments.length == 1,
+                        "#{label} must contain exactly one required_tests assignment, found #{assignments.length}")
+                 unexpected_writes = writes.reject do |node|
+                   node.equal?(assignments.first) || ripper_required_tests_seen_write?(node)
+                 end
+                 assert(unexpected_writes.empty? && unapproved_calls.empty?,
+                        "#{label} writes required_tests outside its accepted declaration")
+                 map = assignments.first.fetch(2)
                  ripper_hash_entries(map, label).flat_map do |suite, tests|
                    ripper_hash_entries(tests, "#{label} suite #{suite}").map do |test_name, seen|
                      false_literal = seen&.first == :var_ref && seen.dig(1, 0) == :@kw && seen.dig(1, 1) == "false"
@@ -1213,6 +1276,11 @@ def mutate_required_test_registry(source, format:, mutation:, identities:)
       source.sub(declaration, declaration * 2)
     when :unterminated_map
       source.sub(/^EOF$/, "")
+    when :post_heredoc_emission
+      source.sub(
+        /^EOF\n\}/,
+        "EOF\n  printf 'SyntheticRequiredTests/testSyntheticPostHeredoc\\n'\n}"
+      )
     else
       assert(false, "unsupported required-test registry mutation #{mutation.inspect}")
     end
@@ -1235,6 +1303,31 @@ def mutate_required_test_registry(source, format:, mutation:, identities:)
       source.sub(
         /\n      \}\n\n      walk =/,
         ",\n        \"#{suite}\" => {\n          \"testSyntheticSuiteDuplicate()\" => false\n        }\n      }\n\n      walk ="
+      )
+    when :symbol_key
+      source.sub(declaration, declaration.sub("\"#{test_name}\"", ":\"#{test_name}\""))
+    when :interpolated_key
+      source.sub("\"#{suite}\" => {", "\"#{suite}\#{suffix}\" => {")
+    when :commented_registry_before_live
+      compact_entries = identities.group_by { |identity| identity.split("/", 2).fetch(0) }.map do |suite_name, suite_identities|
+        tests = suite_identities.map do |identity|
+          test = identity.split("/", 2).fetch(1)
+          "\"#{test}\" => false"
+        end.join(", ")
+        "\"#{suite_name}\" => { #{tests} }"
+      end.join(", ")
+      source.sub(
+        /      required_tests = \{.*?\n      \}\n\n      walk =/m,
+        "      # required_tests = { #{compact_entries} }\n      required_tests = {}\n\n      walk ="
+      )
+    when :missing_assignment
+      source.sub("required_tests =", "ignored_required_tests =")
+    when :multiple_assignments
+      source.sub("\n\n      walk =", "\n      required_tests = {}\n\n      walk =")
+    when :post_literal_mutation
+      source.sub(
+        "\n\n      walk =",
+        "\n      required_tests[\"#{suite}\"][\"testSyntheticPostLiteral()\"] = false\n\n      walk ="
       )
     when :class_substitution
       source.sub("\"#{suite}\" => {", "\"SyntheticRequiredTests\" => {")
@@ -1301,6 +1394,48 @@ def assert_required_test_registry_mutation_behavior
 
   comparison_mutations = %i[missing_middle extra rename class_substitution]
   base_parser_mutations = %i[duplicate_display_name malformed_token duplicate_declaration unterminated_map]
+  accepted_assignment_mutations = []
+  registries.select { |registry| registry.fetch(:format) == :ruby_map }.each do |registry|
+    identities = parse_required_test_registry(
+      registry.fetch(:source),
+      format: registry.fetch(:format),
+      label: registry.fetch(:label)
+    )
+    commented = mutate_required_test_registry(
+      registry.fetch(:source),
+      format: registry.fetch(:format),
+      mutation: :commented_registry_before_live,
+      identities: identities
+    )
+    commented_actual = parse_required_test_registry(
+      commented,
+      format: registry.fetch(:format),
+      label: "#{registry.fetch(:label)} commented registry probe"
+    )
+    if required_test_registry_difference(registry.fetch(:label), registry.fetch(:expected), commented_actual).nil?
+      accepted_assignment_mutations << "#{registry.fetch(:label)} commented_registry_before_live"
+    end
+    %i[missing_assignment multiple_assignments].each do |mutation|
+      mutated = mutate_required_test_registry(
+        registry.fetch(:source),
+        format: registry.fetch(:format),
+        mutation: mutation,
+        identities: identities
+      )
+      rejected = exits_with_status?(1) do
+        parse_required_test_registry(
+          mutated,
+          format: registry.fetch(:format),
+          label: "#{registry.fetch(:label)} #{mutation} probe"
+        )
+      end
+      accepted_assignment_mutations << "#{registry.fetch(:label)} #{mutation}" unless rejected
+    end
+  end
+  assert(accepted_assignment_mutations.empty?,
+         "required_tests assignment mutation(s) accepted: #{accepted_assignment_mutations.join(", ")}")
+
+  accepted_parser_mutations = []
   registries.each do |registry|
     identities = parse_required_test_registry(
       registry.fetch(:source),
@@ -1333,7 +1468,11 @@ def assert_required_test_registry_mutation_behavior
              "#{registry.fetch(:label)} #{mutation} mutation reported #{difference.inspect}, expected #{expected_difference.inspect}")
     end
     parser_mutations = base_parser_mutations.dup
-    parser_mutations += [:duplicate_suite_declaration] if registry.fetch(:format) == :ruby_map
+    if registry.fetch(:format) == :ruby_map
+      parser_mutations += %i[duplicate_suite_declaration symbol_key interpolated_key post_literal_mutation]
+    else
+      parser_mutations += [:post_heredoc_emission]
+    end
     parser_mutations.each do |mutation|
       mutated = mutate_required_test_registry(
         registry.fetch(:source),
@@ -1348,9 +1487,11 @@ def assert_required_test_registry_mutation_behavior
           label: "#{registry.fetch(:label)} #{mutation} probe"
         )
       end
-      assert(rejected, "#{registry.fetch(:label)} #{mutation} mutation was accepted")
+      accepted_parser_mutations << "#{registry.fetch(:label)} #{mutation}" unless rejected
     end
   end
+  assert(accepted_parser_mutations.empty?,
+         "required-test parser mutation(s) accepted: #{accepted_parser_mutations.join(", ")}")
 
   duplicate_expected = IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS.dup
   duplicate_expected.insert(1, duplicate_expected.first)
