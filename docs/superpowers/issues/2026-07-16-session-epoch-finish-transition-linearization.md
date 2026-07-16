@@ -7,6 +7,7 @@ Priority: P1
 ## Parent
 
 - Spec: `docs/superpowers/specs/2026-07-16-session-epoch-finish-transition-linearization-design.md`
+- Plan: `docs/superpowers/plans/2026-07-16-session-epoch-finish-transition-linearization.md`
 - Original epoch contract: `docs/superpowers/specs/2026-07-10-network-session-epoch-fencing-design.md`
 
 ## Problem
