@@ -103,6 +103,16 @@ private actor AlbumRefreshCommitGate {
 @MainActor
 @Observable
 final class AlbumPickerModel {
+    private struct RefreshAttempt: Hashable {
+        let generation: Int
+        let lifecycleEpoch: Int
+    }
+
+    private enum RefreshAttemptPhase {
+        case fetching
+        case committing
+    }
+
     private struct PendingViewportUpdate {
         let lifecycleEpoch: Int
         let viewport: AlbumThumbnailViewport?
@@ -127,6 +137,10 @@ final class AlbumPickerModel {
     @ObservationIgnored private var authorizationWasRequested = false
     @ObservationIgnored private var changeTask: Task<Void, Never>?
     @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var publishedRefreshGeneration = 0
+    @ObservationIgnored private var activeRefreshAttempts: [
+        RefreshAttempt: RefreshAttemptPhase
+    ] = [:]
     @ObservationIgnored private var gridMetrics: AlbumGridMetrics?
     @ObservationIgnored private var activeCells: [UUID: String] = [:]
     @ObservationIgnored private var orderedIdentifiers: [String] = []
@@ -203,6 +217,8 @@ final class AlbumPickerModel {
         lifecycleIsActive = false
         lifecycleEpoch &+= 1
         refreshGeneration &+= 1
+        publishedRefreshGeneration = refreshGeneration
+        activeRefreshAttempts.removeAll()
         let observationTask = cancelObservation()
         activeCells.removeAll()
         gridMetrics = nil
@@ -243,6 +259,8 @@ final class AlbumPickerModel {
         orderedIdentifiers.removeAll()
         indexByID.removeAll()
         selectedID = nil
+        publishedRefreshGeneration = refreshGeneration
+        activeRefreshAttempts.removeAll()
         await thumbnailLoader.reset()
         await refreshCommitGate.release()
         teardownWork = nil
@@ -337,22 +355,23 @@ final class AlbumPickerModel {
 
         switch authorization {
         case .authorized, .limited:
-            guard let generation = beginRefresh(epoch: epoch) else { return .stay }
-            guard let fetchedVideos = await Self.fetchVideos(from: service) else {
+            guard let attempt = beginRefresh(epoch: epoch) else { return .stay }
+            return await trackRefresh(attempt) {
+                guard let fetchedVideos = await Self.fetchVideos(from: service) else {
+                    guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return .stay }
+                    openedSettings = false
+                    return .stay
+                }
                 guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return .stay }
                 openedSettings = false
+                await applyRefresh(
+                    fetchedVideos,
+                    attempt: attempt
+                )
+                guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return .stay }
+                startObservationIfNeeded(epoch: epoch)
                 return .stay
             }
-            guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return .stay }
-            openedSettings = false
-            await applyRefresh(
-                fetchedVideos,
-                generation: generation,
-                lifecycleEpoch: epoch
-            )
-            guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return .stay }
-            startObservationIfNeeded(epoch: epoch)
-            return .stay
         case .notDetermined, .denied:
             guard !Task.isCancelled else { return .stay }
             openedSettings = false
@@ -385,17 +404,18 @@ final class AlbumPickerModel {
     }
 
     private func refreshForLifecycle(epoch: Int) async {
-        guard let generation = beginRefresh(epoch: epoch) else { return }
+        guard let attempt = beginRefresh(epoch: epoch) else { return }
         let service = service
-        guard let fetchedVideos = await Self.fetchVideos(from: service) else { return }
-        guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
-        await applyRefresh(
-            fetchedVideos,
-            generation: generation,
-            lifecycleEpoch: epoch
-        )
-        guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
-        startObservationIfNeeded(epoch: epoch)
+        await trackRefresh(attempt) {
+            guard let fetchedVideos = await Self.fetchVideos(from: service) else { return }
+            guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
+            await applyRefresh(
+                fetchedVideos,
+                attempt: attempt
+            )
+            guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
+            startObservationIfNeeded(epoch: epoch)
+        }
     }
 
     private func startObservationIfNeeded(epoch: Int) {
@@ -410,23 +430,39 @@ final class AlbumPickerModel {
             for await _ in service.changes() {
                 guard
                     !Task.isCancelled,
-                    let generation = self?.beginRefresh(epoch: epoch)
+                    let attempt = self?.beginRefresh(epoch: epoch)
                 else {
                     return
                 }
-                guard let fetchedVideos = await Self.fetchVideos(from: service) else { continue }
-                guard
-                    !Task.isCancelled,
-                    let self,
-                    self.isCurrentLifecycle(epoch)
-                else {
-                    return
+                let fetchedVideos = await withTaskCancellationHandler {
+                    await Self.fetchVideos(from: service)
+                } onCancel: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.cancelRefresh(attempt)
+                    }
                 }
-                await self.applyRefresh(
-                    fetchedVideos,
-                    generation: generation,
-                    lifecycleEpoch: epoch
-                )
+                guard let self else { return }
+                guard let fetchedVideos else {
+                    self.finishRefresh(attempt)
+                    guard !Task.isCancelled, self.isCurrentLifecycle(epoch) else {
+                        return
+                    }
+                    continue
+                }
+                let shouldContinue = await self.trackRefresh(attempt) {
+                    guard
+                        !Task.isCancelled,
+                        self.isCurrentLifecycle(epoch)
+                    else {
+                        return false
+                    }
+                    await self.applyRefresh(
+                        fetchedVideos,
+                        attempt: attempt
+                    )
+                    return true
+                }
+                guard shouldContinue else { return }
             }
         }
     }
@@ -479,27 +515,79 @@ final class AlbumPickerModel {
             && lifecycleEpoch == epoch
     }
 
-    private func beginRefresh(epoch: Int) -> Int? {
+    private func beginRefresh(epoch: Int) -> RefreshAttempt? {
         guard isCurrentLifecycle(epoch) else { return nil }
+        // A full Int cycle within one AlbumPickerModel lifetime is operationally unreachable;
+        // wrapping only prevents a trap while reachable generations stay ordered.
         refreshGeneration &+= 1
-        return refreshGeneration
+        let attempt = RefreshAttempt(
+            generation: refreshGeneration,
+            lifecycleEpoch: epoch
+        )
+        activeRefreshAttempts[attempt] = .fetching
+        return attempt
+    }
+
+    private func finishRefresh(_ attempt: RefreshAttempt) {
+        guard activeRefreshAttempts.removeValue(forKey: attempt) != nil else { return }
+        reconcileSelectionIfRefreshesSettled(epoch: attempt.lifecycleEpoch)
+    }
+
+    private func cancelRefresh(_ attempt: RefreshAttempt) {
+        guard activeRefreshAttempts[attempt] == .fetching else { return }
+        finishRefresh(attempt)
+    }
+
+    private func markRefreshCommitting(_ attempt: RefreshAttempt) {
+        guard activeRefreshAttempts[attempt] != nil else { return }
+        activeRefreshAttempts[attempt] = .committing
+    }
+
+    private func trackRefresh<Result>(
+        _ attempt: RefreshAttempt,
+        operation: @MainActor () async -> Result
+    ) async -> Result {
+        await withTaskCancellationHandler {
+            defer { finishRefresh(attempt) }
+            return await operation()
+        } onCancel: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.cancelRefresh(attempt)
+            }
+        }
+    }
+
+    private func reconcileSelectionIfRefreshesSettled(epoch: Int) {
+        guard isCurrentLifecycle(epoch), let selectedID else { return }
+        // Only a same-lifecycle attempt newer than the published grid can still
+        // restore its selection. Once those attempts settle, the published grid
+        // is authoritative even if its commit began before a later failed fetch.
+        guard !activeRefreshAttempts.keys.contains(where: {
+            $0.lifecycleEpoch == epoch
+                && $0.generation > publishedRefreshGeneration
+        }) else {
+            return
+        }
+        if indexByID[selectedID] == nil {
+            self.selectedID = nil
+        }
     }
 
     private func applyRefresh(
         _ fetchedVideos: [PhotoLibraryVideo],
-        generation: Int,
-        lifecycleEpoch epoch: Int
+        attempt: RefreshAttempt
     ) async {
         guard await refreshCommitGate.acquire() else { return }
 
         guard
-            generation == refreshGeneration,
+            attempt.generation == refreshGeneration,
             !Task.isCancelled,
-            isCurrentLifecycle(epoch)
+            isCurrentLifecycle(attempt.lifecycleEpoch)
         else {
             await refreshCommitGate.release()
             return
         }
+        markRefreshCommitting(attempt)
 
         let sortedVideos = PhotoLibraryVideo.sorted(fetchedVideos)
         let visibleIDs = Set(sortedVideos.map(\.id))
@@ -508,6 +596,8 @@ final class AlbumPickerModel {
             await thumbnailLoader.invalidate(removedIDs)
         }
 
+        // Invalidation is irreversible, so this generation must publish its matching
+        // grid even if a newer refresh started while the loader was suspended.
         videos = sortedVideos
         orderedIdentifiers = sortedVideos.map(\.id)
         var rebuiltIndexByID: [String: Int] = [:]
@@ -518,9 +608,8 @@ final class AlbumPickerModel {
         }
         indexByID = rebuiltIndexByID
         activeCells = activeCells.filter { visibleIDs.contains($0.value) }
-        if let selectedID, !visibleIDs.contains(selectedID) {
-            self.selectedID = nil
-        }
+        publishedRefreshGeneration = attempt.generation
+        reconcileSelectionIfRefreshesSettled(epoch: attempt.lifecycleEpoch)
         scheduleViewportUpdate()
         await refreshCommitGate.release()
     }

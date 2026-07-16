@@ -149,6 +149,37 @@ final class AlbumVideoCellTests: XCTestCase {
         XCTAssertEqual(state.availability, .unknown)
     }
 
+    func testAlreadyCancelledOldLoadCannotReplaceActiveNewState() async throws {
+        let size = CGSize(width: 360, height: 360)
+        let old = try XCTUnwrap(
+            AlbumThumbnailKey(identifier: "old", targetPixelSize: size)
+        )
+        let replacement = try XCTUnwrap(
+            AlbumThumbnailKey(identifier: "new", targetPixelSize: size)
+        )
+        let task = Task { @MainActor in
+            await Task.yield()
+            var state = AlbumVideoCellLoadState()
+            let replacementImage = AlbumVideoCellPreparedImage(image: UIImage())
+            state.begin(replacement)
+            state.apply(
+                .init(data: Data([2]), quality: .final),
+                preparedImage: replacementImage,
+                for: replacement
+            )
+
+            let didBegin = state.beginIfTaskActive(old)
+
+            XCTAssertFalse(didBegin)
+            XCTAssertEqual(state.activeKey, replacement)
+            XCTAssertEqual(state.thumbnailQuality, .final)
+            XCTAssertTrue(state.preparedImage?.image === replacementImage.image)
+        }
+        task.cancel()
+
+        await task.value
+    }
+
     func testMountSchedulesThumbnailBeforeAvailabilityAndUnmountCancelsBoth() async throws {
         let events = AlbumCellEventRecorder()
         let loader = AlbumCellLoaderProbe(events: events)

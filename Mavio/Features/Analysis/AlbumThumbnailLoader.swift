@@ -223,6 +223,9 @@ actor AlbumThumbnailLoader {
         for identifier: String,
         targetPixelSize: CGSize
     ) -> AsyncStream<AlbumThumbnailUpdate> {
+        guard !Task.isCancelled else {
+            return AsyncStream { $0.finish() }
+        }
         guard let key = AlbumThumbnailKey(
             identifier: identifier,
             targetPixelSize: targetPixelSize

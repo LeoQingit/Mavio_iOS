@@ -314,6 +314,7 @@ final class AlbumPickerModelTests: XCTestCase {
         let loader = AlbumPickerFakeLoader(suspendedInvalidations: true)
         let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
         await model.load()
+        model.select(video("A"))
 
         await service.replaceVideos([video("B")])
         try await waitUntil { await loader.invalidations.count == 1 }
@@ -330,6 +331,83 @@ final class AlbumPickerModelTests: XCTestCase {
 
         let invalidations = await loader.invalidations
         XCTAssertEqual(invalidations, [Set(["A"]), Set(["B"])])
+        XCTAssertEqual(model.selectedID, "A")
+    }
+
+    func testCancelledCommittingRestorationPreservesSelectionThroughPublish() async throws {
+        let service = AlbumPickerFakeService(authorization: .authorized, videos: [video("A")])
+        let loader = AlbumPickerFakeLoader(suspendedInvalidations: true)
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+        model.select(video("A"))
+
+        await service.replaceVideos([video("B")])
+        try await waitUntil { await loader.invalidations.count == 1 }
+
+        await service.setVideos([video("A")])
+        let restoringRefresh = Task { await model.load() }
+        try await waitUntil { await service.videoCallCount == 3 }
+
+        await loader.resumeInvalidations()
+        try await waitUntil { await loader.invalidations.count == 2 }
+        restoringRefresh.cancel()
+        await Task { @MainActor in await Task.yield() }.value
+        await loader.resumeInvalidations()
+        await restoringRefresh.value
+        try await waitUntil { model.videos.map(\.id) == ["A"] }
+
+        XCTAssertEqual(model.selectedID, "A")
+        let invalidations = await loader.invalidations
+        XCTAssertEqual(invalidations, [Set(["A"]), Set(["B"])])
+    }
+
+    func testFailedNewerRefreshLetsPriorCommitReconcileRemovedSelection() async throws {
+        let service = AlbumPickerFakeService(authorization: .authorized, videos: [video("A")])
+        let loader = AlbumPickerFakeLoader(suspendedInvalidations: true)
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+        model.select(video("A"))
+
+        await service.replaceVideos([video("B")])
+        try await waitUntil { await loader.invalidations.count == 1 }
+
+        await service.setVideosSuspended(true)
+        let failedRefresh = Task { await model.load() }
+        await service.waitForPendingVideos(1)
+        await service.failVideos()
+        await failedRefresh.value
+
+        await loader.resumeInvalidations()
+        try await waitUntil { model.videos.map(\.id) == ["B"] }
+
+        XCTAssertNil(model.selectedID)
+        let invalidations = await loader.invalidations
+        XCTAssertEqual(invalidations, [Set(["A"])])
+    }
+
+    func testCancelledNewerRefreshSettlesBeforeNoncooperativeFetchReturns() async throws {
+        let service = AlbumPickerFakeService(authorization: .authorized, videos: [video("A")])
+        let loader = AlbumPickerFakeLoader(suspendedInvalidations: true)
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+        model.select(video("A"))
+
+        await service.replaceVideos([video("B")])
+        try await waitUntil { await loader.invalidations.count == 1 }
+
+        await service.setVideosSuspended(true)
+        let cancelledRefresh = Task { await model.load() }
+        await service.waitForPendingVideos(1)
+        cancelledRefresh.cancel()
+        await loader.resumeInvalidations()
+        try await waitUntil { model.videos.map(\.id) == ["B"] }
+        let selectionBeforeFetchReturned = model.selectedID
+
+        await service.completeVideos()
+        await cancelledRefresh.value
+
+        XCTAssertNil(selectionBeforeFetchReturned)
+        XCTAssertNil(model.selectedID)
     }
 
     func testCancellationAfterInvalidationStartsStillPublishesCoherentGrid() async throws {

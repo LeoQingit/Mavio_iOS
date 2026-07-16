@@ -84,6 +84,12 @@ struct AlbumVideoCellLoadState {
         availability = .unknown
     }
 
+    mutating func beginIfTaskActive(_ key: AlbumThumbnailKey?) -> Bool {
+        guard !Task.isCancelled else { return false }
+        begin(key)
+        return true
+    }
+
     func accepts(
         _ update: AlbumThumbnailUpdate,
         for key: AlbumThumbnailKey
@@ -290,10 +296,13 @@ struct AlbumVideoCell: View {
 
     @MainActor
     private func load(_ key: AlbumThumbnailKey?) async {
+        var didBegin = false
         withTransaction(Transaction(animation: nil)) {
-            loadState.begin(key)
+            didBegin = loadState.beginIfTaskActive(key)
         }
+        guard didBegin else { return }
         guard let key else { return }
+        guard loadState.activeKey == key, !Task.isCancelled else { return }
 
         let updates = await thumbnailLoader.updates(
             for: key.identifier,

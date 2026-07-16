@@ -994,6 +994,42 @@ final class AlbumThumbnailLoaderTests: XCTestCase {
         XCTAssertNil(cancelledValue)
     }
 
+    func testCancelledQueuedOldSizeRequestCannotRevertNewCacheTarget() async throws {
+        let adapter = ThumbnailAdapterProbe()
+        let loader = AlbumThumbnailLoader(adapter: adapter)
+        let oldSize = CGSize(width: 360, height: 360)
+        let newSize = CGSize(width: 480, height: 480)
+        let finalData = Data([9])
+        try await completeFinal(
+            identifier: "asset",
+            data: finalData,
+            targetPixelSize: newSize,
+            loader: loader,
+            adapter: adapter
+        )
+        let gate = ThumbnailNonCooperativeGate()
+        let cancelledRequest = Task {
+            await gate.wait()
+            return await loader.updates(
+                for: "asset",
+                targetPixelSize: oldSize
+            )
+        }
+        await gate.waitUntilEntered()
+
+        cancelledRequest.cancel()
+        await gate.release()
+        _ = await cancelledRequest.value
+
+        let requestCount = await adapter.requestCount
+        let cachedData = await loader.bestAvailableData(
+            for: "asset",
+            targetPixelSize: newSize
+        )
+        XCTAssertEqual(requestCount, 1)
+        XCTAssertEqual(cachedData, finalData)
+    }
+
     func testNilViewportStopsCurrentRange() async throws {
         let adapter = ThumbnailAdapterProbe()
         let loader = AlbumThumbnailLoader(adapter: adapter)
@@ -1606,6 +1642,30 @@ private actor AsyncCompletionProbe {
             }
         }
         return isComplete
+    }
+}
+
+private actor ThumbnailNonCooperativeGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            let waiters = entryWaiters
+            entryWaiters.removeAll()
+            waiters.forEach { $0.resume() }
+        }
+    }
+
+    func waitUntilEntered() async {
+        guard continuation == nil else { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
     }
 }
 
