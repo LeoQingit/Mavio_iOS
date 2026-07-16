@@ -9,19 +9,25 @@ enum RecordingFlowViewAction {
 
 struct RecordingFlowView: View {
     let flow: RecordingFlow
+    let cameraViewModel: CameraViewModel?
     let guideTransitionProgressOverride: Double?
     let onAction: (RecordingFlowViewAction) -> Void
+    let onCameraOutput: (CameraNavigationOutput) -> Void
 
     @Environment(\.displayScale) private var displayScale
 
     init(
         flow: RecordingFlow,
+        cameraViewModel: CameraViewModel? = nil,
         guideTransitionProgressOverride: Double? = nil,
-        onAction: @escaping (RecordingFlowViewAction) -> Void
+        onAction: @escaping (RecordingFlowViewAction) -> Void,
+        onCameraOutput: @escaping (CameraNavigationOutput) -> Void = { _ in }
     ) {
         self.flow = flow
+        self.cameraViewModel = cameraViewModel
         self.guideTransitionProgressOverride = guideTransitionProgressOverride
         self.onAction = onAction
+        self.onCameraOutput = onCameraOutput
     }
 
     var body: some View {
@@ -77,11 +83,15 @@ struct RecordingFlowView: View {
             } else {
                 guideShell(page)
             }
-        case .camera(.initializing):
-            ProgressView()
-                .tint(.white)
         case .camera:
-            Color.clear
+            if let cameraViewModel {
+                CameraView(model: cameraViewModel, onOutput: onCameraOutput)
+            } else if flow.route == .camera(.initializing) {
+                AnalysisSessionSpinner()
+                    .frame(width: CameraLayout.spinnerSize, height: CameraLayout.spinnerSize)
+            } else {
+                Color.clear
+            }
         case .checking, .permissionAlert, .openingSettings, .awaitingSettings, .exiting, nil:
             EmptyView()
         }
