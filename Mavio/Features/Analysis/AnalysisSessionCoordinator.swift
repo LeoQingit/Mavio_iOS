@@ -175,7 +175,8 @@ final class AnalysisSessionCoordinator {
         AnalysisSession,
         AnalysisSession
     ) async -> Void
-    typealias RecordedPromotionPreparation = @MainActor @Sendable () async -> Void
+    typealias RecordedPromotionApplicationPreparation = @MainActor @Sendable () async -> Void
+    typealias RecordedAnalysisStartPreparation = @MainActor @Sendable () async -> Void
     typealias GuideStateClearing = @Sendable (String) async -> Void
     typealias PhotoLibraryAuthorizationLookup = @MainActor () -> PhotoLibraryAuthorization
     typealias SettingsURLOpener = @MainActor (URL) -> Void
@@ -201,7 +202,10 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let sourcePreparationService: VideoSourcePreparationService
     @ObservationIgnored private let recordedSourcePreparationService: RecordedSourcePreparationService
     @ObservationIgnored private let recordingFinalizationRegistry: RecordingFinalizationRegistry
-    @ObservationIgnored private let recordedPromotionPreparation: RecordedPromotionPreparation
+    @ObservationIgnored private let recordedPromotionApplicationPreparation:
+        RecordedPromotionApplicationPreparation
+    @ObservationIgnored private let recordedAnalysisStartPreparation:
+        RecordedAnalysisStartPreparation
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
     @ObservationIgnored private let recordedThumbnailGeneration: RecordedThumbnailGeneration
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
@@ -219,6 +223,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var recordedPreparations: [UUID: CameraUploadPreparation] = [:]
     @ObservationIgnored private var isApplicationForeground = true
+    @ObservationIgnored private var foregroundGeneration: UInt64 = 0
 
     private(set) var recordingFailureSessionID: UUID?
 
@@ -231,7 +236,9 @@ final class AnalysisSessionCoordinator {
         ),
         recordedSourcePreparationService: RecordedSourcePreparationService = RecordedSourcePreparationService(),
         recordingFinalizationRegistry: RecordingFinalizationRegistry = .shared,
-        recordedPromotionPreparation: @escaping RecordedPromotionPreparation = {},
+        recordedPromotionApplicationPreparation: @escaping
+            RecordedPromotionApplicationPreparation = {},
+        recordedAnalysisStartPreparation: @escaping RecordedAnalysisStartPreparation = {},
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
         recordedThumbnailGeneration: @escaping RecordedThumbnailGeneration = {
             sourceURL, destinationURL, requestedTime in
@@ -266,7 +273,8 @@ final class AnalysisSessionCoordinator {
         self.sourcePreparationService = sourcePreparationService
         self.recordedSourcePreparationService = recordedSourcePreparationService
         self.recordingFinalizationRegistry = recordingFinalizationRegistry
-        self.recordedPromotionPreparation = recordedPromotionPreparation
+        self.recordedPromotionApplicationPreparation = recordedPromotionApplicationPreparation
+        self.recordedAnalysisStartPreparation = recordedAnalysisStartPreparation
         self.thumbnailDataPreparation = thumbnailDataPreparation
         self.recordedThumbnailGeneration = recordedThumbnailGeneration
         self.persistencePreparation = persistencePreparation
@@ -550,8 +558,10 @@ final class AnalysisSessionCoordinator {
         recordedPreparations[session.id] = preparation
         recordingFailureSessionID = nil
         visibleSessionID = session.id
-        await recordedPromotionPreparation()
-        guard await promoteCameraReservation(preparation.reservation, to: session.id) else {
+        let promoted = await promoteCameraReservation(preparation.reservation, to: session.id)
+        let currentIdentity = await userCore.currentIdentity()
+        guard promoted, currentIdentity == identity else {
+            await apply(await scheduler.logout())
             await rollbackRecordedProvisional(session, ownerUserID: identity.userID)
             throw AnalysisSessionCoordinatorError.staleUser
         }
@@ -628,12 +638,18 @@ final class AnalysisSessionCoordinator {
                 return
             }
             coordinator.cameraReservation = nil
-            await coordinator.apply(
-                await coordinator.scheduler.promoteCameraReservation(
-                    token: reservation.token,
-                    to: sessionID
-                )
+            let directives = await coordinator.scheduler.promoteCameraReservation(
+                token: reservation.token,
+                to: sessionID
             )
+            await coordinator.recordedPromotionApplicationPreparation()
+            await coordinator.apply(directives)
+            guard await coordinator.userCore.currentIdentity() == reservation.identity,
+                  let promotedSession = coordinator.session(id: sessionID),
+                  promotedSession.ownerUserID == reservation.identity.userID else {
+                await coordinator.apply(await coordinator.scheduler.logout())
+                return
+            }
             promoted = true
         }
         await task.value
@@ -751,6 +767,7 @@ final class AnalysisSessionCoordinator {
 
     func pauseForBackground() {
         isApplicationForeground = false
+        foregroundGeneration &+= 1
     }
 
     func resumeAfterBackground() {
@@ -924,12 +941,7 @@ final class AnalysisSessionCoordinator {
                     identity: identity,
                     lease: lease
                 )
-                try await waitUntilForeground()
-                try await authorizeRecordedAnalysis(
-                    session: session,
-                    identity: identity,
-                    lease: lease
-                )
+                try await waitForRecordedAnalysisStart()
             } else if let interruptedRecordingDraft {
                 session = try await prepareInterruptedRecordedSource(
                     draft: interruptedRecordingDraft,
@@ -939,12 +951,7 @@ final class AnalysisSessionCoordinator {
                     identity: identity,
                     lease: lease
                 )
-                try await waitUntilForeground()
-                try await authorizeRecordedAnalysis(
-                    session: session,
-                    identity: identity,
-                    lease: lease
-                )
+                try await waitForRecordedAnalysisStart()
             } else if session.resolvedSourceAvailability == .photoAsset {
                 session = try await prepareSource(
                     session: session,
@@ -1258,34 +1265,16 @@ final class AnalysisSessionCoordinator {
         thumbnailTasks[session.id] = task
     }
 
-    private func waitUntilForeground() async throws {
-        while !isApplicationForeground {
-            try await Task.sleep(for: .milliseconds(50))
+    private func waitForRecordedAnalysisStart() async throws {
+        while true {
+            while !isApplicationForeground {
+                try await Task.sleep(for: .milliseconds(50))
+                try Task.checkCancellation()
+            }
+            let generation = foregroundGeneration
+            await recordedAnalysisStartPreparation()
             try Task.checkCancellation()
-        }
-    }
-
-    private func authorizeRecordedAnalysis(
-        session: AnalysisSession,
-        identity: UserSessionIdentity,
-        lease: AnalysisExecutionLease
-    ) async throws {
-        guard isApplicationForeground,
-              await userCore.currentIdentity() == identity,
-              await isCurrentWorker(lease),
-              !isWorkerCancelled(lease),
-              self.session(id: session.id) == session else {
-            throw AnalysisSessionCoordinatorError.staleUser
-        }
-        try await store.authorizeRecordedSourceAnalysis(
-            for: session,
-            expectedIdentity: identity
-        )
-        guard await userCore.currentIdentity() == identity,
-              await isCurrentWorker(lease),
-              !isWorkerCancelled(lease),
-              self.session(id: session.id) == session else {
-            throw AnalysisSessionCoordinatorError.staleUser
+            if isApplicationForeground, foregroundGeneration == generation { return }
         }
     }
 
@@ -1573,6 +1562,13 @@ final class AnalysisSessionCoordinator {
             lease: lease,
             allowCancelled: true
         )
+        if let paths = pathsBySessionID[sessionID],
+           unresolvedRecordingDraft(for: session, paths: paths) != nil {
+            try? await store.removeCommittedRecordingDraft(
+                for: session,
+                expectedOwnerUserID: capturedIdentity.userID
+            )
+        }
     }
 
     private func persistAndReplace(
