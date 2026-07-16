@@ -11,6 +11,7 @@ require "shellwords"
 require "tempfile"
 require "tmpdir"
 require "fileutils"
+require "ripper"
 require "set"
 
 ROOT = File.expand_path("..", __dir__)
@@ -87,6 +88,11 @@ IOS_APP_NETWORK_WIRING_REQUIRED_TESTS = [
   "testDefaultAPIClientSessionInvalidationDrivesLoginRequiredState()",
   "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequiredAndCancelsRetiredCaller()",
   "testBeginTransitionRetiresLeaseAndClosesAdmission()",
+  "testTransitionLinearizesBeforeConcurrentLeaseFinish()",
+  "testTransitionLinearizesBeforeOutcomeCommitWhileLeaseRemainsBorrowed()",
+  "testOutcomeCommitLinearizesBeforeLaterTransitionWhileLeaseRemainsBorrowed()",
+  "testLosingLeaseFinishPublishesRetirementBeforeTransitionCancellationLoop()",
+  "testLeaseFinishLinearizesBeforeLaterTransition()",
   "testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken()",
   "testAppAPIClientSignOutSendsRetiredATokenAndPreservesNewerBLogin()",
   "testRetiredRefreshScopeCommitCannotOverwriteNewLogin()",
@@ -136,6 +142,51 @@ IOS_APP_NETWORK_WIRING_REQUIRED_TESTS = [
   "testAppAuthSessionCoordinatorCloseMakesRefreshFailureHandlingNoOp()",
   "testAppAuthSessionCoordinatorOverlappingRefreshFailuresForSameClearPublishLoginRequiredState()",
   "testAppAuthSessionCoordinatorRefreshFailureThatPreservesNewerTokenKeepsLoginNotRequired()"
+].freeze
+IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS = [
+  "RetryIdempotencyContractFixtureTests/testPipelineMatchesSharedRetryIdempotencyFixtures",
+  "RedirectPolicyContractFixtureTests/testManagedSessionMatchesSharedRedirectPolicyFixtures",
+  "Auth401ReplayContractFixtureTests/testPipelineMatchesSharedAuth401ReplayFixtures",
+  "Auth401ReplayContractFixtureTests/testCorePipelineMissingTokenRemainsInvalidRequestBeforeTransport",
+  "ContractFixtureLoaderTests/testFixtureChecksumManifestMatchesSharedFixtures",
+  "SessionEpochContractFixtureTests/testRequiredRuntimeScenariosMatchSharedSessionEpochContract",
+  "NetworkPipelineTests/testEpochRetirementAfter503PreventsHTTPRetry",
+  "NetworkPipelineTests/testEpochRetirementAfterTransportFailurePreventsRetry",
+  "NetworkPipelineTests/testEpochCrossAccount401DoesNotClearReplacementSession",
+  "NetworkPipelineTests/testEpochProactiveRefreshFailureDoesNotSendRetiredFallback",
+  "NetworkPipelineTests/testEpochSameEpochRefreshUpdatesGenerationAndAllowsReplay",
+  "NetworkPipelineTests/testEpochRetirementDuringRetrySleepPreventsNextAttempt",
+  "NetworkPipelineTests/testEpochRetirementDuringNonCooperativeDecodeDiscardsResult",
+  "NetworkPipelineTests/testEpochStaleTerminalFailureGateDoesNotClearReplacementSession",
+  "NetworkRequestEpochLeaseTests/testSendSuccessAcquiresAndFinishesLease",
+  "NetworkRequestEpochLeaseTests/testPreCancelledSendDoesNotAdmitEpochOperationAuthOrTransport",
+  "NetworkRequestEpochLeaseTests/testRefreshSuccessFinishesLease",
+  "NetworkRequestEpochLeaseTests/testRefreshSuccessCommittedBeforeFinishTimeRetirementIsDelivered",
+  "NetworkRequestEpochLeaseTests/testRefreshFailureFinishesLease",
+  "NetworkRequestEpochLeaseTests/testRefreshCallerCancellationFinishesLease",
+  "NetworkRequestEpochLeaseTests/testCallerCancellationWinsOverConsumablePublishedFailureAfterLeaseSelfRetirement",
+  "NetworkRequestEpochLeaseTests/testEscapedChildBorrowKeepsLeaseFencedUntilChildFinishes",
+  "ManagedSessionCollectorPublicationTests/testCollectorDeliversFirstTerminalResultThatArrivesBeforeContinuationPublication",
+  "ManagedSessionCollectorPublicationTests/testCallerCancellationAfterPublicationPreventsTaskStart",
+  "EndpointAuthPolicyTests/testRefreshableEndpointProactiveRefreshFailureUsesCurrentTokenAndDoesNotNotify",
+  "CoordinatedAuthSessionTests/testCoordinatedAuthSessionRefreshFailureNotifiesOnce",
+  "CoordinatedAuthSessionTests/testClosedSessionRejectsForeignSameIDCommitAuthorization",
+  "TokenRefreshCoordinatorTests/testSameRefreshFlightCanReportFailureOnlyOnce",
+  "TokenRefreshCoordinatorTests/testCaughtSameScopeCommitReentryFailsFastAndOuterCommitSucceedsOnce",
+  "NetworkPipelineTests/testUploadTimeoutProfileRoutesNonStandardUploadDataThroughDedicatedURLSession",
+  "NetworkPipelineTests/testUploadSessionInheritsParentConfigurationAndAppliesUploadTimeouts",
+  "NetworkPipelineTests/testUploadTimeoutProfileDedicatedSessionInvalidatesOnSuccessFailureAndCancellation",
+  "NetworkPipelineTests/testUploadFileWithDefaultOptionsFailsWhenFileIsMissingBeforeProgressOrSend",
+  "NetworkPipelineTests/testURLSessionUploadFileWithMissingFileThrowsFileNotFoundWithoutProgress",
+  "NetworkPipelineTests/testEndpointFailureClassifierMapsRefreshableUnauthorizedAndTerminalFailures",
+  "NetworkPipelineTests/testAcceptedRetryableStatusUsesEndpointBodyLimit",
+  "NetworkPipelineTests/testAcceptedRetryableStatusJSONUsesEndpointBodyLimit",
+  "NetworkPipelineTests/testHTTPStatusRetryRetriesGet429UsingRetryAfterDelta",
+  "NetworkPipelineTests/testCancellationDoesNotRetryHTTPStatusRetryAfterSleep",
+  "NetworkPipelineTests/testNetworkClientCloseCancelsInFlightOwnedURLSessionRequest",
+  "NetworkPipelineTests/testDefaultManagedSessionRejectsCrossOriginRedirect",
+  "NetworkPipelineTests/testRequestLoggingRedactsAuthorizationHeader",
+  "NetworkPipelineTests/testQueuedUploadProgressReleasesHandlerAfterCancellation"
 ].freeze
 IOS_APP_REAL_BACKEND_CONFIGURATION_REQUIRED_TESTS = [
   "testLoadRequiresExplicitVerificationCodeByDefault()",
@@ -1006,6 +1057,313 @@ def extract_braced_declaration(body, marker, label)
   assert(false, "unclosed body for #{label}")
 end
 
+def ripper_hash_entries(node, label)
+  assert(node&.first == :hash, "#{label} must be a Ruby hash literal")
+  associations = node.dig(1, 1) || []
+  entries = associations.map do |association|
+    assert(association&.first == :assoc_new, "#{label} contains a malformed hash entry")
+    key = association.dig(1, 1, 1, 1)
+    assert(key.is_a?(String), "#{label} contains a non-string key")
+    [key, association.fetch(2)]
+  end
+  key_counts = entries.each_with_object(Hash.new(0)) { |(key, _value), counts| counts[key] += 1 }
+  duplicate_key = key_counts.find { |_key, count| count > 1 }&.first
+  assert(!duplicate_key, "#{label} contains duplicate key #{duplicate_key}")
+  entries
+end
+
+def validate_required_test_identities(identities, label)
+  malformed = identities.find do |identity|
+    !identity.match?(/\A[A-Za-z_]\w*\/test[A-Za-z0-9_]+(?:\(\))?\z/)
+  end
+  assert(!malformed, "#{label} contains malformed required-test identity #{malformed.inspect}")
+
+  counts = identities.each_with_object(Hash.new(0)) { |identity, result| result[identity] += 1 }
+  duplicate = counts.find { |_identity, count| count > 1 }&.first
+  assert(!duplicate, "#{label} contains duplicate required-test identity #{duplicate}")
+
+  display_counts = identities.each_with_object(Hash.new(0)) do |identity, result|
+    result[identity.split("/", 2).fetch(1)] += 1
+  end
+  duplicate_display_name = display_counts.find { |_test_name, count| count > 1 }&.first
+  assert(!duplicate_display_name, "#{label} contains duplicate required-test display name #{duplicate_display_name}")
+  identities
+end
+
+def parse_required_test_registry(source, format:, label:)
+  identities = case format
+               when :shell_heredoc
+                 match = source.match(/cat <<'EOF'\n(?<entries>.*?)^EOF$/m)
+                 assert(match, "#{label} has an unterminated required-test heredoc")
+                 match[:entries].lines.each_with_object([]) do |line, entries|
+                   identity = line.strip
+                   next if identity.empty?
+
+                   assert(identity.match?(/\A[A-Za-z_]\w*\/test[A-Za-z0-9_]+\z/),
+                          "#{label} contains malformed required-test identity #{identity.inspect}")
+                   entries << identity
+                 end
+               when :ruby_map
+                 marker = source.index("required_tests =")
+                 assert(marker, "#{label} is missing required_tests")
+                 fragment = source[marker..]
+                 tokens = Ripper.lex(fragment)
+                 opening_index = tokens.index { |(_position, event, _token)| event == :on_lbrace }
+                 assert(opening_index, "#{label} is missing the required_tests map")
+                 depth = 0
+                 closing_token = nil
+                 tokens.drop(opening_index).each do |token|
+                   event = token.fetch(1)
+                   depth += 1 if event == :on_lbrace
+                   next unless event == :on_rbrace
+
+                   depth -= 1
+                   if depth.zero?
+                     closing_token = token
+                     break
+                   end
+                 end
+                 assert(closing_token, "#{label} has an unterminated required_tests map")
+                 closing_line, closing_column = closing_token.fetch(0)
+                 map_lines = fragment.lines.first(closing_line)
+                 map_source = map_lines.each_with_index.map do |line, index|
+                   index == closing_line - 1 ? line.byteslice(0, closing_column + 1) : line
+                 end.join
+                 sexp = Ripper.sexp(map_source)
+                 map = sexp&.dig(1, 0, 2)
+                 ripper_hash_entries(map, label).flat_map do |suite, tests|
+                   ripper_hash_entries(tests, "#{label} suite #{suite}").map do |test_name, seen|
+                     false_literal = seen&.first == :var_ref && seen.dig(1, 0) == :@kw && seen.dig(1, 1) == "false"
+                     assert(false_literal,
+                            "#{label} test #{suite}/#{test_name} must initialize to false")
+                     assert(suite.match?(/\A[A-Za-z_]\w*\z/) && test_name.match?(/\Atest[A-Za-z0-9_]+\(\)\z/),
+                            "#{label} contains malformed required-test identity #{suite}/#{test_name}")
+                     "#{suite}/#{test_name}"
+                   end
+                 end
+               else
+                 assert(false, "unsupported required-test registry format #{format.inspect}")
+               end
+
+  validate_required_test_identities(identities, label)
+end
+
+def required_test_registry_difference(label, expected, actual)
+  validate_required_test_identities(expected, "#{label} expected registry")
+  validate_required_test_identities(actual, "#{label} live registry")
+  missing = (expected.to_set - actual.to_set).to_a.sort
+  extra = (actual.to_set - expected.to_set).to_a.sort
+  return nil if missing.empty? && extra.empty?
+
+  missing_text = missing.empty? ? "none" : missing.join(", ")
+  extra_text = extra.empty? ? "none" : extra.join(", ")
+  "#{label} expected/live #{expected.length}/#{actual.length}; missing: #{missing_text}; extra: #{extra_text}"
+end
+
+def assert_ios_required_test_registry_mirrors
+  unit_body = script("Scripts/run-network-unit-tests.sh")
+  coverage_body = script("Scripts/run-network-coverage.sh")
+  package_live = parse_required_test_registry(
+    extract_shell_function(unit_body, "ios_package_required_swift_test_filters"),
+    format: :shell_heredoc,
+    label: "iOS package required-test registry"
+  )
+  unit_live = parse_required_test_registry(
+    extract_shell_function(unit_body, "assert_ios_app_xctest_executed"),
+    format: :ruby_map,
+    label: "iOS app unit required-test registry"
+  ).reject { |identity| identity.start_with?("RealBackendConfigurationTests/") }
+  coverage_live = parse_required_test_registry(
+    extract_shell_function(coverage_body, "assert_ios_app_coverage_xctest_executed"),
+    format: :ruby_map,
+    label: "iOS app coverage required-test registry"
+  )
+  app_expected = IOS_APP_NETWORK_WIRING_REQUIRED_TESTS.map { |test| "NetworkWiringTests/#{test}" }
+  differences = [
+    required_test_registry_difference("iOS package", IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, package_live),
+    required_test_registry_difference("iOS app unit", app_expected, unit_live),
+    required_test_registry_difference("iOS app coverage", app_expected, coverage_live)
+  ].compact
+  assert(differences.empty?, differences.join("\n"))
+end
+
+def mutate_required_test_registry(source, format:, mutation:, identities:)
+  middle_identity = identities.fetch(identities.length / 2)
+  suite, test_name = middle_identity.split("/", 2)
+  first_test_name = identities.first.split("/", 2).fetch(1)
+
+  case format
+  when :shell_heredoc
+    declaration = source.lines.find { |line| line.strip == middle_identity }
+    assert(declaration, "missing package mutation declaration #{middle_identity}")
+    case mutation
+    when :missing_middle
+      source.sub(declaration, "")
+    when :extra
+      source.sub(/^EOF$/, "SyntheticRequiredTests/testSyntheticProbe\nEOF")
+    when :rename
+      source.sub(declaration, declaration.sub(test_name, "#{test_name}Renamed"))
+    when :duplicate_display_name
+      source.sub(/^EOF$/, "SyntheticRequiredTests/#{first_test_name}\nEOF")
+    when :class_substitution
+      source.sub(declaration, declaration.sub(suite, "SyntheticRequiredTests"))
+    when :malformed_token
+      source.sub(declaration, "malformed token\n")
+    when :duplicate_declaration
+      source.sub(declaration, declaration * 2)
+    when :unterminated_map
+      source.sub(/^EOF$/, "")
+    else
+      assert(false, "unsupported required-test registry mutation #{mutation.inspect}")
+    end
+  when :ruby_map
+    declaration = source.lines.find { |line| line.include?("\"#{test_name}\" => false") }
+    assert(declaration, "missing app mutation declaration #{middle_identity}")
+    case mutation
+    when :missing_middle
+      source.sub(declaration, "")
+    when :extra
+      source.sub(declaration, declaration.sub(test_name, "testSyntheticProbe()") + declaration)
+    when :rename
+      source.sub(declaration, declaration.sub(test_name, "#{test_name.delete_suffix("()")}Renamed()"))
+    when :duplicate_display_name
+      source.sub(
+        /\n      \}\n\n      walk =/,
+        ",\n        \"SyntheticRequiredTests\" => {\n          \"#{first_test_name}\" => false\n        }\n      }\n\n      walk ="
+      )
+    when :duplicate_suite_declaration
+      source.sub(
+        /\n      \}\n\n      walk =/,
+        ",\n        \"#{suite}\" => {\n          \"testSyntheticSuiteDuplicate()\" => false\n        }\n      }\n\n      walk ="
+      )
+    when :class_substitution
+      source.sub("\"#{suite}\" => {", "\"SyntheticRequiredTests\" => {")
+    when :malformed_token
+      source.sub(declaration, declaration.sub(test_name, "malformed token"))
+    when :duplicate_declaration
+      source.sub(declaration, declaration * 2)
+    when :unterminated_map
+      source.sub(/\n      \}\n\n      walk =/, "\n\n      walk =")
+    else
+      assert(false, "unsupported required-test registry mutation #{mutation.inspect}")
+    end
+  else
+    assert(false, "unsupported required-test registry format #{format.inspect}")
+  end
+end
+
+def expected_required_test_registry_mutation_difference(format:, mutation:, identities:)
+  middle_identity = identities.fetch(identities.length / 2)
+  suite, test_name = middle_identity.split("/", 2)
+  case mutation
+  when :missing_middle
+    [[middle_identity], []]
+  when :extra
+    extra = format == :shell_heredoc ? "SyntheticRequiredTests/testSyntheticProbe" : "#{suite}/testSyntheticProbe()"
+    [[], [extra]]
+  when :rename
+    renamed_test = format == :shell_heredoc ? "#{test_name}Renamed" : "#{test_name.delete_suffix("()")}Renamed()"
+    [[middle_identity], ["#{suite}/#{renamed_test}"]]
+  when :class_substitution
+    moved = format == :shell_heredoc ? [middle_identity] : identities.select { |identity| identity.start_with?("#{suite}/") }
+    [moved, moved.map { |identity| identity.sub(/\A[^\/]+/, "SyntheticRequiredTests") }]
+  else
+    assert(false, "unsupported comparison mutation #{mutation.inspect}")
+  end
+end
+
+def assert_required_test_registry_mutation_behavior
+  unit_body = script("Scripts/run-network-unit-tests.sh")
+  coverage_body = script("Scripts/run-network-coverage.sh")
+  app_expected = IOS_APP_NETWORK_WIRING_REQUIRED_TESTS.map { |test| "NetworkWiringTests/#{test}" }
+  registries = [
+    {
+      label: "iOS package",
+      format: :shell_heredoc,
+      source: extract_shell_function(unit_body, "ios_package_required_swift_test_filters"),
+      expected: IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS
+    },
+    {
+      label: "iOS app unit",
+      format: :ruby_map,
+      source: extract_shell_function(unit_body, "assert_ios_app_xctest_executed"),
+      expected: app_expected + IOS_APP_REAL_BACKEND_CONFIGURATION_REQUIRED_TESTS.map do |test|
+        "RealBackendConfigurationTests/#{test}"
+      end
+    },
+    {
+      label: "iOS app coverage",
+      format: :ruby_map,
+      source: extract_shell_function(coverage_body, "assert_ios_app_coverage_xctest_executed"),
+      expected: app_expected
+    }
+  ]
+
+  comparison_mutations = %i[missing_middle extra rename class_substitution]
+  base_parser_mutations = %i[duplicate_display_name malformed_token duplicate_declaration unterminated_map]
+  registries.each do |registry|
+    identities = parse_required_test_registry(
+      registry.fetch(:source),
+      format: registry.fetch(:format),
+      label: registry.fetch(:label)
+    )
+    comparison_mutations.each do |mutation|
+      mutated = mutate_required_test_registry(
+        registry.fetch(:source),
+        format: registry.fetch(:format),
+        mutation: mutation,
+        identities: identities
+      )
+      actual = parse_required_test_registry(
+        mutated,
+        format: registry.fetch(:format),
+        label: "#{registry.fetch(:label)} #{mutation} probe"
+      )
+      difference = required_test_registry_difference(registry.fetch(:label), registry.fetch(:expected), actual)
+      missing, extra = expected_required_test_registry_mutation_difference(
+        format: registry.fetch(:format),
+        mutation: mutation,
+        identities: identities
+      )
+      missing_text = missing.empty? ? "none" : missing.sort.join(", ")
+      extra_text = extra.empty? ? "none" : extra.sort.join(", ")
+      expected_difference = "#{registry.fetch(:label)} expected/live #{registry.fetch(:expected).length}/#{actual.length}; " \
+        "missing: #{missing_text}; extra: #{extra_text}"
+      assert(difference == expected_difference,
+             "#{registry.fetch(:label)} #{mutation} mutation reported #{difference.inspect}, expected #{expected_difference.inspect}")
+    end
+    parser_mutations = base_parser_mutations.dup
+    parser_mutations += [:duplicate_suite_declaration] if registry.fetch(:format) == :ruby_map
+    parser_mutations.each do |mutation|
+      mutated = mutate_required_test_registry(
+        registry.fetch(:source),
+        format: registry.fetch(:format),
+        mutation: mutation,
+        identities: identities
+      )
+      rejected = exits_with_status?(1) do
+        parse_required_test_registry(
+          mutated,
+          format: registry.fetch(:format),
+          label: "#{registry.fetch(:label)} #{mutation} probe"
+        )
+      end
+      assert(rejected, "#{registry.fetch(:label)} #{mutation} mutation was accepted")
+    end
+  end
+
+  duplicate_expected = IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS.dup
+  duplicate_expected.insert(1, duplicate_expected.first)
+  rejected = exits_with_status?(1) do
+    required_test_registry_difference(
+      "iOS package duplicate expected probe",
+      duplicate_expected,
+      IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS
+    )
+  end
+  assert(rejected, "iOS package duplicate expected identity was accepted")
+end
+
 def assert_redaction_behavior(path)
   sentinel = "codex-redaction-sentinel-#{Process.pid}"
   base_url_sentinel = "https://codex-redaction-url-sentinel-#{Process.pid}.example.test/private?token=secret"
@@ -1274,14 +1632,17 @@ def assert_real_backend_xctest_guard_behavior
   end
 end
 
-def xcresult_test_nodes_json(suite_tests, omitted_tests: [], test_result_overrides: {})
+def xcresult_test_nodes_json(suite_tests, omitted_tests: [], test_result_overrides: {}, zero_test_suites: [])
   omitted_tests = omitted_tests.to_set
+  zero_test_suites = zero_test_suites.to_set
   nodes = suite_tests.map do |suite, tests|
     {
       "nodeType" => "Test Suite",
       "name" => suite,
       "result" => "Passed",
-      "children" => tests.reject { |test| omitted_tests.include?("#{suite}.#{test}") }.map do |test|
+      "children" => tests.reject do |test|
+        zero_test_suites.include?(suite) || omitted_tests.include?("#{suite}.#{test}")
+      end.map do |test|
         {
           "nodeType" => "Test Case",
           "name" => test,
@@ -1303,59 +1664,66 @@ def assert_xcresult_test_guard_behavior(function:, guard_name:, suite_tests:, la
     suite_tests,
     test_result_overrides: { skipped_test => "Skipped" }
   )
+  failed_json = xcresult_test_nodes_json(
+    suite_tests,
+    test_result_overrides: { skipped_test => "Failed" }
+  )
   missing_json = xcresult_test_nodes_json(
     suite_tests,
     omitted_tests: [missing_test]
   )
+  zero_json = xcresult_test_nodes_json(
+    suite_tests,
+    zero_test_suites: [first_suite]
+  )
 
-  Tempfile.create(["#{label}-xctest-passed", ".json"]) do |passed|
-    passed.write(passed_json)
-    passed.close
-    Tempfile.create(["#{label}-xctest-skipped", ".json"]) do |skipped|
-      skipped.write(skipped_json)
-      skipped.close
-      Tempfile.create(["#{label}-xctest-missing", ".json"]) do |missing|
-        missing.write(missing_json)
-        missing.close
-        Tempfile.create(["#{label}-xctest-guard-validation", ".sh"]) do |file|
-          file.write(<<~BASH)
-            #!/usr/bin/env bash
-            set -euo pipefail
-            #{function}
-            xcrun() {
-              local path=""
-              while [[ "$#" -gt 0 ]]; do
-                if [[ "$1" == "--path" ]]; then
-                  path="$2"
-                  shift 2
-                else
-                  shift
-                fi
-              done
-              case "$path" in
-                passed) cat "#{passed.path}" ;;
-                skipped) cat "#{skipped.path}" ;;
-                missing) cat "#{missing.path}" ;;
-                *) printf 'unexpected xcresult path: %s\\n' "$path" >&2; return 2 ;;
-              esac
-            }
-            #{guard_name} passed
-            if #{guard_name} skipped >/dev/null 2>&1; then
-              printf 'skipped #{label} XCTest result was accepted\\n' >&2
-              exit 1
-            fi
-            if #{guard_name} missing >/dev/null 2>&1; then
-              printf 'missing #{label} XCTest result was accepted\\n' >&2
-              exit 1
-            fi
-          BASH
-          file.close
-
-          stdout, stderr, status = Open3.capture3("bash", file.path)
-          assert(status.success?, "#{label} XCTest execution guard probe failed: #{stdout}\n#{stderr}")
-        end
-      end
+  Dir.mktmpdir("#{label}-xctest-guard") do |tmpdir|
+    fixtures = {
+      "passed" => passed_json,
+      "skipped" => skipped_json,
+      "failed" => failed_json,
+      "missing" => missing_json,
+      "zero" => zero_json
+    }
+    fixture_paths = fixtures.each_with_object({}) do |(name, json), paths|
+      paths[name] = File.join(tmpdir, "#{name}.json")
+      File.write(paths[name], json)
     end
+    probe = File.join(tmpdir, "probe.sh")
+    File.write(probe, <<~BASH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      #{function}
+      xcrun() {
+        local path=""
+        while [[ "$#" -gt 0 ]]; do
+          if [[ "$1" == "--path" ]]; then
+            path="$2"
+            shift 2
+          else
+            shift
+          fi
+        done
+        case "$path" in
+          passed) cat "#{fixture_paths.fetch("passed")}" ;;
+          skipped) cat "#{fixture_paths.fetch("skipped")}" ;;
+          failed) cat "#{fixture_paths.fetch("failed")}" ;;
+          missing) cat "#{fixture_paths.fetch("missing")}" ;;
+          zero) cat "#{fixture_paths.fetch("zero")}" ;;
+          *) printf 'unexpected xcresult path: %s\\n' "$path" >&2; return 2 ;;
+        esac
+      }
+      #{guard_name} passed
+      for rejected in skipped failed missing zero; do
+        if #{guard_name} "$rejected" >/dev/null 2>&1; then
+          printf '%s #{label} XCTest result was accepted\\n' "$rejected" >&2
+          exit 1
+        fi
+      done
+    BASH
+
+    stdout, stderr, status = Open3.capture3("bash", probe)
+    assert(status.success?, "#{label} XCTest execution guard probe failed: #{stdout}\n#{stderr}")
   end
 end
 
@@ -1495,49 +1863,7 @@ def assert_ios_package_swift_test_guard_behavior
          !function.include?("' passed"),
          "run-network-unit-tests.sh iOS package guard must list exact required SwiftPM tests and execute them through anchored filters")
 
-  required_filters = [
-    "RetryIdempotencyContractFixtureTests/testPipelineMatchesSharedRetryIdempotencyFixtures",
-    "RedirectPolicyContractFixtureTests/testManagedSessionMatchesSharedRedirectPolicyFixtures",
-    "Auth401ReplayContractFixtureTests/testPipelineMatchesSharedAuth401ReplayFixtures",
-    "Auth401ReplayContractFixtureTests/testCorePipelineMissingTokenRemainsInvalidRequestBeforeTransport",
-    "ContractFixtureLoaderTests/testFixtureChecksumManifestMatchesSharedFixtures",
-    "SessionEpochContractFixtureTests/testRequiredRuntimeScenariosMatchSharedSessionEpochContract",
-    "NetworkPipelineTests/testEpochRetirementAfter503PreventsHTTPRetry",
-    "NetworkPipelineTests/testEpochRetirementAfterTransportFailurePreventsRetry",
-    "NetworkPipelineTests/testEpochCrossAccount401DoesNotClearReplacementSession",
-    "NetworkPipelineTests/testEpochProactiveRefreshFailureDoesNotSendRetiredFallback",
-    "NetworkPipelineTests/testEpochSameEpochRefreshUpdatesGenerationAndAllowsReplay",
-    "NetworkPipelineTests/testEpochRetirementDuringRetrySleepPreventsNextAttempt",
-    "NetworkPipelineTests/testEpochRetirementDuringNonCooperativeDecodeDiscardsResult",
-    "NetworkPipelineTests/testEpochStaleTerminalFailureGateDoesNotClearReplacementSession",
-    "NetworkRequestEpochLeaseTests/testSendSuccessAcquiresAndFinishesLease",
-    "NetworkRequestEpochLeaseTests/testPreCancelledSendDoesNotAdmitEpochOperationAuthOrTransport",
-    "NetworkRequestEpochLeaseTests/testRefreshSuccessFinishesLease",
-    "NetworkRequestEpochLeaseTests/testRefreshFailureFinishesLease",
-    "NetworkRequestEpochLeaseTests/testRefreshCallerCancellationFinishesLease",
-    "NetworkRequestEpochLeaseTests/testCallerCancellationWinsOverConsumablePublishedFailureAfterLeaseSelfRetirement",
-    "ManagedSessionCollectorPublicationTests/testCollectorDeliversFirstTerminalResultThatArrivesBeforeContinuationPublication",
-    "ManagedSessionCollectorPublicationTests/testCallerCancellationAfterPublicationPreventsTaskStart",
-    "EndpointAuthPolicyTests/testRefreshableEndpointProactiveRefreshFailureUsesCurrentTokenAndDoesNotNotify",
-    "CoordinatedAuthSessionTests/testCoordinatedAuthSessionRefreshFailureNotifiesOnce",
-    "CoordinatedAuthSessionTests/testClosedSessionRejectsForeignSameIDCommitAuthorization",
-    "TokenRefreshCoordinatorTests/testSameRefreshFlightCanReportFailureOnlyOnce",
-    "TokenRefreshCoordinatorTests/testCaughtSameScopeCommitReentryFailsFastAndOuterCommitSucceedsOnce",
-    "NetworkPipelineTests/testUploadTimeoutProfileRoutesNonStandardUploadDataThroughDedicatedURLSession",
-    "NetworkPipelineTests/testUploadSessionInheritsParentConfigurationAndAppliesUploadTimeouts",
-    "NetworkPipelineTests/testUploadTimeoutProfileDedicatedSessionInvalidatesOnSuccessFailureAndCancellation",
-    "NetworkPipelineTests/testUploadFileWithDefaultOptionsFailsWhenFileIsMissingBeforeProgressOrSend",
-    "NetworkPipelineTests/testURLSessionUploadFileWithMissingFileThrowsFileNotFoundWithoutProgress",
-    "NetworkPipelineTests/testEndpointFailureClassifierMapsRefreshableUnauthorizedAndTerminalFailures",
-    "NetworkPipelineTests/testAcceptedRetryableStatusUsesEndpointBodyLimit",
-    "NetworkPipelineTests/testAcceptedRetryableStatusJSONUsesEndpointBodyLimit",
-    "NetworkPipelineTests/testHTTPStatusRetryRetriesGet429UsingRetryAfterDelta",
-    "NetworkPipelineTests/testCancellationDoesNotRetryHTTPStatusRetryAfterSleep",
-    "NetworkPipelineTests/testNetworkClientCloseCancelsInFlightOwnedURLSessionRequest",
-    "NetworkPipelineTests/testDefaultManagedSessionRejectsCrossOriginRedirect",
-    "NetworkPipelineTests/testRequestLoggingRedactsAuthorizationHeader",
-    "NetworkPipelineTests/testQueuedUploadProgressReleasesHandlerAfterCancellation"
-  ]
+  required_filters = IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS
   required_filters.each do |filter|
     assert(filter_function.include?(filter), "run-network-unit-tests.sh iOS package required filters missing #{filter}")
   end
@@ -1569,6 +1895,14 @@ def assert_ios_package_swift_test_guard_behavior
 	            #{required_filters.map { |filter| "if [[ \"${MISSING_TEST_NAME:-}\" != \"#{filter.split("/", 2).fetch(1)}\" ]]; then printf 'MavioNetworkTests.#{filter}\\n'; fi" }.join("\n            ")}
 	            return 0
 	          fi
+	          if [[ -n "${SKIPPED_TEST_FILTER_FRAGMENT:-}" && "$filter" == *"$SKIPPED_TEST_FILTER_FRAGMENT"* ]]; then
+	            printf "Test Suite 'Selected tests' passed.\\n\\t Executed 1 test, with 1 test skipped and 0 failures (0 unexpected) in 0.001 seconds\\n"
+	            return 0
+	          fi
+	          if [[ -n "${FAILED_TEST_FILTER_FRAGMENT:-}" && "$filter" == *"$FAILED_TEST_FILTER_FRAGMENT"* ]]; then
+	            printf "Test Suite 'Selected tests' failed.\\n\\t Executed 1 test, with 1 failure (0 unexpected) in 0.001 seconds\\n"
+	            return 0
+	          fi
 	          if [[ -n "${ZERO_TEST_FILTER_FRAGMENT:-}" && "$filter" == *"$ZERO_TEST_FILTER_FRAGMENT"* ]]; then
 	            printf "Test Case '-[MavioNetworkTests.SpoofedTests %s]' passed (0.001 seconds).\\n" "$ZERO_TEST_FILTER_FRAGMENT"
 	            printf "Test Suite 'Selected tests' passed.\\n\\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 seconds\\n"
@@ -1587,7 +1921,21 @@ def assert_ios_package_swift_test_guard_behavior
 	        ZERO_TEST_FILTER_FRAGMENT="#{required_filters.fetch(4).split("/", 2).fetch(1)}"
 	        export ZERO_TEST_FILTER_FRAGMENT
 	        if assert_ios_package_swift_tests_executed >/dev/null 2>&1; then
-	          printf 'stdout-spoofed SwiftPM filtered test was accepted\\n' >&2
+	          printf 'zero-test SwiftPM filtered test was accepted\\n' >&2
+	          exit 1
+	        fi
+	        unset ZERO_TEST_FILTER_FRAGMENT
+	        SKIPPED_TEST_FILTER_FRAGMENT="#{required_filters.fetch(5).split("/", 2).fetch(1)}"
+	        export SKIPPED_TEST_FILTER_FRAGMENT
+	        if assert_ios_package_swift_tests_executed >/dev/null 2>&1; then
+	          printf 'skipped SwiftPM filtered test was accepted\\n' >&2
+	          exit 1
+	        fi
+	        unset SKIPPED_TEST_FILTER_FRAGMENT
+	        FAILED_TEST_FILTER_FRAGMENT="#{required_filters.fetch(6).split("/", 2).fetch(1)}"
+	        export FAILED_TEST_FILTER_FRAGMENT
+	        if assert_ios_package_swift_tests_executed >/dev/null 2>&1; then
+	          printf 'failed SwiftPM filtered test was accepted\\n' >&2
 	          exit 1
 	        fi
 	      BASH
@@ -3181,6 +3529,11 @@ def assert_immutable_action_refs(workflow_config, path)
   end
 end
 
+assert_ios_required_test_registry_mirrors
+assert_required_test_registry_mutation_behavior
+assert_ios_app_xctest_guard_behavior
+assert_ios_package_swift_test_guard_behavior
+assert_ios_app_coverage_xctest_guard_behavior
 assert_pinned_ref_file(".github/network-ci/android-ref.txt", ".github/network-ci/android-ref.txt")
 assert_pinned_ref_resolves_when_repo_exists(
   ".github/network-ci/android-ref.txt",
@@ -3678,8 +4031,6 @@ assert(unit_runner.include?("-only-testing:MavioTests/RealBackendConfigurationTe
        "run-network-unit-tests.sh iOS app network wiring phase must include RealBackendConfigurationTests")
 assert(unit_runner.include?("assert_ios_app_xctest_executed"),
        "run-network-unit-tests.sh must fail if its app XCTest targets are skipped or not executed")
-assert_ios_app_xctest_guard_behavior
-assert_ios_package_swift_test_guard_behavior
 assert_exact_jdk17_selection_behavior
 assert(unit_runner.include?(":mavio-app-networking:check"),
        "run-network-unit-tests.sh Android phase must run mavio-app-networking check so Jacoco coverage verification is part of the unit gate")
@@ -3723,7 +4074,6 @@ assert_real_backend_runner_defaults_to_https("Scripts/run-real-backend-tests.sh"
 assert_real_backend_runner_rejects_cleartext_without_opt_in("Scripts/run-cross-platform-network-tests.sh")
 assert_real_backend_runner_rejects_cleartext_without_opt_in("Scripts/run-real-backend-tests.sh")
 assert_ios_package_coverage_fails_closed
-assert_ios_app_coverage_xctest_guard_behavior
 assert_ios_app_critical_coverage_guard_behavior
 assert_gradle_invocation_segment_behavior
 assert_android_gradle_runner_hardening_behavior
