@@ -54,6 +54,49 @@ final class CameraViewModelTests: XCTestCase {
         XCTAssertEqual(fixture.analysis.beginReservationCount, 1)
     }
 
+    func testTimedOutStalledReservationDoesNotRetainModelOrCaptureAndCancelsLateToken() async throws {
+        let analysis = CameraAnalysisFake()
+        analysis.suspendReservation = true
+        let timing = CameraTimingFake()
+        let resources = CameraResourceFake()
+        var capture: CameraCaptureFake? = CameraCaptureFake()
+        var model: CameraViewModel? = CameraViewModel(
+            capture: try XCTUnwrap(capture),
+            configuration: makeCameraConfiguration(),
+            orientation: .landscapeRight,
+            identity: analysis.identity,
+            storage: CameraStorageFake(),
+            analysis: analysis.operations,
+            timing: timing.dependencies,
+            releaseIdleTimer: { [resources] in resources.releaseIdleTimer() }
+        )
+        let weakModel = CameraWeakBox(try XCTUnwrap(model))
+        let weakCapture = CameraWeakBox(try XCTUnwrap(capture))
+
+        model?.enter()
+        await analysis.waitUntilReservationStarted()
+        await timing.waitUntilPending(.seconds(5))
+        timing.resume(duration: .seconds(5))
+        await timing.waitUntilPending(.milliseconds(200))
+        timing.resume(duration: .milliseconds(200))
+        for _ in 0..<500 where model?.state != .terminal { await Task.yield() }
+
+        XCTAssertEqual(model?.state, .terminal)
+        for _ in 0..<500 where capture?.cleanupCount != 1 { await Task.yield() }
+        model = nil
+        capture = nil
+        for _ in 0..<500 where weakModel.value != nil || weakCapture.value != nil {
+            await Task.yield()
+        }
+
+        XCTAssertNil(weakModel.value)
+        XCTAssertNil(weakCapture.value)
+
+        analysis.finishReservation()
+        for _ in 0..<500 where analysis.cancelledReservations.isEmpty { await Task.yield() }
+        XCTAssertEqual(analysis.cancelledReservations, [analysis.reservation])
+    }
+
     func testCloseDuringInitializationWinsAndReleasesLateReservationExactlyOnce() async {
         let fixture = CameraViewModelFixture()
         fixture.capture.suspendPreparation = true
@@ -399,13 +442,14 @@ final class CameraViewModelTests: XCTestCase {
         await fixture.waitForState(.terminal)
         fixture.releaseModel()
 
-        XCTAssertNotNil(weakModel.value)
+        for _ in 0..<500 where weakModel.value != nil { await Task.yield() }
+        XCTAssertNil(weakModel.value)
+
         fixture.analysis.finishReservation()
         fixture.capture.finishPreparation()
         for _ in 0..<500 where fixture.analysis.cancelledReservations.isEmpty {
             await Task.yield()
         }
-        for _ in 0..<500 where weakModel.value != nil { await Task.yield() }
 
         XCTAssertEqual(fixture.analysis.cancelledReservations, [fixture.analysis.reservation])
         XCTAssertNil(weakModel.value)

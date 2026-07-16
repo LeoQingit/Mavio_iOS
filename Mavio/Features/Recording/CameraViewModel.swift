@@ -372,10 +372,14 @@ final class CameraViewModel {
             self?.initializationTimedOut(generation: generation)
         }
 
-        reservationTask = Task { @MainActor [self, analysis] in
+        reservationTask = Task { @MainActor [weak self, analysis] in
             let reservation = await analysis.beginReservation()
-            receiveReservation(reservation, generation: generation)
-            reservationTask = nil
+            guard let self else {
+                if let reservation { analysis.cancelReservation(reservation) }
+                return
+            }
+            self.receiveReservation(reservation, generation: generation)
+            self.reservationTask = nil
         }
         capturePreparationTask = Task { @MainActor [weak self, capture, configuration, orientation] in
             do {
@@ -813,6 +817,7 @@ final class CameraViewModel {
         initializationDeadlineTask = nil
         capturePreparationTask?.cancel()
         reservationTask?.cancel()
+        reservationTask = nil
         storageTask?.cancel()
         storageTask = nil
         invalidateStart()

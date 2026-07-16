@@ -403,6 +403,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     private var hasStartedAudioTrack = false
     private var hasEmittedRecordingStarted = false
     private var hasEmittedCaptureFailure = false
+    private var acceptsSamplesForActivation = false
     private var activationGeneration: UInt = 0
     private var startupDeadlineGeneration: UInt = 0
     private var startupDeadlineTask: Task<Void, Never>?
@@ -448,7 +449,10 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     }
 
     func invalidateReadinessGeneration() {
-        withQueue { activationGeneration &+= 1 }
+        withQueue {
+            acceptsSamplesForActivation = false
+            activationGeneration &+= 1
+        }
     }
 
     func setEventHandler(
@@ -486,6 +490,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             hasStartedAudioTrack = false
             hasEmittedRecordingStarted = false
             hasEmittedCaptureFailure = false
+            acceptsSamplesForActivation = true
             stopBoundaryGate.reset()
         }
     }
@@ -599,6 +604,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
         track: RecordingMediaTrack
     ) -> CameraCaptureProcessedSample? {
         dispatchPrecondition(condition: .onQueue(queue))
+        guard acceptsSamplesForActivation else { return nil }
         emitReadinessIfNeeded(for: track)
         guard let writer, var timeline else { return nil }
 

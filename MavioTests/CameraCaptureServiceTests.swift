@@ -1190,6 +1190,39 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertEqual(events.values, [.previewFrame, .microphoneWarm])
     }
 
+    func testSamplePipelineRejectsOldSourceSamplesAfterRebuildInvalidationUntilNewActivation() async throws {
+        let events = CameraGraphEventProbe()
+        let pipeline = CameraCaptureSamplePipeline(hostTimeConverter: .identity)
+        pipeline.setEventHandler { events.append($0) }
+        try pipeline.resetForActivation(masterClock: nil)
+
+        pipeline.invalidateReadinessGeneration()
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .audio
+        )
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertTrue(events.values.isEmpty)
+
+        try pipeline.resetForActivation(masterClock: nil)
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(2)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(2)),
+            track: .audio
+        )
+        for _ in 0..<100 where events.values.count < 2 { await Task.yield() }
+
+        XCTAssertEqual(events.values, [.previewFrame, .microphoneWarm])
+    }
+
     func testMicrophoneSelectionPrefersRearBuiltInAndFallsBackOnlyToDefaultBuiltIn() {
         let external = CameraMicrophoneCandidate(
             id: "external",
