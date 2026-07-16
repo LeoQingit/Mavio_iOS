@@ -941,7 +941,11 @@ final class AnalysisSessionCoordinator {
                     identity: identity,
                     lease: lease
                 )
-                try await waitForRecordedAnalysisStart()
+                try await waitForRecordedAnalysisStart(
+                    expectedSession: session,
+                    capturedIdentity: identity,
+                    lease: lease
+                )
             } else if let interruptedRecordingDraft {
                 session = try await prepareInterruptedRecordedSource(
                     draft: interruptedRecordingDraft,
@@ -951,7 +955,11 @@ final class AnalysisSessionCoordinator {
                     identity: identity,
                     lease: lease
                 )
-                try await waitForRecordedAnalysisStart()
+                try await waitForRecordedAnalysisStart(
+                    expectedSession: session,
+                    capturedIdentity: identity,
+                    lease: lease
+                )
             } else if session.resolvedSourceAvailability == .photoAsset {
                 session = try await prepareSource(
                     session: session,
@@ -1265,7 +1273,11 @@ final class AnalysisSessionCoordinator {
         thumbnailTasks[session.id] = task
     }
 
-    private func waitForRecordedAnalysisStart() async throws {
+    private func waitForRecordedAnalysisStart(
+        expectedSession: AnalysisSession,
+        capturedIdentity: UserSessionIdentity,
+        lease: AnalysisExecutionLease
+    ) async throws {
         while true {
             while !isApplicationForeground {
                 try await Task.sleep(for: .milliseconds(50))
@@ -1274,7 +1286,18 @@ final class AnalysisSessionCoordinator {
             let generation = foregroundGeneration
             await recordedAnalysisStartPreparation()
             try Task.checkCancellation()
-            if isApplicationForeground, foregroundGeneration == generation { return }
+            guard await userCore.currentIdentity() == capturedIdentity,
+                  await isCurrentWorker(lease) else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+            guard !isWorkerCancelled(lease),
+                  expectedSession.ownerUserID == capturedIdentity.userID,
+                  session(id: expectedSession.id) == expectedSession else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+            guard isApplicationForeground,
+                  foregroundGeneration == generation else { continue }
+            return
         }
     }
 

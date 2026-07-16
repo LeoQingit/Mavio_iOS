@@ -509,6 +509,32 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await replacement.waitForAnalysisWorker(sessionID: sessionID)
     }
 
+    func testRecordedAnalysisStartIdentityRaceDoesNotInvokeRunner() async throws {
+        let gate = RecordedPromotionGate()
+        let runner = NonblockingAnalysisProbe()
+        let fixture = try await makeRecordedPreparationFixture(
+            recordedAnalysisStartPreparation: { await gate.wait() },
+            runner: { source, _, _, _ in await runner.run(sourceURL: source) }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3)
+        )
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+
+        await finalization.succeed()
+        await gate.waitUntilBlocked()
+        await fixture.userCore.update(user: User(id: "user-b"))
+        await gate.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+
+        let invocationCount = await runner.invocationCount
+        XCTAssertEqual(invocationCount, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
+    }
+
     func testCompletedRecordedJournalRemovalFailureDefersCleanupToReload() async throws {
         let fileManager = CoordinatorRecordingJournalRemovalFailingFileManager()
         let runner = ControlledPriorityAnalysisRunner()
