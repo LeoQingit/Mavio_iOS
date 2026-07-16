@@ -12,18 +12,25 @@ final class LaunchScreenConfigurationTests: XCTestCase {
         let contents = try Data(contentsOf: imageSet.appendingPathComponent("Contents.json"))
         let catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: contents) as? [String: Any])
         let images = try XCTUnwrap(catalog["images"] as? [[String: String]])
-        let expected = [
-            ("launch_volosophy_logo.png", "1x", 154, 112),
-            ("launch_volosophy_logo@2x.png", "2x", 308, 224),
-            ("launch_volosophy_logo@3x.png", "3x", 462, 336)
+        let expected: [(rendition: LogoRendition, width: Int, height: Int)] = [
+            (LogoRendition(filename: "launch_volosophy_logo.png", idiom: "universal", scale: "1x"), 154, 112),
+            (LogoRendition(filename: "launch_volosophy_logo@2x.png", idiom: "universal", scale: "2x"), 308, 224),
+            (LogoRendition(filename: "launch_volosophy_logo@3x.png", idiom: "universal", scale: "3x"), 462, 336)
         ]
+        let actual = try images.map {
+            LogoRendition(
+                filename: try XCTUnwrap($0["filename"]),
+                idiom: try XCTUnwrap($0["idiom"]),
+                scale: try XCTUnwrap($0["scale"])
+            )
+        }
 
-        for (filename, scale, width, height) in expected {
-            let rendition = try XCTUnwrap(images.first { $0["scale"] == scale })
-            XCTAssertEqual(rendition["idiom"], "universal")
-            XCTAssertEqual(rendition["filename"], filename)
+        XCTAssertEqual(images.count, 3)
+        XCTAssertEqual(Set(actual), Set(expected.map(\.rendition)))
+
+        for (rendition, width, height) in expected {
             let source = try XCTUnwrap(
-                CGImageSourceCreateWithURL(imageSet.appendingPathComponent(filename) as CFURL, nil)
+                CGImageSourceCreateWithURL(imageSet.appendingPathComponent(rendition.filename) as CFURL, nil)
             )
             let properties = try XCTUnwrap(
                 CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
@@ -34,48 +41,160 @@ final class LaunchScreenConfigurationTests: XCTestCase {
     }
 
     func testLaunchStoryboardUsesSharedBackgroundAndExactFullScreenConstraints() throws {
-        let source = try String(
-            contentsOf: repositoryRoot.appendingPathComponent("Mavio/LaunchScreen.storyboard"),
-            encoding: .utf8
+        let document = try parseXML(
+            at: repositoryRoot.appendingPathComponent("Mavio/LaunchScreen.storyboard")
         )
-        XCTAssertTrue(source.contains("image=\"login_registration_background\""))
-        XCTAssertTrue(source.contains("image=\"launch_volosophy_logo\""))
-        XCTAssertTrue(source.contains("contentMode=\"scaleAspectFill\""))
-        XCTAssertTrue(source.contains("clipsSubviews=\"YES\""))
-        for identifier in [
-            "launch-background-top", "launch-background-leading",
-            "launch-background-trailing", "launch-background-bottom",
-            "launch-logo-width", "launch-logo-height",
-            "launch-logo-center-x", "launch-logo-center-y"
-        ] {
-            XCTAssertTrue(source.contains("identifier=\"\(identifier)\""), identifier)
+        XCTAssertEqual(document.name, "document")
+
+        let initialViewControllerID = try XCTUnwrap(document.attributes["initialViewController"])
+        let viewController = try XCTUnwrap(
+            document.descendants(named: "viewController").first {
+                $0.attributes["id"] == initialViewControllerID
+            },
+            "initialViewController must reference an existing view controller"
+        )
+        let root = try XCTUnwrap(
+            viewController.children.first {
+                $0.name == "view" && $0.attributes["key"] == "view"
+            },
+            "initial view controller must own the root view"
+        )
+        let rootID = try XCTUnwrap(root.attributes["id"])
+        let backgroundColor = try XCTUnwrap(
+            root.children.first {
+                $0.name == "color" && $0.attributes["key"] == "backgroundColor"
+            }
+        )
+        XCTAssertEqual(try XCTUnwrap(Double(try XCTUnwrap(backgroundColor.attributes["white"]))), 0)
+        XCTAssertEqual(try XCTUnwrap(Double(try XCTUnwrap(backgroundColor.attributes["alpha"]))), 1)
+
+        let imageViews = root.descendants(named: "imageView")
+        let backgrounds = imageViews.filter { $0.attributes["image"] == "login_registration_background" }
+        let logos = imageViews.filter { $0.attributes["image"] == logoName }
+        XCTAssertEqual(backgrounds.count, 1)
+        XCTAssertEqual(logos.count, 1)
+        let background = try XCTUnwrap(backgrounds.first)
+        let logo = try XCTUnwrap(logos.first)
+        let backgroundID = try XCTUnwrap(background.attributes["id"])
+        let logoID = try XCTUnwrap(logo.attributes["id"])
+        XCTAssertEqual(background.attributes["contentMode"], "scaleAspectFill")
+        XCTAssertEqual(background.attributes["clipsSubviews"], "YES")
+        XCTAssertEqual(logo.attributes["contentMode"], "scaleAspectFit")
+
+        let constraints = Dictionary(
+            grouping: root.descendants(named: "constraint"),
+            by: { $0.attributes["identifier"] ?? "" }
+        )
+        for edge in ["top", "leading", "trailing", "bottom"] {
+            let identifier = "launch-background-\(edge)"
+            let constraint = try uniqueConstraint(identifier, in: constraints)
+            XCTAssertEqual(constraint.attributes["firstItem"], backgroundID, "\(identifier) firstItem")
+            XCTAssertEqual(constraint.attributes["firstAttribute"], edge, "\(identifier) firstAttribute")
+            XCTAssertEqual(constraint.attributes["secondItem"], rootID, "\(identifier) secondItem")
+            XCTAssertEqual(constraint.attributes["secondAttribute"], edge, "\(identifier) secondAttribute")
+            XCTAssertTrue(
+                constraint.attributes["constant"] == nil || constraint.attributes["constant"] == "0",
+                "\(identifier) constant"
+            )
         }
-        XCTAssertTrue(source.contains("constant=\"154\" identifier=\"launch-logo-width\""))
-        XCTAssertTrue(source.contains("constant=\"112\" identifier=\"launch-logo-height\""))
-        XCTAssertTrue(source.contains("constant=\"-40\" identifier=\"launch-logo-center-y\""))
-        XCTAssertFalse(source.localizedCaseInsensitiveContains("home indicator"))
-        XCTAssertFalse(source.contains("image=\"status_bar"))
+
+        let width = try uniqueConstraint("launch-logo-width", in: constraints)
+        XCTAssertEqual(width.attributes["firstItem"], logoID, "launch-logo-width firstItem")
+        XCTAssertEqual(width.attributes["firstAttribute"], "width")
+        XCTAssertEqual(width.attributes["constant"], "154")
+        XCTAssertNil(width.attributes["secondItem"])
+        XCTAssertNil(width.attributes["secondAttribute"])
+
+        let height = try uniqueConstraint("launch-logo-height", in: constraints)
+        XCTAssertEqual(height.attributes["firstItem"], logoID, "launch-logo-height firstItem")
+        XCTAssertEqual(height.attributes["firstAttribute"], "height")
+        XCTAssertEqual(height.attributes["constant"], "112")
+        XCTAssertNil(height.attributes["secondItem"])
+        XCTAssertNil(height.attributes["secondAttribute"])
+
+        let centerX = try uniqueConstraint("launch-logo-center-x", in: constraints)
+        XCTAssertEqual(centerX.attributes["firstItem"], logoID, "launch-logo-center-x firstItem")
+        XCTAssertEqual(centerX.attributes["firstAttribute"], "centerX")
+        XCTAssertEqual(centerX.attributes["secondItem"], rootID)
+        XCTAssertEqual(centerX.attributes["secondAttribute"], "centerX")
+        XCTAssertTrue(centerX.attributes["constant"] == nil || centerX.attributes["constant"] == "0")
+
+        let centerY = try uniqueConstraint("launch-logo-center-y", in: constraints)
+        XCTAssertEqual(centerY.attributes["firstItem"], logoID, "launch-logo-center-y firstItem")
+        XCTAssertEqual(centerY.attributes["firstAttribute"], "centerY")
+        XCTAssertEqual(centerY.attributes["secondItem"], rootID)
+        XCTAssertEqual(centerY.attributes["secondAttribute"], "centerY")
+        XCTAssertEqual(centerY.attributes["constant"], "-40")
+
+        let authoredValues = document.descendants.flatMap { $0.attributes.values }
+        XCTAssertFalse(authoredValues.contains { $0.localizedCaseInsensitiveContains("home indicator") })
+        XCTAssertFalse(
+            imageViews.compactMap { $0.attributes["image"] }
+                .contains { $0.localizedCaseInsensitiveContains("status_bar") }
+        )
     }
 
     func testDebugAndReleaseReferenceCompiledLaunchStoryboardAndLightStatusBar() throws {
         let debugData = try Data(
             contentsOf: repositoryRoot.appendingPathComponent("Mavio/Info-Debug.plist")
         )
-        let debug = try XCTUnwrap(
+        let debugPlist = try XCTUnwrap(
             PropertyListSerialization.propertyList(from: debugData, format: nil) as? [String: Any]
         )
-        XCTAssertEqual(debug["UILaunchStoryboardName"] as? String, "LaunchScreen")
-        XCTAssertEqual(debug["UIStatusBarStyle"] as? String, "UIStatusBarStyleLightContent")
+        XCTAssertEqual(debugPlist["UILaunchStoryboardName"] as? String, "LaunchScreen")
+        XCTAssertEqual(debugPlist["UIStatusBarStyle"] as? String, "UIStatusBarStyleLightContent")
 
         let project = try String(
             contentsOf: repositoryRoot.appendingPathComponent("Mavio.xcodeproj/project.pbxproj"),
             encoding: .utf8
         )
-        let releaseStart = try XCTUnwrap(project.range(of: "A10000000000000000000019 /* Release */ = {"))
-        let releaseSettings = String(project[releaseStart.lowerBound...].prefix(2600))
-        XCTAssertTrue(releaseSettings.contains("INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;"))
-        XCTAssertTrue(releaseSettings.contains("INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleLightContent;"))
-        XCTAssertTrue(releaseSettings.contains("INFOPLIST_KEY_UILaunchScreen_Generation = NO;"))
+        let objects = try pbxObjects(in: project)
+        let mavioTargets = objects.filter {
+            $0.body.contains("isa = PBXNativeTarget;") &&
+                (try? pbxValue(for: "name", in: $0.body)) == "Mavio"
+        }
+        let mavioTarget = try XCTUnwrap(mavioTargets.first)
+        XCTAssertEqual(mavioTargets.count, 1, "project must contain exactly one Mavio native target")
+
+        let configurationListReference = try XCTUnwrap(
+            pbxValue(for: "buildConfigurationList", in: mavioTarget.body)
+        )
+        let configurationListID = try XCTUnwrap(configurationListReference.split(separator: " ").first.map(String.init))
+        let configurationList = try XCTUnwrap(
+            objects.first { $0.id == configurationListID && $0.body.contains("isa = XCConfigurationList;") }
+        )
+        let configurationReferences = try configurationReferences(in: configurationList.body)
+        XCTAssertEqual(Set(configurationReferences.keys), ["Debug", "Release"])
+
+        let debugSettings = try buildSettings(
+            named: "Debug",
+            references: configurationReferences,
+            objects: objects
+        )
+        XCTAssertEqual(try pbxValue(for: "GENERATE_INFOPLIST_FILE", in: debugSettings), "NO")
+        XCTAssertEqual(try pbxValue(for: "INFOPLIST_FILE", in: debugSettings), "\"Mavio/Info-Debug.plist\"")
+        XCTAssertEqual(
+            try pbxValue(for: "INFOPLIST_KEY_UILaunchScreen_Generation", in: debugSettings),
+            "NO",
+            "Mavio Debug must disable generated launch screens"
+        )
+
+        let releaseSettings = try buildSettings(
+            named: "Release",
+            references: configurationReferences,
+            objects: objects
+        )
+        XCTAssertEqual(try pbxValue(for: "GENERATE_INFOPLIST_FILE", in: releaseSettings), "YES")
+        XCTAssertEqual(
+            try pbxValue(for: "INFOPLIST_KEY_UILaunchScreen_Generation", in: releaseSettings),
+            "NO",
+            "Mavio Release must disable generated launch screens"
+        )
+        XCTAssertEqual(try pbxValue(for: "INFOPLIST_KEY_UILaunchStoryboardName", in: releaseSettings), "LaunchScreen")
+        XCTAssertEqual(
+            try pbxValue(for: "INFOPLIST_KEY_UIStatusBarStyle", in: releaseSettings),
+            "UIStatusBarStyleLightContent"
+        )
     }
 
     func testLaunchReusesOnlyLoginRegistrationBackground() throws {
@@ -88,9 +207,182 @@ final class LaunchScreenConfigurationTests: XCTestCase {
         }.isEmpty)
     }
 
+    private func parseXML(at url: URL) throws -> XMLNode {
+        let delegate = XMLTreeParserDelegate()
+        let parser = try XCTUnwrap(XMLParser(contentsOf: url))
+        parser.delegate = delegate
+        guard parser.parse() else {
+            throw try XCTUnwrap(parser.parserError)
+        }
+        return try XCTUnwrap(delegate.root)
+    }
+
+    private func uniqueConstraint(
+        _ identifier: String,
+        in constraints: [String: [XMLNode]]
+    ) throws -> XMLNode {
+        let matches = constraints[identifier] ?? []
+        XCTAssertEqual(matches.count, 1, "\(identifier) must identify exactly one constraint")
+        return try XCTUnwrap(matches.first)
+    }
+
+    private func pbxObjects(in source: String) throws -> [PBXObject] {
+        let regex = try NSRegularExpression(
+            pattern: #"(?m)^[ \t]*([A-Za-z0-9]+) /\*[^*\n]*\*/ = \{"#
+        )
+        return try regex.matches(
+            in: source,
+            range: NSRange(source.startIndex..., in: source)
+        ).map { match in
+            let idRange = try XCTUnwrap(Range(match.range(at: 1), in: source))
+            let headerRange = try XCTUnwrap(Range(match.range(at: 0), in: source))
+            let openingBrace = try XCTUnwrap(source[headerRange].lastIndex(of: "{"))
+            return PBXObject(
+                id: String(source[idRange]),
+                body: try balancedBlock(in: source, openingBrace: openingBrace)
+            )
+        }
+    }
+
+    private func configurationReferences(in configurationList: String) throws -> [String: String] {
+        let regex = try NSRegularExpression(
+            pattern: #"(?m)^[ \t]*([A-Za-z0-9]+) /\* (Debug|Release) \*/,$"#
+        )
+        let matches = regex.matches(
+            in: configurationList,
+            range: NSRange(configurationList.startIndex..., in: configurationList)
+        )
+        XCTAssertEqual(matches.count, 2, "Mavio configuration list must contain one Debug and one Release")
+        return try matches.reduce(into: [:]) { references, match in
+            let idRange = try XCTUnwrap(Range(match.range(at: 1), in: configurationList))
+            let nameRange = try XCTUnwrap(Range(match.range(at: 2), in: configurationList))
+            references[String(configurationList[nameRange])] = String(configurationList[idRange])
+        }
+    }
+
+    private func buildSettings(
+        named name: String,
+        references: [String: String],
+        objects: [PBXObject]
+    ) throws -> String {
+        let configurationID = try XCTUnwrap(references[name])
+        let configuration = try XCTUnwrap(
+            objects.first {
+                $0.id == configurationID &&
+                    $0.body.contains("isa = XCBuildConfiguration;") &&
+                    (try? pbxValue(for: "name", in: $0.body)) == name
+            },
+            "Mavio \(name) XCBuildConfiguration must match its configuration-list reference"
+        )
+        let marker = try XCTUnwrap(configuration.body.range(of: "buildSettings = {"))
+        let openingBrace = try XCTUnwrap(configuration.body[marker].lastIndex(of: "{"))
+        return try balancedBlock(in: configuration.body, openingBrace: openingBrace)
+    }
+
+    private func pbxValue(for key: String, in source: String) throws -> String? {
+        let escapedKey = NSRegularExpression.escapedPattern(for: key)
+        let regex = try NSRegularExpression(
+            pattern: "(?m)^[ \\t]*\(escapedKey) = ([^;\\n]+);$"
+        )
+        let matches = regex.matches(
+            in: source,
+            range: NSRange(source.startIndex..., in: source)
+        )
+        guard let match = matches.first else {
+            return nil
+        }
+        XCTAssertEqual(matches.count, 1, "\(key) must be declared exactly once in its PBX block")
+        let valueRange = try XCTUnwrap(Range(match.range(at: 1), in: source))
+        return String(source[valueRange]).trimmingCharacters(in: .whitespaces)
+    }
+
+    private func balancedBlock(in source: String, openingBrace: String.Index) throws -> String {
+        var depth = 0
+        var index = openingBrace
+        while index < source.endIndex {
+            switch source[index] {
+            case "{":
+                depth += 1
+            case "}":
+                depth -= 1
+                if depth == 0 {
+                    return String(source[openingBrace...index])
+                }
+            default:
+                break
+            }
+            index = source.index(after: index)
+        }
+        throw ParsingError.unbalancedBraces
+    }
+
     private var repositoryRoot: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
+    }
+}
+
+private struct LogoRendition: Hashable {
+    let filename: String
+    let idiom: String
+    let scale: String
+}
+
+private struct PBXObject {
+    let id: String
+    let body: String
+}
+
+private enum ParsingError: Error {
+    case unbalancedBraces
+}
+
+private final class XMLNode {
+    let name: String
+    let attributes: [String: String]
+    var children: [XMLNode] = []
+
+    init(name: String, attributes: [String: String]) {
+        self.name = name
+        self.attributes = attributes
+    }
+
+    var descendants: [XMLNode] {
+        children + children.flatMap(\.descendants)
+    }
+
+    func descendants(named name: String) -> [XMLNode] {
+        descendants.filter { $0.name == name }
+    }
+}
+
+private final class XMLTreeParserDelegate: NSObject, XMLParserDelegate {
+    private var stack: [XMLNode] = []
+    private(set) var root: XMLNode?
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        let node = XMLNode(name: elementName, attributes: attributeDict)
+        if let parent = stack.last {
+            parent.children.append(node)
+        } else {
+            root = node
+        }
+        stack.append(node)
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        stack.removeLast()
     }
 }
