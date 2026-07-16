@@ -13,10 +13,20 @@ final class MavioAppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct MavioApp: App {
     @UIApplicationDelegateAdaptor(MavioAppDelegate.self) private var appDelegate
+    @StateObject private var launchGate = LaunchPresentationGate()
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ZStack {
+                ContentView()
+
+                if launchGate.isPresented {
+                    LaunchScreenView()
+                }
+            }
+            .task {
+                await launchGate.dismissAfterFirstFrame()
+            }
         }
     }
 }
