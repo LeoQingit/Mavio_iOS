@@ -19,25 +19,25 @@ responsible for proving every registered identity actually executes and passes.
 
 ### Task 1: Establish RED
 
-- [ ] Add a full expected identity mirror and equality assertion.
-- [ ] Prove the old 33-name partial guard omits 38 registered identities.
-- [ ] Add mutation probes for missing, extra, renamed, duplicate, and
+- [x] Add a full expected identity mirror and equality assertion.
+- [x] Prove the old 33-name partial guard omits 38 registered identities.
+- [x] Add mutation probes for missing, extra, renamed, duplicate, and
   class-substituted identities.
 
 ### Task 2: Implement exact parsing
 
-- [ ] Parse the single `requiredAppNetworkingTests` literal and its end marker.
-- [ ] Fail closed on malformed tokens, duplicate declarations, or unterminated
+- [x] Parse the single `requiredAppNetworkingTests` literal and its end marker.
+- [x] Fail closed on malformed tokens, duplicate declarations, or unterminated
   maps.
-- [ ] Compare actual and expected class-qualified identity sets and exact count.
-- [ ] Remove the partial `requiredDisplayNames` containment loop.
+- [x] Compare actual and expected class-qualified identity sets and exact count.
+- [x] Remove the partial `requiredDisplayNames` containment loop.
 
 ### Task 3: Verify and close
 
-- [ ] Run the focused smoke test and mutation self-checks.
-- [ ] Run `requiredAppNetworkingTests`, unfiltered module tests, coverage, and
+- [x] Run the focused smoke test and mutation self-checks.
+- [x] Run `requiredAppNetworkingTests`, unfiltered module tests, coverage, and
   full module `check` serially.
-- [ ] Run independent governance/test-quality review when subagent service is
+- [x] Run independent governance/test-quality review when subagent service is
   available; otherwise record the service limitation and perform local review.
-- [ ] Commit app-networking changes, Android parent gitlink, and task docs with
+- [x] Commit the app-networking change in the Android parent and task docs with
   exact test counts and commit IDs.
