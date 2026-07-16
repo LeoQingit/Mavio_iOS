@@ -183,6 +183,62 @@ struct RecordingFinalizationHandle: Sendable {
     }
 }
 
+actor RecordingFinalizationRegistry {
+    static let shared = RecordingFinalizationRegistry()
+
+    private struct Key: Hashable, Sendable {
+        let ownerUserID: String
+        let userSessionGeneration: UInt64
+        let sessionID: UUID
+    }
+
+    private struct Entry: Sendable {
+        let id: UUID
+        let handle: RecordingFinalizationHandle
+    }
+
+    private var entries: [Key: Entry] = [:]
+
+    func register(
+        _ handle: RecordingFinalizationHandle,
+        sessionID: UUID,
+        identity: UserSessionIdentity
+    ) {
+        guard !handle.isCompleted else { return }
+        let key = Key(
+            ownerUserID: identity.userID,
+            userSessionGeneration: identity.generation,
+            sessionID: sessionID
+        )
+        let entry = Entry(id: UUID(), handle: handle)
+        entries[key] = entry
+        Task {
+            _ = try? await handle.value()
+            release(key: key, entryID: entry.id)
+        }
+    }
+
+    func handle(
+        sessionID: UUID,
+        recordingIdentity: UserSessionIdentity,
+        requestingIdentity: UserSessionIdentity
+    ) -> RecordingFinalizationHandle? {
+        guard recordingIdentity.userID == requestingIdentity.userID else { return nil }
+        return entries[
+            Key(
+                ownerUserID: recordingIdentity.userID,
+                userSessionGeneration: recordingIdentity.generation,
+                sessionID: sessionID
+            )
+        ]?.handle
+    }
+
+    private func release(key: Key, entryID: UUID) {
+        guard entries[key]?.id == entryID else { return }
+        entries[key] = nil
+    }
+}
+
 final class RecordingWriter<Sample>: @unchecked Sendable {
     private let videoInput: RecordingWriterInput<Sample>
     private let audioInput: RecordingWriterInput<Sample>

@@ -783,6 +783,91 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
     }
 
+    func testReplacementCoordinatorColdRetryWaitsForLiveFinalizationOwner() async throws {
+        let registry = RecordingFinalizationRegistry()
+        let move = RecordedMoveObservationProbe()
+        let inspection = RecordedSourceInspectionProbe(
+            result: .success(
+                RecordedSourceInspection(
+                    videoTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(3))],
+                    audioTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(3))],
+                    byteCount: 3,
+                    modificationDate: Date()
+                )
+            )
+        )
+        let runner = NonblockingAnalysisProbe()
+        let fixture = try await makeRecordedPreparationFixture(
+            sourceInspection: { url in try inspection.inspect(url) },
+            finalizationRegistry: registry,
+            recordedSourceMove: { fileManager, input, source in
+                try move.move(fileManager: fileManager, input: input, source: source)
+            }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3)
+        )
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+
+        await fixture.coordinator.pauseForLogout()
+        await fixture.userCore.clearSession()
+        await fixture.userCore.update(user: User(id: "user-a"))
+        let currentIdentityValue = await fixture.userCore.currentIdentity()
+        let currentIdentity = try XCTUnwrap(currentIdentityValue)
+        _ = try await fixture.store.load(id: sessionID, ownerUserID: "user-a")
+        let replacement = AnalysisSessionCoordinator(
+            store: fixture.store,
+            userCore: fixture.userCore,
+            recordedSourcePreparationService: RecordedSourcePreparationService(
+                inspectSource: { url in try inspection.inspect(url) }
+            ),
+            recordingFinalizationRegistry: registry,
+            analysisRunner: { source, _, _, _ in await runner.run(sourceURL: source) }
+        )
+        await replacement.reload()
+        let reloaded = try XCTUnwrap(replacement.session(id: sessionID))
+        XCTAssertEqual(reloaded.state, .failed)
+        XCTAssertEqual(reloaded.failureKind, .preparing)
+        replacement.enterSession(sessionID)
+        await replacement.waitForScheduling()
+        replacement.retrySession(sessionID)
+
+        for _ in 0..<200 {
+            let persistedDraft = try? JSONDecoder().decode(
+                RecordingDraft.self,
+                from: Data(contentsOf: preparation.draftPaths.manifest)
+            )
+            if persistedDraft?.userSessionGeneration == currentIdentity.generation
+                || inspection.invocationCount > 0 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(inspection.invocationCount, 0)
+        XCTAssertEqual(move.invocationCount, 0)
+        let pendingInvocationCount = await runner.invocationCount
+        XCTAssertEqual(pendingInvocationCount, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
+        XCTAssertNotNil(replacement.session(id: sessionID))
+
+        await finalization.succeed()
+        await replacement.waitForAnalysisWorker(sessionID: sessionID)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+
+        let paths = try await fixture.store.paths(id: sessionID, ownerUserID: "user-a")
+        let completedInvocationCount = await runner.invocationCount
+        XCTAssertEqual(inspection.invocationCount, 1)
+        XCTAssertEqual(move.invocationCount, 1)
+        XCTAssertEqual(completedInvocationCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.source.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
+    }
+
     func testCameraReservationCheckpointsThenCancellationResumesWithoutOverlap() async throws {
         let fixture = try await makePriorityFixture(count: 1)
         let session = fixture.sessions[0]
@@ -2871,6 +2956,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         ),
         sourceInspection: RecordedSourcePreparationService.SourceInspection? = nil,
         fileManager: FileManager = .default,
+        finalizationRegistry: RecordingFinalizationRegistry = RecordingFinalizationRegistry(),
         recordedSourceMove: @escaping AnalysisSessionStore.RecordedSourceMove = {
             fileManager, input, source in
             try fileManager.moveItem(at: input, to: source)
@@ -2899,6 +2985,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             recordedSourcePreparationService: RecordedSourcePreparationService(
                 inspectSource: sourceInspection ?? { _ in inspection }
             ),
+            recordingFinalizationRegistry: finalizationRegistry,
             recordedThumbnailGeneration: thumbnailGeneration,
             fileManager: fileManager,
             analysisRunner: runner
@@ -3641,6 +3728,18 @@ private final class ColdRecordedMoveFailureProbe: @unchecked Sendable {
     func fail() throws -> Never {
         lock.withLock { storedInvocationCount += 1 }
         throw RetryingRecordedMoveError.expected
+    }
+}
+
+private final class RecordedMoveObservationProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedInvocationCount = 0
+
+    var invocationCount: Int { lock.withLock { storedInvocationCount } }
+
+    func move(fileManager: FileManager, input: URL, source: URL) throws {
+        lock.withLock { storedInvocationCount += 1 }
+        try fileManager.moveItem(at: input, to: source)
     }
 }
 

@@ -199,6 +199,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let userCore: UserCore
     @ObservationIgnored private let sourcePreparationService: VideoSourcePreparationService
     @ObservationIgnored private let recordedSourcePreparationService: RecordedSourcePreparationService
+    @ObservationIgnored private let recordingFinalizationRegistry: RecordingFinalizationRegistry
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
     @ObservationIgnored private let recordedThumbnailGeneration: RecordedThumbnailGeneration
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
@@ -227,6 +228,7 @@ final class AnalysisSessionCoordinator {
             validator: AVFoundationVideoValidator()
         ),
         recordedSourcePreparationService: RecordedSourcePreparationService = RecordedSourcePreparationService(),
+        recordingFinalizationRegistry: RecordingFinalizationRegistry = .shared,
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
         recordedThumbnailGeneration: @escaping RecordedThumbnailGeneration = {
             sourceURL, destinationURL, requestedTime in
@@ -260,6 +262,7 @@ final class AnalysisSessionCoordinator {
         self.userCore = userCore
         self.sourcePreparationService = sourcePreparationService
         self.recordedSourcePreparationService = recordedSourcePreparationService
+        self.recordingFinalizationRegistry = recordingFinalizationRegistry
         self.thumbnailDataPreparation = thumbnailDataPreparation
         self.recordedThumbnailGeneration = recordedThumbnailGeneration
         self.persistencePreparation = persistencePreparation
@@ -518,6 +521,11 @@ final class AnalysisSessionCoordinator {
         let session = AnalysisSession.provisionalRecorded(
             from: draft,
             duration: preparation.provisionalDuration
+        )
+        await recordingFinalizationRegistry.register(
+            preparation.finalizationHandle,
+            sessionID: session.id,
+            identity: identity
         )
         let paths = try await store.createProvisional(session)
         do {
@@ -830,6 +838,12 @@ final class AnalysisSessionCoordinator {
         var interruptedRecordingDraft = hasRecordedPreparation
             ? nil
             : unresolvedRecordingDraft(for: session, paths: paths)
+        let interruptedRecordingIdentity = interruptedRecordingDraft.map {
+            UserSessionIdentity(
+                userID: $0.ownerUserID,
+                generation: $0.userSessionGeneration
+            )
+        }
         let hasInterruptedRecordedPreparation = interruptedRecordingDraft != nil
         var analysisStarted = session.resolvedSourceAvailability == .localFile
             && !hasRecordedPreparation
@@ -887,6 +901,7 @@ final class AnalysisSessionCoordinator {
             } else if let interruptedRecordingDraft {
                 session = try await prepareInterruptedRecordedSource(
                     draft: interruptedRecordingDraft,
+                    recordingIdentity: interruptedRecordingIdentity ?? identity,
                     session: session,
                     paths: paths,
                     identity: identity,
@@ -1073,6 +1088,7 @@ final class AnalysisSessionCoordinator {
 
     private func prepareInterruptedRecordedSource(
         draft: RecordingDraft,
+        recordingIdentity: UserSessionIdentity,
         session: AnalysisSession,
         paths: AnalysisSessionPaths,
         identity: UserSessionIdentity,
@@ -1085,9 +1101,21 @@ final class AnalysisSessionCoordinator {
         let validationURL = fileManager.fileExists(atPath: inputURL.path)
             ? inputURL
             : paths.source
-        let prepared = try await recordedSourcePreparationService.prepareFinalizedFile(
-            outputURL: validationURL
-        )
+        let prepared: PreparedRecordedSource
+        if let handle = await recordingFinalizationRegistry.handle(
+            sessionID: session.id,
+            recordingIdentity: recordingIdentity,
+            requestingIdentity: identity
+        ) {
+            prepared = try await recordedSourcePreparationService.prepare(
+                outputURL: validationURL,
+                finalizationHandle: handle
+            )
+        } else {
+            prepared = try await recordedSourcePreparationService.prepareFinalizedFile(
+                outputURL: validationURL
+            )
+        }
         return try await formalizeRecordedSource(
             prepared,
             draft: draft,
