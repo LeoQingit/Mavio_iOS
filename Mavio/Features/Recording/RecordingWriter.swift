@@ -34,13 +34,13 @@ struct RecordingWriterInput<Sample> {
     let isReadyForMoreMediaData: () -> Bool
     let append: (Sample) -> Bool
     let markAsFinished: () -> Void
-    let whenReady: (@escaping () -> Void) -> Void
+    let whenReady: (@escaping @Sendable () -> Void) -> Void
 
     init(
         isReadyForMoreMediaData: @escaping () -> Bool,
         append: @escaping (Sample) -> Bool,
         markAsFinished: @escaping () -> Void,
-        whenReady: @escaping (@escaping () -> Void) -> Void = { $0() }
+        whenReady: @escaping (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) {
         self.isReadyForMoreMediaData = isReadyForMoreMediaData
         self.append = append
@@ -179,7 +179,7 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
     private var videoEndTime: CMTime?
     private var audioEndTime: CMTime?
     private var hasPreparedFirstVideoSample = false
-    private var audioReadinessArmed = false
+    private var audioReadinessRegistered = false
     private var acceptedVideoFlushCompleted = false
     private var didFinishInputs = false
     private var finishWritingStarted = false
@@ -234,8 +234,10 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
             let task: Task<
                 Result<RecordingFinalizationOutcome, RecordingWriterFinalizationError>,
                 Never
-            > = Task {
-                await completion.value()
+            > = Task { [self] in
+                let result = await completion.value()
+                withExtendedLifetime(self) {}
+                return result
             }
             let handle = RecordingFinalizationHandle(task: task, state: state)
             finalizationHandle = handle
@@ -367,18 +369,17 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
     }
 
     private func armAudioReadiness() {
-        guard !audioReadinessArmed,
+        guard !audioReadinessRegistered,
               !bufferedAudio.isEmpty,
               !didFinishInputs,
               !finalizationResolved else {
             return
         }
-        audioReadinessArmed = true
+        audioReadinessRegistered = true
         audioInput.whenReady { [weak self] in
             guard let self else { return }
             self.stateQueue.async { [weak self] in
                 guard let self else { return }
-                self.audioReadinessArmed = false
                 guard !self.didFinishInputs, !self.finalizationResolved else { return }
                 _ = self.drainAudioBuffer()
                 self.advanceFinalization()
@@ -544,37 +545,13 @@ private final class AVRecordingWriterInputBox: @unchecked Sendable {
             append: { [self] in input.append($0) },
             markAsFinished: { [self] in input.markAsFinished() },
             whenReady: { [self] callback in
-                guard !input.isReadyForMoreMediaData else {
-                    callback()
-                    return
-                }
-                let callback = RecordingOneShotCallback(callback)
-                input.requestMediaDataWhenReady(on: readinessQueue) { [self, callback] in
+                input.requestMediaDataWhenReady(on: readinessQueue) { [self] in
                     if input.isReadyForMoreMediaData {
-                        callback.call()
+                        callback()
                     }
                 }
             }
         )
-    }
-}
-
-private final class RecordingOneShotCallback: @unchecked Sendable {
-    private let lock = NSLock()
-    private let callback: () -> Void
-    private var called = false
-
-    init(_ callback: @escaping () -> Void) {
-        self.callback = callback
-    }
-
-    func call() {
-        let shouldCall = lock.withLock {
-            guard !called else { return false }
-            called = true
-            return true
-        }
-        if shouldCall { callback() }
     }
 }
 

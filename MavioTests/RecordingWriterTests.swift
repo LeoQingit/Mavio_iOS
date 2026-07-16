@@ -99,6 +99,31 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertEqual(audio.appended, [1, 2, 3])
     }
 
+    func testAudioReadinessRegistersOnceAcrossBackpressureCycles() async {
+        let audio = WriterInputFake<Int>(isReady: false)
+        let writer = makeWriter(audio: audio)
+        let firstDrain = expectation(description: "first audio cycle drained")
+        let secondDrain = expectation(description: "second audio cycle drained")
+        audio.onAppend { _, count in
+            if count == 1 { firstDrain.fulfill() }
+            if count == 2 { secondDrain.fulfill() }
+        }
+
+        XCTAssertEqual(writer.appendAudio(sample(1, source: 1, host: 1)), .buffered)
+        XCTAssertEqual(audio.whenReadyRegistrationCount, 1)
+        audio.isReady = true
+        await fulfillment(of: [firstDrain], timeout: 1)
+        XCTAssertEqual(audio.appended, [1])
+
+        audio.isReady = false
+        XCTAssertEqual(writer.appendAudio(sample(2, source: 1.1, host: 1.1)), .buffered)
+        XCTAssertEqual(audio.whenReadyRegistrationCount, 1)
+        audio.isReady = true
+        await fulfillment(of: [secondDrain], timeout: 1)
+        XCTAssertEqual(audio.appended, [1, 2])
+        XCTAssertEqual(audio.whenReadyRegistrationCount, 1)
+    }
+
     func testAudioAppendFailureIsTerminal() {
         let audio = WriterInputFake<Int>(appendResult: false)
         let writer = makeWriter(audio: audio)
@@ -428,6 +453,29 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertTrue(handle.isCompleted)
     }
 
+    func testFinalizationHandleRetainsWriterOnlyUntilCompletion() async throws {
+        let finalizer = RecordingAssetWriterFake()
+        var writer: RecordingWriter<Int>? = RecordingWriter(
+            videoInput: WriterInputFake<Int>().adapter,
+            audioInput: WriterInputFake<Int>().adapter,
+            assetWriter: finalizer.adapter
+        )
+        let retainedWriter = WeakBox(writer)
+        let handle = try XCTUnwrap(writer).requestStop(boundary: writerTime(26))
+        writer?.completeAcceptedVideoFlush()
+        await finalizer.waitUntilStarted()
+
+        writer = nil
+        guard retainedWriter.value != nil else {
+            XCTFail("Finalization handle released the writer before finishWriting completed")
+            return
+        }
+
+        finalizer.completeSuccessfully()
+        _ = try await handle.value()
+        XCTAssertNil(retainedWriter.value)
+    }
+
     func testRequestStopOwnsPendingAudioFlushBeforeFinalization() async throws {
         let audio = WriterInputFake<Int>(isReady: false)
         let finalizer = RecordingAssetWriterFake()
@@ -513,18 +561,17 @@ private final class WriterInputFake<Sample>: @unchecked Sendable {
     private var storedAppendResult: Bool
     private var storedAppended: [Sample] = []
     private var storedMarkAsFinishedCount = 0
-    private var readinessCallbacks: [() -> Void] = []
+    private var storedWhenReadyRegistrationCount = 0
+    private var readinessCallbacks: [@Sendable () -> Void] = []
     private var appendHook: ((Sample, Int) -> Void)?
 
     var isReady: Bool {
         get { lock.withLock { storedIsReady } }
         set {
-            let callbacks = lock.withLock { () -> [() -> Void] in
+            let callbacks = lock.withLock { () -> [@Sendable () -> Void] in
                 storedIsReady = newValue
                 guard newValue else { return [] }
-                let callbacks = readinessCallbacks
-                readinessCallbacks.removeAll()
-                return callbacks
+                return readinessCallbacks
             }
             callbacks.forEach { $0() }
         }
@@ -541,6 +588,10 @@ private final class WriterInputFake<Sample>: @unchecked Sendable {
 
     var markAsFinishedCount: Int {
         lock.withLock { storedMarkAsFinishedCount }
+    }
+
+    var whenReadyRegistrationCount: Int {
+        lock.withLock { storedWhenReadyRegistrationCount }
     }
 
     init(isReady: Bool = true, appendResult: Bool = true) {
@@ -572,9 +623,9 @@ private final class WriterInputFake<Sample>: @unchecked Sendable {
             },
             whenReady: { callback in
                 let callNow = self.lock.withLock {
-                    guard !self.storedIsReady else { return true }
+                    self.storedWhenReadyRegistrationCount += 1
                     self.readinessCallbacks.append(callback)
-                    return false
+                    return self.storedIsReady
                 }
                 if callNow { callback() }
             }
@@ -690,3 +741,11 @@ private func writerConfiguration() -> RecordingConfiguration {
 }
 
 private func requireSendable<T: Sendable>(_: T) {}
+
+private final class WeakBox<Value: AnyObject> {
+    weak var value: Value?
+
+    init(_ value: Value?) {
+        self.value = value
+    }
+}
