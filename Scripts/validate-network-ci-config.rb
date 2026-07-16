@@ -1032,9 +1032,10 @@ def skip_android_repo_assertion(name)
 end
 
 def extract_shell_function(body, name)
-  match = body.match(/^#{Regexp.escape(name)}\(\) \{\n.*?^\}/m)
-  assert(match, "missing shell function #{name}")
-  match[0]
+  matches = body.scan(/^#{Regexp.escape(name)}\(\) \{\n.*?^\}/m)
+  assert(matches.length == 1,
+         "expected exactly one shell function #{name}, found #{matches.length}")
+  matches.first
 end
 
 def extract_braced_declaration(body, marker, label)
@@ -1114,11 +1115,26 @@ def walk_ripper_ast(node, &block)
   node.each { |child| walk_ripper_ast(child, &block) if child.is_a?(Array) }
 end
 
+def walk_ripper_ast_with_ancestors(node, ancestors = [], &block)
+  return unless node.is_a?(Array)
+
+  yield node, ancestors if node.first.is_a?(Symbol)
+  node.each do |child|
+    walk_ripper_ast_with_ancestors(child, ancestors + [node], &block) if child.is_a?(Array)
+  end
+end
+
 def ripper_local_assignment?(node, name)
   node&.first == :assign &&
     node.dig(1, 0) == :var_field &&
     node.dig(1, 1, 0) == :@ident &&
     node.dig(1, 1, 1) == name
+end
+
+def ripper_local_assignment_name(node)
+  return unless node&.first == :assign && node.dig(1, 0) == :var_field && node.dig(1, 1, 0) == :@ident
+
+  node.dig(1, 1, 1)
 end
 
 def ripper_ast_contains_identifier?(node, name)
@@ -1145,6 +1161,95 @@ def ripper_required_tests_seen_write?(node)
     expected = candidate if candidate.first == :assign && candidate.dig(1, 0) == :aref_field
   end
   ripper_ast_without_positions(node) == ripper_ast_without_positions(expected)
+end
+
+def ripper_required_tests_membership_read?(node)
+  return false unless node&.first == :method_add_arg && node.dig(1, 0) == :call && node.dig(1, 3, 1) == "key?"
+
+  expected = nil
+  expected_program = Ripper.sexp(%q{required_tests = {}
+  lambda do |node, current_suite|
+    required_tests.fetch(current_suite, {}).key?(node["name"])
+  end})
+  walk_ripper_ast(expected_program) do |candidate|
+    if candidate.first == :method_add_arg && candidate.dig(1, 0) == :call && candidate.dig(1, 3, 1) == "key?"
+      expected = candidate
+    end
+  end
+  ripper_ast_without_positions(node) == ripper_ast_without_positions(expected)
+end
+
+def ripper_required_tests_flat_map_read?(node)
+  return false unless node&.first == :method_add_block && node.dig(1, 0) == :call && node.dig(1, 3, 1) == "flat_map"
+
+  expected = nil
+  expected_program = Ripper.sexp(%q{required_tests = {}
+  required_tests.flat_map { |suite, tests| tests.select { |_name, seen| !seen }.keys.map { |test| "#{suite}.#{test}" } }
+  })
+  walk_ripper_ast(expected_program) do |candidate|
+    if candidate.first == :method_add_block && candidate.dig(1, 0) == :call && candidate.dig(1, 3, 1) == "flat_map"
+      expected = candidate
+    end
+  end
+  ripper_ast_without_positions(node) == ripper_ast_without_positions(expected)
+end
+
+def ripper_walk_lambda_assignment?(node)
+  return false unless ripper_local_assignment_name(node) == "walk"
+
+  expression = node.fetch(2)
+  lambda_call = expression&.first == :method_add_block ? expression.fetch(1) : nil
+  block = expression&.first == :method_add_block ? expression.fetch(2) : nil
+  parameters = block&.first == :do_block ? block.dig(1, 1, 1) : nil
+  parameter_names = Array(parameters).map { |parameter| parameter&.first == :@ident ? parameter.fetch(1) : nil }
+  lambda_call&.first == :method_add_arg &&
+    lambda_call.dig(1, 0) == :fcall &&
+    lambda_call.dig(1, 1, 0) == :@ident &&
+    lambda_call.dig(1, 1, 1) == "lambda" &&
+    parameter_names == %w[node current_suite]
+end
+
+def ripper_ast_contains_node?(root, target)
+  return false unless root.is_a?(Array)
+  return true if root.equal?(target)
+
+  root.any? { |child| child.is_a?(Array) && ripper_ast_contains_node?(child, target) }
+end
+
+def ripper_expected_seen_marker_condition
+  condition = nil
+  program = Ripper.sexp(%q{required_tests = {}
+  walk = lambda do |node, current_suite|
+    if false
+    elsif node["nodeType"] == "Test Case" &&
+        current_suite &&
+        required_tests.fetch(current_suite, {}).key?(node["name"])
+      nil
+    end
+  end})
+  walk_ripper_ast(program) do |candidate|
+    condition = candidate.fetch(1) if candidate.first == :elsif
+  end
+  condition
+end
+
+def ripper_seen_marker_context?(node, ancestors)
+  under_walk_lambda = ancestors.any? { |ancestor| ripper_walk_lambda_assignment?(ancestor) }
+  under_expected_branch = ancestors.any? do |ancestor|
+    ancestor.first == :elsif &&
+      ripper_ast_contains_node?(ancestor.fetch(2), node) &&
+      ripper_ast_without_positions(ancestor.fetch(1)) ==
+        ripper_ast_without_positions(ripper_expected_seen_marker_condition)
+  end
+  under_walk_lambda && under_expected_branch
+end
+
+def ripper_identifier_node_ids(node, name)
+  ids = []
+  walk_ripper_ast(node) do |candidate|
+    ids << candidate.object_id if candidate.first == :@ident && candidate.fetch(1) == name
+  end
+  ids
 end
 
 def ripper_unapproved_required_tests_call?(node)
@@ -1178,16 +1283,43 @@ def parse_required_test_registry(source, format:, label:)
                  assignments = []
                  writes = []
                  unapproved_calls = []
-                 walk_ripper_ast(sexp) do |node|
+                 required_tests_references = []
+                 accepted_required_tests_references = []
+                 seen_marker_writes = []
+                 walk_ripper_ast_with_ancestors(sexp) do |node, ancestors|
+                   if node.first == :@ident && node.fetch(1) == "required_tests"
+                     required_tests_references << node.object_id
+                   end
                    assignments << node if ripper_local_assignment?(node, "required_tests")
                    if %i[assign opassign massign].include?(node.first) &&
                        ripper_ast_contains_identifier?(node.fetch(1), "required_tests")
                      writes << node
                    end
                    unapproved_calls << node if ripper_unapproved_required_tests_call?(node)
+                   if ripper_required_tests_seen_write?(node)
+                     seen_marker_writes << [node, ancestors]
+                   end
+                   if ripper_required_tests_membership_read?(node) ||
+                       ripper_required_tests_flat_map_read?(node)
+                     accepted_required_tests_references.concat(
+                       ripper_identifier_node_ids(node, "required_tests")
+                     )
+                   end
                  end
                  assert(assignments.length == 1,
                         "#{label} must contain exactly one required_tests assignment, found #{assignments.length}")
+                 assert(seen_marker_writes.length == 1 &&
+                        ripper_seen_marker_context?(*seen_marker_writes.first),
+                        "#{label} must contain exactly one required_tests seen-marker write in the expected walk branch")
+                 accepted_required_tests_references.concat(
+                   ripper_identifier_node_ids(seen_marker_writes.first.fetch(0), "required_tests")
+                 )
+                 accepted_required_tests_references.concat(
+                   ripper_identifier_node_ids(assignments.first.fetch(1), "required_tests")
+                 )
+                 escaped_references = required_tests_references.uniq - accepted_required_tests_references.uniq
+                 assert(escaped_references.empty?,
+                        "#{label} references required_tests outside an accepted declaration/read/write subtree")
                  unexpected_writes = writes.reject do |node|
                    node.equal?(assignments.first) || ripper_required_tests_seen_write?(node)
                  end
@@ -1329,6 +1461,19 @@ def mutate_required_test_registry(source, format:, mutation:, identities:)
         "\n\n      walk =",
         "\n      required_tests[\"#{suite}\"][\"testSyntheticPostLiteral()\"] = false\n\n      walk ="
       )
+    when :alias_escape
+      source.sub(
+        "\n\n      walk =",
+        "\n      registry_alias = required_tests\n" \
+          "      registry_alias[\"#{suite}\"][\"testSyntheticAliasMutation()\"] = false\n\n      walk ="
+      )
+    when :hoisted_seen_marker
+      source.sub(
+        "\n\n      walk =",
+        "\n      node = { \"name\" => \"#{first_test_name}\" }\n" \
+          "      current_suite = \"#{suite}\"\n" \
+          "      required_tests.fetch(current_suite)[node[\"name\"]] = true\n\n      walk ="
+      )
     when :class_substitution
       source.sub("\"#{suite}\" => {", "\"SyntheticRequiredTests\" => {")
     when :malformed_token
@@ -1391,6 +1536,20 @@ def assert_required_test_registry_mutation_behavior
       expected: app_expected
     }
   ]
+
+  duplicate_package_function = unit_body + <<~BASH
+
+    ios_package_required_swift_test_filters() {
+      cat <<'EOF'
+    SyntheticRequiredTests/testDuplicateFunctionReplacement
+    EOF
+    }
+  BASH
+  duplicate_function_rejected = exits_with_status?(1) do
+    extract_shell_function(duplicate_package_function, "ios_package_required_swift_test_filters")
+  end
+  assert(duplicate_function_rejected,
+         "duplicate ios_package_required_swift_test_filters function definition was accepted")
 
   comparison_mutations = %i[missing_middle extra rename class_substitution]
   base_parser_mutations = %i[duplicate_display_name malformed_token duplicate_declaration unterminated_map]
@@ -1469,7 +1628,14 @@ def assert_required_test_registry_mutation_behavior
     end
     parser_mutations = base_parser_mutations.dup
     if registry.fetch(:format) == :ruby_map
-      parser_mutations += %i[duplicate_suite_declaration symbol_key interpolated_key post_literal_mutation]
+      parser_mutations += %i[
+        duplicate_suite_declaration
+        symbol_key
+        interpolated_key
+        post_literal_mutation
+        alias_escape
+        hoisted_seen_marker
+      ]
     else
       parser_mutations += [:post_heredoc_emission]
     end
