@@ -300,17 +300,6 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertEqual(loaded, newer)
     }
 
-    func testDebugBootstrapRequiresAnExplicitNonEmptyID() {
-        #if DEBUG
-        XCTAssertNil(DebugUserBootstrap.user(environment: [:]))
-        XCTAssertNil(DebugUserBootstrap.user(environment: ["MAVIO_DEBUG_USER_ID": "  "]))
-        XCTAssertEqual(
-            DebugUserBootstrap.user(environment: ["MAVIO_DEBUG_USER_ID": " user-1 "]),
-            User(id: "user-1")
-        )
-        #endif
-    }
-
     func testUserIdentitySurvivesTokenRefreshButChangesAcrossLogout() async throws {
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))

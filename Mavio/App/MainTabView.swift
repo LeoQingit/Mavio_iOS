@@ -103,9 +103,7 @@ struct MainTabView: View {
         }
         .task {
             #if DEBUG
-            if let user = DebugUserBootstrap.user() {
-                await UserCore.shared.update(user: user)
-            }
+            await DebugUserBootstrap.installIfNeeded()
             #endif
             await coordinator.reload()
             #if DEBUG
