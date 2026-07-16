@@ -11,12 +11,21 @@ enum AnalysisSchedulerDirective: Equatable, Sendable {
 }
 
 actor AnalysisExecutionScheduler {
+    private struct CameraReservation: Equatable {
+        let requestID: UUID
+        let token: UUID
+    }
+
     private var stack: [UUID] = []
     private var active: AnalysisExecutionLease?
     private var cancelling: AnalysisExecutionLease?
     private var failedHoldingPriority: UUID?
     private var failedRetryRequested: UUID?
-    private var cameraReservationToken: UUID?
+    private let implicitCameraRequestID = UUID()
+    private var cameraReservation: CameraReservation?
+    private var supersededCameraReservationTokens: Set<UUID> = []
+    private var cameraReservationTokensByRequestID: [UUID: UUID] = [:]
+    private var cameraReservationRequestIDsByToken: [UUID: UUID] = [:]
 
     var activeLease: AnalysisExecutionLease? {
         active
@@ -52,20 +61,37 @@ actor AnalysisExecutionScheduler {
         token: UUID,
         directives: [AnalysisSchedulerDirective]
     ) {
-        if let cameraReservationToken {
-            return (cameraReservationToken, [])
+        beginCameraReservation(requestID: implicitCameraRequestID)
+    }
+
+    func beginCameraReservation(requestID: UUID) -> (
+        token: UUID,
+        directives: [AnalysisSchedulerDirective]
+    ) {
+        if let token = cameraReservationTokensByRequestID[requestID] {
+            return (token, [])
+        }
+        if let cameraReservation {
+            supersededCameraReservationTokens.insert(cameraReservation.token)
         }
 
         let token = UUID()
-        cameraReservationToken = token
+        cameraReservation = CameraReservation(requestID: requestID, token: token)
+        cameraReservationTokensByRequestID[requestID] = token
+        cameraReservationRequestIDsByToken[token] = requestID
         guard let active, cancelling == nil else { return (token, []) }
         cancelling = active
         return (token, [.cancel(active)])
     }
 
     func cancelCameraReservation(token: UUID) -> [AnalysisSchedulerDirective] {
-        guard cameraReservationToken == token else { return [] }
-        cameraReservationToken = nil
+        if supersededCameraReservationTokens.remove(token) != nil {
+            removeCameraReservation(token: token)
+            return []
+        }
+        guard cameraReservation?.token == token else { return [] }
+        cameraReservation = nil
+        removeCameraReservation(token: token)
         return startHighestPriority()
     }
 
@@ -73,8 +99,13 @@ actor AnalysisExecutionScheduler {
         token: UUID,
         to sessionID: UUID
     ) -> [AnalysisSchedulerDirective] {
-        guard cameraReservationToken == token else { return [] }
-        cameraReservationToken = nil
+        if supersededCameraReservationTokens.remove(token) != nil {
+            removeCameraReservation(token: token)
+            return enter(sessionID)
+        }
+        guard cameraReservation?.token == token else { return [] }
+        cameraReservation = nil
+        removeCameraReservation(token: token)
         return enter(sessionID)
     }
 
@@ -161,7 +192,10 @@ actor AnalysisExecutionScheduler {
         cancelling = nil
         failedHoldingPriority = nil
         failedRetryRequested = nil
-        cameraReservationToken = nil
+        cameraReservation = nil
+        supersededCameraReservationTokens.removeAll()
+        cameraReservationTokensByRequestID.removeAll()
+        cameraReservationRequestIDsByToken.removeAll()
         return directives
     }
 
@@ -184,13 +218,20 @@ actor AnalysisExecutionScheduler {
     private func startHighestPriority() -> [AnalysisSchedulerDirective] {
         guard active == nil,
               cancelling == nil,
-              cameraReservationToken == nil,
+              cameraReservation == nil,
               failedHoldingPriority == nil,
               let sessionID = stack.last else { return [] }
 
         let lease = AnalysisExecutionLease(sessionID: sessionID, token: UUID())
         active = lease
         return [.start(lease)]
+    }
+
+    private func removeCameraReservation(token: UUID) {
+        guard let requestID = cameraReservationRequestIDsByToken.removeValue(
+            forKey: token
+        ) else { return }
+        cameraReservationTokensByRequestID[requestID] = nil
     }
 
     private func startRetriedFailedPriority() -> [AnalysisSchedulerDirective] {

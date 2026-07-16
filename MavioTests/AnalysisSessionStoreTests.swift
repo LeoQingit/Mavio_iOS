@@ -694,6 +694,76 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: outside), Data([9, 8, 7]))
     }
 
+    func testDiscardWriteFailureInvalidatesOwnedDraftWithoutFollowingOutputSymlink() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let writer = RecordingDraftStoreWriteFailureProbe()
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            recordingDraftWrite: { data, url in try writer.write(data, to: url) }
+        )
+        let identity = UserSessionIdentity(userID: "user-a", generation: 11)
+        let paths = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let outside = root.appendingPathComponent("outside.mov")
+        try Data([9, 8, 7]).write(to: outside)
+        try FileManager.default.createSymbolicLink(
+            at: paths.output,
+            withDestinationURL: outside
+        )
+        writer.startFailingWrites()
+
+        let tombstone = try await store.markRecordingDraftDiscarded(
+            paths.draft,
+            expectedIdentity: identity
+        )
+
+        XCTAssertEqual(tombstone.finalizationState, .discarded)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.directory.path))
+        XCTAssertEqual(try Data(contentsOf: outside), Data([9, 8, 7]))
+    }
+
+    func testDiscardFallbackRejectsSymlinkedOwnerDirectoryWithoutDeletingOutsideDraft() async throws {
+        let temporary = FileManager.default.temporaryDirectory
+        let root = temporary.appendingPathComponent(UUID().uuidString)
+        let outsideOwner = temporary.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outsideOwner)
+        }
+        let writer = RecordingDraftStoreWriteFailureProbe()
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            recordingDraftWrite: { data, url in try writer.write(data, to: url) }
+        )
+        let identity = UserSessionIdentity(userID: "user-a", generation: 11)
+        let paths = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let ownerDirectory = paths.directory
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        try FileManager.default.moveItem(at: ownerDirectory, to: outsideOwner)
+        try FileManager.default.createSymbolicLink(
+            at: ownerDirectory,
+            withDestinationURL: outsideOwner
+        )
+        writer.startFailingWrites()
+
+        do {
+            _ = try await store.markRecordingDraftDiscarded(
+                paths.draft,
+                expectedIdentity: identity
+            )
+            XCTFail("A symlinked owner directory must be rejected")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .invalidRecordingDraft)
+        }
+
+        let outsideDraft = outsideOwner
+            .appendingPathComponent("sessions", isDirectory: true)
+            .appendingPathComponent(paths.draft.sessionID.uuidString.lowercased(), isDirectory: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideDraft.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.manifest.path))
+    }
+
     func testOrphanCleanupRemovesInvalidDraftWithDirectoryOutputAndStructuralChildren() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1345,4 +1415,20 @@ private final class ManifestStagingPolicyFailingFileManager: FileManager {
 
 private enum ManifestTransactionFailure: Error {
     case expected
+}
+
+private final class RecordingDraftStoreWriteFailureProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isFailing = false
+
+    func startFailingWrites() {
+        lock.withLock { isFailing = true }
+    }
+
+    func write(_ data: Data, to url: URL) throws {
+        if lock.withLock({ isFailing }) {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try data.write(to: url, options: .atomic)
+    }
 }

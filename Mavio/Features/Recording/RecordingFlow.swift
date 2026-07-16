@@ -947,6 +947,7 @@ struct ProductionCameraViewModelFactory {
         orientation: RecordingLandscapeOrientation,
         identity: UserSessionIdentity
     ) -> CameraViewModel {
+        let reservationRequestID = UUID()
         let outputResolver = RecordingDraftOutputResolver()
         let graph = CameraCaptureGraph { draft in
             outputResolver.outputURL(for: draft)
@@ -960,7 +961,10 @@ struct ProductionCameraViewModelFactory {
             storage: SystemRecordingCapacityReader(),
             analysis: CameraAnalysisOperations(
                 beginReservation: { [coordinator] in
-                    await coordinator.beginCameraReservation(expectedIdentity: identity)
+                    await coordinator.beginCameraReservation(
+                        requestID: reservationRequestID,
+                        expectedIdentity: identity
+                    )
                 },
                 cancelReservation: { [coordinator] reservation in
                     coordinator.cancelCameraReservation(reservation)

@@ -315,8 +315,12 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private var activeWorker: ActiveWorker?
     @ObservationIgnored private var pendingStartLease: AnalysisExecutionLease?
     @ObservationIgnored private var schedulerCommandTask: Task<Void, Never>?
+    @ObservationIgnored private let implicitCameraRequestID = UUID()
     @ObservationIgnored private var cameraReservation: AnalysisCameraReservation?
+    @ObservationIgnored private var issuedCameraReservations: [UUID: AnalysisCameraReservation] = [:]
+    @ObservationIgnored private var cameraReservationsByRequestID: [UUID: AnalysisCameraReservation] = [:]
     @ObservationIgnored private var visibleSessionID: UUID?
+    @ObservationIgnored private var pendingSessionVisibility: [UUID: Bool] = [:]
     @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var recordedPreparations: [UUID: CameraUploadPreparation] = [:]
     @ObservationIgnored private var isApplicationForeground = true
@@ -705,24 +709,22 @@ final class AnalysisSessionCoordinator {
               paths.draft.userSessionGeneration == expectedIdentity.generation else {
             return false
         }
-        while true {
-            do {
-                let tombstone = try await store.markRecordingDraftDiscarded(
-                    paths.draft,
-                    expectedIdentity: expectedIdentity
-                )
-                try await store.removeRecordingDraft(
-                    tombstone,
-                    expectedIdentity: expectedIdentity
-                )
-                return true
-            } catch AnalysisSessionStoreError.ownerMismatch {
-                return false
-            } catch AnalysisSessionStoreError.invalidRecordingDraft {
-                return !fileManager.fileExists(atPath: paths.directory.path)
-            } catch {
-                await Task.yield()
-            }
+        do {
+            let tombstone = try await store.markRecordingDraftDiscarded(
+                paths.draft,
+                expectedIdentity: expectedIdentity
+            )
+            try? await store.removeRecordingDraft(
+                tombstone,
+                expectedIdentity: expectedIdentity
+            )
+            return true
+        } catch AnalysisSessionStoreError.ownerMismatch {
+            return false
+        } catch AnalysisSessionStoreError.invalidRecordingDraft {
+            return false
+        } catch {
+            return false
         }
     }
 
@@ -732,7 +734,7 @@ final class AnalysisSessionCoordinator {
         let identity = preparation.reservation.identity
         let draft = preparation.draftPaths.draft
         guard await userCore.currentIdentity() == identity,
-              cameraReservation == preparation.reservation,
+              issuedCameraReservations[preparation.reservation.token] == preparation.reservation,
               draft.ownerUserID == identity.userID,
               draft.userSessionGeneration == identity.generation else {
             throw AnalysisSessionCoordinatorError.staleUser
@@ -754,6 +756,7 @@ final class AnalysisSessionCoordinator {
         do {
             paths = try await store.createProvisional(session)
         } catch {
+            clearSessionVisibilityState(for: session.id)
             if (try? await store.load(id: session.id, ownerUserID: identity.userID)) == nil {
                 await releaseCameraReservationAfterProvisionalFailure(preparation.reservation)
             }
@@ -761,11 +764,13 @@ final class AnalysisSessionCoordinator {
         }
         do {
             guard await userCore.currentIdentity() == identity,
-                  cameraReservation == preparation.reservation else {
+                  issuedCameraReservations[preparation.reservation.token]
+                    == preparation.reservation else {
                 throw AnalysisSessionCoordinatorError.staleUser
             }
         } catch {
             try? await store.delete(id: session.id, ownerUserID: identity.userID)
+            clearSessionVisibilityState(for: session.id)
             throw error
         }
 
@@ -773,7 +778,10 @@ final class AnalysisSessionCoordinator {
         pathsBySessionID[session.id] = paths
         recordedPreparations[session.id] = preparation
         clearRecordingPresentation()
-        visibleSessionID = session.id
+        let wasLeftBeforePersistence = pendingSessionVisibility.removeValue(
+            forKey: session.id
+        ) == false
+        if !wasLeftBeforePersistence { visibleSessionID = session.id }
         let promoted = await promoteCameraReservation(preparation.reservation, to: session.id)
         let currentIdentity = await userCore.currentIdentity()
         guard promoted, currentIdentity == identity else {
@@ -788,8 +796,10 @@ final class AnalysisSessionCoordinator {
         _ reservation: AnalysisCameraReservation
     ) async {
         let task = enqueueSchedulerOperation { coordinator in
-            guard coordinator.cameraReservation == reservation else { return }
-            coordinator.cameraReservation = nil
+            guard coordinator.removeIssuedCameraReservation(reservation) else { return }
+            if coordinator.cameraReservation == reservation {
+                coordinator.cameraReservation = nil
+            }
             guard await coordinator.userCore.currentIdentity() == reservation.identity else {
                 await coordinator.apply(await coordinator.scheduler.logout())
                 return
@@ -811,10 +821,23 @@ final class AnalysisSessionCoordinator {
 
     func beginCameraReservation() async -> AnalysisCameraReservation? {
         guard let identity = await userCore.currentIdentity() else { return nil }
-        return await beginCameraReservation(expectedIdentity: identity)
+        return await beginCameraReservation(
+            requestID: implicitCameraRequestID,
+            expectedIdentity: identity
+        )
     }
 
     func beginCameraReservation(
+        expectedIdentity identity: UserSessionIdentity
+    ) async -> AnalysisCameraReservation? {
+        await beginCameraReservation(
+            requestID: implicitCameraRequestID,
+            expectedIdentity: identity
+        )
+    }
+
+    func beginCameraReservation(
+        requestID: UUID,
         expectedIdentity identity: UserSessionIdentity
     ) async -> AnalysisCameraReservation? {
         guard await userCore.currentIdentity() == identity else { return nil }
@@ -824,18 +847,33 @@ final class AnalysisSessionCoordinator {
             if let current = coordinator.cameraReservation,
                current.identity != identity {
                 coordinator.cameraReservation = nil
+                coordinator.issuedCameraReservations.removeAll()
+                coordinator.cameraReservationsByRequestID.removeAll()
                 await coordinator.apply(await coordinator.scheduler.logout())
             }
-            let start = await coordinator.scheduler.beginCameraReservation()
+            if let existing = coordinator.cameraReservationsByRequestID[requestID],
+               existing.identity == identity,
+               coordinator.issuedCameraReservations[existing.token] == existing {
+                result = existing
+                return
+            }
+            coordinator.cameraReservationsByRequestID[requestID] = nil
+            let start = await coordinator.scheduler.beginCameraReservation(requestID: requestID)
             let reservation = AnalysisCameraReservation(
                 token: start.token,
                 identity: identity
             )
             coordinator.cameraReservation = reservation
+            coordinator.issuedCameraReservations[reservation.token] = reservation
+            coordinator.cameraReservationsByRequestID[requestID] = reservation
             await coordinator.apply(start.directives)
             guard await coordinator.userCore.currentIdentity() == identity,
                   coordinator.cameraReservation == reservation else {
-                coordinator.cameraReservation = nil
+                if coordinator.cameraReservation == reservation {
+                    coordinator.cameraReservation = nil
+                }
+                coordinator.issuedCameraReservations.removeAll()
+                coordinator.cameraReservationsByRequestID.removeAll()
                 await coordinator.apply(await coordinator.scheduler.logout())
                 return
             }
@@ -847,8 +885,10 @@ final class AnalysisSessionCoordinator {
 
     func cancelCameraReservation(_ reservation: AnalysisCameraReservation) {
         enqueueSchedulerOperation { coordinator in
-            guard coordinator.cameraReservation == reservation else { return }
-            coordinator.cameraReservation = nil
+            guard coordinator.removeIssuedCameraReservation(reservation) else { return }
+            if coordinator.cameraReservation == reservation {
+                coordinator.cameraReservation = nil
+            }
             guard await coordinator.userCore.currentIdentity() == reservation.identity else {
                 await coordinator.apply(await coordinator.scheduler.logout())
                 return
@@ -866,8 +906,12 @@ final class AnalysisSessionCoordinator {
     ) async -> Bool {
         var promoted = false
         let task = enqueueSchedulerOperation { coordinator in
-            guard coordinator.cameraReservation == reservation else { return }
+            guard coordinator.issuedCameraReservations[reservation.token] == reservation else {
+                return
+            }
             guard await coordinator.userCore.currentIdentity() == reservation.identity else {
+                coordinator.issuedCameraReservations.removeAll()
+                coordinator.cameraReservationsByRequestID.removeAll()
                 coordinator.cameraReservation = nil
                 await coordinator.apply(await coordinator.scheduler.logout())
                 return
@@ -875,7 +919,10 @@ final class AnalysisSessionCoordinator {
             guard let session = coordinator.session(id: sessionID),
                   session.ownerUserID == reservation.identity.userID,
                   session.state != .completed else {
-                coordinator.cameraReservation = nil
+                _ = coordinator.removeIssuedCameraReservation(reservation)
+                if coordinator.cameraReservation == reservation {
+                    coordinator.cameraReservation = nil
+                }
                 await coordinator.apply(
                     await coordinator.scheduler.cancelCameraReservation(
                         token: reservation.token
@@ -883,7 +930,10 @@ final class AnalysisSessionCoordinator {
                 )
                 return
             }
-            coordinator.cameraReservation = nil
+            _ = coordinator.removeIssuedCameraReservation(reservation)
+            if coordinator.cameraReservation == reservation {
+                coordinator.cameraReservation = nil
+            }
             let directives = await coordinator.scheduler.promoteCameraReservation(
                 token: reservation.token,
                 to: sessionID
@@ -911,15 +961,17 @@ final class AnalysisSessionCoordinator {
         thumbnailTasks.removeValue(forKey: session.id)?.cancel()
         sessions.removeAll { $0.id == session.id }
         pathsBySessionID[session.id] = nil
-        if visibleSessionID == session.id { visibleSessionID = nil }
+        clearSessionVisibilityState(for: session.id)
     }
 
     func enterSession(_ id: UUID) {
+        pendingSessionVisibility[id] = true
         visibleSessionID = id
         enqueueSchedulerOperation { coordinator in
             guard let session = coordinator.session(id: id), session.state != .completed else {
                 return
             }
+            coordinator.pendingSessionVisibility[id] = nil
             let directives = session.state == .failed
                 ? await coordinator.scheduler.enterFailedPriority(id)
                 : await coordinator.scheduler.enter(id)
@@ -1016,6 +1068,7 @@ final class AnalysisSessionCoordinator {
 
     func leaveSession(_ id: UUID, destination: SessionLeaveDestination) {
         guard destination == .home else { return }
+        if session(id: id) == nil { pendingSessionVisibility[id] = false }
         if visibleSessionID == id { visibleSessionID = nil }
         guard session(id: id)?.state == .failed else { return }
         enqueueSchedulerOperation { coordinator in
@@ -1124,10 +1177,13 @@ final class AnalysisSessionCoordinator {
             )
         }
         cameraReservation = nil
+        issuedCameraReservations.removeAll()
+        cameraReservationsByRequestID.removeAll()
         let directives = await scheduler.logout()
         pendingStartLease = nil
         await apply(directives)
         visibleSessionID = nil
+        pendingSessionVisibility.removeAll()
         completedSessionID = nil
     }
 
@@ -1135,6 +1191,7 @@ final class AnalysisSessionCoordinator {
         sessions = []
         pathsBySessionID = [:]
         visibleSessionID = nil
+        pendingSessionVisibility.removeAll()
         completedSessionID = nil
         clearRecordingPresentation()
     }
@@ -1686,10 +1743,28 @@ final class AnalysisSessionCoordinator {
         thumbnailTasks.removeValue(forKey: sessionID)?.cancel()
         sessions.removeAll { $0.id == sessionID }
         pathsBySessionID[sessionID] = nil
-        if visibleSessionID == sessionID { visibleSessionID = nil }
+        clearSessionVisibilityState(for: sessionID)
         recordingPresentationToast = .recordingFailed
         recordingPresentationIdentity = capturedIdentity
         recordingPresentationSessionID = sessionID
+    }
+
+    private func removeIssuedCameraReservation(
+        _ reservation: AnalysisCameraReservation
+    ) -> Bool {
+        guard issuedCameraReservations.removeValue(forKey: reservation.token)
+            == reservation else { return false }
+        if let requestID = cameraReservationsByRequestID.first(where: {
+            $0.value == reservation
+        })?.key {
+            cameraReservationsByRequestID[requestID] = nil
+        }
+        return true
+    }
+
+    private func clearSessionVisibilityState(for sessionID: UUID) {
+        pendingSessionVisibility[sessionID] = nil
+        if visibleSessionID == sessionID { visibleSessionID = nil }
     }
 
     private func unresolvedRecordingDraft(

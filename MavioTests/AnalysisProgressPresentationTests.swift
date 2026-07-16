@@ -77,6 +77,43 @@ final class AnalysisProgressPresentationTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testSessionMissingUploadRendersTheFivePreparingStages() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sessionID = UUID()
+        let hosted = HostedView(
+            height: 400,
+            rootView: UploadAnalysisView(
+                sessionID: sessionID,
+                coordinator: AnalysisSessionCoordinator(
+                    store: AnalysisSessionStore(rootURL: root),
+                    userCore: UserCore()
+                ),
+                flow: HomeAnalysisFlow()
+            )
+        )
+        XCTAssertEqual(
+            AnalysisProgressPresentation.stageStates(state: .active, phase: .preparingVideo),
+            [.loading, .inactive, .inactive, .inactive, .inactive]
+        )
+        await hosted.refresh()
+        let expectedContentHeight = UploadAnalysisView.Metrics.sessionTopPadding
+            + UploadAnalysisView.Metrics.sessionHeight
+            + UploadAnalysisView.Metrics.progressTopPadding
+            + UploadAnalysisView.Metrics.progressSize
+            + UploadAnalysisView.Metrics.statsTopPadding
+            + UploadAnalysisView.Metrics.statsHeight
+            + UploadAnalysisView.Metrics.stagesTopPadding
+            + AnalysisStageList.height
+            + UploadAnalysisView.Metrics.bottomPadding
+        XCTAssertEqual(
+            try XCTUnwrap(hosted.tallestScrollContentHeight()),
+            expectedContentHeight,
+            accuracy: 1
+        )
+    }
+
     func testStageStatesRetainCompletedRowsAndFailedCurrentRow() {
         XCTAssertEqual(
             AnalysisProgressPresentation.stageStates(state: .failed, phase: .generatingSummary),
@@ -450,9 +487,9 @@ private final class HostedView {
     let window: UIWindow
     let controller: UIViewController
 
-    init<Content: View>(rootView: Content) {
+    init<Content: View>(height: CGFloat = 844, rootView: Content) {
         let controller = UIHostingController(rootView: rootView)
-        let frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let frame = CGRect(x: 0, y: 0, width: 390, height: height)
         let window: UIWindow
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             window = UIWindow(windowScene: scene)
@@ -472,6 +509,15 @@ private final class HostedView {
         window.layoutIfNeeded()
         controller.view.setNeedsLayout()
         controller.view.layoutIfNeeded()
+    }
+
+    func refresh() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { [self] in
+                layout()
+                continuation.resume()
+            }
+        }
     }
 
     func alert() async throws -> UIAlertController {
@@ -499,6 +545,13 @@ private final class HostedView {
         return try XCTUnwrap(descendants(of: controller.view).first {
             ($0 as? UIButton)?.accessibilityLabel == label
         } as? UIButton)
+    }
+
+    func tallestScrollContentHeight() -> CGFloat? {
+        layout()
+        return descendants(of: controller.view)
+            .compactMap { ($0 as? UIScrollView)?.contentSize.height }
+            .max()
     }
 
     private func descendants(of view: UIView) -> [UIView] {

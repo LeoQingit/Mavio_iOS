@@ -136,6 +136,10 @@ struct UploadAnalysisView: View {
                     statCard(value: 0, title: Copy.clips)
                 }
                 .padding(.top, Metrics.statsTopPadding)
+
+                AnalysisStageList(state: .active, phase: .preparingVideo)
+                    .padding(.top, Metrics.stagesTopPadding)
+                    .padding(.bottom, Metrics.bottomPadding)
             }
             .padding(.horizontal, Metrics.horizontalPadding)
         }

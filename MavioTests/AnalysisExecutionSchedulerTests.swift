@@ -113,6 +113,49 @@ final class AnalysisExecutionSchedulerTests: XCTestCase {
         XCTAssertEqual(duplicateCancel, [])
     }
 
+    func testCameraReservationsAreIdempotentPerRequestAndNewestAttemptKeepsPriority() async {
+        let scheduler = AnalysisExecutionScheduler()
+        let requestA = UUID()
+        let requestB = UUID()
+        let sessionA = UUID()
+        let sessionB = UUID()
+
+        let first = await scheduler.beginCameraReservation(requestID: requestA)
+        let duplicate = await scheduler.beginCameraReservation(requestID: requestA)
+        let newest = await scheduler.beginCameraReservation(requestID: requestB)
+        let duplicateAfterSupersession = await scheduler.beginCameraReservation(
+            requestID: requestA
+        )
+
+        XCTAssertEqual(first.token, duplicate.token)
+        XCTAssertNotEqual(first.token, newest.token)
+        guard duplicateAfterSupersession.token == first.token else {
+            XCTFail("A repeated begin must retain its original attempt token")
+            return
+        }
+        let supersededPromotion = await scheduler.promoteCameraReservation(
+            token: first.token,
+            to: sessionA
+        )
+        XCTAssertEqual(supersededPromotion, [])
+        let newestPromotion = await scheduler.promoteCameraReservation(
+            token: newest.token,
+            to: sessionB
+        )
+        guard case let .start(newestLease)? = newestPromotion.first else {
+            XCTFail("The newest Camera attempt must start first")
+            return
+        }
+        XCTAssertEqual(newestLease.sessionID, sessionB)
+
+        let resumed = await scheduler.completed(newestLease)
+        guard case let .start(resumedLease)? = resumed.first else {
+            XCTFail("The superseded attempt's valid Session must remain queued")
+            return
+        }
+        XCTAssertEqual(resumedLease.sessionID, sessionA)
+    }
+
     func testStaleCameraTokenCannotCancelOrPromoteNewReservation() async {
         let scheduler = AnalysisExecutionScheduler()
         let stale = await scheduler.beginCameraReservation()

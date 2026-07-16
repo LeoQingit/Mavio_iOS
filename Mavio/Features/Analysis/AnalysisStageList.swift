@@ -18,14 +18,20 @@ struct AnalysisStageList: View {
         StageRow(id: 4, title: "Finalizing results", icon: MavioUI.Assets.iconAnalysisStepFinalizingResults)
     ]
 
-    let session: AnalysisSession
+    private let states: [AnalysisProgressPresentation.StageState]
 
-    var body: some View {
-        let states = AnalysisProgressPresentation.stageStates(
+    init(session: AnalysisSession) {
+        states = AnalysisProgressPresentation.stageStates(
             state: session.state,
             phase: session.resolvedPhase
         )
+    }
 
+    init(state: AnalysisSessionState, phase: AnalysisPhase) {
+        states = AnalysisProgressPresentation.stageStates(state: state, phase: phase)
+    }
+
+    var body: some View {
         ZStack(alignment: .leading) {
             LinearGradient(
                 colors: [.white.opacity(0), .white, .white.opacity(0)],

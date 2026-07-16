@@ -174,14 +174,33 @@ actor AnalysisSessionStore {
               draft.userSessionGeneration == expectedIdentity.generation else {
             throw AnalysisSessionStoreError.ownerMismatch
         }
+        let ownerDirectory = userDirectory(ownerUserID: expectedIdentity.userID)
+        let sessionsDirectory = ownerDirectory.appendingPathComponent(
+            "sessions",
+            isDirectory: true
+        )
         let directory = sessionDirectory(
             id: draft.sessionID,
             ownerUserID: expectedIdentity.userID
         )
         let manifest = directory.appendingPathComponent(".recording-draft.json")
         let sessionManifest = directory.appendingPathComponent("analysis.json")
-        guard try fileType(at: directory) == .typeDirectory,
-              !fileManager.fileExists(atPath: sessionManifest.path),
+        let ownerDirectoryType = try fileType(at: ownerDirectory)
+        if ownerDirectoryType == nil { return draft.discarding() }
+        guard ownerDirectoryType == .typeDirectory else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+        let sessionsDirectoryType = try fileType(at: sessionsDirectory)
+        if sessionsDirectoryType == nil { return draft.discarding() }
+        guard sessionsDirectoryType == .typeDirectory else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+        let directoryType = try fileType(at: directory)
+        if directoryType == nil {
+            return draft.discarding()
+        }
+        guard directoryType == .typeDirectory,
+              try fileType(at: sessionManifest) == nil,
               try fileType(at: manifest) == .typeRegular,
               let persisted = try? JSONDecoder().decode(
                 RecordingDraft.self,
@@ -196,7 +215,29 @@ actor AnalysisSessionStore {
         }
         let tombstone = persisted.discarding()
         if persisted != tombstone {
-            try writeRecordingDraft(tombstone, to: manifest)
+            do {
+                try writeRecordingDraft(tombstone, to: manifest)
+            } catch {
+                guard try fileType(at: ownerDirectory) == .typeDirectory,
+                      try fileType(at: sessionsDirectory) == .typeDirectory,
+                      try fileType(at: directory) == .typeDirectory,
+                      try fileType(at: sessionManifest) == nil,
+                      try fileType(at: manifest) == .typeRegular,
+                      let current = try? JSONDecoder().decode(
+                        RecordingDraft.self,
+                        from: Data(contentsOf: manifest)
+                      ),
+                      (current == persisted || current == tombstone),
+                      current.isValid(
+                        sessionID: draft.sessionID,
+                        ownerUserID: expectedIdentity.userID
+                      ) else {
+                    throw AnalysisSessionStoreError.invalidRecordingDraft
+                }
+                if current != tombstone {
+                    try fileManager.removeItem(at: directory)
+                }
+            }
         }
         return tombstone
     }
