@@ -157,11 +157,18 @@ final class MavioUITests: XCTestCase {
         }
     }
 
+    func testAlbumSelectedIconUsesTheLanhuSolidBlackCheckmark() throws {
+        let image = try XCTUnwrap(UIImage(named: MavioUI.Assets.iconAlbumSelected))
+
+        XCTAssertEqual(image.size, CGSize(width: 24, height: 24))
+        XCTAssertGreaterThan(try opaqueBlackPixelCount(in: image), 0)
+    }
+
     func testLoginRegistrationMetricsMatchDesignSpec() {
         XCTAssertEqual(LoginRegistrationView.Metrics.buttonHorizontalPadding, 24)
         XCTAssertEqual(LoginRegistrationView.Metrics.buttonHeight, 56)
         XCTAssertEqual(LoginRegistrationView.Metrics.buttonCornerRadius, 30)
-        XCTAssertEqual(LoginRegistrationView.Metrics.loginButtonBottomPadding, 40)
+        XCTAssertEqual(LoginRegistrationView.Metrics.loginButtonBottomPadding, 26)
         XCTAssertEqual(LoginRegistrationView.Metrics.signupButtonBottomPadding, 16)
         XCTAssertEqual(LoginRegistrationView.Metrics.textHorizontalPadding, 32)
         XCTAssertEqual(LoginRegistrationView.Metrics.subtitleLineSpacing, 4)
@@ -185,7 +192,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(VideoPickerView.Metrics.durationInset, 6)
         XCTAssertEqual(VideoPickerView.Metrics.actionHorizontalMargin, 32)
         XCTAssertEqual(VideoPickerView.Metrics.actionHeight, 56)
-        XCTAssertEqual(VideoPickerView.Metrics.actionBottomGap, 12)
+        XCTAssertEqual(VideoPickerView.Metrics.actionBottomGap, 10)
         XCTAssertEqual(VideoPickerView.Metrics.actionCornerRadius, 30)
     }
 
@@ -227,10 +234,10 @@ final class MavioUITests: XCTestCase {
     }
 
     func testAlbumGridBottomClearanceIsSelectionIndependent() {
-        XCTAssertEqual(VideoPickerView.Metrics.actionBottomPadding(safeAreaInset: 0), 12)
-        XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 0), 80)
-        XCTAssertEqual(VideoPickerView.Metrics.actionBottomPadding(safeAreaInset: 34), 46)
-        XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 34), 114)
+        XCTAssertEqual(VideoPickerView.Metrics.actionBottomPadding(safeAreaInset: 0), 10)
+        XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 0), 76)
+        XCTAssertEqual(VideoPickerView.Metrics.actionBottomPadding(safeAreaInset: 34), 10)
+        XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 34), 76)
     }
 
     @MainActor
@@ -499,7 +506,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(SignUpSuccessView.Metrics.titleLineSpacing, 6)
         XCTAssertEqual(SignUpSuccessView.Metrics.subtitleTopPadding, 16)
         XCTAssertEqual(SignUpSuccessView.Metrics.subtitleLineSpacing, 4)
-        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonBottomPadding, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonBottomPadding, 18)
         XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonTopPadding, 12)
         XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonHeight, 56)
         XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonCornerRadius, 32)
@@ -530,7 +537,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputIconTextSpacing, 12)
         XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyTopPadding, 16)
         XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyHeight, 56)
-        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyBottomPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyBottomPadding, 10)
         XCTAssertEqual(SignUpSuccessView.Metrics.referralBackdropBlurRadius, 8)
         XCTAssertEqual(SignUpSuccessView.Metrics.referralBackdropScrimOpacity, 0.45)
         XCTAssertEqual(SignUpSuccessView.Metrics.referralModalAnimationDuration, 0.2)
@@ -1032,4 +1039,31 @@ private actor MavioUIImmediateLoader: AlbumThumbnailLoading {
     func invalidate(_ identifiers: Set<String>) async {}
     func handleMemoryWarning() async {}
     func reset() async {}
+}
+
+private func opaqueBlackPixelCount(in image: UIImage) throws -> Int {
+    let cgImage = try XCTUnwrap(image.cgImage)
+    let width = cgImage.width
+    let height = cgImage.height
+    var pixels = [UInt8](repeating: 0, count: width * height * 4)
+    let context = try XCTUnwrap(CGContext(
+        data: &pixels,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+    return stride(from: 0, to: pixels.count, by: 4).reduce(into: 0) { count, offset in
+        let red = pixels[offset]
+        let green = pixels[offset + 1]
+        let blue = pixels[offset + 2]
+        let alpha = pixels[offset + 3]
+        if alpha >= 240, red <= 32, green <= 32, blue <= 32 {
+            count += 1
+        }
+    }
 }

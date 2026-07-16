@@ -26,11 +26,11 @@ struct VideoPickerView: View {
         static let durationInset: CGFloat = 6
         static let actionHorizontalMargin: CGFloat = 32
         static let actionHeight: CGFloat = 56
-        static let actionBottomGap: CGFloat = 12
+        static let actionBottomGap: CGFloat = 10
         static let actionCornerRadius: CGFloat = 30
 
-        static func actionBottomPadding(safeAreaInset: CGFloat) -> CGFloat {
-            safeAreaInset + actionBottomGap
+        static func actionBottomPadding(safeAreaInset _: CGFloat) -> CGFloat {
+            actionBottomGap
         }
 
         static func gridBottomClearance(safeAreaInset: CGFloat) -> CGFloat {

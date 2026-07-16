@@ -10,7 +10,7 @@ struct SignUpSuccessView: View {
         static let titleLineSpacing: CGFloat = 6
         static let subtitleTopPadding: CGFloat = 16
         static let subtitleLineSpacing: CGFloat = 4
-        static let referralButtonBottomPadding: CGFloat = 32
+        static let referralButtonBottomPadding: CGFloat = 18
         static let referralButtonTopPadding: CGFloat = 12
         static let referralButtonHeight: CGFloat = 56
         static let referralButtonCornerRadius: CGFloat = 32
@@ -41,7 +41,7 @@ struct SignUpSuccessView: View {
         static let referralModalInputIconTextSpacing: CGFloat = 12
         static let referralModalVerifyTopPadding: CGFloat = 16
         static let referralModalVerifyHeight: CGFloat = 56
-        static let referralModalVerifyBottomPadding: CGFloat = 24
+        static let referralModalVerifyBottomPadding: CGFloat = 10
         static let referralBackdropBlurRadius: CGFloat = 8
         static let referralBackdropScrimOpacity: Double = 0.45
         static let referralModalAnimationDuration: Double = 0.2
@@ -73,8 +73,7 @@ struct SignUpSuccessView: View {
 
                 pageContent(
                     screenWidth: geometry.size.width,
-                    safeAreaTop: geometry.safeAreaInsets.top,
-                    safeAreaBottom: geometry.safeAreaInsets.bottom
+                    safeAreaTop: geometry.safeAreaInsets.top
                 )
                 .blur(radius: isReferralModalPresented ? Metrics.referralBackdropBlurRadius : 0)
                 .animation(referralModalAnimation, value: isReferralModalPresented)
@@ -103,13 +102,13 @@ struct SignUpSuccessView: View {
             .allowsHitTesting(false)
     }
 
-    private func pageContent(screenWidth: CGFloat, safeAreaTop: CGFloat, safeAreaBottom: CGFloat) -> some View {
+    private func pageContent(screenWidth: CGFloat, safeAreaTop: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             successBackgroundImage(screenWidth: screenWidth)
 
             topContent(safeAreaTop: safeAreaTop)
 
-            bottomContent(safeAreaBottom: safeAreaBottom)
+            bottomContent
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -150,7 +149,7 @@ struct SignUpSuccessView: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func bottomContent(safeAreaBottom: CGFloat) -> some View {
+    private var bottomContent: some View {
         VStack(spacing: 0) {
             emailOptInRow
                 .padding(.bottom, Metrics.emailOptInBottomPadding)
@@ -161,7 +160,7 @@ struct SignUpSuccessView: View {
             referralButton
                 .frame(height: Metrics.referralButtonHeight)
                 .padding(.top, Metrics.referralButtonTopPadding)
-                .padding(.bottom, safeAreaBottom + Metrics.referralButtonBottomPadding)
+                .padding(.bottom, Metrics.referralButtonBottomPadding)
         }
         .padding(.horizontal, Metrics.horizontalPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
