@@ -1,6 +1,6 @@
 # Align deleted upload-file progress semantics
 
-Status: completed
+Status: needs-triage
 Type: AFK
 Priority: P2
 
@@ -28,12 +28,14 @@ move Android file-existence preflight before logical initial progress.
 
 - [x] Android missing-file send returns `NetworkError.FileNotFound`, emits no
   progress, and does not invoke transport.
-- [x] iOS missing-file upload continues to return `NetworkError.fileNotFound`,
-  emit no progress, and avoid URL loading.
+- [ ] iOS missing-file upload through `EndpointPipeline` returns
+  `NetworkError.fileNotFound`,
+  emits no progress, and avoids URL loading.
 - [x] Pre-cancelled requests retain cancellation precedence and emit no progress.
 - [x] Normal uploads still begin at `0.0`; success/retry semantics are unchanged.
-- [x] Both platform regressions are mandatory in their required-test gates.
-- [x] Focused, required, and full local gates pass with no public API changes.
+- [ ] Both platform pipeline regressions are mandatory in their required-test
+  gates.
+- [ ] Focused, required, and full local gates pass with no public API changes.
 
 ## Exclusions
 
@@ -59,3 +61,26 @@ move Android file-existence preflight before logical initial progress.
 - The full iOS CI validator remains blocked only by the intentionally untouched
   GitHub Android checkout pin (`da83944` versus `d6bb3c`); Ruby/shell syntax and
   the local required-test execution proof passed.
+
+## Final audit reopening
+
+The final ten-agent audit disproved the iOS acceptance claim. With default
+`UploadOptions`, `EndpointPipeline.validateUploadFile` returns immediately when
+`expectedFileSize` is nil, then publishes `0.0` before the managed session
+detects the missing file. The required XCTest added by this issue calls
+`URLSessionNetworkSession.upload` directly and therefore does not cover the
+pipeline publication path.
+
+Confirmed follow-up:
+
+- Add an endpoint-pipeline regression using default upload options.
+- Check file existence before initial logical progress even when no expected
+  size is supplied.
+- Register the pipeline regression in the exact SwiftPM required-test mirror.
+
+Rejected audit candidates:
+
+- A real `XCTSkip` reports `Executed 1 test, with 1 test skipped and 0 failures`;
+  it does not match the gate's exact success summary and is rejected.
+- Deletion after Android's preflight while `send` is already entering OkHttp is
+  the previously excluded stronger atomic-filesystem/TOCTOU guarantee.
