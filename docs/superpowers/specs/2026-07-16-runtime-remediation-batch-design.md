@@ -195,9 +195,12 @@ Retired sign-out preserves consume-first semantics:
    closed-client validation.
 4. Execute transport.
 5. Resolve the transport result without publishing it.
-6. Perform one cancellation checkpoint.
-7. Cancellation visible at that checkpoint wins. Passing it commits the exact
-   accepted `2xx`/`401` result or original failure, which later cancellation
+6. Preserve an exact platform-fatal failure as dominant; it is not a
+   recoverable request outcome and is never rewritten as cancellation.
+7. For an accepted response, HTTP failure, or ordinary transport failure,
+   perform one cancellation checkpoint.
+8. Cancellation visible at that checkpoint wins. Passing it commits the exact
+   accepted `2xx`/`401` result or ordinary failure, which later cancellation
    cannot rewrite.
 
 Local sign-out and authorization consumption never roll back.
@@ -260,6 +263,11 @@ and caches are never closed or evicted by Mavio.
 
 ## Delivery Phases
 
+0. **Validator prerequisite:** repair the pre-existing iOS required-test mirror
+   drift (`G2-A`) before any phase adds a new iOS required identity. This is a
+   governance prerequisite only; it does not reclassify or reorder the runtime
+   defect priorities below. `G2-A` is the sole owner of the baseline mirror
+   repair.
 1. **P1 production:** login commit admission, Android coordinator-local scope
    lifecycle, Android OkHttp throwable ownership.
 2. **P1 guardrails:** Android fail-closed required tasks and deterministic
