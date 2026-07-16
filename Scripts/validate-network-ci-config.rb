@@ -191,6 +191,10 @@ IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS = [
 G2A_BASH = "/bin/bash"
 G2A_SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 G2A_DISPATCH_MARKER = 'if [[ "${1:-}" == "__run_phase" ]]; then'
+G2A_PROFILES = [
+  { name: "clean local", env: {} },
+  { name: "GitHub Actions CI", env: { "CI" => "true", "GITHUB_ACTIONS" => "true" } }
+].freeze
 IOS_APP_REAL_BACKEND_CONFIGURATION_REQUIRED_TESTS = [
   "testLoadRequiresExplicitVerificationCodeByDefault()",
   "testLoadRequiresExplicitBaseURLInReleaseGateMode()"
@@ -224,11 +228,50 @@ def fetch_path(object, *keys)
   end
 end
 
+class G2AValidationFailure < StandardError
+  attr_reader :stage
+
+  def initialize(stage, message)
+    @stage = stage
+    super(message)
+  end
+end
+
+def with_g2a_failure_stage(stage)
+  previous_stage = Thread.current[:g2a_failure_stage]
+  Thread.current[:g2a_failure_stage] = stage
+  yield
+ensure
+  Thread.current[:g2a_failure_stage] = previous_stage
+end
+
 def assert(condition, message)
   return if condition
 
+  stage = Thread.current[:g2a_failure_stage]
+  raise G2AValidationFailure.new(stage, message) if stage
+
   warn "error: #{message}"
   exit 1
+end
+
+def capture_g2a_failure
+  yield
+  nil
+rescue G2AValidationFailure => failure
+  failure
+end
+
+def assert_g2a_failure(expected_stage, label, expected_message: nil)
+  failure = capture_g2a_failure { yield }
+  assert(failure, "#{label} was accepted")
+  assert(failure.stage == expected_stage,
+         "#{label} failed at #{failure.stage.inspect}, expected #{expected_stage.inspect}: #{failure.message}")
+  if expected_message
+    assert(failure.message == expected_message,
+           "#{label} failed with #{failure.message.inspect}, expected #{expected_message.inspect}")
+  end
+  failure
 end
 
 def exits_with_status?(expected_status)
@@ -1061,33 +1104,40 @@ def capture_g2a_script(script_path, *arguments, tmpdir:, env: {})
   )
 end
 
-def runtime_package_filters(script_path, tmpdir:, label:)
+def runtime_package_filters(script_path, tmpdir:, label:, env: {})
   stdout, stderr, status = capture_g2a_script(
     script_path,
     "__ios_package_required_swift_test_filters",
-    tmpdir: tmpdir
+    tmpdir: tmpdir,
+    env: env
   )
-  assert(status.success?, "#{label} hidden package registry failed: #{stdout}\n#{stderr}")
+  with_g2a_failure_stage(:capture) do
+    assert(status.success?, "#{label} hidden package registry failed: #{stdout}\n#{stderr}")
+  end
   identities = stdout.lines.map(&:strip).reject(&:empty?)
-  validate_required_test_identities(identities, label)
+  with_g2a_failure_stage(:identity) do
+    validate_required_test_identities(identities, label)
+  end
 end
 
-def runtime_shell_function(script_path, name, tmpdir:, label:)
+def runtime_shell_function(script_path, name, tmpdir:, label:, env: {})
   command = <<~'BASH'
     target_function=$1
     set -- __run_phase builtin declare -f -- "$target_function"
     . "$0"
   BASH
   stdout, stderr, status = Open3.capture3(
-    g2a_probe_environment(tmpdir),
+    g2a_probe_environment(tmpdir, env),
     G2A_BASH, "--noprofile", "--norc", "-c", command, script_path, name,
     stdin_data: "",
     unsetenv_others: true
   )
-  assert(status.success?, "#{label} effective function #{name} failed: #{stdout}\n#{stderr}")
-  declaration_pattern = /\A#{Regexp.escape(name)} \(\) \n\{ \n.*\n\}\n?\z/m
-  assert(stdout.match?(declaration_pattern),
-         "#{label} effective function #{name} contained output outside its Bash declaration")
+  with_g2a_failure_stage(:capture) do
+    assert(status.success?, "#{label} effective function #{name} failed: #{stdout}\n#{stderr}")
+    declaration_pattern = /\A#{Regexp.escape(name)} \(\) \n\{ \n.*\n\}\n?\z/m
+    assert(stdout.match?(declaration_pattern),
+           "#{label} effective function #{name} contained output outside its Bash declaration")
+  end
   stdout
 end
 
@@ -1110,7 +1160,9 @@ def write_g2a_runner_fixture(source, runner_name:, override:, tmpdir:, label:)
     G2A_BASH, "--noprofile", "--norc", "-n", fixture_path,
     stdin_data: ""
   )
-  assert(status.success?, "#{label} fixture is invalid Bash: #{stderr}")
+  with_g2a_failure_stage(:syntax) do
+    assert(status.success?, "#{label} fixture is invalid Bash: #{stderr}")
+  end
   fixture_path
 end
 
@@ -1118,7 +1170,7 @@ def run_g2a_phase(script_path, phase, tmpdir:, env: {})
   capture_g2a_script(script_path, "__run_phase", phase, tmpdir: tmpdir, env: env)
 end
 
-def runtime_app_registry_from_override(registry, override, tmpdir:, label:)
+def runtime_app_registry_from_override(registry, override, tmpdir:, label:, env: {})
   fixture = write_g2a_runner_fixture(
     registry.fetch(:runner_source),
     runner_name: registry.fetch(:runner_name),
@@ -1130,7 +1182,8 @@ def runtime_app_registry_from_override(registry, override, tmpdir:, label:)
     fixture,
     registry.fetch(:function_name),
     tmpdir: tmpdir,
-    label: label
+    label: label,
+    env: env
   )
   parse_required_test_registry(effective_function, format: :ruby_map, label: label)
 end
@@ -1358,7 +1411,8 @@ def ripper_unapproved_required_tests_call?(node)
 end
 
 def parse_required_test_registry(source, format:, label:)
-  identities = case format
+  identities = with_g2a_failure_stage(:parser) do
+    case format
                when :ruby_map
                  program = embedded_ruby_program(source, label)
                  sexp = Ripper.sexp(program)
@@ -1421,14 +1475,19 @@ def parse_required_test_registry(source, format:, label:)
                  end
                else
                  assert(false, "unsupported required-test registry format #{format.inspect}")
-               end
+    end
+  end
 
-  validate_required_test_identities(identities, label)
+  with_g2a_failure_stage(:identity) do
+    validate_required_test_identities(identities, label)
+  end
 end
 
 def required_test_registry_difference(label, expected, actual)
-  validate_required_test_identities(expected, "#{label} expected registry")
-  validate_required_test_identities(actual, "#{label} live registry")
+  with_g2a_failure_stage(:identity) do
+    validate_required_test_identities(expected, "#{label} expected registry")
+    validate_required_test_identities(actual, "#{label} live registry")
+  end
   missing = (expected.to_set - actual.to_set).to_a.sort
   extra = (actual.to_set - expected.to_set).to_a.sort
   return nil if missing.empty? && extra.empty?
@@ -1441,44 +1500,52 @@ end
 def assert_ios_required_test_registry_mirrors
   unit_runner = File.join(ROOT, "Scripts/run-network-unit-tests.sh")
   coverage_runner = File.join(ROOT, "Scripts/run-network-coverage.sh")
-  package_live = nil
-  unit_live = nil
-  coverage_live = nil
-  Dir.mktmpdir("g2a-live-registries") do |tmpdir|
-    package_live = runtime_package_filters(
-      unit_runner,
-      tmpdir: tmpdir,
-      label: "iOS package required-test registry"
-    )
-    unit_function = runtime_shell_function(
-      unit_runner,
-      "assert_ios_app_xctest_executed",
-      tmpdir: tmpdir,
-      label: "iOS app unit required-test registry"
-    )
-    unit_live = parse_required_test_registry(
-      unit_function,
-      format: :ruby_map,
-      label: "iOS app unit required-test registry"
-    ).reject { |identity| identity.start_with?("RealBackendConfigurationTests/") }
-    coverage_function = runtime_shell_function(
-      coverage_runner,
-      "assert_ios_app_coverage_xctest_executed",
-      tmpdir: tmpdir,
-      label: "iOS app coverage required-test registry"
-    )
-    coverage_live = parse_required_test_registry(
-      coverage_function,
-      format: :ruby_map,
-      label: "iOS app coverage required-test registry"
-    )
-  end
   app_expected = IOS_APP_NETWORK_WIRING_REQUIRED_TESTS.map { |test| "NetworkWiringTests/#{test}" }
-  differences = [
-    required_test_registry_difference("iOS package", IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, package_live),
-    required_test_registry_difference("iOS app unit", app_expected, unit_live),
-    required_test_registry_difference("iOS app coverage", app_expected, coverage_live)
-  ].compact
+  differences = G2A_PROFILES.flat_map do |profile|
+    package_live = nil
+    unit_live = nil
+    coverage_live = nil
+    Dir.mktmpdir("g2a-live-registries") do |tmpdir|
+      profile_label = profile.fetch(:name)
+      profile_env = profile.fetch(:env)
+      package_live = runtime_package_filters(
+        unit_runner,
+        tmpdir: tmpdir,
+        label: "iOS package required-test registry [#{profile_label}]",
+        env: profile_env
+      )
+      unit_function = runtime_shell_function(
+        unit_runner,
+        "assert_ios_app_xctest_executed",
+        tmpdir: tmpdir,
+        label: "iOS app unit required-test registry [#{profile_label}]",
+        env: profile_env
+      )
+      unit_live = parse_required_test_registry(
+        unit_function,
+        format: :ruby_map,
+        label: "iOS app unit required-test registry [#{profile_label}]"
+      ).reject { |identity| identity.start_with?("RealBackendConfigurationTests/") }
+      coverage_function = runtime_shell_function(
+        coverage_runner,
+        "assert_ios_app_coverage_xctest_executed",
+        tmpdir: tmpdir,
+        label: "iOS app coverage required-test registry [#{profile_label}]",
+        env: profile_env
+      )
+      coverage_live = parse_required_test_registry(
+        coverage_function,
+        format: :ruby_map,
+        label: "iOS app coverage required-test registry [#{profile_label}]"
+      )
+    end
+    profile_label = profile.fetch(:name)
+    [
+      required_test_registry_difference("iOS package [#{profile_label}]", IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, package_live),
+      required_test_registry_difference("iOS app unit [#{profile_label}]", app_expected, unit_live),
+      required_test_registry_difference("iOS app coverage [#{profile_label}]", app_expected, coverage_live)
+    ].compact
+  end
   assert(differences.empty?, differences.join("\n"))
 end
 
@@ -1670,8 +1737,24 @@ def assert_required_test_registry_mutation_behavior
         }
       BASH
       expected: IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS
+    },
+    "ci_conditional" => {
+      override: <<~'BASH',
+        if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+          ios_package_required_swift_test_filters() {
+            printf '%s\n' 'SyntheticRequiredTests/testCIConditionalBinding'
+          }
+        fi
+      BASH
+      expected: IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS,
+      expected_by_profile: {
+        "GitHub Actions CI" => ["SyntheticRequiredTests/testCIConditionalBinding"]
+      }
     }
   }
+  G2A_PROFILES.each do |profile|
+    profile_name = profile.fetch(:name)
+    profile_env = profile.fetch(:env)
   runtime_controls.each do |name, control|
     Dir.mktmpdir("g2a-runtime-control") do |tmpdir|
       runner = write_g2a_runner_fixture(
@@ -1679,24 +1762,27 @@ def assert_required_test_registry_mutation_behavior
         runner_name: "run-network-unit-tests.sh",
         override: control.fetch(:override),
         tmpdir: tmpdir,
-        label: "#{name} runtime binding control"
+        label: "#{name} runtime binding control [#{profile_name}]"
       )
+      expected = control.fetch(:expected_by_profile, {}).fetch(profile_name, control.fetch(:expected))
       runtime_identities = runtime_package_filters(
         runner,
         tmpdir: tmpdir,
-        label: "#{name} runtime binding control"
+        label: "#{name} runtime binding control [#{profile_name}]",
+        env: profile_env
       )
-      assert(runtime_identities == control.fetch(:expected),
-             "#{name} runtime binding control produced #{runtime_identities.inspect}")
+      assert(runtime_identities == expected,
+             "#{name} runtime binding control [#{profile_name}] produced #{runtime_identities.inspect}")
       effective_function = runtime_shell_function(
         runner,
         "ios_package_required_swift_test_filters",
         tmpdir: tmpdir,
-        label: "#{name} runtime binding control"
+        label: "#{name} runtime binding control [#{profile_name}]",
+        env: profile_env
       )
-      control.fetch(:expected).each do |identity|
+      expected.each do |identity|
         assert(effective_function.include?(identity),
-               "#{name} effective function omitted runtime identity #{identity}")
+               "#{name} effective function [#{profile_name}] omitted runtime identity #{identity}")
       end
     end
   end
@@ -1710,18 +1796,20 @@ def assert_required_test_registry_mutation_behavior
       unit_runner,
       "assert_ios_app_xctest_executed",
       tmpdir: tmpdir,
-      label: "iOS app unit mutation baseline"
+      label: "iOS app unit mutation baseline [#{profile_name}]",
+      env: profile_env
     )
     coverage_guard = runtime_shell_function(
       coverage_runner,
       "assert_ios_app_coverage_xctest_executed",
       tmpdir: tmpdir,
-      label: "iOS app coverage mutation baseline"
+      label: "iOS app coverage mutation baseline [#{profile_name}]",
+      env: profile_env
     )
   end
   registries = [
     {
-      label: "iOS app unit",
+      label: "iOS app unit [#{profile_name}]",
       format: :ruby_map,
       source: unit_guard,
       runner_source: unit_body,
@@ -1732,7 +1820,7 @@ def assert_required_test_registry_mutation_behavior
       end
     },
     {
-      label: "iOS app coverage",
+      label: "iOS app coverage [#{profile_name}]",
       format: :ruby_map,
       source: coverage_guard,
       runner_source: coverage_body,
@@ -1743,6 +1831,7 @@ def assert_required_test_registry_mutation_behavior
   ]
 
   %i[missing_middle extra rename class_substitution].each do |mutation|
+    package_label = "iOS package [#{profile_name}]"
     mutated_identities = mutate_required_test_identities(IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, mutation)
     Dir.mktmpdir("g2a-package-registry-mutation") do |tmpdir|
       fixture = write_g2a_runner_fixture(
@@ -1750,10 +1839,15 @@ def assert_required_test_registry_mutation_behavior
         runner_name: "run-network-unit-tests.sh",
         override: g2a_package_filter_override(mutated_identities),
         tmpdir: tmpdir,
-        label: "iOS package #{mutation} mutation"
+        label: "#{package_label} #{mutation} mutation"
       )
-      actual = runtime_package_filters(fixture, tmpdir: tmpdir, label: "iOS package #{mutation} mutation")
-      difference = required_test_registry_difference("iOS package", IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, actual)
+      actual = runtime_package_filters(
+        fixture,
+        tmpdir: tmpdir,
+        label: "#{package_label} #{mutation} mutation",
+        env: profile_env
+      )
+      difference = required_test_registry_difference(package_label, IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, actual)
       missing, extra = expected_required_test_registry_mutation_difference(
         format: :package,
         mutation: mutation,
@@ -1761,27 +1855,81 @@ def assert_required_test_registry_mutation_behavior
       )
       missing_text = missing.empty? ? "none" : missing.sort.join(", ")
       extra_text = extra.empty? ? "none" : extra.sort.join(", ")
-      expected_difference = "iOS package expected/live #{IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS.length}/#{actual.length}; " \
+      expected_difference = "#{package_label} expected/live #{IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS.length}/#{actual.length}; " \
         "missing: #{missing_text}; extra: #{extra_text}"
       assert(difference == expected_difference,
-             "iOS package #{mutation} runtime mutation reported #{difference.inspect}")
+             "#{package_label} #{mutation} runtime mutation reported #{difference.inspect}")
     end
   end
   %i[malformed_token duplicate_display_name duplicate_declaration].each do |mutation|
+    package_label = "iOS package [#{profile_name}]"
     mutated_identities = mutate_required_test_identities(IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, mutation)
-    rejected = exits_with_status?(1) do
+    expected_message = case mutation
+                       when :malformed_token
+                         "#{package_label} #{mutation} mutation contains malformed required-test identity \"malformed token\""
+                       when :duplicate_display_name
+                         test_name = IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS.first.split("/", 2).fetch(1)
+                         "#{package_label} #{mutation} mutation contains duplicate required-test display name #{test_name}"
+                       when :duplicate_declaration
+                         identity = IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS.fetch(
+                           IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS.length / 2
+                         )
+                         "#{package_label} #{mutation} mutation contains duplicate required-test identity #{identity}"
+                       end
+    assert_g2a_failure(
+      :identity,
+      "#{package_label} #{mutation} mutation",
+      expected_message: expected_message
+    ) do
       Dir.mktmpdir("g2a-package-invalid-mutation") do |tmpdir|
         fixture = write_g2a_runner_fixture(
           unit_body,
           runner_name: "run-network-unit-tests.sh",
           override: g2a_package_filter_override(mutated_identities),
           tmpdir: tmpdir,
-          label: "iOS package #{mutation} mutation"
+          label: "#{package_label} #{mutation} mutation"
         )
-        runtime_package_filters(fixture, tmpdir: tmpdir, label: "iOS package #{mutation} mutation")
+        runtime_package_filters(
+          fixture,
+          tmpdir: tmpdir,
+          label: "#{package_label} #{mutation} mutation",
+          env: profile_env
+        )
       end
     end
-    assert(rejected, "iOS package #{mutation} runtime mutation was accepted")
+  end
+  wrong_stage_failure = capture_g2a_failure do
+    Dir.mktmpdir("g2a-wrong-stage-control") do |tmpdir|
+      write_g2a_runner_fixture(
+        unit_body,
+        runner_name: "run-network-unit-tests.sh",
+        override: "#{g2a_package_filter_override(["malformed token"])}\nif true; then",
+        tmpdir: tmpdir,
+        label: "iOS package [#{profile_name}] wrong-stage masking control"
+      )
+    end
+  end
+  assert(wrong_stage_failure&.stage == :syntax,
+         "iOS package [#{profile_name}] wrong-stage control did not fail at syntax: " \
+           "#{wrong_stage_failure&.stage.inspect}")
+  assert(wrong_stage_failure.stage != :identity,
+         "iOS package [#{profile_name}] wrong-stage syntax failure satisfied an identity rejection")
+  unterminated_heredoc = replace_registry_mutation_source_once(
+    g2a_package_filter_override(IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS),
+    "\nEOF\n",
+    "\n",
+    "iOS package [#{profile_name}] unterminated heredoc mutation"
+  )
+  assert_g2a_failure(:syntax, "iOS package [#{profile_name}] unterminated heredoc mutation") do
+    Dir.mktmpdir("g2a-package-unterminated-heredoc") do |tmpdir|
+      write_g2a_runner_fixture(
+        unit_body,
+        runner_name: "run-network-unit-tests.sh",
+        override: unterminated_heredoc,
+        tmpdir: tmpdir,
+        label: "iOS package [#{profile_name}] unterminated heredoc mutation"
+      )
+    end
   end
   Dir.mktmpdir("g2a-package-reorder-control") do |tmpdir|
     reordered = mutate_required_test_identities(IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, :reorder)
@@ -1790,11 +1938,16 @@ def assert_required_test_registry_mutation_behavior
       runner_name: "run-network-unit-tests.sh",
       override: g2a_package_filter_override(reordered),
       tmpdir: tmpdir,
-      label: "iOS package reorder control"
+      label: "iOS package reorder control [#{profile_name}]"
     )
-    actual = runtime_package_filters(fixture, tmpdir: tmpdir, label: "iOS package reorder control")
-    assert(required_test_registry_difference("iOS package", IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, actual).nil?,
-           "iOS package reorder control changed the exact set")
+    actual = runtime_package_filters(
+      fixture,
+      tmpdir: tmpdir,
+      label: "iOS package reorder control [#{profile_name}]",
+      env: profile_env
+    )
+    assert(required_test_registry_difference("iOS package [#{profile_name}]", IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS, actual).nil?,
+           "iOS package reorder control [#{profile_name}] changed the exact set")
   end
 
   [
@@ -1813,22 +1966,27 @@ def assert_required_test_registry_mutation_behavior
         runner_name: runner_name,
         override: override,
         tmpdir: tmpdir,
-        label: "#{phase_name} runtime override"
+        label: "#{phase_name} runtime override [#{profile_name}]"
       )
       effective_phase = runtime_shell_function(
         fixture,
         phase_name,
         tmpdir: tmpdir,
-        label: "#{phase_name} runtime override"
+        label: "#{phase_name} runtime override [#{profile_name}]",
+        env: profile_env
       )
       assert(!effective_phase.include?(guard_name),
              "#{phase_name} runtime override unexpectedly retained #{guard_name}")
-      _stdout, stderr, status = run_g2a_phase(fixture, phase_name, tmpdir: tmpdir)
+      _stdout, stderr, status = run_g2a_phase(
+        fixture,
+        phase_name,
+        tmpdir: tmpdir,
+        env: profile_env
+      )
       assert(status.success?, "#{phase_name} runtime no-op override failed: #{stderr}")
     end
   end
 
-  accepted_separator_controls = []
   registries.select { |registry| registry.fetch(:format) == :ruby_map }.each do |registry|
     identities = parse_required_test_registry(
       registry.fetch(:source),
@@ -1847,28 +2005,29 @@ def assert_required_test_registry_mutation_behavior
         registry,
         separator_control,
         tmpdir: tmpdir,
-        label: "#{registry.fetch(:label)} separator-format control"
+        label: "#{registry.fetch(:label)} separator-format control",
+        env: profile_env
       )
     end
     assert(control_identities == identities,
            "#{registry.fetch(:label)} separator-format control changed parsed identities")
-    construction_rejected = exits_with_status?(1) do
-      mutate_required_test_registry(
-        separator_control,
-        format: registry.fetch(:format),
-        mutation: :moved_seen_marker,
-        identities: identities
-      )
+    assert_g2a_failure(
+      :construction,
+      "#{registry.fetch(:label)} moved seen-marker construction control"
+    ) do
+      with_g2a_failure_stage(:construction) do
+        mutate_required_test_registry(
+          separator_control,
+          format: registry.fetch(:format),
+          mutation: :moved_seen_marker,
+          identities: identities
+        )
+      end
     end
-    accepted_separator_controls << registry.fetch(:label) unless construction_rejected
   end
-  assert(accepted_separator_controls.empty?,
-         "moved seen-marker mutation construction accepted unmatched separator for: " \
-           "#{accepted_separator_controls.join(", ")}")
 
   comparison_mutations = %i[missing_middle extra rename class_substitution]
   base_parser_mutations = %i[duplicate_display_name malformed_token duplicate_declaration unterminated_map]
-  accepted_assignment_mutations = []
   registries.select { |registry| registry.fetch(:format) == :ruby_map }.each do |registry|
     identities = parse_required_test_registry(
       registry.fetch(:source),
@@ -1887,7 +2046,8 @@ def assert_required_test_registry_mutation_behavior
         registry,
         commented,
         tmpdir: tmpdir,
-        label: "#{registry.fetch(:label)} commented registry probe"
+        label: "#{registry.fetch(:label)} commented registry probe",
+        env: profile_env
       )
     end
     if required_test_registry_difference(registry.fetch(:label), registry.fetch(:expected), commented_actual).nil?
@@ -1900,23 +2060,20 @@ def assert_required_test_registry_mutation_behavior
         mutation: mutation,
         identities: identities
       )
-      rejected = exits_with_status?(1) do
+      assert_g2a_failure(:parser, "#{registry.fetch(:label)} #{mutation} probe") do
         Dir.mktmpdir("g2a-app-assignment-mutation") do |tmpdir|
           runtime_app_registry_from_override(
             registry,
             mutated,
             tmpdir: tmpdir,
-            label: "#{registry.fetch(:label)} #{mutation} probe"
+            label: "#{registry.fetch(:label)} #{mutation} probe",
+            env: profile_env
           )
         end
       end
-      accepted_assignment_mutations << "#{registry.fetch(:label)} #{mutation}" unless rejected
     end
   end
-  assert(accepted_assignment_mutations.empty?,
-         "required_tests assignment mutation(s) accepted: #{accepted_assignment_mutations.join(", ")}")
 
-  accepted_parser_mutations = []
   registries.each do |registry|
     identities = parse_required_test_registry(
       registry.fetch(:source),
@@ -1936,7 +2093,8 @@ def assert_required_test_registry_mutation_behavior
           registry,
           mutated,
           tmpdir: tmpdir,
-          label: "#{registry.fetch(:label)} #{mutation} probe"
+          label: "#{registry.fetch(:label)} #{mutation} probe",
+          env: profile_env
         )
       end
       difference = required_test_registry_difference(registry.fetch(:label), registry.fetch(:expected), actual)
@@ -1950,7 +2108,7 @@ def assert_required_test_registry_mutation_behavior
       expected_difference = "#{registry.fetch(:label)} expected/live #{registry.fetch(:expected).length}/#{actual.length}; " \
         "missing: #{missing_text}; extra: #{extra_text}"
       assert(difference == expected_difference,
-             "#{registry.fetch(:label)} #{mutation} mutation reported #{difference.inspect}, expected #{expected_difference.inspect}")
+             "#{registry.fetch(:label)} #{mutation} mutation reported #{difference.inspect}")
     end
     parser_mutations = base_parser_mutations + %i[
       duplicate_suite_declaration
@@ -1967,32 +2125,49 @@ def assert_required_test_registry_mutation_behavior
         mutation: mutation,
         identities: identities
       )
-      rejected = exits_with_status?(1) do
+      expected_stage = mutation == :duplicate_display_name ? :identity : :parser
+      probe_label = "#{registry.fetch(:label)} #{mutation} probe"
+      middle_identity = identities.fetch(identities.length / 2)
+      suite, test_name = middle_identity.split("/", 2)
+      expected_message = case mutation
+                         when :duplicate_display_name
+                           first_test = identities.first.split("/", 2).fetch(1)
+                           "#{probe_label} contains duplicate required-test display name #{first_test}"
+                         when :malformed_token
+                           "#{probe_label} contains malformed required-test identity #{suite}/malformed token"
+                         when :duplicate_declaration
+                           "#{probe_label} suite #{suite} contains duplicate key #{test_name}"
+                         when :unterminated_map
+                           "#{probe_label} contains malformed embedded Ruby"
+                         end
+      assert_g2a_failure(
+        expected_stage,
+        probe_label,
+        expected_message: expected_message
+      ) do
         Dir.mktmpdir("g2a-app-parser-mutation") do |tmpdir|
           runtime_app_registry_from_override(
             registry,
             mutated,
             tmpdir: tmpdir,
-            label: "#{registry.fetch(:label)} #{mutation} probe"
+            label: "#{registry.fetch(:label)} #{mutation} probe",
+            env: profile_env
           )
         end
       end
-      accepted_parser_mutations << "#{registry.fetch(:label)} #{mutation}" unless rejected
     end
   end
-  assert(accepted_parser_mutations.empty?,
-         "required-test parser mutation(s) accepted: #{accepted_parser_mutations.join(", ")}")
+  end
 
   duplicate_expected = IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS.dup
   duplicate_expected.insert(1, duplicate_expected.first)
-  rejected = exits_with_status?(1) do
+  assert_g2a_failure(:identity, "iOS package duplicate expected probe") do
     required_test_registry_difference(
       "iOS package duplicate expected probe",
       duplicate_expected,
       IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS
     )
   end
-  assert(rejected, "iOS package duplicate expected identity was accepted")
 end
 
 def assert_redaction_behavior(path)
@@ -2290,10 +2465,12 @@ def write_g2a_executable(path, contents)
   File.write(path, contents)
   FileUtils.chmod(0o755, path)
   _stdout, stderr, status = Open3.capture3(G2A_BASH, "--noprofile", "--norc", "-n", path)
-  assert(status.success?, "invalid G2-A executable fixture #{File.basename(path)}: #{stderr}")
+  with_g2a_failure_stage(:syntax) do
+    assert(status.success?, "invalid G2-A executable fixture #{File.basename(path)}: #{stderr}")
+  end
 end
 
-def assert_g2a_xctest_phase_behavior(runner_source:, runner_name:, phase:, suite_tests:, label:, coverage: false)
+def assert_g2a_xctest_phase_behavior(runner_source:, runner_name:, phase:, suite_tests:, label:, coverage: false, env: {})
   first_suite, first_tests = suite_tests.first
   skipped_test = "#{first_suite}.#{first_tests.first}"
   missing_test = "#{first_suite}.#{first_tests.last}"
@@ -2358,9 +2535,16 @@ def assert_g2a_xctest_phase_behavior(runner_source:, runner_name:, phase:, suite
 
     coverage_env = {}
     if coverage
-      source_path = File.join(tmpdir, "mavio_ios", "Mavio", "Networking", "G2ACoverage.swift")
-      FileUtils.mkdir_p(File.dirname(source_path))
-      File.write(source_path, "struct G2ACoverage {}\n")
+      source_paths = %w[
+        Mavio/Networking/G2ACoverage.swift
+        Mavio/Requests/G2ACoverage.swift
+        Mavio/App/ContentView.swift
+        Mavio/Domain/UserCore.swift
+      ].map { |path| File.join(tmpdir, "mavio_ios", path) }
+      source_paths.each do |source_path|
+        FileUtils.mkdir_p(File.dirname(source_path))
+        File.write(source_path, "struct G2ACoverage {}\n")
+      end
       coverage_json = File.join(tmpdir, "coverage.json")
       File.write(coverage_json, JSON.generate(
         "targets" => [{
@@ -2368,7 +2552,9 @@ def assert_g2a_xctest_phase_behavior(runner_source:, runner_name:, phase:, suite
           "lineCoverage" => 1.0,
           "coveredLines" => 1,
           "executableLines" => 1,
-          "files" => [{ "path" => source_path, "coveredLines" => 1, "executableLines" => 1 }]
+          "files" => source_paths.map do |source_path|
+            { "path" => source_path, "coveredLines" => 1, "executableLines" => 1 }
+          end
         }]
       ))
       coverage_env = {
@@ -2384,7 +2570,7 @@ def assert_g2a_xctest_phase_behavior(runner_source:, runner_name:, phase:, suite
         runner,
         phase,
         tmpdir: tmpdir,
-        env: coverage_env.merge(
+        env: env.merge(coverage_env).merge(
           "PATH" => "#{bin_dir}:#{G2A_SYSTEM_PATH}",
           "MAVIO_IOS_TEST_DESTINATION" => "platform=iOS Simulator,name=G2A",
           "G2A_XCRESULT_JSON" => fixture_paths.fetch(name)
@@ -2392,32 +2578,18 @@ def assert_g2a_xctest_phase_behavior(runner_source:, runner_name:, phase:, suite
       )
       results[name] = [status.success?, stdout, stderr]
     end
-    assert(statuses.fetch("passed").first,
-           "#{label} passed phase fixture failed: #{statuses.fetch("passed").drop(1).join("\n")}")
-    accepted = %w[skipped failed missing zero].select { |name| statuses.fetch(name).first }
-    assert(accepted.empty?, "#{label} phase accepted rejected XCTest fixture(s): #{accepted.join(", ")}")
+    with_g2a_failure_stage(:behavior) do
+      assert(statuses.fetch("passed").first,
+             "#{label} passed phase fixture failed: #{statuses.fetch("passed").drop(1).join("\n")}")
+      accepted = %w[skipped failed missing zero].select { |name| statuses.fetch(name).first }
+      assert(accepted.empty?, "#{label} phase accepted rejected XCTest fixture(s): #{accepted.join(", ")}")
+    end
   end
 end
 
 def assert_ios_app_xctest_guard_behavior
   body = script("Scripts/run-network-unit-tests.sh")
   runner = File.join(ROOT, "Scripts/run-network-unit-tests.sh")
-  function = nil
-  phase = nil
-  Dir.mktmpdir("g2a-unit-effective-functions") do |tmpdir|
-    function = runtime_shell_function(
-      runner,
-      "assert_ios_app_xctest_executed",
-      tmpdir: tmpdir,
-      label: "iOS app unit guard"
-    )
-    phase = runtime_shell_function(
-      runner,
-      "phase_ios_app_network_wiring_tests",
-      tmpdir: tmpdir,
-      label: "iOS app unit phase"
-    )
-  end
   test_source = script("MavioTests/NetworkWiringTests.swift")
   missing_source_tests = IOS_APP_NETWORK_WIRING_REQUIRED_TESTS.reject do |test_name|
     method_name = test_name.delete_suffix("()")
@@ -2425,6 +2597,28 @@ def assert_ios_app_xctest_guard_behavior
   end
   assert(missing_source_tests.empty?,
          "iOS app required-test manifest references missing NetworkWiringTests methods: #{missing_source_tests.join(", ")}")
+
+  G2A_PROFILES.each do |profile|
+    profile_name = profile.fetch(:name)
+    profile_env = profile.fetch(:env)
+    function = nil
+    phase = nil
+    Dir.mktmpdir("g2a-unit-effective-functions") do |tmpdir|
+      function = runtime_shell_function(
+        runner,
+        "assert_ios_app_xctest_executed",
+        tmpdir: tmpdir,
+        label: "iOS app unit guard [#{profile_name}]",
+        env: profile_env
+      )
+      phase = runtime_shell_function(
+        runner,
+        "phase_ios_app_network_wiring_tests",
+        tmpdir: tmpdir,
+        label: "iOS app unit phase [#{profile_name}]",
+        env: profile_env
+      )
+    end
 
   assert(phase.include?("-resultBundlePath"),
          "run-network-unit-tests.sh iOS app XCTest phase must write an xcresult bundle")
@@ -2465,8 +2659,10 @@ def assert_ios_app_xctest_guard_behavior
       "NetworkWiringTests" => IOS_APP_NETWORK_WIRING_REQUIRED_TESTS,
       "RealBackendConfigurationTests" => IOS_APP_REAL_BACKEND_CONFIGURATION_REQUIRED_TESTS
     },
-    label: "run-network-unit-tests.sh iOS app"
+    label: "run-network-unit-tests.sh iOS app [#{profile_name}]",
+    env: profile_env
   )
+  end
 end
 
 def assert_exact_jdk17_selection_behavior
@@ -2536,6 +2732,9 @@ end
 def assert_ios_package_swift_test_guard_behavior
   body = script("Scripts/run-network-unit-tests.sh")
   runner_path = File.join(ROOT, "Scripts/run-network-unit-tests.sh")
+  G2A_PROFILES.each do |profile|
+  profile_name = profile.fetch(:name)
+  profile_env = profile.fetch(:env)
   filter_function = nil
   function = nil
   phase = nil
@@ -2544,25 +2743,29 @@ def assert_ios_package_swift_test_guard_behavior
     required_filters = runtime_package_filters(
       runner_path,
       tmpdir: tmpdir,
-      label: "iOS package behavior registry"
+      label: "iOS package behavior registry [#{profile_name}]",
+      env: profile_env
     )
     filter_function = runtime_shell_function(
       runner_path,
       "ios_package_required_swift_test_filters",
       tmpdir: tmpdir,
-      label: "iOS package filter function"
+      label: "iOS package filter function [#{profile_name}]",
+      env: profile_env
     )
     function = runtime_shell_function(
       runner_path,
       "assert_ios_package_swift_tests_executed",
       tmpdir: tmpdir,
-      label: "iOS package guard"
+      label: "iOS package guard [#{profile_name}]",
+      env: profile_env
     )
     phase = runtime_shell_function(
       runner_path,
       "phase_ios_package_tests",
       tmpdir: tmpdir,
-      label: "iOS package phase"
+      label: "iOS package phase [#{profile_name}]",
+      env: profile_env
     )
   end
 
@@ -2579,7 +2782,7 @@ def assert_ios_package_swift_test_guard_behavior
          "run-network-unit-tests.sh iOS package guard must list exact required SwiftPM tests and execute them through anchored filters")
 
   assert(required_filters == IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS,
-         "run-network-unit-tests.sh effective iOS package filters differ from the required mirror")
+         "run-network-unit-tests.sh effective iOS package filters [#{profile_name}] differ from the required mirror")
   required_filters.each do |filter|
     assert(filter_function.include?(filter), "run-network-unit-tests.sh iOS package required filters missing #{filter}")
   end
@@ -2641,40 +2844,49 @@ def assert_ios_package_swift_test_guard_behavior
         runner,
         "phase_ios_package_tests",
         tmpdir: tmpdir,
-        env: {
+        env: profile_env.merge(
           "PATH" => "#{bin_dir}:#{G2A_SYSTEM_PATH}",
           "G2A_PACKAGE_CASE" => name,
           "G2A_PACKAGE_TARGET" => target
-        }
+        )
       )
       results[name] = [status.success?, stdout, stderr]
     end
-    assert(statuses.fetch("passed").first,
-           "iOS package passed phase fixture failed: #{statuses.fetch("passed").drop(1).join("\n")}")
-    accepted = %w[missing zero skipped failed].select { |name| statuses.fetch(name).first }
-    assert(accepted.empty?, "iOS package phase accepted rejected fixture(s): #{accepted.join(", ")}")
+    with_g2a_failure_stage(:behavior) do
+      assert(statuses.fetch("passed").first,
+             "iOS package passed phase fixture [#{profile_name}] failed: #{statuses.fetch("passed").drop(1).join("\n")}")
+      accepted = %w[missing zero skipped failed].select { |name| statuses.fetch(name).first }
+      assert(accepted.empty?,
+             "iOS package phase [#{profile_name}] accepted rejected fixture(s): #{accepted.join(", ")}")
+    end
+  end
   end
 end
 
 def assert_ios_app_coverage_xctest_guard_behavior
   body = script("Scripts/run-network-coverage.sh")
   runner = File.join(ROOT, "Scripts/run-network-coverage.sh")
-  function = nil
-  phase = nil
-  Dir.mktmpdir("g2a-coverage-effective-functions") do |tmpdir|
-    function = runtime_shell_function(
-      runner,
-      "assert_ios_app_coverage_xctest_executed",
-      tmpdir: tmpdir,
-      label: "iOS app coverage guard"
-    )
-    phase = runtime_shell_function(
-      runner,
-      "phase_ios_app_coverage",
-      tmpdir: tmpdir,
-      label: "iOS app coverage phase"
-    )
-  end
+  G2A_PROFILES.each do |profile|
+    profile_name = profile.fetch(:name)
+    profile_env = profile.fetch(:env)
+    function = nil
+    phase = nil
+    Dir.mktmpdir("g2a-coverage-effective-functions") do |tmpdir|
+      function = runtime_shell_function(
+        runner,
+        "assert_ios_app_coverage_xctest_executed",
+        tmpdir: tmpdir,
+        label: "iOS app coverage guard [#{profile_name}]",
+        env: profile_env
+      )
+      phase = runtime_shell_function(
+        runner,
+        "phase_ios_app_coverage",
+        tmpdir: tmpdir,
+        label: "iOS app coverage phase [#{profile_name}]",
+        env: profile_env
+      )
+    end
 
   assert(phase.include?("-resultBundlePath"),
          "run-network-coverage.sh iOS app coverage phase must write an xcresult bundle")
@@ -2702,9 +2914,11 @@ def assert_ios_app_coverage_xctest_guard_behavior
     suite_tests: {
       "NetworkWiringTests" => IOS_APP_NETWORK_WIRING_REQUIRED_TESTS
     },
-    label: "run-network-coverage.sh iOS app coverage",
-    coverage: true
+    label: "run-network-coverage.sh iOS app coverage [#{profile_name}]",
+    coverage: true,
+    env: profile_env
   )
+  end
 end
 
 def assert_junit_execution_guard_behavior
@@ -4255,11 +4469,15 @@ def assert_immutable_action_refs(workflow_config, path)
   end
 end
 
-assert_ios_required_test_registry_mirrors
-assert_required_test_registry_mutation_behavior
-assert_ios_app_xctest_guard_behavior
-assert_ios_package_swift_test_guard_behavior
-assert_ios_app_coverage_xctest_guard_behavior
+begin
+  assert_ios_required_test_registry_mirrors
+  assert_required_test_registry_mutation_behavior
+  assert_ios_app_xctest_guard_behavior
+  assert_ios_package_swift_test_guard_behavior
+  assert_ios_app_coverage_xctest_guard_behavior
+rescue G2AValidationFailure => failure
+  assert(false, "G2-A #{failure.stage} failure: #{failure.message}")
+end
 assert_pinned_ref_file(".github/network-ci/android-ref.txt", ".github/network-ci/android-ref.txt")
 assert_pinned_ref_resolves_when_repo_exists(
   ".github/network-ci/android-ref.txt",
