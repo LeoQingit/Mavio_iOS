@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreVideo
+import VideoToolbox
 @testable import Mavio
 import XCTest
 
@@ -300,6 +301,205 @@ final class CameraCaptureServiceTests: XCTestCase {
             request.recording.audioOutputSettings[AVEncoderBitRateStrategyKey] as? String,
             AVAudioBitRateStrategy_Constant
         )
+    }
+
+    func testCaptureOutputsShareDedicatedSerialSampleQueueAndDropLateVideoFrames() {
+        let graph = CameraCaptureGraph(outputURLForDraft: { _ in
+            URL(fileURLWithPath: "/tmp/camera-sample-queue.mov")
+        })
+
+        let videoQueue = graph.videoOutput.sampleBufferCallbackQueue
+        let audioQueue = graph.audioOutput.sampleBufferCallbackQueue
+
+        XCTAssertNotNil(videoQueue)
+        XCTAssertTrue(videoQueue === audioQueue)
+        XCTAssertFalse(videoQueue === DispatchQueue.main)
+        XCTAssertTrue(graph.videoOutput.alwaysDiscardsLateVideoFrames)
+    }
+
+    func testEncoderReadyRequiresPreparedTemporaryHEVCSessionWithExactProperties() throws {
+        let configuration = makeConfiguration()
+        let successfulSession = CameraEncoderWarmupSessionProbe()
+        let successfulFactory = CameraEncoderWarmupFactoryProbe(
+            session: successfulSession
+        )
+        let successfulGraph = CameraCaptureGraph(
+            outputURLForDraft: { _ in URL(fileURLWithPath: "/tmp/camera-warmup.mov") },
+            encoderWarmup: CameraCaptureEncoderWarmup(
+                sessionFactory: { request in successfulFactory.makeSession(request) }
+            )
+        )
+        var successfulEvents: [CameraCaptureGraphEvent] = []
+        successfulGraph.eventHandler = { successfulEvents.append($0) }
+
+        try successfulGraph.prepareEncoder(configuration: configuration)
+
+        let request = try XCTUnwrap(successfulFactory.request)
+        XCTAssertEqual(request.width, configuration.captureFormat.width)
+        XCTAssertEqual(request.height, configuration.captureFormat.height)
+        XCTAssertEqual(request.codecType, kCMVideoCodecType_HEVC)
+        XCTAssertEqual(
+            request.imageBufferMediaSubtype,
+            configuration.captureFormat.mediaSubtype
+        )
+        XCTAssertEqual(
+            successfulSession.properties.map(\.0),
+            configuration.videoEncoderProperties.map(\.0)
+        )
+        XCTAssertEqual(
+            successfulSession.properties.map(\.1),
+            configuration.videoEncoderProperties.map(\.1)
+        )
+        XCTAssertEqual(successfulSession.prepareCount, 1)
+        XCTAssertEqual(successfulSession.invalidateCount, 1)
+        XCTAssertEqual(successfulEvents, [.encoderReady])
+
+        let failedSession = CameraEncoderWarmupSessionProbe(prepareStatus: -1)
+        let failedGraph = CameraCaptureGraph(
+            outputURLForDraft: { _ in URL(fileURLWithPath: "/tmp/camera-warmup-failed.mov") },
+            encoderWarmup: CameraCaptureEncoderWarmup(
+                sessionFactory: { request in
+                    CameraEncoderWarmupFactoryProbe(
+                        session: failedSession
+                    ).makeSession(request)
+                }
+            )
+        )
+        var failedEvents: [CameraCaptureGraphEvent] = []
+        failedGraph.eventHandler = { failedEvents.append($0) }
+
+        XCTAssertThrowsError(try failedGraph.prepareEncoder(configuration: configuration))
+        XCTAssertEqual(failedSession.prepareCount, 1)
+        XCTAssertEqual(failedSession.invalidateCount, 1)
+        XCTAssertTrue(failedEvents.isEmpty)
+    }
+
+    func testSamplePipelineConvertsHostTimeAndRetimesActualPayloadFromCommonStart() throws {
+        let converter = CameraHostTimeConverterProbe(offset: time(90))
+        let writer = CameraSampleWriterProbe()
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: CameraCaptureHostTimeConverter { sourceTime, _ in
+                converter.convert(sourceTime)
+            },
+            writerFactory: { _, _ in writer.makeWriter() }
+        )
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-retiming.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date(timeIntervalSince1970: 100)
+        )
+
+        XCTAssertNil(
+            pipeline.process(
+                try makeCameraSampleBuffer(
+                    presentationTime: time(10),
+                    decodeTime: time(9.95),
+                    duration: time(1.0 / 60.0)
+                ),
+                track: .video
+            )
+        )
+        let audio = try XCTUnwrap(
+            pipeline.process(
+                try makeCameraSampleBuffer(
+                    presentationTime: time(10.25),
+                    decodeTime: .invalid,
+                    duration: time(0.01)
+                ),
+                track: .audio
+            )
+        )
+        let video = try XCTUnwrap(
+            pipeline.process(
+                try makeCameraSampleBuffer(
+                    presentationTime: time(10.25),
+                    decodeTime: time(10.2),
+                    duration: time(1.0 / 60.0)
+                ),
+                track: .video
+            )
+        )
+
+        XCTAssertEqual(writer.startSessionTime, .zero)
+        XCTAssertEqual(writer.videoSamples.count, 1)
+        XCTAssertEqual(writer.audioSamples.count, 1)
+        XCTAssertEqual(
+            CMSampleBufferGetPresentationTimeStamp(try XCTUnwrap(writer.videoSamples.first)),
+            CMTime(value: 0, timescale: 600)
+        )
+        XCTAssertEqual(
+            CMSampleBufferGetDecodeTimeStamp(try XCTUnwrap(writer.videoSamples.first)),
+            CMTime(value: -30, timescale: 600)
+        )
+        XCTAssertEqual(
+            CMSampleBufferGetPresentationTimeStamp(try XCTUnwrap(writer.audioSamples.first)),
+            CMTime(value: 0, timescale: 48_000)
+        )
+        XCTAssertFalse(CMSampleBufferGetDecodeTimeStamp(try XCTUnwrap(writer.audioSamples.first)).isValid)
+        XCTAssertEqual(audio.capturedHostTime, time(100.25))
+        XCTAssertEqual(video.capturedHostTime, time(100.25))
+        XCTAssertEqual(converter.sourceTimes, [time(10), time(10.25), time(10.25)])
+    }
+
+    func testSamplePipelineEnforcesThreeSecondStartupWindow() async throws {
+        let successWriter = CameraSampleWriterProbe()
+        let successPipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in successWriter.makeWriter() }
+        )
+        try successPipeline.resetForActivation(masterClock: nil)
+        try successPipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-startup-exact.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+
+        XCTAssertNil(
+            successPipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(40)),
+                track: .video
+            )
+        )
+        XCTAssertNotNil(
+            successPipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(43)),
+                track: .audio
+            )
+        )
+
+        let failureWriter = CameraSampleWriterProbe()
+        let events = CameraGraphEventProbe()
+        let failurePipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in failureWriter.makeWriter() }
+        )
+        failurePipeline.setEventHandler { event in events.append(event) }
+        try failurePipeline.resetForActivation(masterClock: nil)
+        try failurePipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-startup-timeout.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+
+        XCTAssertNil(
+            failurePipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(50)),
+                track: .video
+            )
+        )
+        XCTAssertNil(
+            failurePipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(53.001)),
+                track: .video
+            )
+        )
+        for _ in 0..<100 where events.values.count < 2 { await Task.yield() }
+
+        XCTAssertEqual(events.values, [.previewFrame, .captureFailed])
+        XCTAssertTrue(events.deliveryWasOnMainThread)
+        XCTAssertTrue(failureWriter.videoSamples.isEmpty)
+        XCTAssertTrue(failureWriter.audioSamples.isEmpty)
     }
 
     func testMicrophoneSelectionPrefersRearBuiltInAndFallsBackOnlyToDefaultBuiltIn() {
@@ -740,35 +940,147 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertEqual(graph.startedDrafts, [draft, draft])
     }
 
-    func testAcceptedVideoFlushCompletesOnlyAfterEverySampleAtOrBeforeBoundaryWasOffered() throws {
-        let flush = CameraAcceptedVideoFlush()
-        let before = try XCTUnwrap(
-            flush.accept(capturedHostTime: CMTime(value: 80, timescale: 60))
+    func testSamplePipelineStopTransfersHandleAfterAcceptedVideoFlush() async throws {
+        let writer = CameraSampleWriterProbe(finishesImmediately: false)
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in writer.makeWriter() }
         )
-        let atBoundary = try XCTUnwrap(
-            flush.accept(capturedHostTime: CMTime(value: 90, timescale: 60))
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-stop-flush.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
         )
-        let after = try XCTUnwrap(
-            flush.accept(capturedHostTime: CMTime(value: 100, timescale: 60))
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .video
         )
-        var completionCount = 0
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .audio
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(2)),
+            track: .video
+        )
+        let boundary = time(2)
 
-        flush.requestStop(boundary: CMTime(value: 90, timescale: 60)) {
-            completionCount += 1
+        let handle = try XCTUnwrap(pipeline.requestStop(boundary: boundary))
+        XCTAssertNil(
+            pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(2.001)),
+                track: .video
+            )
+        )
+        for _ in 0..<100 where writer.finishWritingCallCount == 0 { await Task.yield() }
+
+        XCTAssertFalse(handle.isCompleted)
+        XCTAssertEqual(writer.videoSamples.count, 2)
+        XCTAssertEqual(writer.audioSamples.count, 1)
+        XCTAssertEqual(writer.events.suffix(3), ["finish-video", "finish-audio", "finish-writing"])
+
+        writer.completeSuccessfully()
+        let outcome = try await handle.value()
+        XCTAssertEqual(outcome.boundary, boundary)
+    }
+
+    func testSamplePipelineProtectsFinalizingOutputAndRequiresActivationBeforeRestart() async throws {
+        let writer = CameraSampleWriterProbe(finishesImmediately: false)
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camera-finalizing-\(UUID().uuidString).mov")
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in writer.makeWriter() }
+        )
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: outputURL,
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        try Data("pending".utf8).write(to: outputURL)
+        let handle = try XCTUnwrap(pipeline.requestStop(boundary: time(10)))
+
+        XCTAssertThrowsError(
+            try pipeline.startRecording(
+                outputURL: outputURL,
+                configuration: makeConfiguration(),
+                createdAt: Date()
+            )
+        )
+        XCTAssertThrowsError(try pipeline.resetForActivation(masterClock: nil))
+        XCTAssertEqual(try Data(contentsOf: outputURL), Data("pending".utf8))
+
+        for _ in 0..<100 where writer.finishWritingCallCount == 0 { await Task.yield() }
+        writer.completeSuccessfully()
+        _ = try await handle.value()
+        XCTAssertThrowsError(
+            try pipeline.startRecording(
+                outputURL: outputURL,
+                configuration: makeConfiguration(),
+                createdAt: Date()
+            )
+        )
+
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: outputURL,
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outputURL.path))
+    }
+
+    func testSamplePipelineDiscardReturnsToIdleOnlyAfterFinalizationAndDeletion() async throws {
+        let writer = CameraSampleWriterProbe(finishesImmediately: false)
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camera-discard-\(UUID().uuidString).mov")
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in writer.makeWriter() }
+        )
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: outputURL,
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        try Data("discard".utf8).write(to: outputURL)
+
+        pipeline.discard(boundary: time(5))
+
+        XCTAssertThrowsError(
+            try pipeline.startRecording(
+                outputURL: outputURL,
+                configuration: makeConfiguration(),
+                createdAt: Date()
+            )
+        )
+        for _ in 0..<100 where writer.finishWritingCallCount == 0 { await Task.yield() }
+        writer.completeSuccessfully()
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: outputURL.path) {
+            await Task.yield()
         }
 
-        XCTAssertTrue(flush.shouldOffer(before))
-        XCTAssertTrue(flush.shouldOffer(atBoundary))
-        XCTAssertFalse(flush.shouldOffer(after))
-        XCTAssertEqual(completionCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outputURL.path))
+        try pipeline.startRecording(
+            outputURL: outputURL,
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+    }
 
-        flush.finishOffering(after)
-        flush.finishOffering(before)
-        XCTAssertEqual(completionCount, 0)
+    func testGraphStopBeforeActiveWriterIsIgnored() {
+        let graph = CameraCaptureGraph(outputURLForDraft: { _ in
+            URL(fileURLWithPath: "/tmp/camera-no-writer.mov")
+        })
 
-        flush.finishOffering(atBoundary)
-        XCTAssertEqual(completionCount, 1)
-        XCTAssertNil(flush.accept(capturedHostTime: .zero))
+        XCTAssertNil(graph.requestStop(boundary: time(1)))
     }
 
     func testPreviewViewHostsOnlyAnAspectFillCaptureLayer() throws {
@@ -896,7 +1208,7 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
     func startRecording(draft: RecordingDraft) throws {
         startedDrafts.append(draft)
     }
-    func requestStop(boundary: CMTime) -> RecordingFinalizationHandle {
+    func requestStop(boundary: CMTime) -> RecordingFinalizationHandle? {
         stopBoundaries.append(boundary)
         return stopWriter.requestStop(boundary: boundary)
     }
@@ -943,6 +1255,259 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
         rebuildContinuation?.resume()
         rebuildContinuation = nil
     }
+}
+
+private final class CameraHostTimeConverterProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let offset: CMTime
+    private var storedSourceTimes: [CMTime] = []
+
+    init(offset: CMTime) {
+        self.offset = offset
+    }
+
+    var sourceTimes: [CMTime] {
+        lock.withLock { storedSourceTimes }
+    }
+
+    func convert(_ sourceTime: CMTime) -> CMTime {
+        lock.withLock { storedSourceTimes.append(sourceTime) }
+        return CMTimeAdd(sourceTime, offset)
+    }
+}
+
+private final class CameraSampleWriterProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let finishesImmediately: Bool
+    private var storedVideoSamples: [CMSampleBuffer] = []
+    private var storedAudioSamples: [CMSampleBuffer] = []
+    private var storedStartSessionTime: CMTime?
+    private var storedEvents: [String] = []
+    private var storedFinishWritingCallCount = 0
+    private var finishCompletion: (@Sendable (
+        Result<Void, RecordingWriterFinalizationError>
+    ) -> Void)?
+
+    init(finishesImmediately: Bool = true) {
+        self.finishesImmediately = finishesImmediately
+    }
+
+    var videoSamples: [CMSampleBuffer] {
+        lock.withLock { storedVideoSamples }
+    }
+
+    var audioSamples: [CMSampleBuffer] {
+        lock.withLock { storedAudioSamples }
+    }
+
+    var startSessionTime: CMTime? {
+        lock.withLock { storedStartSessionTime }
+    }
+
+    var events: [String] {
+        lock.withLock { storedEvents }
+    }
+
+    var finishWritingCallCount: Int {
+        lock.withLock { storedFinishWritingCallCount }
+    }
+
+    func completeSuccessfully() {
+        let completion = lock.withLock { finishCompletion }
+        completion?(.success(()))
+    }
+
+    func makeWriter() -> RecordingWriter<CMSampleBuffer> {
+        RecordingWriter(
+            videoInput: RecordingWriterInput(
+                isReadyForMoreMediaData: { true },
+                append: { [self] sample in
+                    lock.withLock {
+                        storedVideoSamples.append(sample)
+                        storedEvents.append("append-video")
+                    }
+                    return true
+                },
+                markAsFinished: { [self] in
+                    lock.withLock { storedEvents.append("finish-video") }
+                }
+            ),
+            audioInput: RecordingWriterInput(
+                isReadyForMoreMediaData: { true },
+                append: { [self] sample in
+                    lock.withLock {
+                        storedAudioSamples.append(sample)
+                        storedEvents.append("append-audio")
+                    }
+                    return true
+                },
+                markAsFinished: { [self] in
+                    lock.withLock { storedEvents.append("finish-audio") }
+                }
+            ),
+            assetWriter: RecordingAssetWriterAdapter(
+                startSession: { [self] time in
+                    lock.withLock { storedStartSessionTime = time }
+                },
+                endSession: { _ in },
+                finishWriting: { [self] completion in
+                    lock.withLock {
+                        storedFinishWritingCallCount += 1
+                        storedEvents.append("finish-writing")
+                        finishCompletion = completion
+                    }
+                    if finishesImmediately {
+                        completion(.success(()))
+                    }
+                }
+            )
+        )
+    }
+}
+
+private final class CameraGraphEventProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValues: [CameraCaptureGraphEvent] = []
+    private var allDeliveriesWereOnMainThread = true
+
+    var values: [CameraCaptureGraphEvent] {
+        lock.withLock { storedValues }
+    }
+
+    var deliveryWasOnMainThread: Bool {
+        lock.withLock { allDeliveriesWereOnMainThread }
+    }
+
+    func append(_ event: CameraCaptureGraphEvent) {
+        lock.withLock {
+            storedValues.append(event)
+            allDeliveriesWereOnMainThread =
+                allDeliveriesWereOnMainThread && Thread.isMainThread
+        }
+    }
+}
+
+private final class CameraEncoderWarmupFactoryProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let session: any VTCompressionSessionControlling
+    private var storedRequest: CameraCaptureEncoderWarmupRequest?
+
+    init(session: any VTCompressionSessionControlling) {
+        self.session = session
+    }
+
+    var request: CameraCaptureEncoderWarmupRequest? {
+        lock.withLock { storedRequest }
+    }
+
+    func makeSession(
+        _ request: CameraCaptureEncoderWarmupRequest
+    ) -> (status: OSStatus, session: (any VTCompressionSessionControlling)?) {
+        lock.withLock { storedRequest = request }
+        return (noErr, session)
+    }
+}
+
+private final class CameraEncoderWarmupSessionProbe: VTCompressionSessionControlling,
+                                                       @unchecked Sendable {
+    private let lock = NSLock()
+    private let prepareStatus: OSStatus
+    private var storedProperties: [(VTCompressionProperty, VTCompressionPropertyValue)] = []
+    private var storedPrepareCount = 0
+    private var storedInvalidateCount = 0
+
+    init(prepareStatus: OSStatus = noErr) {
+        self.prepareStatus = prepareStatus
+    }
+
+    var properties: [(VTCompressionProperty, VTCompressionPropertyValue)] {
+        lock.withLock { storedProperties }
+    }
+
+    var prepareCount: Int {
+        lock.withLock { storedPrepareCount }
+    }
+
+    var invalidateCount: Int {
+        lock.withLock { storedInvalidateCount }
+    }
+
+    func setProperty(
+        _ property: VTCompressionProperty,
+        value: VTCompressionPropertyValue
+    ) -> OSStatus {
+        lock.withLock { storedProperties.append((property, value)) }
+        return noErr
+    }
+
+    func copyProperty(
+        _ property: VTCompressionProperty,
+        expectedValue: VTCompressionPropertyValue
+    ) -> (status: OSStatus, value: VTCompressionPropertyValue?) {
+        (noErr, expectedValue)
+    }
+
+    func prepareToEncodeFrames() -> OSStatus {
+        lock.withLock { storedPrepareCount += 1 }
+        return prepareStatus
+    }
+
+    func invalidate() {
+        lock.withLock { storedInvalidateCount += 1 }
+    }
+}
+
+private func makeCameraSampleBuffer(
+    presentationTime: CMTime,
+    decodeTime: CMTime = .invalid,
+    duration: CMTime = CMTime(value: 1, timescale: 60)
+) throws -> CMSampleBuffer {
+    var pixelBuffer: CVPixelBuffer?
+    XCTAssertEqual(
+        CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            16,
+            16,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            nil,
+            &pixelBuffer
+        ),
+        kCVReturnSuccess
+    )
+    let imageBuffer = try XCTUnwrap(pixelBuffer)
+    var formatDescription: CMVideoFormatDescription?
+    XCTAssertEqual(
+        CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: imageBuffer,
+            formatDescriptionOut: &formatDescription
+        ),
+        noErr
+    )
+    var timing = CMSampleTimingInfo(
+        duration: duration,
+        presentationTimeStamp: presentationTime,
+        decodeTimeStamp: decodeTime
+    )
+    var sampleBuffer: CMSampleBuffer?
+    XCTAssertEqual(
+        CMSampleBufferCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: imageBuffer,
+            dataReady: true,
+            makeDataReadyCallback: nil,
+            refcon: nil,
+            formatDescription: try XCTUnwrap(formatDescription),
+            sampleTiming: &timing,
+            sampleBufferOut: &sampleBuffer
+        ),
+        noErr
+    )
+    return try XCTUnwrap(sampleBuffer)
+}
+
+private func time(_ seconds: Double, timescale: CMTimeScale = 1_000) -> CMTime {
+    CMTime(seconds: seconds, preferredTimescale: timescale)
 }
 
 private enum TestFailure: Error {

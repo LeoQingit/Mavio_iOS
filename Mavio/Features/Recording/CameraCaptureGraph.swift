@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import VideoToolbox
 
 enum CameraCaptureVideoDevice: Equatable, Sendable {
     case rearBuiltInWideAngle
@@ -173,52 +174,536 @@ enum CameraCaptureGraphEvent: Equatable, Sendable {
     case captureFailed
 }
 
-@MainActor
-final class CameraAcceptedVideoFlush {
-    struct Token: Equatable, Sendable {
-        fileprivate let id: Int
-        fileprivate let capturedHostTime: CMTime
+struct CameraCaptureHostTimeConverter: Sendable {
+    typealias Conversion = @Sendable (CMTime, CMClock?) -> CMTime
+
+    private let conversion: Conversion
+
+    init(_ conversion: @escaping Conversion) {
+        self.conversion = conversion
     }
 
-    private var nextID = 0
-    private var pending: [Int: CMTime] = [:]
-    private var boundary: CMTime?
-    private var completion: (() -> Void)?
-
-    func accept(capturedHostTime: CMTime) -> Token? {
-        guard boundary == nil else { return nil }
-        let token = Token(id: nextID, capturedHostTime: capturedHostTime)
-        nextID += 1
-        pending[token.id] = capturedHostTime
-        return token
+    func convert(_ sourceTime: CMTime, from sourceClock: CMClock?) -> CMTime {
+        conversion(sourceTime, sourceClock)
     }
 
-    func shouldOffer(_ token: Token) -> Bool {
-        guard pending[token.id] != nil else { return false }
-        guard let boundary else { return true }
-        return CMTimeCompare(token.capturedHostTime, boundary) <= 0
+    static let live = CameraCaptureHostTimeConverter { sourceTime, sourceClock in
+        guard let sourceClock else { return .invalid }
+        return CMSyncConvertTime(
+            sourceTime,
+            from: sourceClock,
+            to: CMClockGetHostTimeClock()
+        )
     }
 
-    func finishOffering(_ token: Token) {
-        pending[token.id] = nil
-        completeIfFlushed()
+    static let identity = CameraCaptureHostTimeConverter { sourceTime, _ in sourceTime }
+}
+
+struct CameraCaptureEncoderWarmupRequest: Sendable {
+    let width: Int32
+    let height: Int32
+    let codecType: CMVideoCodecType
+    let imageBufferMediaSubtype: OSType
+    let properties: [(VTCompressionProperty, VTCompressionPropertyValue)]
+
+    init(configuration: RecordingConfiguration) {
+        width = configuration.captureFormat.width
+        height = configuration.captureFormat.height
+        codecType = kCMVideoCodecType_HEVC
+        imageBufferMediaSubtype = configuration.captureFormat.mediaSubtype
+        properties = configuration.videoEncoderProperties
+    }
+}
+
+struct CameraCaptureEncoderWarmup: Sendable {
+    typealias SessionFactory = @Sendable (
+        CameraCaptureEncoderWarmupRequest
+    ) -> (status: OSStatus, session: (any VTCompressionSessionControlling)?)
+
+    private let sessionFactory: SessionFactory
+
+    init() {
+        sessionFactory = { request in Self.makeSystemSession(request) }
     }
 
-    func requestStop(boundary: CMTime, onComplete: @escaping () -> Void) {
-        guard self.boundary == nil else { return }
-        self.boundary = boundary
-        completion = onComplete
-        completeIfFlushed()
+    init(sessionFactory: @escaping SessionFactory) {
+        self.sessionFactory = sessionFactory
     }
 
-    private func completeIfFlushed() {
-        guard let boundary, let completion else { return }
-        let hasPendingAcceptedSample = pending.values.contains {
-            CMTimeCompare($0, boundary) <= 0
+    func prepare(configuration: RecordingConfiguration) -> Bool {
+        let request = CameraCaptureEncoderWarmupRequest(configuration: configuration)
+        let creation = sessionFactory(request)
+        guard creation.status == noErr, let session = creation.session else {
+            return false
         }
-        guard !hasPendingAcceptedSample else { return }
-        self.completion = nil
-        completion()
+        defer { session.invalidate() }
+
+        for (property, value) in request.properties {
+            guard session.setProperty(property, value: value) == noErr else {
+                return false
+            }
+        }
+        return session.prepareToEncodeFrames() == noErr
+    }
+
+    private static func makeSystemSession(
+        _ request: CameraCaptureEncoderWarmupRequest
+    ) -> (status: OSStatus, session: (any VTCompressionSessionControlling)?) {
+        let imageBufferAttributes = [
+            kCVPixelBufferPixelFormatTypeKey as String: request.imageBufferMediaSubtype,
+            kCVPixelBufferWidthKey as String: request.width,
+            kCVPixelBufferHeightKey as String: request.height,
+        ] as CFDictionary
+        var session: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: request.width,
+            height: request.height,
+            codecType: request.codecType,
+            encoderSpecification: nil,
+            imageBufferAttributes: imageBufferAttributes,
+            compressedDataAllocator: nil,
+            outputCallback: cameraCaptureNoOpCompressionOutputCallback,
+            refcon: nil,
+            compressionSessionOut: &session
+        )
+        guard status == noErr, let session else { return (status, nil) }
+        return (status, CameraCaptureVTCompressionSession(session: session))
+    }
+}
+
+private let cameraCaptureNoOpCompressionOutputCallback: VTCompressionOutputCallback = {
+    _, _, _, _, _ in
+}
+
+private final class CameraCaptureVTCompressionSession: VTCompressionSessionControlling {
+    private let session: VTCompressionSession
+
+    init(session: VTCompressionSession) {
+        self.session = session
+    }
+
+    func setProperty(
+        _ property: VTCompressionProperty,
+        value: VTCompressionPropertyValue
+    ) -> OSStatus {
+        VTSessionSetProperty(session, key: property.key, value: value.cfValue)
+    }
+
+    func copyProperty(
+        _ property: VTCompressionProperty,
+        expectedValue: VTCompressionPropertyValue
+    ) -> (status: OSStatus, value: VTCompressionPropertyValue?) {
+        var value: Unmanaged<CFTypeRef>?
+        let status = VTSessionCopyProperty(
+            session,
+            key: property.key,
+            allocator: kCFAllocatorDefault,
+            valueOut: &value
+        )
+        guard status == noErr, let value else { return (status, nil) }
+        return (
+            status,
+            VTCompressionPropertyValue.read(
+                value.takeRetainedValue(),
+                as: expectedValue
+            )
+        )
+    }
+
+    func prepareToEncodeFrames() -> OSStatus {
+        VTCompressionSessionPrepareToEncodeFrames(session)
+    }
+
+    func invalidate() {
+        VTCompressionSessionInvalidate(session)
+    }
+}
+
+struct CameraCaptureProcessedSample: @unchecked Sendable {
+    let payload: CMSampleBuffer
+    let sourceTime: CMTime
+    let capturedHostTime: CMTime
+    let appendResult: RecordingWriterAppendResult
+}
+
+final class CameraCaptureSamplePipeline: @unchecked Sendable {
+    typealias WriterFactory = @Sendable (
+        URL,
+        RecordingConfiguration
+    ) throws -> RecordingWriter<CMSampleBuffer>
+
+    let queue = DispatchQueue(label: "com.mavio.camera-capture-samples")
+
+    private let queueKey = DispatchSpecificKey<Void>()
+    private let hostTimeConverter: CameraCaptureHostTimeConverter
+    private let writerFactory: WriterFactory
+    private var eventHandler: (@MainActor @Sendable (CameraCaptureGraphEvent) -> Void)?
+    private var masterClock: CMClock?
+    private var writer: RecordingWriter<CMSampleBuffer>?
+    private var outputURL: URL?
+    private var timeline: RecordingTimeline?
+    private var finalizationHandle: RecordingFinalizationHandle?
+    private var requiresActivationReset = false
+    private var discardFinalizationPending = false
+    private var hasPreviewFrame = false
+    private var hasMicrophoneWarmup = false
+    private var hasBegunWriterSession = false
+    private var hasStartedVideoTrack = false
+    private var hasStartedAudioTrack = false
+    private var hasEmittedCaptureFailure = false
+
+    init(
+        hostTimeConverter: CameraCaptureHostTimeConverter = .live,
+        writerFactory: @escaping WriterFactory = { outputURL, configuration in
+            try RecordingWriter.makeAVFoundationWriter(
+                outputURL: outputURL,
+                configuration: configuration
+            )
+        }
+    ) {
+        self.hostTimeConverter = hostTimeConverter
+        self.writerFactory = writerFactory
+        queue.setSpecific(key: queueKey, value: ())
+    }
+
+    func setEventHandler(
+        _ eventHandler: @escaping @MainActor @Sendable (CameraCaptureGraphEvent) -> Void
+    ) {
+        withQueue { self.eventHandler = eventHandler }
+    }
+
+    func ensureCanResetForActivation() throws {
+        try withQueue {
+            guard !discardFinalizationPending else {
+                throw CameraCaptureGraphError.recordingAlreadyStarted
+            }
+            if let finalizationHandle, !finalizationHandle.isCompleted {
+                throw CameraCaptureGraphError.recordingAlreadyStarted
+            }
+        }
+    }
+
+    func resetForActivation(masterClock: CMClock?) throws {
+        try withQueue {
+            guard !discardFinalizationPending else {
+                throw CameraCaptureGraphError.recordingAlreadyStarted
+            }
+            if let finalizationHandle, !finalizationHandle.isCompleted {
+                throw CameraCaptureGraphError.recordingAlreadyStarted
+            }
+            self.masterClock = masterClock
+            writer = nil
+            outputURL = nil
+            timeline = nil
+            finalizationHandle = nil
+            requiresActivationReset = false
+            discardFinalizationPending = false
+            hasPreviewFrame = false
+            hasMicrophoneWarmup = false
+            hasBegunWriterSession = false
+            hasStartedVideoTrack = false
+            hasStartedAudioTrack = false
+            hasEmittedCaptureFailure = false
+        }
+    }
+
+    func startRecording(
+        outputURL: URL,
+        configuration: RecordingConfiguration,
+        createdAt: Date
+    ) throws {
+        try withQueue {
+            guard writer == nil,
+                  finalizationHandle == nil,
+                  !requiresActivationReset,
+                  !discardFinalizationPending else {
+                throw CameraCaptureGraphError.recordingAlreadyStarted
+            }
+            if FileManager.default.fileExists(atPath: outputURL.path) {
+                try FileManager.default.removeItem(at: outputURL)
+            }
+            do {
+                writer = try writerFactory(outputURL, configuration)
+            } catch {
+                try? FileManager.default.removeItem(at: outputURL)
+                throw error
+            }
+            self.outputURL = outputURL
+            timeline = RecordingTimeline(createdAt: createdAt)
+            hasBegunWriterSession = false
+            hasStartedVideoTrack = false
+            hasStartedAudioTrack = false
+            hasEmittedCaptureFailure = false
+        }
+    }
+
+    @discardableResult
+    func process(
+        _ sampleBuffer: CMSampleBuffer,
+        track: RecordingMediaTrack
+    ) -> CameraCaptureProcessedSample? {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            return processOnQueue(sampleBuffer, track: track)
+        }
+        let sampleBuffer = CameraCaptureSampleBuffer(value: sampleBuffer)
+        return queue.sync {
+            processOnQueue(sampleBuffer.value, track: track)
+        }
+    }
+
+    func requestStop(boundary: CMTime) -> RecordingFinalizationHandle? {
+        withQueue {
+            guard let writer else { return nil }
+            let handle = writer.requestStop(boundary: boundary)
+            writer.completeAcceptedVideoFlush()
+            self.writer = nil
+            timeline = nil
+            finalizationHandle = handle
+            requiresActivationReset = true
+            discardFinalizationPending = false
+            return handle
+        }
+    }
+
+    func discard(boundary: CMTime) {
+        let discarded: (RecordingFinalizationHandle, URL)? = withQueue {
+            guard let writer, let outputURL else { return nil }
+            let handle = writer.requestStop(boundary: boundary)
+            writer.completeAcceptedVideoFlush()
+            self.writer = nil
+            timeline = nil
+            finalizationHandle = handle
+            requiresActivationReset = true
+            discardFinalizationPending = true
+            return (handle, outputURL)
+        }
+        guard let discarded else { return }
+        Task { [weak self] in
+            _ = try? await discarded.0.value()
+            self?.queue.async { [weak self] in
+                try? FileManager.default.removeItem(at: discarded.1)
+                if self?.outputURL == discarded.1 {
+                    self?.outputURL = nil
+                }
+                self?.finalizationHandle = nil
+                self?.requiresActivationReset = false
+                self?.discardFinalizationPending = false
+            }
+        }
+    }
+
+    private func processOnQueue(
+        _ sampleBuffer: CMSampleBuffer,
+        track: RecordingMediaTrack
+    ) -> CameraCaptureProcessedSample? {
+        dispatchPrecondition(condition: .onQueue(queue))
+        emitReadinessIfNeeded(for: track)
+        guard let writer, var timeline else { return nil }
+
+        let sourceTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard sourceTime.isValid else { return nil }
+        let capturedHostTime = hostTimeConverter.convert(sourceTime, from: masterClock)
+        guard capturedHostTime.isValid else {
+            emitCaptureFailureIfNeeded()
+            return nil
+        }
+
+        do {
+            _ = try timeline.observeFirstSample(
+                track: track,
+                sourceTime: sourceTime,
+                hostTime: capturedHostTime
+            )
+        } catch {
+            self.timeline = timeline
+            emitCaptureFailureIfNeeded()
+            return nil
+        }
+        self.timeline = timeline
+
+        guard let normalizedTime = timeline.normalizedTime(
+            for: track,
+            sourceTime: sourceTime
+        ),
+        let retimed = retime(sampleBuffer, track: track, timeline: timeline) else {
+            return nil
+        }
+
+        if !hasBegunWriterSession {
+            hasBegunWriterSession = true
+            writer.beginSession(atSourceTime: .zero)
+        }
+        let sample = RecordingWriterSample(
+            payload: retimed,
+            sourceTime: normalizedTime,
+            duration: sampleDuration(retimed, fallback: nil),
+            capturedHostTime: capturedHostTime
+        )
+        let result: RecordingWriterAppendResult
+        switch track {
+        case .video:
+            result = writer.appendVideo(sample)
+            if result == .appended, !hasStartedVideoTrack {
+                hasStartedVideoTrack = true
+                emit(.videoTrackStarted)
+            }
+        case .audio:
+            result = writer.appendAudio(sample)
+            if result == .appended, !hasStartedAudioTrack {
+                hasStartedAudioTrack = true
+                emit(.audioTrackStarted)
+            }
+        }
+        if case .terminal = result {
+            emitCaptureFailureIfNeeded()
+        }
+        return CameraCaptureProcessedSample(
+            payload: retimed,
+            sourceTime: normalizedTime,
+            capturedHostTime: capturedHostTime,
+            appendResult: result
+        )
+    }
+
+    private func retime(
+        _ sampleBuffer: CMSampleBuffer,
+        track: RecordingMediaTrack,
+        timeline: RecordingTimeline
+    ) -> CMSampleBuffer? {
+        guard let start = timeline.start else { return nil }
+        var timingCount = 0
+        guard CMSampleBufferGetSampleTimingInfoArray(
+            sampleBuffer,
+            entryCount: 0,
+            arrayToFill: nil,
+            entriesNeededOut: &timingCount
+        ) == noErr,
+        timingCount > 0 else {
+            return nil
+        }
+        var timing = Array(
+            repeating: CMSampleTimingInfo(
+                duration: .invalid,
+                presentationTimeStamp: .invalid,
+                decodeTimeStamp: .invalid
+            ),
+            count: timingCount
+        )
+        guard CMSampleBufferGetSampleTimingInfoArray(
+            sampleBuffer,
+            entryCount: timingCount,
+            arrayToFill: &timing,
+            entriesNeededOut: &timingCount
+        ) == noErr else {
+            return nil
+        }
+
+        let sourceOrigin = start.sourceTime(for: track)
+        for index in timing.indices {
+            guard let presentationTime = timeline.normalizedTime(
+                for: track,
+                sourceTime: timing[index].presentationTimeStamp
+            ) else {
+                return nil
+            }
+            timing[index].presentationTimeStamp = presentationTime
+            if timing[index].decodeTimeStamp.isValid {
+                timing[index].decodeTimeStamp = CMTimeConvertScale(
+                    CMTimeSubtract(timing[index].decodeTimeStamp, sourceOrigin),
+                    timescale: track.timescale,
+                    method: .default
+                )
+            }
+        }
+
+        var retimed: CMSampleBuffer?
+        guard CMSampleBufferCreateCopyWithNewTiming(
+            allocator: kCFAllocatorDefault,
+            sampleBuffer: sampleBuffer,
+            sampleTimingEntryCount: timing.count,
+            sampleTimingArray: &timing,
+            sampleBufferOut: &retimed
+        ) == noErr else {
+            return nil
+        }
+        return retimed
+    }
+
+    private func emitReadinessIfNeeded(for track: RecordingMediaTrack) {
+        switch track {
+        case .video where !hasPreviewFrame:
+            hasPreviewFrame = true
+            emit(.previewFrame)
+        case .audio where !hasMicrophoneWarmup:
+            hasMicrophoneWarmup = true
+            emit(.microphoneWarm)
+        default:
+            break
+        }
+    }
+
+    private func emitCaptureFailureIfNeeded() {
+        guard !hasEmittedCaptureFailure else { return }
+        hasEmittedCaptureFailure = true
+        emit(.captureFailed)
+    }
+
+    private func emit(_ event: CameraCaptureGraphEvent) {
+        guard let eventHandler else { return }
+        Task { @MainActor in eventHandler(event) }
+    }
+
+    private func sampleDuration(
+        _ sampleBuffer: CMSampleBuffer,
+        fallback: CMTime?
+    ) -> CMTime {
+        let duration = CMSampleBufferGetDuration(sampleBuffer)
+        if duration.isValid,
+           !duration.isIndefinite,
+           CMTimeCompare(duration, .zero) > 0 {
+            return duration
+        }
+        if let fallback { return fallback }
+        if let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+           let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(format),
+           streamDescription.pointee.mSampleRate > 0 {
+            return CMTime(
+                seconds: Double(CMSampleBufferGetNumSamples(sampleBuffer))
+                    / streamDescription.pointee.mSampleRate,
+                preferredTimescale: 48_000
+            )
+        }
+        return .zero
+    }
+
+    private func withQueue<T>(_ operation: () throws -> T) rethrows -> T {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            return try operation()
+        }
+        return try queue.sync(execute: operation)
+    }
+}
+
+private final class CameraCaptureOutputDelegate: NSObject,
+                                                 AVCaptureVideoDataOutputSampleBufferDelegate,
+                                                 AVCaptureAudioDataOutputSampleBufferDelegate,
+                                                 @unchecked Sendable {
+    private let track: RecordingMediaTrack
+    private let pipeline: CameraCaptureSamplePipeline
+
+    init(track: RecordingMediaTrack, pipeline: CameraCaptureSamplePipeline) {
+        self.track = track
+        self.pipeline = pipeline
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        dispatchPrecondition(condition: .onQueue(pipeline.queue))
+        pipeline.process(sampleBuffer, track: track)
     }
 }
 
@@ -228,7 +713,7 @@ protocol CameraCaptureGraphing: AnyObject {
 
     func activate(configuration: CameraCaptureGraphConfiguration) async throws
     func startRecording(draft: RecordingDraft) throws
-    func requestStop(boundary: CMTime) -> RecordingFinalizationHandle
+    func requestStop(boundary: CMTime) -> RecordingFinalizationHandle?
     func discard()
     func rebuild(configuration: CameraCaptureGraphConfiguration) async throws
     func setZoom(_ zoom: CGFloat) throws
@@ -244,6 +729,7 @@ enum CameraCaptureGraphError: Error {
     case unsupportedLandscapeRotation
     case notPrepared
     case recordingAlreadyStarted
+    case encoderWarmupFailed
 }
 
 @MainActor
@@ -257,27 +743,24 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
     private let audioSession: AVAudioSession
     private let notificationCenter: NotificationCenter
     private let sessionRunner: CameraCaptureSessionRunner
-    private let videoOutput = AVCaptureVideoDataOutput()
-    private let audioOutput = AVCaptureAudioDataOutput()
+    private let samplePipeline: CameraCaptureSamplePipeline
+    private let encoderWarmup: CameraCaptureEncoderWarmup
+    private let videoSampleDelegate: CameraCaptureOutputDelegate
+    private let audioSampleDelegate: CameraCaptureOutputDelegate
+    let videoOutput = AVCaptureVideoDataOutput()
+    let audioOutput = AVCaptureAudioDataOutput()
 
     private var configuration: CameraCaptureGraphConfiguration?
     private var videoDevice: AVCaptureDevice?
-    private var writer: RecordingWriter<CMSampleBuffer>?
-    private var outputURL: URL?
-    private var flush = CameraAcceptedVideoFlush()
     private var notificationObservers: [NSObjectProtocol] = []
     private var pressureObservation: NSKeyValueObservation?
-    private var hasPreviewFrame = false
-    private var hasMicrophoneWarmup = false
-    private var hasBegunWriterSession = false
-    private var hasStartedVideoTrack = false
-    private var hasStartedAudioTrack = false
-    private var hasEmittedCaptureFailure = false
 
     init(
         outputURLForDraft: @escaping OutputURLForDraft,
         audioSession: AVAudioSession = .sharedInstance(),
-        notificationCenter: NotificationCenter = .default
+        notificationCenter: NotificationCenter = .default,
+        samplePipeline: CameraCaptureSamplePipeline = CameraCaptureSamplePipeline(),
+        encoderWarmup: CameraCaptureEncoderWarmup = CameraCaptureEncoderWarmup()
     ) {
         let captureSession = AVCaptureSession()
         self.captureSession = captureSession
@@ -285,7 +768,21 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
         self.outputURLForDraft = outputURLForDraft
         self.audioSession = audioSession
         self.notificationCenter = notificationCenter
+        self.samplePipeline = samplePipeline
+        self.encoderWarmup = encoderWarmup
+        videoSampleDelegate = CameraCaptureOutputDelegate(
+            track: .video,
+            pipeline: samplePipeline
+        )
+        audioSampleDelegate = CameraCaptureOutputDelegate(
+            track: .audio,
+            pipeline: samplePipeline
+        )
         super.init()
+        samplePipeline.setEventHandler { [weak self] event in
+            self?.eventHandler?(event)
+        }
+        configureSampleDelegates()
     }
 
     convenience init(recordingsDirectory: URL) {
@@ -296,85 +793,47 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
 
     func activate(configuration: CameraCaptureGraphConfiguration) async throws {
         try Task.checkCancellation()
+        try samplePipeline.ensureCanResetForActivation()
         self.configuration = configuration
-        resetReadinessSignals()
         try configureAudioSession()
         try configureCaptureSession(configuration: configuration)
+        try samplePipeline.resetForActivation(masterClock: captureSession.synchronizationClock)
         installRuntimeObservers()
         try Task.checkCancellation()
         await sessionRunner.start()
-        _ = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: configuration.recording.videoOutputSettings
-        )
-        eventHandler?(.encoderReady)
+        try prepareEncoder(configuration: configuration.recording)
         try Task.checkCancellation()
     }
 
-    func startRecording(draft: RecordingDraft) throws {
-        guard writer == nil else {
-            throw CameraCaptureGraphError.recordingAlreadyStarted
+    func prepareEncoder(configuration: RecordingConfiguration) throws {
+        guard encoderWarmup.prepare(configuration: configuration) else {
+            throw CameraCaptureGraphError.encoderWarmupFailed
         }
+        eventHandler?(.encoderReady)
+    }
+
+    func startRecording(draft: RecordingDraft) throws {
         guard let configuration else {
             throw CameraCaptureGraphError.notPrepared
         }
-
-        let outputURL = outputURLForDraft(draft)
-        if FileManager.default.fileExists(atPath: outputURL.path) {
-            try FileManager.default.removeItem(at: outputURL)
-        }
-        do {
-            writer = try RecordingWriter.makeAVFoundationWriter(
-                outputURL: outputURL,
-                configuration: configuration.recording
-            )
-        } catch {
-            try? FileManager.default.removeItem(at: outputURL)
-            throw error
-        }
-        self.outputURL = outputURL
-        flush = CameraAcceptedVideoFlush()
-        hasBegunWriterSession = false
-        hasStartedVideoTrack = false
-        hasStartedAudioTrack = false
-        hasEmittedCaptureFailure = false
+        try samplePipeline.startRecording(
+            outputURL: outputURLForDraft(draft),
+            configuration: configuration.recording,
+            createdAt: draft.startedAt
+        )
     }
 
-    func requestStop(boundary: CMTime) -> RecordingFinalizationHandle {
-        guard let writer else {
-            preconditionFailure("Camera stop requires an active writer")
-        }
-        let handle = writer.requestStop(boundary: boundary)
-        flush.requestStop(boundary: boundary) {
-            writer.completeAcceptedVideoFlush()
-        }
-        self.writer = nil
-        outputURL = nil
-        return handle
+    func requestStop(boundary: CMTime) -> RecordingFinalizationHandle? {
+        samplePipeline.requestStop(boundary: boundary)
     }
 
     func discard() {
-        guard let writer else {
-            removeDraftOutputIfPresent()
-            return
-        }
         let boundary = CMClockGetTime(CMClockGetHostTimeClock())
-        let handle = writer.requestStop(boundary: boundary)
-        flush.requestStop(boundary: boundary) {
-            writer.completeAcceptedVideoFlush()
-        }
-        let discardedOutputURL = outputURL
-        self.writer = nil
-        outputURL = nil
-        Task { @MainActor in
-            _ = try? await handle.value()
-            if let discardedOutputURL {
-                try? FileManager.default.removeItem(at: discardedOutputURL)
-            }
-        }
+        samplePipeline.discard(boundary: boundary)
     }
 
     func rebuild(configuration: CameraCaptureGraphConfiguration) async throws {
+        try samplePipeline.ensureCanResetForActivation()
         await tearDownCaptureSession(deactivateAudio: true)
         try await activate(configuration: configuration)
     }
@@ -393,11 +852,7 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
     }
 
     func cleanup() async {
-        if writer != nil {
-            discard()
-        } else {
-            removeDraftOutputIfPresent()
-        }
+        discard()
         await tearDownCaptureSession(deactivateAudio: true)
         configuration = nil
     }
@@ -464,14 +919,12 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
         captureSession.addInput(audioInput)
 
         videoOutput.videoSettings = configuration.recording.videoPixelBufferAttributes
-        videoOutput.alwaysDiscardsLateVideoFrames = false
-        videoOutput.setSampleBufferDelegate(self, queue: .main)
+        configureSampleDelegates()
         guard captureSession.canAddOutput(videoOutput) else {
             throw CameraCaptureGraphError.cannotAddOutput
         }
         captureSession.addOutput(videoOutput)
 
-        audioOutput.setSampleBufferDelegate(self, queue: .main)
         guard captureSession.canAddOutput(audioOutput) else {
             throw CameraCaptureGraphError.cannotAddOutput
         }
@@ -571,12 +1024,6 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
             throw CameraCaptureGraphError.exactVideoFormatUnavailable
         }
         device.videoZoomFactor = zoom
-    }
-
-    private func resetReadinessSignals() {
-        hasPreviewFrame = false
-        hasMicrophoneWarmup = false
-        hasEmittedCaptureFailure = false
     }
 
     private func installRuntimeObservers() {
@@ -715,125 +1162,16 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
         }
     }
 
-    private func removeDraftOutputIfPresent() {
-        if let outputURL {
-            try? FileManager.default.removeItem(at: outputURL)
-        }
-        outputURL = nil
-    }
-
-    private func beginWriterSessionIfNeeded(
-        _ writer: RecordingWriter<CMSampleBuffer>,
-        at sourceTime: CMTime
-    ) {
-        guard !hasBegunWriterSession else { return }
-        hasBegunWriterSession = true
-        writer.beginSession(atSourceTime: sourceTime)
-    }
-
-    private func handleVideoSample(_ sampleBuffer: CMSampleBuffer) {
-        if !hasPreviewFrame {
-            hasPreviewFrame = true
-            eventHandler?(.previewFrame)
-        }
-        guard let writer else { return }
-
-        let sourceTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        guard sourceTime.isValid,
-              let token = flush.accept(capturedHostTime: sourceTime) else {
-            return
-        }
-        defer { flush.finishOffering(token) }
-        guard flush.shouldOffer(token) else { return }
-
-        beginWriterSessionIfNeeded(writer, at: sourceTime)
-        let sample = RecordingWriterSample(
-            payload: sampleBuffer,
-            sourceTime: sourceTime,
-            duration: sampleDuration(sampleBuffer, fallback: configuration?.recording.frameDuration),
-            capturedHostTime: sourceTime
+    private func configureSampleDelegates() {
+        videoOutput.alwaysDiscardsLateVideoFrames = true
+        videoOutput.setSampleBufferDelegate(
+            videoSampleDelegate,
+            queue: samplePipeline.queue
         )
-        var result = writer.appendVideo(sample)
-        if result == .rejected, flush.shouldOffer(token) {
-            result = writer.flushAcceptedVideo(sample)
-        }
-        if result == .appended, !hasStartedVideoTrack {
-            hasStartedVideoTrack = true
-            eventHandler?(.videoTrackStarted)
-        }
-        handleWriterResult(result)
-    }
-
-    private func handleAudioSample(_ sampleBuffer: CMSampleBuffer) {
-        if !hasMicrophoneWarmup {
-            hasMicrophoneWarmup = true
-            eventHandler?(.microphoneWarm)
-        }
-        guard let writer else { return }
-
-        let sourceTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        guard sourceTime.isValid else { return }
-        beginWriterSessionIfNeeded(writer, at: sourceTime)
-        let sample = RecordingWriterSample(
-            payload: sampleBuffer,
-            sourceTime: sourceTime,
-            duration: sampleDuration(sampleBuffer, fallback: nil),
-            capturedHostTime: sourceTime
+        audioOutput.setSampleBufferDelegate(
+            audioSampleDelegate,
+            queue: samplePipeline.queue
         )
-        let result = writer.appendAudio(sample)
-        if result == .appended, !hasStartedAudioTrack {
-            hasStartedAudioTrack = true
-            eventHandler?(.audioTrackStarted)
-        }
-        handleWriterResult(result)
-    }
-
-    private func handleWriterResult(_ result: RecordingWriterAppendResult) {
-        guard case .terminal = result, !hasEmittedCaptureFailure else { return }
-        hasEmittedCaptureFailure = true
-        eventHandler?(.captureFailed)
-    }
-
-    private func sampleDuration(
-        _ sampleBuffer: CMSampleBuffer,
-        fallback: CMTime?
-    ) -> CMTime {
-        let duration = CMSampleBufferGetDuration(sampleBuffer)
-        if duration.isValid,
-           !duration.isIndefinite,
-           CMTimeCompare(duration, .zero) > 0 {
-            return duration
-        }
-        if let fallback { return fallback }
-        if let format = CMSampleBufferGetFormatDescription(sampleBuffer),
-           let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(format),
-           streamDescription.pointee.mSampleRate > 0 {
-            return CMTime(
-                seconds: Double(CMSampleBufferGetNumSamples(sampleBuffer))
-                    / streamDescription.pointee.mSampleRate,
-                preferredTimescale: 48_000
-            )
-        }
-        return .zero
-    }
-}
-
-extension CameraCaptureGraph: AVCaptureVideoDataOutputSampleBufferDelegate,
-                              AVCaptureAudioDataOutputSampleBufferDelegate {
-    nonisolated func captureOutput(
-        _ output: AVCaptureOutput,
-        didOutput sampleBuffer: CMSampleBuffer,
-        from connection: AVCaptureConnection
-    ) {
-        dispatchPrecondition(condition: .onQueue(.main))
-        let sampleBuffer = CameraCaptureSampleBuffer(value: sampleBuffer)
-        MainActor.assumeIsolated {
-            if output === videoOutput {
-                handleVideoSample(sampleBuffer.value)
-            } else if output === audioOutput {
-                handleAudioSample(sampleBuffer.value)
-            }
-        }
     }
 }
 
