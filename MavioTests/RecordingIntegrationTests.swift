@@ -99,6 +99,40 @@ final class RecordingIntegrationTests: XCTestCase {
         XCTAssertEqual(harness.analysis.reservationCount, 1)
     }
 
+    func testConcurrentCameraSynchronizationCreatesOneViewModelAndReservation() async throws {
+        let identity = UserSessionIdentity(userID: "user-a", generation: 1)
+        let identityProbe = RecordingIntegrationIdentityProbe(identity)
+        let harness = makeHarness(
+            identity: identity,
+            identityProbe: identityProbe,
+            decision: .enterCamera,
+            configuration: integrationConfiguration(.hevc1080p30CBR)
+        )
+        await harness.flow.start(source: .home)
+        await identityProbe.suspendNextCurrent()
+
+        let firstSynchronization = Task {
+            await harness.integration.synchronizeCameraRoute()
+        }
+        await identityProbe.waitUntilCurrentIsSuspended()
+        let secondSynchronization = Task {
+            await harness.integration.synchronizeCameraRoute()
+        }
+        await Task.yield()
+        await identityProbe.releaseCurrent()
+        await firstSynchronization.value
+        await secondSynchronization.value
+
+        let model = try XCTUnwrap(harness.integration.cameraViewModel)
+        model.enter()
+        for _ in 0..<100 where harness.analysis.reservationCount == 0 {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(harness.cameraFactory.invocationCount, 1)
+        XCTAssertEqual(harness.analysis.reservationCount, 1)
+    }
+
     func testLockedLandscapeChoiceIsPassedToCameraFactory() async {
         let configuration = integrationConfiguration(.hevc1080p60CBR)
         let harness = makeHarness(
@@ -545,6 +579,35 @@ final class RecordingIntegrationTests: XCTestCase {
         XCTAssertNil(harness.integration.presentedToast)
     }
 
+    func testUnrecoverableFailureToastSurvivesAnalysisRouteDepartureUntilExpiry() async {
+        let toastSleeper = RecordingIntegrationToastSleeper()
+        let harness = makeHarness(
+            decision: .showGuide,
+            configuration: integrationConfiguration(.hevc1080p30CBR),
+            toastSleep: { duration in try await toastSleeper.sleep(duration: duration) }
+        )
+        let analysisFlow = HomeAnalysisFlow()
+        analysisFlow.showAnalysis(UUID())
+
+        analysisFlow.showHome()
+        harness.integration.present(CameraToast.recordingFailed)
+        await toastSleeper.waitUntilScheduled()
+
+        XCTAssertTrue(analysisFlow.path.isEmpty)
+        XCTAssertEqual(
+            harness.integration.presentedToast,
+            CameraToast.recordingFailed.rawValue
+        )
+        let durations = await toastSleeper.scheduledDurations()
+        XCTAssertEqual(durations, [.seconds(2)])
+
+        await toastSleeper.expire()
+        for _ in 0..<100 where harness.integration.presentedToast != nil {
+            await Task.yield()
+        }
+        XCTAssertNil(harness.integration.presentedToast)
+    }
+
     func testColdDraftOnlyReloadCreatesOwnerManualRetrySessionWithoutAnalysis() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -650,7 +713,7 @@ final class RecordingIntegrationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
     }
 
-    func testLogoutRetainsGuideStateAndAccountDeletionClearsGuideAndDrafts() async throws {
+    func testComposedLogoutClearsPublishedSessionsCallsAuthAndRetainsGuideState() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let guideStore = RecordingIntegrationGuideState()
@@ -660,17 +723,40 @@ final class RecordingIntegrationTests: XCTestCase {
         let identityValue = await userCore.currentIdentity()
         let identity = try XCTUnwrap(identityValue)
         let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        try Data([1, 2, 3]).write(to: draft.output)
+        let session = AnalysisSession.provisionalRecorded(
+            from: draft.draft,
+            duration: integrationTime(3)
+        )
+        _ = try await store.createProvisional(session)
         await guideStore.markSeen(userID: identity.userID)
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
             guideStateClearing: { userID in await guideStore.clear(userID: userID) }
         )
+        await coordinator.reload()
+        XCTAssertNotNil(coordinator.session(id: session.id))
+        XCTAssertNotNil(coordinator.pathsBySessionID[session.id])
+        let logout = RecordingIntegrationLogoutProbe()
 
-        await coordinator.pauseForLogout()
+        await MainTabLogoutAction.perform(
+            coordinator: coordinator,
+            clearSession: { logout.recordSessionClear() },
+            onLogout: { logout.recordAuthPresentation() }
+        )
+
         let retainedGuide = await guideStore.hasSeenGuide(userID: identity.userID)
         XCTAssertTrue(retainedGuide)
+        XCTAssertTrue(coordinator.sessions.isEmpty)
+        XCTAssertTrue(coordinator.pathsBySessionID.isEmpty)
+        XCTAssertNil(coordinator.session(id: session.id))
+        XCTAssertEqual(logout.sessionClearCount, 1)
+        XCTAssertEqual(logout.authPresentationCount, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.directory.path))
+
+        let persisted = try await store.load(id: session.id, ownerUserID: identity.userID)
+        XCTAssertEqual(persisted.id, session.id)
 
         try await coordinator.deleteAccountData(userID: identity.userID)
         let deletedGuide = await guideStore.hasSeenGuide(userID: identity.userID)
@@ -1006,13 +1092,50 @@ private actor RecordingIntegrationCapabilityChecker: RecordingConfigurationCheck
 
 private actor RecordingIntegrationIdentityProbe {
     private var identity: UserSessionIdentity?
+    private var shouldSuspendNextCurrent = false
+    private var currentIsSuspended = false
+    private var suspendedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var currentContinuation: CheckedContinuation<Void, Never>?
 
     init(_ identity: UserSessionIdentity?) {
         self.identity = identity
     }
 
-    func current() -> UserSessionIdentity? { identity }
+    func current() async -> UserSessionIdentity? {
+        if shouldSuspendNextCurrent {
+            shouldSuspendNextCurrent = false
+            currentIsSuspended = true
+            let waiters = suspendedWaiters
+            suspendedWaiters.removeAll()
+            waiters.forEach { $0.resume() }
+            await withCheckedContinuation { currentContinuation = $0 }
+            currentIsSuspended = false
+        }
+        return identity
+    }
+
     func set(_ identity: UserSessionIdentity?) { self.identity = identity }
+
+    func suspendNextCurrent() { shouldSuspendNextCurrent = true }
+
+    func waitUntilCurrentIsSuspended() async {
+        if currentIsSuspended { return }
+        await withCheckedContinuation { suspendedWaiters.append($0) }
+    }
+
+    func releaseCurrent() {
+        currentContinuation?.resume()
+        currentContinuation = nil
+    }
+}
+
+@MainActor
+private final class RecordingIntegrationLogoutProbe {
+    private(set) var sessionClearCount = 0
+    private(set) var authPresentationCount = 0
+
+    func recordSessionClear() { sessionClearCount += 1 }
+    func recordAuthPresentation() { authPresentationCount += 1 }
 }
 
 private actor RecordingIntegrationGuideState {

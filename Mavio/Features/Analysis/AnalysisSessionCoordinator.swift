@@ -865,6 +865,7 @@ final class AnalysisSessionCoordinator {
     func pauseForLogout() async {
         let task = enqueueSchedulerOperation { coordinator in
             await coordinator.prepareForLogout()
+            coordinator.clearPublishedAccountState()
         }
         await task.value
     }
@@ -949,6 +950,14 @@ final class AnalysisSessionCoordinator {
         await apply(directives)
         visibleSessionID = nil
         completedSessionID = nil
+    }
+
+    private func clearPublishedAccountState() {
+        sessions = []
+        pathsBySessionID = [:]
+        visibleSessionID = nil
+        completedSessionID = nil
+        recordingFailureSessionID = nil
     }
 
     private func runSession(lease: AnalysisExecutionLease) async {

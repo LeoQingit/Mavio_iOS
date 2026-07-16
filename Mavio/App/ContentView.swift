@@ -26,11 +26,15 @@ struct ContentView: View {
             }
 
         case .main:
-            MainTabView()
+            MainTabView(onLogout: showAuthentication)
         }
     }
 
     private func showMainApp() {
         appPhase = .main
+    }
+
+    private func showAuthentication() {
+        appPhase = .auth
     }
 }

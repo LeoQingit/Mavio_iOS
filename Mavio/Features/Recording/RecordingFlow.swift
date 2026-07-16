@@ -695,6 +695,7 @@ final class RecordingIntegrationController {
 
     private var cameraAttemptID: UInt?
     private var cameraIdentity: UserSessionIdentity?
+    private var cameraSynchronizationClaim: RecordingCameraReadyAttempt?
     private var handledCameraAttemptID: UInt?
     private var applicationIsActive = true
     private var toastGeneration: UInt = 0
@@ -732,19 +733,27 @@ final class RecordingIntegrationController {
               flow.cameraAttemptID == readyAttempt.id else { return }
         let attemptID = readyAttempt.id
         if cameraAttemptID == attemptID, cameraViewModel != nil { return }
+        guard cameraSynchronizationClaim != readyAttempt else { return }
+        cameraSynchronizationClaim = readyAttempt
         guard let configuration = flow.cameraConfiguration else {
+            cameraSynchronizationClaim = nil
             await finishWithoutCamera(toast: .cameraUnavailable)
             return
         }
-        guard let identity = await identityProvider(),
+        let identity = await identityProvider()
+        guard cameraSynchronizationClaim == readyAttempt else { return }
+        guard !Task.isCancelled,
+              let identity,
               flow.cameraIdentity.map({ $0 == identity }) ?? true,
-              flow.cameraAttemptID == attemptID else {
+              flow.cameraReadyAttempt == readyAttempt else {
+            cameraSynchronizationClaim = nil
             await finishStaleOutput()
             return
         }
 
         let model = cameraFactory(configuration, readyAttempt.orientation, identity)
-        guard flow.cameraReadyAttempt == readyAttempt else {
+        guard cameraSynchronizationClaim == readyAttempt,
+              flow.cameraReadyAttempt == readyAttempt else {
             model.hostDidDisappear()
             return
         }
@@ -752,6 +761,7 @@ final class RecordingIntegrationController {
         cameraIdentity = identity
         handledCameraAttemptID = nil
         cameraViewModel = model
+        cameraSynchronizationClaim = nil
         if !applicationIsActive {
             model.sceneDidEnterBackground()
         }
@@ -868,10 +878,6 @@ final class RecordingIntegrationController {
         if route != nil { clearToast() }
     }
 
-    func analysisVisibilityChanged(_ isVisible: Bool) {
-        if !isVisible { clearToast() }
-    }
-
     func consumeFlowOutput() -> RecordingFlowOutputDisposition? {
         flow.consumeOutput().map(RecordingFlowOutputDisposition.init)
     }
@@ -893,6 +899,7 @@ final class RecordingIntegrationController {
         cameraViewModel = nil
         cameraAttemptID = nil
         cameraIdentity = nil
+        cameraSynchronizationClaim = nil
     }
 
     private func scheduleToast(_ text: String) {

@@ -35,8 +35,10 @@ struct MainTabView: View {
     @State private var recordingIntegration: RecordingIntegrationController
     @State private var recordingTaskOwner = MainTabRecordingTaskOwner()
     @State private var analysisCompletionTask: Task<Void, Never>?
+    private let onLogout: @MainActor () -> Void
 
-    init() {
+    init(onLogout: @escaping @MainActor () -> Void = {}) {
+        self.onLogout = onLogout
         let coordinator = AnalysisSessionCoordinator()
         let flow = HomeAnalysisFlow()
         let recordingFlow = RecordingFlow()
@@ -119,7 +121,8 @@ struct MainTabView: View {
                                     runRecordingAction {
                                         await recordingFlow.start(source: .profile)
                                     }
-                                }
+                                },
+                                onLogout: onLogout
                             )
                         }
                         .tag(Tab.profile)
@@ -190,9 +193,6 @@ struct MainTabView: View {
         }
         .onChange(of: flow.path) { previous, current in
             handleRouteTransition(from: previous, to: current)
-            recordingIntegration.analysisVisibilityChanged(
-                analysisSessionID(in: current) != nil
-            )
             updateSupportedOrientation()
         }
         .onChange(of: selectedTab) {
@@ -201,9 +201,6 @@ struct MainTabView: View {
         .onChange(of: recordingFlow.route) {
             updateSupportedOrientation()
             recordingIntegration.recordingRouteChanged(recordingFlow.route)
-            Task { @MainActor in
-                await recordingIntegration.synchronizeCameraRoute()
-            }
         }
         .onChange(of: recordingFlow.cameraReadyAttempt) {
             Task { @MainActor in
@@ -489,6 +486,21 @@ final class MainTabRecordingTaskOwner {
 }
 
 @MainActor
+enum MainTabLogoutAction {
+    typealias SessionClear = @MainActor () async -> Void
+
+    static func perform(
+        coordinator: AnalysisSessionCoordinator,
+        clearSession: @escaping SessionClear = { UserCore.shared.clearSession() },
+        onLogout: @escaping @MainActor () -> Void
+    ) async {
+        await coordinator.pauseForLogout()
+        await clearSession()
+        onLogout()
+    }
+}
+
+@MainActor
 enum MainTabOrientationPolicy {
     static func update(
         for path: [HomeRoute],
@@ -507,11 +519,13 @@ enum MainTabOrientationPolicy {
 private struct ProfileRootView: View {
     let coordinator: AnalysisSessionCoordinator
     let onRecordingTips: () -> Void
+    let onLogout: @MainActor () -> Void
 
     var body: some View {
         ProfileView(
             coordinator: coordinator,
-            onRecordingTips: onRecordingTips
+            onRecordingTips: onRecordingTips,
+            onLogout: onLogout
         )
     }
 }
@@ -519,21 +533,28 @@ private struct ProfileRootView: View {
 struct ProfileView: View {
     private let coordinator: AnalysisSessionCoordinator
     private let onRecordingTips: () -> Void
+    private let onLogout: @MainActor () -> Void
     @State private var isLoggingOut = false
 
     @MainActor
     init(
         coordinator: AnalysisSessionCoordinator,
-        onRecordingTips: @escaping () -> Void = {}
+        onRecordingTips: @escaping () -> Void = {},
+        onLogout: @escaping @MainActor () -> Void = {}
     ) {
         self.coordinator = coordinator
         self.onRecordingTips = onRecordingTips
+        self.onLogout = onLogout
     }
 
     @MainActor
-    init(onRecordingTips: @escaping () -> Void = {}) {
+    init(
+        onRecordingTips: @escaping () -> Void = {},
+        onLogout: @escaping @MainActor () -> Void = {}
+    ) {
         coordinator = AnalysisSessionCoordinator()
         self.onRecordingTips = onRecordingTips
+        self.onLogout = onLogout
     }
 
     enum Metrics {
@@ -902,9 +923,10 @@ struct ProfileView: View {
             guard !isLoggingOut else { return }
             isLoggingOut = true
             Task { @MainActor in
-                await coordinator.pauseForLogout()
-                await UserCore.shared.clearSession()
-                UserCore.shared.setLoginVC()
+                await MainTabLogoutAction.perform(
+                    coordinator: coordinator,
+                    onLogout: onLogout
+                )
                 isLoggingOut = false
             }
         } label: {

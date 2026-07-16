@@ -1163,6 +1163,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let recordedID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
 
         await fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.reload()
         fixture.coordinator.enterSession(unrelated.id)
         await fixture.coordinator.waitForScheduling()
         for _ in 0..<200 {
