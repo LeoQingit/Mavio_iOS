@@ -85,6 +85,17 @@ struct RecordingDraft: Codable, Equatable, Sendable {
             finalizationState: .sourceMovePrepared
         )
     }
+
+    func adopting(userSessionGeneration: UInt64) -> RecordingDraft {
+        RecordingDraft(
+            sessionID: sessionID,
+            ownerUserID: ownerUserID,
+            userSessionGeneration: userSessionGeneration,
+            startedAt: startedAt,
+            outputFileName: outputFileName,
+            finalizationState: finalizationState
+        )
+    }
 }
 
 struct RecordingDraftPaths: Sendable {

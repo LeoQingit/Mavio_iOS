@@ -157,7 +157,7 @@ final class RecordedSourcePreparationServiceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: output.deletingLastPathComponent()) }
         let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(2))
         let service = RecordedSourcePreparationService(inspectSource: { _ in
-            throw RecordedSourceInspectionTestError.corrupt
+            throw RecordedSourceInspectionFailure.unreadableSource
         })
         await finalization.succeed()
 
@@ -167,6 +167,31 @@ final class RecordedSourcePreparationServiceTests: XCTestCase {
                 finalizationHandle: finalization.handle
             )
         }
+    }
+
+    func testTransientInspectionAndMetadataFailuresRemainRecoverable() async throws {
+        let output = try makeOutput()
+        defer { try? FileManager.default.removeItem(at: output.deletingLastPathComponent()) }
+
+        for service in [
+            RecordedSourcePreparationService(inspectSource: { _ in
+                throw RecordedSourceInspectionFailure.temporarilyUnavailable
+            }),
+            RecordedSourcePreparationService(inspectSource: { _ in
+                throw CocoaError(.fileReadNoPermission)
+            })
+        ] {
+            let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(2))
+            await finalization.succeed()
+
+            await assertPreparationError(.inspectionUnavailable) {
+                _ = try await service.prepare(
+                    outputURL: output,
+                    finalizationHandle: finalization.handle
+                )
+            }
+        }
+        XCTAssertTrue(RecordedSourcePreparationError.inspectionUnavailable.isRecoverable)
     }
 
     func testThumbnailTimeUsesZeroThroughOneSecondAndOneAfterward() {

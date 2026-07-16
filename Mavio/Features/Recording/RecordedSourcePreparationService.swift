@@ -4,14 +4,20 @@ import Foundation
 
 enum RecordedSourcePreparationError: Error, Equatable, Sendable {
     case writerFinalizationFailed
+    case inspectionUnavailable
     case unreadableSource
     case noVideoTrack
     case noAudioTrack
     case invalidDuration
 
     var isRecoverable: Bool {
-        self == .writerFinalizationFailed
+        self == .writerFinalizationFailed || self == .inspectionUnavailable
     }
+}
+
+enum RecordedSourceInspectionFailure: Error, Equatable, Sendable {
+    case temporarilyUnavailable
+    case unreadableSource
 }
 
 struct RecordedSourceInspection: Sendable {
@@ -87,10 +93,17 @@ struct RecordedSourcePreparationService: Sendable {
             inspection = try await inspectSource(outputURL)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let failure as RecordedSourceInspectionFailure {
+            switch failure {
+            case .temporarilyUnavailable:
+                throw RecordedSourcePreparationError.inspectionUnavailable
+            case .unreadableSource:
+                throw RecordedSourcePreparationError.unreadableSource
+            }
         } catch let error as RecordedSourcePreparationError {
             throw error
         } catch {
-            throw RecordedSourcePreparationError.unreadableSource
+            throw RecordedSourcePreparationError.inspectionUnavailable
         }
         try Task.checkCancellation()
 
@@ -122,24 +135,42 @@ struct RecordedSourcePreparationService: Sendable {
     }
 
     private static func inspectAVAsset(_ url: URL) async throws -> RecordedSourceInspection {
-        let asset = AVURLAsset(url: url)
-        let videoTracks = try await asset.loadTracks(withMediaType: .video)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-        var videoTimeRanges: [CMTimeRange] = []
-        var audioTimeRanges: [CMTimeRange] = []
-        for track in videoTracks {
-            videoTimeRanges.append(try await track.load(.timeRange))
+        do {
+            let asset = AVURLAsset(url: url)
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            var videoTimeRanges: [CMTimeRange] = []
+            var audioTimeRanges: [CMTimeRange] = []
+            for track in videoTracks {
+                videoTimeRanges.append(try await track.load(.timeRange))
+            }
+            for track in audioTracks {
+                audioTimeRanges.append(try await track.load(.timeRange))
+            }
+            let values = try url.resourceValues(
+                forKeys: [.fileSizeKey, .contentModificationDateKey]
+            )
+            return RecordedSourceInspection(
+                videoTimeRanges: videoTimeRanges,
+                audioTimeRanges: audioTimeRanges,
+                byteCount: Int64(values.fileSize ?? 0),
+                modificationDate: values.contentModificationDate ?? Date()
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let cocoaError = error as NSError
+            let confirmedUnreadableCodes = [
+                AVError.Code.invalidSourceMedia.rawValue,
+                AVError.Code.fileFormatNotRecognized.rawValue,
+                AVError.Code.noSourceTrack.rawValue
+            ]
+            if cocoaError.domain == AVFoundationErrorDomain,
+               confirmedUnreadableCodes.contains(cocoaError.code) {
+                throw RecordedSourceInspectionFailure.unreadableSource
+            }
+            throw RecordedSourceInspectionFailure.temporarilyUnavailable
         }
-        for track in audioTracks {
-            audioTimeRanges.append(try await track.load(.timeRange))
-        }
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        return RecordedSourceInspection(
-            videoTimeRanges: videoTimeRanges,
-            audioTimeRanges: audioTimeRanges,
-            byteCount: Int64(values.fileSize ?? 0),
-            modificationDate: values.contentModificationDate ?? Date()
-        )
     }
 
     private static func isValid(_ range: CMTimeRange) -> Bool {

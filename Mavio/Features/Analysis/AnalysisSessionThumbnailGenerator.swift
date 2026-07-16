@@ -4,12 +4,33 @@ import ImageIO
 import UniformTypeIdentifiers
 
 struct AnalysisSessionThumbnailGenerator {
-    func generate(sourceURL: URL, destinationURL: URL) async throws {
+    typealias DataGeneration = @Sendable (URL, CMTime) async throws -> Data
+
+    private let dataGeneration: DataGeneration
+
+    init(dataGeneration: DataGeneration? = nil) {
+        self.dataGeneration = dataGeneration ?? { sourceURL, requestedTime in
+            try await Self.generatePNGData(
+                sourceURL: sourceURL,
+                requestedTime: requestedTime
+            )
+        }
+    }
+
+    func generate(
+        sourceURL: URL,
+        destinationURL: URL,
+        requestedTime: CMTime
+    ) async throws {
+        let data = try await dataGeneration(sourceURL, requestedTime)
+        try data.write(to: destinationURL, options: .atomic)
+    }
+
+    private static func generatePNGData(
+        sourceURL: URL,
+        requestedTime: CMTime
+    ) async throws -> Data {
         let asset = AVURLAsset(url: sourceURL)
-        let duration = try await asset.load(.duration)
-        let requestedTime = duration.seconds > 1
-            ? CMTime(seconds: 1, preferredTimescale: 600)
-            : .zero
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         let image = try await generator.image(at: requestedTime).image
@@ -27,6 +48,6 @@ struct AnalysisSessionThumbnailGenerator {
         guard CGImageDestinationFinalize(destination) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        try (data as Data).write(to: destinationURL, options: .atomic)
+        return data as Data
     }
 }

@@ -229,10 +229,11 @@ final class AnalysisSessionCoordinator {
         recordedSourcePreparationService: RecordedSourcePreparationService = RecordedSourcePreparationService(),
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
         recordedThumbnailGeneration: @escaping RecordedThumbnailGeneration = {
-            sourceURL, destinationURL, _ in
+            sourceURL, destinationURL, requestedTime in
             try await AnalysisSessionThumbnailGenerator().generate(
                 sourceURL: sourceURL,
-                destinationURL: destinationURL
+                destinationURL: destinationURL,
+                requestedTime: requestedTime
             )
         },
         persistencePreparation: @escaping PersistencePreparation = { _, _ in },
@@ -298,10 +299,16 @@ final class AnalysisSessionCoordinator {
                     id: session.id,
                     ownerUserID: identity.userID
                 )
-                if unresolvedRecordingDraft(for: session, paths: sessionPaths) != nil,
-                   session.state != .failed {
-                    session = Self.recordedPreparationFailed(session)
-                    try await store.save(session, expectedOwnerUserID: identity.userID)
+                if unresolvedRecordingDraft(for: session, paths: sessionPaths) != nil {
+                    if session.state == .completed {
+                        try? await store.removeCommittedRecordingDraft(
+                            for: session,
+                            expectedOwnerUserID: identity.userID
+                        )
+                    } else if session.state != .failed {
+                        session = Self.recordedPreparationFailed(session)
+                        try await store.save(session, expectedOwnerUserID: identity.userID)
+                    }
                 }
                 paths[session.id] = sessionPaths
                 try? StagedDerivedMediaDeletion.recover(
@@ -385,7 +392,8 @@ final class AnalysisSessionCoordinator {
             let paths = try await store.create(session, sourceURL: importedURL)
             try await AnalysisSessionThumbnailGenerator().generate(
                 sourceURL: paths.source,
-                destinationURL: paths.thumbnails.appendingPathComponent(thumbnailFileName)
+                destinationURL: paths.thumbnails.appendingPathComponent(thumbnailFileName),
+                requestedTime: PreparedRecordedSource.thumbnailTime(for: duration)
             )
             guard await userCore.currentIdentity() == identity else {
                 throw AnalysisSessionCoordinatorError.staleUser
@@ -785,6 +793,7 @@ final class AnalysisSessionCoordinator {
     }
 
     private func prepareForLogout() async {
+        recordedPreparations.removeAll()
         if let worker = activeWorker,
            await scheduler.isCurrent(worker.lease),
            let identity = await userCore.currentIdentity() {
@@ -818,7 +827,7 @@ final class AnalysisSessionCoordinator {
         }
 
         let hasRecordedPreparation = recordedPreparations[sessionID] != nil
-        let interruptedRecordingDraft = hasRecordedPreparation
+        var interruptedRecordingDraft = hasRecordedPreparation
             ? nil
             : unresolvedRecordingDraft(for: session, paths: paths)
         let hasInterruptedRecordedPreparation = interruptedRecordingDraft != nil
@@ -827,11 +836,19 @@ final class AnalysisSessionCoordinator {
             && !hasInterruptedRecordedPreparation
         var progressPipeline: OrderedAnalysisProgressPipeline?
         var commitGate: AnalysisCommitGate?
-        if let interruptedRecordingDraft,
-           interruptedRecordingDraft.userSessionGeneration != identity.generation {
-            return .released
-        }
         do {
+            if let draft = interruptedRecordingDraft,
+               draft.userSessionGeneration != identity.generation {
+                interruptedRecordingDraft = try await store.adoptRecordingDraft(
+                    draft,
+                    expectedIdentity: identity
+                )
+                guard await userCore.currentIdentity() == identity,
+                      await isCurrentWorker(lease),
+                      self.session(id: sessionID) == session else {
+                    throw AnalysisSessionCoordinatorError.staleUser
+                }
+            }
             if session.state == .failed {
                 try cleanupCurrentAttemptArtifacts(sessionID: sessionID)
                 session = Self.checkpointed(session, state: .paused)
@@ -964,6 +981,9 @@ final class AnalysisSessionCoordinator {
                 } catch {
                     workerError = error
                 }
+            }
+            if workerError as? RecordedSourcePreparationError == .writerFinalizationFailed {
+                recordedPreparations[sessionID] = nil
             }
             if workerError as? AnalysisSessionCoordinatorError == .staleUser
                 || workerError as? AnalysisSessionStoreError == .staleWrite
@@ -1133,6 +1153,14 @@ final class AnalysisSessionCoordinator {
             )
             return updated
         } catch {
+            if let durable = try? await store.load(
+                id: current.id,
+                ownerUserID: identity.userID
+            ), await userCore.currentIdentity() == identity,
+               await isCurrentWorker(lease),
+               self.session(id: current.id) == current {
+                replace(durable)
+            }
             if VideoSourcePreparationService.isCapacityError(error) {
                 throw VideoSourcePreparationError.insufficientStorage
             }

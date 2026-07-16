@@ -160,6 +160,33 @@ actor AnalysisSessionStore {
         try fileManager.removeItem(at: directory)
     }
 
+    func adoptRecordingDraft(
+        _ draft: RecordingDraft,
+        expectedIdentity: UserSessionIdentity
+    ) throws -> RecordingDraft {
+        guard draft.ownerUserID == expectedIdentity.userID else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        _ = try load(id: draft.sessionID, ownerUserID: expectedIdentity.userID)
+        let directory = sessionDirectory(
+            id: draft.sessionID,
+            ownerUserID: expectedIdentity.userID
+        )
+        let manifest = directory.appendingPathComponent(".recording-draft.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let persisted = try? JSONDecoder().decode(RecordingDraft.self, from: data),
+              persisted == draft,
+              persisted.isValid(
+                sessionID: draft.sessionID,
+                ownerUserID: expectedIdentity.userID
+              ) else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+        let adopted = persisted.adopting(userSessionGeneration: expectedIdentity.generation)
+        try writeRecordingDraft(adopted, to: manifest)
+        return adopted
+    }
+
     func createProvisional(_ session: AnalysisSession) throws -> AnalysisSessionPaths {
         let paths = try makePaths(
             id: session.id,
@@ -351,7 +378,40 @@ actor AnalysisSessionStore {
         }
 
         try write(correctedSession, to: paths.manifest)
-        try? fileManager.removeItem(at: manifest)
+        try fileManager.removeItem(at: manifest)
+    }
+
+    func removeCommittedRecordingDraft(
+        for session: AnalysisSession,
+        expectedOwnerUserID: String
+    ) throws {
+        guard session.ownerUserID == expectedOwnerUserID,
+              session.state == .completed,
+              session.sourceFileName == "source.mov" else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let persisted = try load(id: session.id, ownerUserID: expectedOwnerUserID)
+        guard persisted == session else {
+            throw AnalysisSessionStoreError.staleWrite
+        }
+        let paths = try makePaths(
+            id: session.id,
+            ownerUserID: expectedOwnerUserID,
+            sourceFileName: session.sourceFileName,
+            createDirectories: false
+        )
+        let manifest = paths.directory.appendingPathComponent(".recording-draft.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
+              draft.isValid(sessionID: session.id, ownerUserID: expectedOwnerUserID),
+              draft.finalizationState == .sourceMovePrepared,
+              try fileType(at: paths.source) == .typeRegular,
+              try fileType(
+                at: paths.directory.appendingPathComponent(draft.outputFileName)
+              ) == nil else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
+        try fileManager.removeItem(at: manifest)
     }
 
     func load(id: UUID, ownerUserID: String) throws -> AnalysisSession {

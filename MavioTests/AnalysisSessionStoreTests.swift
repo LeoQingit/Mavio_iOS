@@ -367,7 +367,7 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.source.path))
     }
 
-    func testDraftManifestRemovalFailureKeepsCommittedManifestAndCanCleanJournalLater() async throws {
+    func testDraftManifestRemovalFailureSurfacesAndCanCleanJournalLater() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let fileManager = RecordingManifestRemovalFailingFileManager()
@@ -378,11 +378,16 @@ final class AnalysisSessionStoreTests: XCTestCase {
         let paths = try await store.createProvisional(session)
         try Data([4, 5, 6]).write(to: draft.output)
 
-        try await store.finalizeRecordedSourceByMoving(
-            draft.output,
-            for: session,
-            expectedOwnerUserID: identity.userID
-        )
+        do {
+            try await store.finalizeRecordedSourceByMoving(
+                draft.output,
+                for: session,
+                expectedOwnerUserID: identity.userID
+            )
+            XCTFail("Journal cleanup failure must keep formalization recoverable")
+        } catch {
+            XCTAssertEqual(error as? RecordingManifestRemovalFailure, .expected)
+        }
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: draft.output.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
