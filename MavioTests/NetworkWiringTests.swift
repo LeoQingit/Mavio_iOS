@@ -22,6 +22,41 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(try controller.acquireNetworkRequestEpochLease().epoch.rawValue, 1)
     }
 
+    func testTransitionLinearizesBeforeConcurrentLeaseFinish() throws {
+        let transitionEntered = DispatchSemaphore(value: 0)
+        let releaseTransition = DispatchSemaphore(value: 0)
+        let transitionCompleted = DispatchSemaphore(value: 0)
+        let finishCompleted = DispatchSemaphore(value: 0)
+        let cancellationObserved = DispatchSemaphore(value: 0)
+        let controller = SessionEpochController(
+            afterClosingAdmissionBeforeRetiringLeasesForTesting: {
+                transitionEntered.signal()
+                releaseTransition.wait()
+            }
+        )
+        let lease = try controller.acquireNetworkRequestEpochLease()
+        lease.installCancellation { cancellationObserved.signal() }
+
+        DispatchQueue.global().async {
+            _ = controller.beginTransition()
+            transitionCompleted.signal()
+        }
+        XCTAssertEqual(transitionEntered.wait(timeout: .now() + 1), .success)
+
+        DispatchQueue.global().async {
+            lease.finish()
+            finishCompleted.signal()
+        }
+        XCTAssertEqual(finishCompleted.wait(timeout: .now() + 0.1), .timedOut)
+
+        releaseTransition.signal()
+        XCTAssertEqual(transitionCompleted.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(finishCompleted.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(cancellationObserved.wait(timeout: .now() + 1), .success)
+        XCTAssertThrowsError(try lease.checkActive())
+        XCTAssertEqual(controller.activeLeaseCountForTesting, 0)
+    }
+
     func testRetiredLeaseCancelsLateInstalledCancellationAction() throws {
         let controller = SessionEpochController()
         let lease = try controller.acquireNetworkRequestEpochLease()
@@ -61,6 +96,19 @@ final class NetworkWiringTests: XCTestCase {
         lease.finish()
         lease.finish()
 
+        XCTAssertEqual(controller.activeLeaseCountForTesting, 0)
+    }
+
+    func testLeaseFinishLinearizesBeforeLaterTransition() throws {
+        let controller = SessionEpochController()
+        let lease = try controller.acquireNetworkRequestEpochLease()
+        let cancellationObserved = DispatchSemaphore(value: 0)
+        lease.installCancellation { cancellationObserved.signal() }
+
+        lease.finish()
+        _ = controller.beginTransition()
+
+        XCTAssertEqual(cancellationObserved.wait(timeout: .now() + 0.1), .timedOut)
         XCTAssertEqual(controller.activeLeaseCountForTesting, 0)
     }
 

@@ -446,6 +446,8 @@ assert_ios_app_xctest_executed() {
           "testDefaultAPIClientSessionInvalidationDrivesLoginRequiredState()" => false,
           "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequiredAndCancelsRetiredCaller()" => false,
           "testBeginTransitionRetiresLeaseAndClosesAdmission()" => false,
+          "testTransitionLinearizesBeforeConcurrentLeaseFinish()" => false,
+          "testLeaseFinishLinearizesBeforeLaterTransition()" => false,
           "testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken()" => false,
           "testAppAPIClientSignOutSendsRetiredATokenAndPreservesNewerBLogin()" => false,
           "testRetiredRefreshScopeCommitCannotOverwriteNewLogin()" => false,

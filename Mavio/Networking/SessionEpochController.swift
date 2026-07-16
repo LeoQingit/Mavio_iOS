@@ -17,8 +17,16 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
     }
 
     private let lock = NSLock()
+    private let afterClosingAdmissionBeforeRetiringLeasesForTesting: @Sendable () -> Void
     private var state = AdmissionState.open(NetworkSessionEpoch(rawValue: 0))
     private var leases: [UUID: SessionEpochLease] = [:]
+
+    init(
+        afterClosingAdmissionBeforeRetiringLeasesForTesting: @escaping @Sendable () -> Void = {}
+    ) {
+        self.afterClosingAdmissionBeforeRetiringLeasesForTesting =
+            afterClosingAdmissionBeforeRetiringLeasesForTesting
+    }
 
     func acquireNetworkRequestEpochLease() throws -> any NetworkRequestEpochLease {
         lock.lock()
@@ -29,8 +37,8 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
         }
 
         let id = UUID()
-        let lease = SessionEpochLease(epoch: epoch) { [weak self] in
-            self?.removeLease(id: id)
+        let lease = SessionEpochLease(epoch: epoch) { [weak self] lease in
+            self?.finishLease(id: id, lease: lease)
         }
         leases[id] = lease
         return lease
@@ -45,7 +53,7 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
     }
 
     private func beginTransition(ifOpen expectedEpoch: NetworkSessionEpoch?) -> SessionEpochTransition? {
-        let retiredLeases: [SessionEpochLease]
+        let cancellations: [@Sendable () -> Void]
         let transition: SessionEpochTransition
 
         lock.lock()
@@ -60,18 +68,19 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
                 id: UUID()
             )
             state = .transitioning(transition)
-            retiredLeases = Array(leases.values)
+            afterClosingAdmissionBeforeRetiringLeasesForTesting()
+            cancellations = leases.values.compactMap { $0.markRetired() }
             leases.removeAll()
         case .transitioning(let currentTransition):
             transition = currentTransition
-            retiredLeases = []
+            cancellations = []
         case .closed:
             lock.unlock()
             return nil
         }
         lock.unlock()
 
-        retiredLeases.forEach { $0.retire() }
+        cancellations.forEach { $0() }
         return transition
     }
 
@@ -89,16 +98,17 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
     }
 
     func close() {
-        let retiredLeases: [SessionEpochLease] = lock.withLock {
+        let cancellations: [@Sendable () -> Void] = lock.withLock {
             if case .closed = state {
                 return []
             }
             state = .closed
-            let retiredLeases = Array(leases.values)
+            afterClosingAdmissionBeforeRetiringLeasesForTesting()
+            let cancellations = leases.values.compactMap { $0.markRetired() }
             leases.removeAll()
-            return retiredLeases
+            return cancellations
         }
-        retiredLeases.forEach { $0.retire() }
+        cancellations.forEach { $0() }
     }
 
     var activeLeaseCountForTesting: Int {
@@ -114,19 +124,17 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
         }
     }
 
-    private func removeLease(id: UUID) {
+    private func finishLease(id: UUID, lease: SessionEpochLease) {
         lock.withLock {
-            _ = leases.removeValue(forKey: id)
+            guard leases[id] === lease, lease.markFinished() else { return }
+            leases.removeValue(forKey: id)
         }
     }
 }
 
 private final class SessionEpochLease: NetworkRequestEpochLease, @unchecked Sendable {
     private enum State {
-        case active(
-            cancellation: (@Sendable () -> Void)?,
-            finish: (@Sendable () -> Void)?
-        )
+        case active(cancellation: (@Sendable () -> Void)?)
         case retired
         case finished
     }
@@ -134,14 +142,16 @@ private final class SessionEpochLease: NetworkRequestEpochLease, @unchecked Send
     let epoch: NetworkSessionEpoch
 
     private let lock = NSLock()
+    private let requestFinish: @Sendable (SessionEpochLease) -> Void
     private var state: State
 
     init(
         epoch: NetworkSessionEpoch,
-        finish: @escaping @Sendable () -> Void
+        requestFinish: @escaping @Sendable (SessionEpochLease) -> Void
     ) {
         self.epoch = epoch
-        state = .active(cancellation: nil, finish: finish)
+        self.requestFinish = requestFinish
+        state = .active(cancellation: nil)
     }
 
     func checkActive() throws {
@@ -159,8 +169,8 @@ private final class SessionEpochLease: NetworkRequestEpochLease, @unchecked Send
     func installCancellation(_ action: @escaping @Sendable () -> Void) {
         let cancelImmediately = lock.withLock {
             switch state {
-            case .active(_, let finish):
-                state = .active(cancellation: action, finish: finish)
+            case .active:
+                state = .active(cancellation: action)
                 return false
             case .retired:
                 return true
@@ -174,24 +184,22 @@ private final class SessionEpochLease: NetworkRequestEpochLease, @unchecked Send
     }
 
     func finish() {
-        let finish: (@Sendable () -> Void)? = lock.withLock {
-            guard case .active(_, let finish) = state else {
-                return nil
-            }
-            state = .finished
-            return finish
-        }
-        finish?()
+        requestFinish(self)
     }
 
-    func retire() {
-        let cancellation: (@Sendable () -> Void)? = lock.withLock {
-            guard case .active(let cancellation, _) = state else {
-                return nil
-            }
+    func markFinished() -> Bool {
+        lock.withLock {
+            guard case .active = state else { return false }
+            state = .finished
+            return true
+        }
+    }
+
+    func markRetired() -> (@Sendable () -> Void)? {
+        lock.withLock {
+            guard case .active(let cancellation) = state else { return nil }
             state = .retired
             return cancellation
         }
-        cancellation?()
     }
 }
