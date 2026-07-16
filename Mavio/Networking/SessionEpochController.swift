@@ -41,9 +41,16 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
         }
 
         let id = UUID()
-        let lease = SessionEpochLease(epoch: epoch) { [weak self] lease in
-            self?.finishLease(id: id, lease: lease)
-        }
+        let lease = SessionEpochLease(
+            epoch: epoch,
+            requestCheckActive: { [weak self] lease in
+                guard let self else { throw CancellationError() }
+                try self.checkLeaseActive(id: id, lease: lease)
+            },
+            requestFinish: { [weak self] lease in
+                self?.finishLease(id: id, lease: lease)
+            }
+        )
         leases[id] = lease
         return lease
     }
@@ -134,6 +141,17 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
         }
     }
 
+    private func checkLeaseActive(id: UUID, lease: SessionEpochLease) throws {
+        try lock.withLock {
+            guard case .open(let epoch) = state,
+                  epoch == lease.epoch,
+                  leases[id] === lease,
+                  lease.isActiveUnderControllerLock else {
+                throw CancellationError()
+            }
+        }
+    }
+
     private func finishLease(id: UUID, lease: SessionEpochLease) {
         lock.withLock {
             guard leases[id] === lease, lease.markFinished() else { return }
@@ -152,27 +170,36 @@ private final class SessionEpochLease: NetworkRequestEpochLease, @unchecked Send
     let epoch: NetworkSessionEpoch
 
     private let lock = NSLock()
+    private let requestCheckActive: @Sendable (SessionEpochLease) throws -> Void
     private let requestFinish: @Sendable (SessionEpochLease) -> Void
     private var state: State
 
     init(
         epoch: NetworkSessionEpoch,
+        requestCheckActive: @escaping @Sendable (SessionEpochLease) throws -> Void,
         requestFinish: @escaping @Sendable (SessionEpochLease) -> Void
     ) {
         self.epoch = epoch
+        self.requestCheckActive = requestCheckActive
         self.requestFinish = requestFinish
         state = .active(cancellation: nil)
     }
 
     func checkActive() throws {
-        let isActive = lock.withLock {
+        do {
+            try requestCheckActive(self)
+        } catch {
+            publishRetirementIfNeeded()
+            throw error
+        }
+    }
+
+    var isActiveUnderControllerLock: Bool {
+        lock.withLock {
             if case .active = state {
                 return true
             }
             return false
-        }
-        if !isActive {
-            throw CancellationError()
         }
     }
 
@@ -195,6 +222,10 @@ private final class SessionEpochLease: NetworkRequestEpochLease, @unchecked Send
 
     func finish() {
         requestFinish(self)
+        publishRetirementIfNeeded()
+    }
+
+    private func publishRetirementIfNeeded() {
         let cancellation: (@Sendable () -> Void)? = lock.withLock {
             guard case .retired(let cancellation) = state else { return nil }
             return cancellation

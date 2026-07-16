@@ -350,10 +350,11 @@ ios_package_required_swift_test_filters() {
 	NetworkRequestEpochLeaseTests/testSendSuccessAcquiresAndFinishesLease
 	NetworkRequestEpochLeaseTests/testPreCancelledSendDoesNotAdmitEpochOperationAuthOrTransport
 	NetworkRequestEpochLeaseTests/testRefreshSuccessFinishesLease
-	NetworkRequestEpochLeaseTests/testRefreshSuccessIsRejectedWhenLeaseRetiresSynchronouslyFromFinish
+	NetworkRequestEpochLeaseTests/testRefreshSuccessCommittedBeforeFinishTimeRetirementIsDelivered
 	NetworkRequestEpochLeaseTests/testRefreshFailureFinishesLease
 	NetworkRequestEpochLeaseTests/testRefreshCallerCancellationFinishesLease
 	NetworkRequestEpochLeaseTests/testCallerCancellationWinsOverConsumablePublishedFailureAfterLeaseSelfRetirement
+	NetworkRequestEpochLeaseTests/testEscapedChildBorrowKeepsLeaseFencedUntilChildFinishes
 	ManagedSessionCollectorPublicationTests/testCollectorDeliversFirstTerminalResultThatArrivesBeforeContinuationPublication
 	ManagedSessionCollectorPublicationTests/testCallerCancellationAfterPublicationPreventsTaskStart
 	EndpointAuthPolicyTests/testRefreshableEndpointProactiveRefreshFailureUsesCurrentTokenAndDoesNotNotify
@@ -448,6 +449,8 @@ assert_ios_app_xctest_executed() {
           "testFactoryProducedRefreshClientTerminalFailureMarksLoginRequiredAndCancelsRetiredCaller()" => false,
           "testBeginTransitionRetiresLeaseAndClosesAdmission()" => false,
           "testTransitionLinearizesBeforeConcurrentLeaseFinish()" => false,
+          "testTransitionLinearizesBeforeOutcomeCommitWhileLeaseRemainsBorrowed()" => false,
+          "testOutcomeCommitLinearizesBeforeLaterTransitionWhileLeaseRemainsBorrowed()" => false,
           "testLosingLeaseFinishPublishesRetirementBeforeTransitionCancellationLoop()" => false,
           "testLeaseFinishLinearizesBeforeLaterTransition()" => false,
           "testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken()" => false,
