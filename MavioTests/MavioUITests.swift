@@ -179,10 +179,51 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(VideoPickerView.Metrics.navigationHeight, 54)
         XCTAssertEqual(VideoPickerView.Metrics.columnCount, 3)
         XCTAssertEqual(VideoPickerView.Metrics.selectionSize, 24)
+        XCTAssertEqual(VideoPickerView.Metrics.selectionInset, 6)
+        XCTAssertEqual(VideoPickerView.Metrics.cloudSize, 24)
+        XCTAssertEqual(VideoPickerView.Metrics.cloudInset, 4)
+        XCTAssertEqual(VideoPickerView.Metrics.durationInset, 6)
         XCTAssertEqual(VideoPickerView.Metrics.actionHorizontalMargin, 32)
         XCTAssertEqual(VideoPickerView.Metrics.actionHeight, 56)
         XCTAssertEqual(VideoPickerView.Metrics.actionBottomGap, 12)
         XCTAssertEqual(VideoPickerView.Metrics.actionCornerRadius, 30)
+    }
+
+    @MainActor
+    func testAlbumDependenciesAreLazyAndStableAcrossViewReconstruction() async throws {
+        let counter = MavioUIFactoryCounter()
+        let service = MavioUILifecycleService()
+        let loader = MavioUIImmediateLoader()
+        let coordinator = AnalysisSessionCoordinator()
+        let flow = HomeAnalysisFlow()
+        let views = (0..<20).map { _ in
+            VideoPickerView(
+                coordinator: coordinator,
+                flow: flow,
+                modelFactory: {
+                    counter.increment()
+                    return AlbumPickerModel(
+                        service: service,
+                        thumbnailLoader: loader
+                    )
+                }
+            )
+        }
+
+        XCTAssertEqual(counter.count, 0)
+        let controller = UIHostingController(rootView: views[0])
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        defer { window.isHidden = true }
+        window.rootViewController = controller
+        window.isHidden = false
+        controller.loadViewIfNeeded()
+        controller.view.layoutIfNeeded()
+        try await waitUntil { counter.count == 1 }
+
+        controller.rootView = views[1]
+        controller.view.layoutIfNeeded()
+        await Task.yield()
+        XCTAssertEqual(counter.count, 1)
     }
 
     func testAlbumGridBottomClearanceIsSelectionIndependent() {
@@ -190,6 +231,142 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 0), 80)
         XCTAssertEqual(VideoPickerView.Metrics.actionBottomPadding(safeAreaInset: 34), 46)
         XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 34), 114)
+    }
+
+    @MainActor
+    func testAlbumReloadWaitsForDisappearanceTeardown() async throws {
+        let service = MavioUILifecycleService()
+        let loader = MavioUISuspendingResetLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+        XCTAssertEqual(model.videos.map(\.id), ["album-video"])
+
+        let endingCompletion = MavioUITaskCompletion()
+        let ending = Task {
+            await model.endAlbum()
+            await endingCompletion.finish()
+        }
+        addTeardownBlock {
+            ending.cancel()
+            await loader.completeReset()
+        }
+        try await waitUntil { await loader.isResetStarted }
+        let reloadingCompletion = MavioUITaskCompletion()
+        let reloading = Task {
+            await model.loadForAlbumPresentation()
+            await reloadingCompletion.finish()
+        }
+        addTeardownBlock { reloading.cancel() }
+        await Task.yield()
+
+        let callsDuringTeardown = await service.videoCallCount
+        XCTAssertEqual(callsDuringTeardown, 1)
+        XCTAssertTrue(model.videos.isEmpty)
+
+        await loader.completeReset()
+        try await waitUntil {
+            guard await endingCompletion.isFinished else { return false }
+            return await reloadingCompletion.isFinished
+        }
+
+        let finalCallCount = await service.videoCallCount
+        XCTAssertEqual(finalCallCount, 2)
+        XCTAssertEqual(model.videos.map(\.id), ["album-video"])
+    }
+
+    @MainActor
+    func testAlbumLoadRetriesWhenTeardownStartsDuringItsFetch() async throws {
+        let service = MavioUILifecycleService()
+        await service.suspendNextVideoRequest()
+        let loader = MavioUISuspendingResetLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        let loadingCompletion = MavioUITaskCompletion()
+        let loading = Task {
+            await model.loadForAlbumPresentation()
+            await loadingCompletion.finish()
+        }
+        addTeardownBlock {
+            loading.cancel()
+            await service.completeVideoRequest()
+            await loader.completeReset()
+        }
+        try await waitUntil { await service.videoCallCount == 1 }
+        let endingCompletion = MavioUITaskCompletion()
+        let ending = Task {
+            await model.endAlbum()
+            await endingCompletion.finish()
+        }
+        addTeardownBlock { ending.cancel() }
+
+        try await waitUntil { await loader.isResetStarted }
+        await service.completeVideoRequest()
+        await loader.completeReset()
+
+        try await waitUntil {
+            guard await loadingCompletion.isFinished else { return false }
+            return await endingCompletion.isFinished
+        }
+        let videoCallCount = await service.videoCallCount
+        XCTAssertEqual(videoCallCount, 2)
+        XCTAssertEqual(model.videos.map(\.id), ["album-video"])
+    }
+
+    @MainActor
+    func testCancelledAlbumReloadStopsWaitingForTeardown() async throws {
+        let service = MavioUILifecycleService()
+        let loader = MavioUISuspendingResetLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        let ending = Task { await model.endAlbum() }
+        addTeardownBlock {
+            ending.cancel()
+            await loader.completeReset()
+        }
+        try await waitUntil { await loader.isResetStarted }
+        let loadingCompletion = MavioUITaskCompletion()
+        let loading = Task {
+            await model.loadForAlbumPresentation()
+            await loadingCompletion.finish()
+        }
+        addTeardownBlock { loading.cancel() }
+
+        await Task.yield()
+        loading.cancel()
+
+        try await waitUntil { await loadingCompletion.isFinished }
+        let videoCallCount = await service.videoCallCount
+        XCTAssertEqual(videoCallCount, 0)
+        await loader.completeReset()
+    }
+
+    @MainActor
+    func testRepeatedAlbumDisappearFinishesOneTeardown() async throws {
+        let service = MavioUILifecycleService()
+        let loader = MavioUISuspendingResetLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+
+        let first = model.beginAlbumTeardown()
+        let second = model.beginAlbumTeardown()
+        XCTAssertNotNil(first)
+        XCTAssertNil(second)
+        let completion = MavioUITaskCompletion()
+        let finishing = Task {
+            await model.finishAlbumTeardown(first)
+            await completion.finish()
+        }
+        addTeardownBlock {
+            finishing.cancel()
+            await loader.completeReset()
+        }
+
+        try await waitUntil { await loader.isResetStarted }
+        await model.finishAlbumTeardown(second)
+        await loader.completeReset()
+        try await waitUntil { await completion.isFinished }
+
+        let resetCallCount = await loader.resetCallCount
+        XCTAssertEqual(resetCallCount, 1)
+        XCTAssertTrue(model.videos.isEmpty)
     }
 
     func testLoginRegistrationCopyMatchesDesignSpec() {
@@ -700,6 +877,20 @@ final class MavioUITests: XCTestCase {
         view is UIScrollView || view.subviews.contains(where: containsScrollView)
     }
 
+    @MainActor
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        condition: @escaping @MainActor () async -> Bool
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw MavioUITestTimeout()
+    }
+
     func testAppFontsAreRegisteredInInfoPlist() throws {
         let plistURL = try XCTUnwrap(Bundle.main.url(forResource: "Info", withExtension: "plist"))
         let data = try Data(contentsOf: plistURL)
@@ -716,4 +907,129 @@ final class MavioUITests: XCTestCase {
             )
         }
     }
+}
+
+private struct MavioUITestTimeout: Error {}
+
+@MainActor
+private final class MavioUIFactoryCounter {
+    private(set) var count = 0
+
+    func increment() {
+        count += 1
+    }
+}
+
+private actor MavioUITaskCompletion {
+    private(set) var isFinished = false
+
+    func finish() {
+        isFinished = true
+    }
+}
+
+private actor MavioUILifecycleService: PhotoLibraryVideoServing {
+    private(set) var videoCallCount = 0
+    private var suspendsNextVideoRequest = false
+    private var videoContinuation: CheckedContinuation<Void, Never>?
+
+    func authorization() async -> PhotoLibraryAuthorization { .authorized }
+
+    func requestAuthorization() async -> PhotoLibraryAuthorization { .authorized }
+
+    func videos() async throws -> [PhotoLibraryVideo] {
+        videoCallCount += 1
+        if suspendsNextVideoRequest {
+            suspendsNextVideoRequest = false
+            await withCheckedContinuation { continuation in
+                videoContinuation = continuation
+            }
+        }
+        return [PhotoLibraryVideo(
+            id: "album-video",
+            creationDate: nil,
+            duration: 1
+        )]
+    }
+
+    func availability(identifier: String) async -> PhotoLibraryAvailability {
+        .local
+    }
+
+    nonisolated func changes() -> AsyncStream<Void> {
+        AsyncStream { $0.finish() }
+    }
+
+    func writeAssetData(
+        identifier: String,
+        destinationURL: URL,
+        networkAccessAllowed: Bool,
+        progress: @escaping @Sendable (Double?) async -> Void
+    ) async throws {}
+
+    func suspendNextVideoRequest() {
+        suspendsNextVideoRequest = true
+    }
+
+    func completeVideoRequest() {
+        videoContinuation?.resume()
+        videoContinuation = nil
+    }
+}
+
+private actor MavioUISuspendingResetLoader: AlbumThumbnailLoading {
+    private(set) var isResetStarted = false
+    private(set) var resetCallCount = 0
+    private var resetContinuation: CheckedContinuation<Void, Never>?
+
+    func updates(
+        for identifier: String,
+        targetPixelSize: CGSize
+    ) async -> AsyncStream<AlbumThumbnailUpdate> {
+        AsyncStream { $0.finish() }
+    }
+
+    func updatePreheat(_ viewport: AlbumThumbnailViewport?) async {}
+
+    func bestAvailableData(
+        for identifier: String,
+        targetPixelSize: CGSize
+    ) async -> Data? { nil }
+
+    func invalidate(_ identifiers: Set<String>) async {}
+
+    func handleMemoryWarning() async {}
+
+    func reset() async {
+        resetCallCount += 1
+        isResetStarted = true
+        await withCheckedContinuation { continuation in
+            resetContinuation = continuation
+        }
+    }
+
+    func completeReset() {
+        resetContinuation?.resume()
+        resetContinuation = nil
+    }
+}
+
+private actor MavioUIImmediateLoader: AlbumThumbnailLoading {
+    func updates(
+        for identifier: String,
+        targetPixelSize: CGSize
+    ) async -> AsyncStream<AlbumThumbnailUpdate> {
+        AsyncStream { $0.finish() }
+    }
+
+    func updatePreheat(_ viewport: AlbumThumbnailViewport?) async {}
+
+    func bestAvailableData(
+        for identifier: String,
+        targetPixelSize: CGSize
+    ) async -> Data? { nil }
+
+    func invalidate(_ identifiers: Set<String>) async {}
+    func handleMemoryWarning() async {}
+    func reset() async {}
 }

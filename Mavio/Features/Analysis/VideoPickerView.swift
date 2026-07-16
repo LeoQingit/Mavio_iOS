@@ -1,6 +1,15 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+private final class VideoPickerModelOwner: ObservableObject {
+    let model: AlbumPickerModel
+
+    init(factory: @MainActor () -> AlbumPickerModel) {
+        model = factory()
+    }
+}
+
 struct VideoPickerView: View {
     enum Metrics {
         static let navigationHeight: CGFloat = 54
@@ -32,8 +41,32 @@ struct VideoPickerView: View {
     let coordinator: AnalysisSessionCoordinator
     let flow: HomeAnalysisFlow
 
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
-    @State private var model = AlbumPickerModel(service: PhotoLibraryVideoService())
+    @StateObject private var modelOwner: VideoPickerModelOwner
+
+    private var model: AlbumPickerModel {
+        modelOwner.model
+    }
+
+    init(
+        coordinator: AnalysisSessionCoordinator,
+        flow: HomeAnalysisFlow,
+        modelFactory: @escaping @MainActor () -> AlbumPickerModel = {
+            let service = PhotoLibraryVideoService()
+            let thumbnailLoader = AlbumThumbnailLoader()
+            return AlbumPickerModel(
+                service: service,
+                thumbnailLoader: thumbnailLoader
+            )
+        }
+    ) {
+        self.coordinator = coordinator
+        self.flow = flow
+        _modelOwner = StateObject(wrappedValue: VideoPickerModelOwner(
+            factory: modelFactory
+        ))
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -45,21 +78,25 @@ struct VideoPickerView: View {
                     videoGrid(in: geometry)
                 }
 
-                if model.selectedVideo != nil {
-                    uploadButton
-                        .padding(.horizontal, Metrics.actionHorizontalMargin)
-                        .padding(
-                            .bottom,
-                            Metrics.actionBottomPadding(safeAreaInset: geometry.safeAreaInsets.bottom)
-                        )
-                        .transition(.opacity)
-                }
+                uploadLayer(safeAreaInset: geometry.safeAreaInsets.bottom)
             }
-            .animation(.easeInOut(duration: 0.20), value: model.selectedID)
         }
         .toolbar(.hidden, for: .navigationBar)
         .task {
-            await model.load()
+            await model.loadForAlbumPresentation()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIApplication.didReceiveMemoryWarningNotification
+        )) { _ in
+            Task { @MainActor in
+                await model.handleMemoryWarning()
+            }
+        }
+        .onDisappear {
+            let teardown = model.beginAlbumTeardown()
+            Task { @MainActor in
+                await model.finishAlbumTeardown(teardown)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -106,7 +143,15 @@ struct VideoPickerView: View {
     }
 
     private func videoGrid(in geometry: GeometryProxy) -> some View {
-        ScrollView(showsIndicators: false) {
+        let side = geometry.size.width / CGFloat(Metrics.columnCount)
+        let metrics = AlbumGridMetrics(
+            cellPointSide: side,
+            viewportHeight: max(0, geometry.size.height - Metrics.navigationHeight),
+            columnCount: Metrics.columnCount,
+            displayScale: displayScale
+        )
+
+        return ScrollView(showsIndicators: false) {
             LazyVGrid(
                 columns: Array(
                     repeating: GridItem(.flexible(), spacing: 0),
@@ -115,78 +160,44 @@ struct VideoPickerView: View {
                 spacing: 0
             ) {
                 ForEach(model.videos) { video in
-                    videoCell(video, side: geometry.size.width / CGFloat(Metrics.columnCount))
+                    AlbumVideoCell(
+                        video: video,
+                        side: side,
+                        targetPixelSize: model.targetPixelSize,
+                        isSelected: model.selectedID == video.id,
+                        service: model.service,
+                        thumbnailLoader: model.thumbnailLoader,
+                        onSelect: { model.select(video) },
+                        onMount: { token, identifier in
+                            model.cellDidAppear(token: token, identifier: identifier)
+                        },
+                        onUnmount: { token in
+                            model.cellDidDisappear(token: token)
+                        }
+                    )
                 }
             }
             .padding(.bottom, Metrics.gridBottomClearance(safeAreaInset: geometry.safeAreaInsets.bottom))
         }
-    }
-
-    private func videoCell(_ video: PhotoLibraryVideo, side: CGFloat) -> some View {
-        Button {
-            model.select(video)
-        } label: {
-            ZStack {
-                thumbnail(for: video)
-
-                selectionIndicator(isSelected: model.selectedID == video.id)
-                    .frame(width: Metrics.selectionSize, height: Metrics.selectionSize)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(Metrics.selectionInset)
-
-                if model.availability[video.id]?.showsCloudMarker == true {
-                    Image(MavioUI.Assets.iconAlbumCloud)
-                        .resizable()
-                        .renderingMode(.original)
-                        .scaledToFit()
-                        .frame(width: Metrics.cloudSize, height: Metrics.cloudSize)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(Metrics.cloudInset)
-                        .transaction { $0.animation = nil }
-                }
-
-                Text(AlbumDurationFormatter.string(seconds: video.duration))
-                    .font(MavioUI.Typography.inter(11))
-                    .foregroundStyle(.white)
-                    .frame(height: 14)
-                    .padding(.horizontal, Metrics.durationHorizontalPadding)
-                    .frame(height: Metrics.durationHeight)
-                    .background(Color(red: 18 / 255, green: 18 / 255, blue: 24 / 255).opacity(0.90))
-                    .clipShape(Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .padding(Metrics.durationInset)
-            }
-            .frame(width: side, height: side)
-            .clipped()
-            .contentShape(Rectangle())
+        .task(id: metrics) {
+            model.updateGridMetrics(metrics)
         }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
-    private func thumbnail(for video: PhotoLibraryVideo) -> some View {
-        if let data = model.thumbnails[video.id], let image = UIImage(data: data) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-        } else {
-            Color.black
-        }
-    }
-
-    private func selectionIndicator(isSelected: Bool) -> some View {
+    private func uploadLayer(safeAreaInset: CGFloat) -> some View {
         ZStack {
-            Circle()
-                .stroke(.white, lineWidth: 1)
-                .opacity(isSelected ? 0 : 1)
-
-            Image(MavioUI.Assets.iconAlbumSelected)
-                .resizable()
-                .renderingMode(.original)
-                .scaledToFit()
-                .opacity(isSelected ? 1 : 0)
+            if model.selectedVideo != nil {
+                uploadButton
+                    .padding(.horizontal, Metrics.actionHorizontalMargin)
+                    .padding(
+                        .bottom,
+                        Metrics.actionBottomPadding(safeAreaInset: safeAreaInset)
+                    )
+                    .transition(.opacity)
+            }
         }
-        .animation(.easeInOut(duration: 0.20), value: isSelected)
+        .animation(.easeInOut(duration: 0.20), value: model.selectedVideo != nil)
     }
 
     private var uploadButton: some View {

@@ -108,13 +108,16 @@ final class AlbumPickerModel {
         let viewport: AlbumThumbnailViewport?
     }
 
+    private struct TeardownWork {
+        let lifecycleEpoch: Int
+        let observationTask: Task<Void, Never>?
+        let viewportTask: Task<Void, Never>?
+        let viewportTaskToken: UUID?
+    }
+
     private(set) var videos: [PhotoLibraryVideo] = []
     private(set) var selectedID: String?
     private(set) var targetPixelSize: CGSize?
-    // Compile-only bridge for the old inline grid until Task 8 replaces it.
-    // No code in Tasks 5-7 writes either dictionary; Task 8 deletes both.
-    private(set) var thumbnails: [String: Data] = [:]
-    private(set) var availability: [String: PhotoLibraryAvailability] = [:]
     private(set) var showsPermissionAlert = false
     private(set) var isSubmitting = false
     private(set) var openedSettings = false
@@ -134,6 +137,9 @@ final class AlbumPickerModel {
     @ObservationIgnored private var lifecycleEpoch = 0
     @ObservationIgnored private var lifecycleIsActive = true
     @ObservationIgnored private var isTearingDown = false
+    @ObservationIgnored private var teardownIsFinishing = false
+    @ObservationIgnored private var teardownWork: TeardownWork?
+    @ObservationIgnored private var teardownWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     @ObservationIgnored private let refreshCommitGate = AlbumRefreshCommitGate()
 
     init(
@@ -191,8 +197,8 @@ final class AlbumPickerModel {
         await replayTask?.value
     }
 
-    func endAlbum() async {
-        guard !isTearingDown else { return }
+    func beginAlbumTeardown() -> Int? {
+        guard !isTearingDown else { return nil }
         isTearingDown = true
         lifecycleIsActive = false
         lifecycleEpoch &+= 1
@@ -205,12 +211,32 @@ final class AlbumPickerModel {
         let endingViewportToken = viewportTaskToken
         let pendingViewportTask = viewportTask
         pendingViewportTask?.cancel()
-        await pendingViewportTask?.value
-        if viewportTaskToken == endingViewportToken {
+        teardownWork = TeardownWork(
+            lifecycleEpoch: lifecycleEpoch,
+            observationTask: observationTask,
+            viewportTask: pendingViewportTask,
+            viewportTaskToken: endingViewportToken
+        )
+        return lifecycleEpoch
+    }
+
+    func finishAlbumTeardown(_ lifecycleEpoch: Int?) async {
+        guard
+            let lifecycleEpoch,
+            let work = teardownWork,
+            work.lifecycleEpoch == lifecycleEpoch,
+            !teardownIsFinishing
+        else {
+            return
+        }
+        teardownIsFinishing = true
+
+        await work.viewportTask?.value
+        if viewportTaskToken == work.viewportTaskToken {
             viewportTask = nil
             viewportTaskToken = nil
         }
-        await observationTask?.value
+        await work.observationTask?.value
 
         await refreshCommitGate.acquireForTeardown()
         videos.removeAll()
@@ -219,21 +245,54 @@ final class AlbumPickerModel {
         selectedID = nil
         await thumbnailLoader.reset()
         await refreshCommitGate.release()
+        teardownWork = nil
+        teardownIsFinishing = false
         isTearingDown = false
+        let waiters = Array(teardownWaiters.values)
+        teardownWaiters.removeAll()
+        waiters.forEach { $0.resume(returning: true) }
+    }
+
+    func endAlbum() async {
+        guard let lifecycleEpoch = beginAlbumTeardown() else {
+            _ = await waitForAlbumTeardown()
+            return
+        }
+        await finishAlbumTeardown(lifecycleEpoch)
     }
 
     func load() async {
-        guard let epoch = beginAlbumLifecycleIfNeeded() else { return }
+        await load(retryingAfterTeardown: false)
+    }
+
+    func loadForAlbumPresentation() async {
+        await load(retryingAfterTeardown: true)
+    }
+
+    private func load(retryingAfterTeardown: Bool) async {
+        while !Task.isCancelled {
+            guard await waitForAlbumTeardown() else { return }
+            guard let epoch = beginAlbumLifecycleIfNeeded() else { continue }
+            if await loadForLifecycle(epoch: epoch) {
+                return
+            }
+            guard retryingAfterTeardown else { return }
+        }
+    }
+
+    private func loadForLifecycle(epoch: Int) async -> Bool {
         let service = service
         let initialAuthorization = await service.authorization()
-        guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
+        guard !Task.isCancelled else { return true }
+        guard isCurrentLifecycle(epoch) else { return false }
 
         let authorization: PhotoLibraryAuthorization
         if initialAuthorization == .notDetermined {
-            guard !authorizationWasRequested else { return }
+            guard !authorizationWasRequested else { return true }
             authorizationWasRequested = true
             let requestedAuthorization = await service.requestAuthorization()
-            guard !Task.isCancelled, isCurrentLifecycle(epoch) else { return }
+            guard !Task.isCancelled else { return true }
+            guard isCurrentLifecycle(epoch) else { return false }
             authorization = requestedAuthorization
         } else {
             authorization = initialAuthorization
@@ -242,11 +301,13 @@ final class AlbumPickerModel {
         switch authorization {
         case .authorized, .limited:
             await refreshForLifecycle(epoch: epoch)
+            guard !Task.isCancelled else { return true }
+            return isCurrentLifecycle(epoch)
         case .denied:
-            guard !Task.isCancelled else { return }
             showsPermissionAlert = !openedSettings
+            return true
         case .notDetermined:
-            break
+            return true
         }
     }
 
@@ -384,6 +445,32 @@ final class AlbumPickerModel {
             lifecycleIsActive = true
         }
         return lifecycleEpoch
+    }
+
+    private func waitForAlbumTeardown() async -> Bool {
+        guard isTearingDown else { return !Task.isCancelled }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                guard isTearingDown else {
+                    continuation.resume(returning: true)
+                    return
+                }
+                teardownWaiters[id] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelTeardownWaiter(id: id)
+            }
+        }
+    }
+
+    private func cancelTeardownWaiter(id: UUID) {
+        teardownWaiters.removeValue(forKey: id)?.resume(returning: false)
     }
 
     private func isCurrentLifecycle(_ epoch: Int) -> Bool {
