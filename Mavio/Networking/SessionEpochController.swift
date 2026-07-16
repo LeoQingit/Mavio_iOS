@@ -19,17 +19,23 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
     private let lock = NSLock()
     private let afterClosingAdmissionBeforeRetiringLeasesForTesting: @Sendable () -> Void
     private let beforeInvokingRetiredLeaseCancellationsForTesting: @Sendable () -> Void
+    private let afterContendedLeaseCheckForTesting: @Sendable () -> Void
+    private let afterContendedLeaseFinishForTesting: @Sendable () -> Void
     private var state = AdmissionState.open(NetworkSessionEpoch(rawValue: 0))
     private var leases: [UUID: SessionEpochLease] = [:]
 
     init(
         afterClosingAdmissionBeforeRetiringLeasesForTesting: @escaping @Sendable () -> Void = {},
-        beforeInvokingRetiredLeaseCancellationsForTesting: @escaping @Sendable () -> Void = {}
+        beforeInvokingRetiredLeaseCancellationsForTesting: @escaping @Sendable () -> Void = {},
+        afterContendedLeaseCheckForTesting: @escaping @Sendable () -> Void = {},
+        afterContendedLeaseFinishForTesting: @escaping @Sendable () -> Void = {}
     ) {
         self.afterClosingAdmissionBeforeRetiringLeasesForTesting =
             afterClosingAdmissionBeforeRetiringLeasesForTesting
         self.beforeInvokingRetiredLeaseCancellationsForTesting =
             beforeInvokingRetiredLeaseCancellationsForTesting
+        self.afterContendedLeaseCheckForTesting = afterContendedLeaseCheckForTesting
+        self.afterContendedLeaseFinishForTesting = afterContendedLeaseFinishForTesting
     }
 
     func acquireNetworkRequestEpochLease() throws -> any NetworkRequestEpochLease {
@@ -141,8 +147,20 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
         }
     }
 
+    private func withLockAfterContention<Result>(
+        _ afterContention: () -> Void,
+        perform operation: () throws -> Result
+    ) rethrows -> Result {
+        if lock.try() {
+            defer { lock.unlock() }
+            return try operation()
+        }
+        afterContention()
+        return try lock.withLock(operation)
+    }
+
     private func checkLeaseActive(id: UUID, lease: SessionEpochLease) throws {
-        try lock.withLock {
+        try withLockAfterContention(afterContendedLeaseCheckForTesting) {
             guard case .open(let epoch) = state,
                   epoch == lease.epoch,
                   leases[id] === lease,
@@ -153,7 +171,7 @@ final class SessionEpochController: NetworkRequestEpochLeaseProviding, @unchecke
     }
 
     private func finishLease(id: UUID, lease: SessionEpochLease) {
-        lock.withLock {
+        withLockAfterContention(afterContendedLeaseFinishForTesting) {
             guard leases[id] === lease, lease.markFinished() else { return }
             leases.removeValue(forKey: id)
         }

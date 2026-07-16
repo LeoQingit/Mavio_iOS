@@ -26,13 +26,16 @@ final class NetworkWiringTests: XCTestCase {
         let transitionEntered = DispatchSemaphore(value: 0)
         let releaseTransition = DispatchSemaphore(value: 0)
         let transitionCompleted = DispatchSemaphore(value: 0)
-        let finishStarted = DispatchSemaphore(value: 0)
+        let finishContended = DispatchSemaphore(value: 0)
         let finishCompleted = DispatchSemaphore(value: 0)
         let cancellationObserved = DispatchSemaphore(value: 0)
         let controller = SessionEpochController(
             afterClosingAdmissionBeforeRetiringLeasesForTesting: {
                 transitionEntered.signal()
                 releaseTransition.wait()
+            },
+            afterContendedLeaseFinishForTesting: {
+                finishContended.signal()
             }
         )
         let lease = try controller.acquireNetworkRequestEpochLease()
@@ -45,12 +48,17 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(transitionEntered.wait(timeout: .now() + 1), .success)
 
         DispatchQueue.global().async {
-            finishStarted.signal()
             lease.finish()
             finishCompleted.signal()
         }
-        XCTAssertEqual(finishStarted.wait(timeout: .now() + 1), .success)
-        XCTAssertEqual(finishCompleted.wait(timeout: .now() + 0.1), .timedOut)
+
+        guard finishContended.wait(timeout: .now() + 1) == .success else {
+            releaseTransition.signal()
+            _ = transitionCompleted.wait(timeout: .now() + 1)
+            _ = finishCompleted.wait(timeout: .now() + 1)
+            XCTFail("lease finish did not contend on the transition-held controller lock")
+            return
+        }
 
         releaseTransition.signal()
         XCTAssertEqual(transitionCompleted.wait(timeout: .now() + 1), .success)
@@ -66,7 +74,7 @@ final class NetworkWiringTests: XCTestCase {
         let transitionReachedCancellationLoop = DispatchSemaphore(value: 0)
         let releaseTransitionCancellation = DispatchSemaphore(value: 0)
         let transitionCompleted = DispatchSemaphore(value: 0)
-        let commitStarted = DispatchSemaphore(value: 0)
+        let commitContended = DispatchSemaphore(value: 0)
         let commitCompleted = DispatchSemaphore(value: 0)
         let commitRejected = DispatchSemaphore(value: 0)
         let cancellationObserved = DispatchSemaphore(value: 0)
@@ -78,6 +86,9 @@ final class NetworkWiringTests: XCTestCase {
             beforeInvokingRetiredLeaseCancellationsForTesting: {
                 transitionReachedCancellationLoop.signal()
                 releaseTransitionCancellation.wait()
+            },
+            afterContendedLeaseCheckForTesting: {
+                commitContended.signal()
             }
         )
         let lease = try controller.acquireNetworkRequestEpochLease()
@@ -90,7 +101,6 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertEqual(transitionEntered.wait(timeout: .now() + 1), .success)
 
         DispatchQueue.global().async {
-            commitStarted.signal()
             do {
                 try lease.checkActive()
             } catch is CancellationError {
@@ -99,14 +109,19 @@ final class NetworkWiringTests: XCTestCase {
             commitCompleted.signal()
         }
 
-        XCTAssertEqual(commitStarted.wait(timeout: .now() + 1), .success)
-        XCTAssertEqual(commitCompleted.wait(timeout: .now() + 0.1), .timedOut)
+        guard commitContended.wait(timeout: .now() + 1) == .success else {
+            releaseTransition.signal()
+            releaseTransitionCancellation.signal()
+            _ = transitionCompleted.wait(timeout: .now() + 1)
+            _ = commitCompleted.wait(timeout: .now() + 1)
+            XCTFail("lease activity check did not contend on the transition-held controller lock")
+            return
+        }
         releaseTransition.signal()
         XCTAssertEqual(transitionReachedCancellationLoop.wait(timeout: .now() + 1), .success)
         XCTAssertEqual(commitCompleted.wait(timeout: .now() + 1), .success)
         XCTAssertEqual(commitRejected.wait(timeout: .now() + 1), .success)
         XCTAssertEqual(cancellationObserved.wait(timeout: .now() + 1), .success)
-        XCTAssertEqual(transitionCompleted.wait(timeout: .now() + 0.1), .timedOut)
         releaseTransitionCancellation.signal()
         XCTAssertEqual(transitionCompleted.wait(timeout: .now() + 1), .success)
     }
