@@ -10,6 +10,32 @@ final class MavioAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
+struct LaunchRootView<Content: View>: View {
+    @ObservedObject var launchGate: LaunchPresentationGate
+    private let content: Content
+
+    init(
+        launchGate: LaunchPresentationGate,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.launchGate = launchGate
+        self.content = content()
+    }
+
+    var body: some View {
+        ZStack {
+            content
+
+            if launchGate.isPresented {
+                LaunchScreenView()
+            }
+        }
+        .task {
+            await launchGate.dismissAfterFirstFrame()
+        }
+    }
+}
+
 @main
 struct MavioApp: App {
     @UIApplicationDelegateAdaptor(MavioAppDelegate.self) private var appDelegate
@@ -17,15 +43,8 @@ struct MavioApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ZStack {
+            LaunchRootView(launchGate: launchGate) {
                 ContentView()
-
-                if launchGate.isPresented {
-                    LaunchScreenView()
-                }
-            }
-            .task {
-                await launchGate.dismissAfterFirstFrame()
             }
         }
     }
