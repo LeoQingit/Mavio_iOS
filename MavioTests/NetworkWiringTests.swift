@@ -2465,6 +2465,151 @@ final class NetworkWiringTests: XCTestCase {
         await userCore.clearSession()
     }
 
+    func testPrecancelledAuthSessionCommitRejectsStoreAdmission() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            jwtDetail(token: "unused-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let generation = try await coordinator.beginAuthSessionCommit()
+
+        let commit = Task {
+            withUnsafeCurrentTask { task in
+                task?.cancel()
+            }
+            return await coordinator.commitAuthSession(
+                jwtDetail(token: "must-not-commit", expiresAtUnixSeconds: 4_102_444_800),
+                expectedSessionGeneration: generation
+            )
+        }
+
+        let didCommit = await commit.value
+        let snapshot = await userCore.currentTokenSnapshot()
+        let retryDidCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "must-not-commit-on-retry", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: generation
+        )
+        let retrySnapshot = await userCore.currentTokenSnapshot()
+
+        XCTAssertFalse(didCommit)
+        XCTAssertNil(snapshot.token)
+        XCTAssertEqual(snapshot.sessionGeneration, generation)
+        XCTAssertTrue(snapshot.loginRequired)
+        XCTAssertFalse(retryDidCommit)
+        XCTAssertNil(retrySnapshot.token)
+        XCTAssertEqual(retrySnapshot.sessionGeneration, generation)
+        XCTAssertTrue(retrySnapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testAuthSessionCommitCancellationBeforeStoreAdmissionRevokesPendingCommit() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let commitReachedStoreAdmission = AsyncGate()
+        let releaseCommit = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            beforeAuthSessionCommitUserCoreUpdateForTesting: {
+                await commitReachedStoreAdmission.open()
+                await Task.detached { await releaseCommit.wait() }.value
+            }
+        ) {
+            jwtDetail(token: "unused-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let generation = try await coordinator.beginAuthSessionCommit()
+        let commit = Task {
+            await coordinator.commitAuthSession(
+                jwtDetail(token: "must-not-commit", expiresAtUnixSeconds: 4_102_444_800),
+                expectedSessionGeneration: generation
+            )
+        }
+
+        guard await XCTAssertGateOpens(
+            commitReachedStoreAdmission,
+            "Timed out waiting for the login commit before store admission."
+        ) else {
+            commit.cancel()
+            await releaseCommit.open()
+            _ = await commit.value
+            await userCore.clearSession()
+            return
+        }
+        commit.cancel()
+        await releaseCommit.open()
+
+        let didCommit = await commit.value
+        let snapshot = await userCore.currentTokenSnapshot()
+        let retryDidCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "must-not-commit-on-retry", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: generation
+        )
+        let retrySnapshot = await userCore.currentTokenSnapshot()
+
+        XCTAssertFalse(didCommit)
+        XCTAssertNil(snapshot.token)
+        XCTAssertEqual(snapshot.sessionGeneration, generation)
+        XCTAssertTrue(snapshot.loginRequired)
+        XCTAssertFalse(retryDidCommit)
+        XCTAssertNil(retrySnapshot.token)
+        XCTAssertEqual(retrySnapshot.sessionGeneration, generation)
+        XCTAssertTrue(retrySnapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testAuthSessionCommitCancellationAfterStoreAdmissionCompletesExactlyOnce() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        let commitStoredToken = AsyncGate()
+        let releaseCommit = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            afterAuthSessionCommitUserCoreUpdateForTesting: {
+                await commitStoredToken.open()
+                await Task.detached { await releaseCommit.wait() }.value
+            }
+        ) {
+            jwtDetail(token: "unused-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let generation = try await coordinator.beginAuthSessionCommit()
+        let commit = Task {
+            await coordinator.commitAuthSession(
+                jwtDetail(token: "committed-login-token", expiresAtUnixSeconds: 4_102_444_800),
+                expectedSessionGeneration: generation
+            )
+        }
+
+        guard await XCTAssertGateOpens(
+            commitStoredToken,
+            "Timed out waiting for the login commit after store admission."
+        ) else {
+            commit.cancel()
+            await releaseCommit.open()
+            _ = await commit.value
+            await userCore.clearSession()
+            return
+        }
+        let admittedSnapshot = await userCore.currentTokenSnapshot()
+        XCTAssertEqual(admittedSnapshot.token?.token, "committed-login-token")
+        XCTAssertEqual(admittedSnapshot.sessionGeneration, generation + 1)
+        XCTAssertFalse(admittedSnapshot.loginRequired)
+
+        commit.cancel()
+        await releaseCommit.open()
+        let didCommit = await commit.value
+        let retryDidCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "must-not-commit-on-retry", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: generation
+        )
+        let finalSnapshot = await userCore.currentTokenSnapshot()
+
+        XCTAssertTrue(didCommit)
+        XCTAssertFalse(retryDidCommit)
+        XCTAssertEqual(finalSnapshot.token?.token, "committed-login-token")
+        XCTAssertEqual(finalSnapshot.sessionGeneration, generation + 1)
+        XCTAssertFalse(finalSnapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
     func testCloseBeforeAuthSessionCommitWriteBoundaryRevokesPendingCommit() async throws {
         let userCore = UserCore.shared
         await userCore.clearSession()

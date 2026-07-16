@@ -188,7 +188,7 @@ actor UserCore {
         authorization: AppAuthSessionCommitAuthorization
     ) -> Bool {
         guard sessionGenerationValue == expectedGeneration,
-              authorization.enterWriteBoundary() else {
+              authorization.enterLoginCommitWriteBoundary() else {
             return false
         }
 

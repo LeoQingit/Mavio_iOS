@@ -283,6 +283,8 @@ private final class AppAuthSessionCoordinatorCallbackTarget: @unchecked Sendable
 final class AppAuthSessionCommitAuthorization: @unchecked Sendable {
     fileprivate let id = UUID()
     private let lifecycle: AppAuthSessionCoordinatorLifecycle
+    private let callerCancellationLock = NSLock()
+    private var rejectedForCallerCancellation = false
 
     fileprivate init(lifecycle: AppAuthSessionCoordinatorLifecycle) {
         self.lifecycle = lifecycle
@@ -290,6 +292,23 @@ final class AppAuthSessionCommitAuthorization: @unchecked Sendable {
 
     func enterWriteBoundary() -> Bool {
         lifecycle.enterCommitWriteBoundary(id: id)
+    }
+
+    func enterLoginCommitWriteBoundary() -> Bool {
+        guard !Task.isCancelled else {
+            callerCancellationLock.withLock {
+                rejectedForCallerCancellation = true
+            }
+            revoke()
+            return false
+        }
+        return enterWriteBoundary()
+    }
+
+    var wasRejectedForCallerCancellation: Bool {
+        callerCancellationLock.withLock {
+            rejectedForCallerCancellation
+        }
     }
 
     var hasEnteredWriteBoundary: Bool {
@@ -849,6 +868,14 @@ actor AppAuthSessionCoordinator:
             expectedGeneration: expectedSessionGeneration,
             authorization: pendingAuthSessionCommit.authorization
         )
+        if pendingAuthSessionCommit.authorization.wasRejectedForCallerCancellation {
+            revokePendingAuthSessionCommit(
+                matchingGeneration: pendingAuthSessionCommit.generation,
+                epoch: pendingAuthSessionCommit.epoch,
+                authorization: pendingAuthSessionCommit.authorization
+            )
+            return false
+        }
         await afterAuthSessionCommitUserCoreUpdateForTesting()
         let remainsAuthoritative = self.pendingAuthSessionCommit.map {
             $0.generation == pendingAuthSessionCommit.generation
@@ -866,6 +893,21 @@ actor AppAuthSessionCoordinator:
     private func clearPendingAuthSessionCommit() {
         pendingAuthSessionCommit?.authorization.revoke()
         pendingAuthSessionCommit = nil
+    }
+
+    private func revokePendingAuthSessionCommit(
+        matchingGeneration generation: UInt64,
+        epoch: NetworkSessionEpoch,
+        authorization: AppAuthSessionCommitAuthorization
+    ) {
+        guard let pendingAuthSessionCommit,
+              pendingAuthSessionCommit.generation == generation,
+              pendingAuthSessionCommit.epoch == epoch,
+              pendingAuthSessionCommit.authorization === authorization else {
+            return
+        }
+        pendingAuthSessionCommit.authorization.revoke()
+        self.pendingAuthSessionCommit = nil
     }
 
     func loadRefreshedSession() async throws -> AuthSessionRefreshResult {
