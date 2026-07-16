@@ -113,6 +113,28 @@ final class RecordingIntegrationTests: XCTestCase {
         XCTAssertEqual(harness.cameraFactory.orientations, [.landscapeLeft])
     }
 
+    func testRouteObserverWaitsForEstablishedLandscapeBeforeCreatingCamera() async {
+        let harness = makeHarness(
+            decision: .enterCamera,
+            configuration: integrationConfiguration(.hevc1080p60CBR)
+        )
+        harness.flow.recordRecentLandscape(.landscapeLeft)
+        harness.orientation.suspendNextLandscapeEntry()
+        let entry = Task { await harness.flow.start(source: .home) }
+        await harness.orientation.waitUntilLandscapeEntryIsSuspended()
+
+        XCTAssertEqual(harness.flow.route, .camera(.initializing))
+        await harness.integration.synchronizeCameraRoute()
+        XCTAssertEqual(harness.cameraFactory.invocationCount, 0)
+
+        harness.orientation.releaseLandscapeEntry()
+        await entry.value
+        await harness.integration.synchronizeCameraRoute()
+        await harness.integration.synchronizeCameraRoute()
+
+        XCTAssertEqual(harness.cameraFactory.orientations, [.landscapeLeft])
+    }
+
     func testCameraTerminalReleasesIdleTimerBeforePortraitTransitionExactlyOnce() async throws {
         let harness = makeHarness(
             decision: .enterCamera,
@@ -420,16 +442,107 @@ final class RecordingIntegrationTests: XCTestCase {
         for _ in 0..<100 where model.state != .preview { await Task.yield() }
         XCTAssertEqual(model.state, .preview)
 
-        await harness.integration.applicationPhaseChanged(.inactive)
-        await harness.integration.applicationPhaseChanged(.background)
+        harness.integration.applicationPhaseChanged(.inactive)
+        harness.integration.applicationPhaseChanged(.background)
         XCTAssertEqual(model.state, .initializing)
         XCTAssertEqual(harness.lifecycle.backgroundCount, 1)
 
-        await harness.integration.applicationPhaseChanged(.active)
-        await harness.integration.applicationPhaseChanged(.active)
+        harness.integration.applicationPhaseChanged(.active)
+        harness.integration.applicationPhaseChanged(.active)
         for _ in 0..<100 where model.state != .preview { await Task.yield() }
         XCTAssertEqual(model.state, .preview)
         XCTAssertEqual(harness.lifecycle.foregroundCount, 1)
+    }
+
+    func testLifecycleDeliveryDoesNotDirectlyResumeSettingsGate() async {
+        let alert = RecordingPermissionAlert(title: "Camera", message: "Denied")
+        let harness = makeHarness(
+            decision: .permissionAlert(alert),
+            configuration: integrationConfiguration(.hevc1080p30CBR)
+        )
+        await harness.flow.start(source: .home)
+
+        harness.integration.applicationPhaseChanged(.inactive)
+        harness.integration.applicationPhaseChanged(.active)
+
+        XCTAssertEqual(harness.lifecycle.backgroundCount, 1)
+        XCTAssertEqual(harness.lifecycle.foregroundCount, 1)
+        XCTAssertEqual(harness.entryGate.resumeCallCount, 0)
+        XCTAssertEqual(harness.flow.route, .permissionAlert(alert))
+    }
+
+    func testFlowOutputDispositionPresentsEveryEntryFailureAndPreservesSource() {
+        let cases: [(RecordingFlowOutput, RecordingSource, String?)] = [
+            (.returned(.home), .home, nil),
+            (.returned(.profile), .profile, nil),
+            (.notEnoughStorage, .home, "Not Enough Storage"),
+            (.cameraUnavailable, .home, "Camera Unavailable"),
+            (.microphoneUnavailable, .home, "Microphone Unavailable"),
+            (.entryFailed(.profile), .profile, "Recording Failed")
+        ]
+
+        for (output, expectedSource, expectedPresentation) in cases {
+            let disposition = RecordingFlowOutputDisposition(output)
+            XCTAssertEqual(disposition.source, expectedSource, "\(output)")
+            XCTAssertEqual(disposition.presentation?.rawValue, expectedPresentation, "\(output)")
+        }
+    }
+
+    func testIntegrationConsumesTerminalFlowOutputExactlyOnce() async {
+        let harness = makeHarness(
+            decision: .notEnoughStorage,
+            configuration: integrationConfiguration(.hevc1080p30CBR)
+        )
+        await harness.flow.start(source: .home)
+
+        let first = harness.integration.consumeFlowOutput()
+        let second = harness.integration.consumeFlowOutput()
+
+        XCTAssertEqual(first, RecordingFlowOutputDisposition(.notEnoughStorage))
+        XCTAssertNil(second)
+    }
+
+    func testMalformedDraftMarkerAndEmptyDirectoryAreRemovedWithOrphanOutput() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 1)
+        let paths = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        try Data([0xFF]).write(to: paths.manifest)
+        try Data([1, 2, 3]).write(to: paths.output)
+
+        try await store.removeOrphanRecordingTemporaryFiles(
+            ownerUserID: identity.userID,
+            includingUncommittedOutputs: true
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.manifest.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.output.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.directory.path))
+    }
+
+    func testToastExpiresAtTwoSecondsAndNewRecordingRouteCancelsStaleToast() async {
+        let toastSleeper = RecordingIntegrationToastSleeper()
+        let harness = makeHarness(
+            decision: .showGuide,
+            configuration: integrationConfiguration(.hevc1080p30CBR),
+            toastSleep: { duration in try await toastSleeper.sleep(duration: duration) }
+        )
+
+        harness.integration.present(.recordingStopped)
+        await toastSleeper.waitUntilScheduled()
+        XCTAssertEqual(harness.integration.presentedToast, CameraToast.recordingStopped.rawValue)
+        let durations = await toastSleeper.scheduledDurations()
+        XCTAssertEqual(durations, [.seconds(2)])
+
+        await toastSleeper.expire()
+        for _ in 0..<100 where harness.integration.presentedToast != nil { await Task.yield() }
+        XCTAssertNil(harness.integration.presentedToast)
+
+        harness.integration.present(.recordingStoppedLowStorage)
+        await toastSleeper.waitUntilScheduled()
+        harness.integration.recordingRouteChanged(.guide(.tripod))
+        XCTAssertNil(harness.integration.presentedToast)
     }
 
     func testColdDraftOnlyReloadCreatesOwnerManualRetrySessionWithoutAnalysis() async throws {
@@ -571,7 +684,8 @@ final class RecordingIntegrationTests: XCTestCase {
         decision: RecordingEntryDecision,
         configuration: RecordingConfiguration,
         events: RecordingIntegrationEventProbe? = nil,
-        beginRecordedPreparation: RecordingIntegrationController.BeginRecordedPreparation? = nil
+        beginRecordedPreparation: RecordingIntegrationController.BeginRecordedPreparation? = nil,
+        toastSleep: @escaping RecordingIntegrationController.ToastSleep = { _ in }
     ) -> RecordingIntegrationHarness {
         let events = events ?? RecordingIntegrationEventProbe()
         let gate = RecordingIntegrationEntryGate(
@@ -621,7 +735,8 @@ final class RecordingIntegrationTests: XCTestCase {
             showUpload: { events.record(.showUpload($0)) },
             presentToast: { events.record(.presentToast($0)) },
             coordinatorDidEnterBackground: { lifecycle.didEnterBackground() },
-            coordinatorDidBecomeActive: { lifecycle.didBecomeActive() }
+            coordinatorDidBecomeActive: { lifecycle.didBecomeActive() },
+            toastSleep: toastSleep
         )
         return RecordingIntegrationHarness(
             flow: flow,
@@ -652,6 +767,7 @@ private final class RecordingIntegrationEntryGate: RecordingEntryGating {
     private var shouldSuspendBegin = false
     private var beginIsSuspended = false
     private var beginContinuation: CheckedContinuation<Void, Never>?
+    private(set) var resumeCallCount = 0
 
     init(decision: RecordingEntryDecision, configuration: RecordingConfiguration) {
         self.decision = decision
@@ -666,7 +782,10 @@ private final class RecordingIntegrationEntryGate: RecordingEntryGating {
         return decision
     }
     func respondToPermissionAlert(_ action: RecordingPermissionAlertAction) async { _ = action }
-    func resumeAfterSettings() async -> RecordingEntryDecision? { decision }
+    func resumeAfterSettings() async -> RecordingEntryDecision? {
+        resumeCallCount += 1
+        return decision
+    }
     func selectedConfiguration() async -> RecordingConfiguration? { configuration }
 
     func suspendNextBegin() { shouldSuspendBegin = true }
@@ -698,9 +817,17 @@ private final class RecordingIntegrationOrientation: RecordingOrientationControl
     private var shouldSuspendPortraitRestore = false
     private var portraitRestoreIsSuspended = false
     private var portraitRestoreContinuation: CheckedContinuation<Void, Never>?
+    private var shouldSuspendLandscapeEntry = false
+    private var landscapeEntryIsSuspended = false
+    private var landscapeEntryContinuation: CheckedContinuation<Void, Never>?
 
     func prepareForPortraitEntry() async throws {}
     func enterLandscape() async throws {
+        if shouldSuspendLandscapeEntry {
+            shouldSuspendLandscapeEntry = false
+            landscapeEntryIsSuspended = true
+            await withCheckedContinuation { landscapeEntryContinuation = $0 }
+        }
         lockedLandscape = recentLandscape ?? .landscapeRight
     }
     func leaveForPortrait() async {
@@ -717,6 +844,18 @@ private final class RecordingIntegrationOrientation: RecordingOrientationControl
     }
     func recordRecentLandscape(_ orientation: RecordingLandscapeOrientation) {
         recentLandscape = orientation
+    }
+
+    func suspendNextLandscapeEntry() { shouldSuspendLandscapeEntry = true }
+
+    func waitUntilLandscapeEntryIsSuspended() async {
+        while !landscapeEntryIsSuspended { await Task.yield() }
+    }
+
+    func releaseLandscapeEntry() {
+        landscapeEntryIsSuspended = false
+        landscapeEntryContinuation?.resume()
+        landscapeEntryContinuation = nil
     }
 
     func suspendNextPortraitRestore() { shouldSuspendPortraitRestore = true }
@@ -904,6 +1043,41 @@ private actor RecordingIntegrationAsyncGate {
 
     func release() {
         continuation?.resume()
+        continuation = nil
+    }
+}
+
+private actor RecordingIntegrationToastSleeper {
+    private var durations: [Duration] = []
+    private var scheduledWaiters: [CheckedContinuation<Void, Never>] = []
+    private var continuation: CheckedContinuation<Void, any Error>?
+
+    func sleep(duration: Duration) async throws {
+        durations.append(duration)
+        let waiters = scheduledWaiters
+        scheduledWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation = $0 }
+        } onCancel: {
+            Task { await self.cancel() }
+        }
+    }
+
+    func waitUntilScheduled() async {
+        if continuation != nil { return }
+        await withCheckedContinuation { scheduledWaiters.append($0) }
+    }
+
+    func scheduledDurations() -> [Duration] { durations }
+
+    func expire() {
+        continuation?.resume()
+        continuation = nil
+    }
+
+    private func cancel() {
+        continuation?.resume(throwing: CancellationError())
         continuation = nil
     }
 }

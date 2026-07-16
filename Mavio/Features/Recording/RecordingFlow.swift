@@ -75,6 +75,43 @@ enum RecordingFlowOutput: Equatable, Sendable {
     case microphoneUnavailable
 }
 
+enum RecordingEntryPresentation: String, Equatable, Sendable {
+    case notEnoughStorage = "Not Enough Storage"
+    case cameraUnavailable = "Camera Unavailable"
+    case microphoneUnavailable = "Microphone Unavailable"
+    case recordingFailed = "Recording Failed"
+}
+
+struct RecordingFlowOutputDisposition: Equatable, Sendable {
+    let source: RecordingSource
+    let presentation: RecordingEntryPresentation?
+
+    init(_ output: RecordingFlowOutput) {
+        switch output {
+        case let .returned(source):
+            self.source = source
+            presentation = nil
+        case .notEnoughStorage:
+            source = .home
+            presentation = .notEnoughStorage
+        case .cameraUnavailable:
+            source = .home
+            presentation = .cameraUnavailable
+        case .microphoneUnavailable:
+            source = .home
+            presentation = .microphoneUnavailable
+        case let .entryFailed(source):
+            self.source = source
+            presentation = .recordingFailed
+        }
+    }
+}
+
+struct RecordingCameraReadyAttempt: Equatable, Sendable {
+    let id: UInt
+    let orientation: RecordingLandscapeOrientation
+}
+
 protocol RecordingEntryGating: Sendable {
     func begin() async -> RecordingEntryDecision?
     func respondToPermissionAlert(_ action: RecordingPermissionAlertAction) async
@@ -134,6 +171,7 @@ final class RecordingFlow {
     private(set) var isContentVisible = false
     private(set) var guideTransition: RecordingGuideTransition?
     private(set) var cameraConfiguration: RecordingConfiguration?
+    private(set) var cameraReadyAttempt: RecordingCameraReadyAttempt?
 
     var cameraAttemptID: UInt? {
         guard case .camera = route else { return nil }
@@ -467,6 +505,16 @@ final class RecordingFlow {
             return
         }
         guard await continueCurrentAttempt(generation, source: source) else { return }
+        if case .camera = destination {
+            guard let orientation = orientationController.lockedLandscape else {
+                await failCurrentAttempt(generation, source: source)
+                return
+            }
+            cameraReadyAttempt = RecordingCameraReadyAttempt(
+                id: generation,
+                orientation: orientation
+            )
+        }
         isContentVisible = true
         do {
             try await sleeper.sleep(for: Self.contentFadeDuration)
@@ -483,6 +531,14 @@ final class RecordingFlow {
         switch source {
         case .home:
             route = .camera(.initializing)
+            guard let orientation = orientationController.lockedLandscape else {
+                await failCurrentAttempt(generation, source: source)
+                return
+            }
+            cameraReadyAttempt = RecordingCameraReadyAttempt(
+                id: generation,
+                orientation: orientation
+            )
             do {
                 try await sleeper.sleep(for: Self.contentFadeDuration)
             } catch {
@@ -593,6 +649,7 @@ final class RecordingFlow {
         activeIdentity = nil
         activeGate = nil
         cameraConfiguration = nil
+        cameraReadyAttempt = nil
         guideTransition = nil
         guideTransitionAttemptGeneration = nil
         isPageTransitioning = false
@@ -621,6 +678,9 @@ final class RecordingIntegrationController {
     typealias ShowUpload = @MainActor (UUID) -> Void
     typealias PresentToast = @MainActor (CameraToast) -> Void
     typealias LifecycleAction = @MainActor () -> Void
+    typealias ToastSleep = @Sendable (Duration) async throws -> Void
+
+    static let toastDuration = Duration.seconds(2)
 
     private let flow: RecordingFlow
     private let identityProvider: IdentityProvider
@@ -631,14 +691,17 @@ final class RecordingIntegrationController {
     private let presentToast: PresentToast
     private let coordinatorDidEnterBackground: LifecycleAction
     private let coordinatorDidBecomeActive: LifecycleAction
+    private let toastSleep: ToastSleep
 
     private var cameraAttemptID: UInt?
     private var cameraIdentity: UserSessionIdentity?
     private var handledCameraAttemptID: UInt?
     private var applicationIsActive = true
+    private var toastGeneration: UInt = 0
+    private var toastTask: Task<Void, Never>?
 
     private(set) var cameraViewModel: CameraViewModel?
-    private(set) var presentedToast: CameraToast?
+    private(set) var presentedToast: String?
 
     init(
         flow: RecordingFlow,
@@ -649,7 +712,8 @@ final class RecordingIntegrationController {
         showUpload: @escaping ShowUpload,
         presentToast: @escaping PresentToast,
         coordinatorDidEnterBackground: @escaping LifecycleAction,
-        coordinatorDidBecomeActive: @escaping LifecycleAction
+        coordinatorDidBecomeActive: @escaping LifecycleAction,
+        toastSleep: @escaping ToastSleep = { duration in try await Task.sleep(for: duration) }
     ) {
         self.flow = flow
         self.identityProvider = identityProvider
@@ -660,10 +724,13 @@ final class RecordingIntegrationController {
         self.presentToast = presentToast
         self.coordinatorDidEnterBackground = coordinatorDidEnterBackground
         self.coordinatorDidBecomeActive = coordinatorDidBecomeActive
+        self.toastSleep = toastSleep
     }
 
     func synchronizeCameraRoute() async {
-        guard let attemptID = flow.cameraAttemptID else { return }
+        guard let readyAttempt = flow.cameraReadyAttempt,
+              flow.cameraAttemptID == readyAttempt.id else { return }
+        let attemptID = readyAttempt.id
         if cameraAttemptID == attemptID, cameraViewModel != nil { return }
         guard let configuration = flow.cameraConfiguration else {
             await finishWithoutCamera(toast: .cameraUnavailable)
@@ -676,8 +743,8 @@ final class RecordingIntegrationController {
             return
         }
 
-        let model = cameraFactory(configuration, flow.lockedLandscape, identity)
-        guard flow.cameraAttemptID == attemptID else {
+        let model = cameraFactory(configuration, readyAttempt.orientation, identity)
+        guard flow.cameraReadyAttempt == readyAttempt else {
             model.hostDidDisappear()
             return
         }
@@ -756,20 +823,19 @@ final class RecordingIntegrationController {
                 clearCamera()
                 showHome()
                 if remainsCurrent, !(error is AnalysisSessionCoordinatorError) {
-                    present(.recordingFailed)
+                    present(CameraToast.recordingFailed)
                 }
             }
         }
     }
 
-    func applicationPhaseChanged(_ phase: RecordingApplicationPhase) async {
+    func applicationPhaseChanged(_ phase: RecordingApplicationPhase) {
         switch phase {
         case .active:
             guard !applicationIsActive else { return }
             applicationIsActive = true
             coordinatorDidBecomeActive()
             cameraViewModel?.sceneDidBecomeActive()
-            await flow.resumeAfterSettings()
         case .inactive, .background:
             guard applicationIsActive else { return }
             applicationIsActive = false
@@ -781,16 +847,33 @@ final class RecordingIntegrationController {
     func cancel() async {
         cameraViewModel?.hostDidDisappear()
         clearCamera()
+        clearToast()
         await flow.teardown()
     }
 
     func present(_ toast: CameraToast) {
-        presentedToast = toast
+        scheduleToast(toast.rawValue)
         presentToast(toast)
     }
 
+    func present(_ presentation: RecordingEntryPresentation) {
+        scheduleToast(presentation.rawValue)
+    }
+
     func dismissToast() {
-        presentedToast = nil
+        clearToast()
+    }
+
+    func recordingRouteChanged(_ route: RecordingRoute?) {
+        if route != nil { clearToast() }
+    }
+
+    func analysisVisibilityChanged(_ isVisible: Bool) {
+        if !isVisible { clearToast() }
+    }
+
+    func consumeFlowOutput() -> RecordingFlowOutputDisposition? {
+        flow.consumeOutput().map(RecordingFlowOutputDisposition.init)
     }
 
     private func finishWithoutCamera(toast: CameraToast) async {
@@ -810,6 +893,29 @@ final class RecordingIntegrationController {
         cameraViewModel = nil
         cameraAttemptID = nil
         cameraIdentity = nil
+    }
+
+    private func scheduleToast(_ text: String) {
+        clearToast()
+        presentedToast = text
+        let generation = toastGeneration
+        toastTask = Task { @MainActor [weak self, toastSleep] in
+            do {
+                try await toastSleep(Self.toastDuration)
+            } catch {
+                return
+            }
+            guard let self, toastGeneration == generation else { return }
+            presentedToast = nil
+            toastTask = nil
+        }
+    }
+
+    private func clearToast() {
+        toastGeneration &+= 1
+        toastTask?.cancel()
+        toastTask = nil
+        presentedToast = nil
     }
 }
 

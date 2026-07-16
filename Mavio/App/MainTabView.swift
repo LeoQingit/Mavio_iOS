@@ -147,7 +147,7 @@ struct MainTabView: View {
             }
 
             if let toast = recordingIntegration.presentedToast {
-                Text(toast.rawValue)
+                Text(toast)
                     .font(MavioUI.Typography.inter(12, weight: .medium))
                     .foregroundStyle(MavioUI.Colors.textPrimary)
                     .padding(.horizontal, 16)
@@ -190,6 +190,9 @@ struct MainTabView: View {
         }
         .onChange(of: flow.path) { previous, current in
             handleRouteTransition(from: previous, to: current)
+            recordingIntegration.analysisVisibilityChanged(
+                analysisSessionID(in: current) != nil
+            )
             updateSupportedOrientation()
         }
         .onChange(of: selectedTab) {
@@ -197,20 +200,29 @@ struct MainTabView: View {
         }
         .onChange(of: recordingFlow.route) {
             updateSupportedOrientation()
+            recordingIntegration.recordingRouteChanged(recordingFlow.route)
             Task { @MainActor in
                 await recordingIntegration.synchronizeCameraRoute()
             }
         }
-        .onChange(of: recordingFlow.output) { _, output in
-            guard case let .returned(source) = output else { return }
-            selectedTab = source == .home ? .home : .profile
-            _ = recordingFlow.consumeOutput()
+        .onChange(of: recordingFlow.cameraReadyAttempt) {
+            Task { @MainActor in
+                await recordingIntegration.synchronizeCameraRoute()
+            }
+        }
+        .onChange(of: recordingFlow.output) {
+            guard let disposition = recordingIntegration.consumeFlowOutput() else { return }
+            selectedTab = disposition.source == .home ? .home : .profile
+            if let presentation = disposition.presentation {
+                flow.showHome()
+                recordingIntegration.present(presentation)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
-            Task { @MainActor in
-                await recordingIntegration.applicationPhaseChanged(
-                    recordingApplicationPhase(phase)
-                )
+            let applicationPhase = recordingApplicationPhase(phase)
+            recordingIntegration.applicationPhaseChanged(applicationPhase)
+            if applicationPhase == .active {
+                recordingTaskOwner.resumeAfterSettingsWhenCurrentCompletes(recordingFlow)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
@@ -435,6 +447,16 @@ final class MainTabRecordingTaskOwner {
                 return
             }
             await action()
+        }
+    }
+
+    func resumeAfterSettingsWhenCurrentCompletes(
+        _ flow: RecordingFlow,
+        completion: @escaping @MainActor () -> Void = {}
+    ) {
+        runAfterCurrent {
+            await flow.resumeAfterSettings()
+            completion()
         }
     }
 

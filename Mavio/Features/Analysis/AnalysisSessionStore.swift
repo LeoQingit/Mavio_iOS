@@ -598,6 +598,25 @@ actor AnalysisSessionStore {
                 }
                 try fileManager.removeItem(at: entry)
             }
+            guard let sessionID = UUID(uuidString: directory.lastPathComponent) else { continue }
+            let draftManifest = directory.appendingPathComponent(".recording-draft.json")
+            if try fileType(at: draftManifest) == .typeRegular,
+               !hasValidRecordingDraft(
+                    in: directory,
+                    sessionID: sessionID,
+                    ownerUserID: ownerUserID
+               ) {
+                let markerValues = try draftManifest.resourceValues(forKeys: [
+                    .isRegularFileKey,
+                    .isSymbolicLinkKey
+                ])
+                if markerValues.isRegularFile == true, markerValues.isSymbolicLink != true {
+                    try fileManager.removeItem(at: draftManifest)
+                }
+            }
+            if try fileManager.contentsOfDirectory(atPath: directory.path).isEmpty {
+                try fileManager.removeItem(at: directory)
+            }
         }
     }
 

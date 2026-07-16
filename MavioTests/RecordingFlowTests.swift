@@ -684,8 +684,7 @@ final class RecordingFlowTests: XCTestCase {
         }
         await harness.gate.waitUntilPermissionResponseIsSuspended()
 
-        owner.runAfterCurrent {
-            await harness.flow.resumeAfterSettings()
+        owner.resumeAfterSettingsWhenCurrentCompletes(harness.flow) {
             resumeFinished.fulfill()
         }
         await harness.gate.releasePermissionResponse()
@@ -1099,12 +1098,14 @@ private final class RecordingOrientationProbe: RecordingOrientationControlling {
     }
 
     private(set) var events: [Event] = []
+    private(set) var lockedLandscape: RecordingLandscapeOrientation?
     var onEnterLandscape: (() -> Void)?
     var preparePortraitError: (any Error)?
     var enterLandscapeError: (any Error)?
     private var shouldSuspendLandscapeEntry = false
     private var landscapeEntryIsSuspended = false
     private var landscapeEntryContinuation: CheckedContinuation<Void, Never>?
+    private var recentLandscape: RecordingLandscapeOrientation?
 
     func prepareForPortraitEntry() async throws {
         events.append(.preparePortrait)
@@ -1115,18 +1116,21 @@ private final class RecordingOrientationProbe: RecordingOrientationControlling {
         onEnterLandscape?()
         events.append(.enterLandscape)
         if let enterLandscapeError { throw enterLandscapeError }
-        guard shouldSuspendLandscapeEntry else { return }
-        shouldSuspendLandscapeEntry = false
-        landscapeEntryIsSuspended = true
-        await withCheckedContinuation { landscapeEntryContinuation = $0 }
+        if shouldSuspendLandscapeEntry {
+            shouldSuspendLandscapeEntry = false
+            landscapeEntryIsSuspended = true
+            await withCheckedContinuation { landscapeEntryContinuation = $0 }
+        }
+        lockedLandscape = recentLandscape ?? .landscapeRight
     }
 
     func leaveForPortrait() async {
         events.append(.leaveForPortrait)
+        lockedLandscape = nil
     }
 
     func recordRecentLandscape(_ orientation: RecordingLandscapeOrientation) {
-        _ = orientation
+        recentLandscape = orientation
     }
 
     func suspendNextLandscapeEntry() {
