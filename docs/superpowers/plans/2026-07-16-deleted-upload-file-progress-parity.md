@@ -19,26 +19,29 @@ transport defense. Required gates retain both platform behaviors.
 
 ### Task 1: Android TDD
 
-- [ ] Add a RED pipeline test for a file deleted after endpoint construction.
-- [ ] Assert file-not-found path, empty progress, and zero transport calls.
-- [ ] Preflight file existence before logical initial progress.
-- [ ] Keep the direct OkHttp missing-file test as a transport-level control and
+- [x] Add a RED pipeline test for a file deleted after endpoint construction.
+- [x] Assert file-not-found path, empty progress, and zero transport calls.
+- [x] Preflight file existence before logical initial progress.
+- [x] Keep the direct OkHttp missing-file test as a transport-level control and
   assert it also emits no progress.
 
 ### Task 2: Required parity governance
 
-- [ ] Add the Android pipeline regression to `requiredNetworkTests` and its exact
+- [x] Add the Android pipeline regression to `requiredNetworkTests` and its exact
   mirror/count.
-- [ ] Add the existing iOS missing-file/no-progress XCTest to the SwiftPM
+- [x] Add the existing iOS missing-file/no-progress XCTest to the SwiftPM
   required filter list and Ruby mirror.
-- [ ] Verify missing-test and zero-test validator probes still fail closed.
+- [x] Verify missing-test and zero-test validator probes still fail closed.
 
 ### Task 3: Verify and close
 
-- [ ] Run Android focused pipeline/transport tests, required tests, unfiltered
+- [x] Run Android focused pipeline/transport tests, required tests, unfiltered
   tests, coverage, and `check` serially.
-- [ ] Run the focused iOS XCTest, package required-test proof, and CI validator.
-- [ ] Run independent parity/test-quality review when subagent service is
+- [x] Run the focused iOS XCTest, package required-test proof, and CI validator.
+- [x] Run independent parity/test-quality review when subagent service is
   available; otherwise record the limitation for the final project audit.
-- [ ] Commit Android module, Android parent gitlink, iOS gate/docs changes, and
+- [x] Commit Android module, Android parent gitlink, iOS gate/docs changes, and
   record exact evidence.
+
+The full CI validator reached only the explicitly excluded stale GitHub Android
+pin check; its syntax checks and local exact required-test proof passed.

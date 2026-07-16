@@ -1526,6 +1526,7 @@ def assert_ios_package_swift_test_guard_behavior
     "NetworkPipelineTests/testUploadTimeoutProfileRoutesNonStandardUploadDataThroughDedicatedURLSession",
     "NetworkPipelineTests/testUploadSessionInheritsParentConfigurationAndAppliesUploadTimeouts",
     "NetworkPipelineTests/testUploadTimeoutProfileDedicatedSessionInvalidatesOnSuccessFailureAndCancellation",
+    "NetworkPipelineTests/testURLSessionUploadFileWithMissingFileThrowsFileNotFoundWithoutProgress",
     "NetworkPipelineTests/testEndpointFailureClassifierMapsRefreshableUnauthorizedAndTerminalFailures",
     "NetworkPipelineTests/testAcceptedRetryableStatusUsesEndpointBodyLimit",
     "NetworkPipelineTests/testAcceptedRetryableStatusJSONUsesEndpointBodyLimit",

@@ -1,6 +1,6 @@
 # Align deleted upload-file progress semantics
 
-Status: in-progress
+Status: completed
 Type: AFK
 Priority: P2
 
@@ -26,17 +26,36 @@ move Android file-existence preflight before logical initial progress.
 
 ## Acceptance criteria
 
-- [ ] Android missing-file send returns `NetworkError.FileNotFound`, emits no
+- [x] Android missing-file send returns `NetworkError.FileNotFound`, emits no
   progress, and does not invoke transport.
-- [ ] iOS missing-file upload continues to return `NetworkError.fileNotFound`,
+- [x] iOS missing-file upload continues to return `NetworkError.fileNotFound`,
   emit no progress, and avoid URL loading.
-- [ ] Pre-cancelled requests retain cancellation precedence and emit no progress.
-- [ ] Normal uploads still begin at `0.0`; success/retry semantics are unchanged.
-- [ ] Both platform regressions are mandatory in their required-test gates.
-- [ ] Focused, required, and full local gates pass with no public API changes.
+- [x] Pre-cancelled requests retain cancellation precedence and emit no progress.
+- [x] Normal uploads still begin at `0.0`; success/retry semantics are unchanged.
+- [x] Both platform regressions are mandatory in their required-test gates.
+- [x] Focused, required, and full local gates pass with no public API changes.
 
 ## Exclusions
 
 - No stronger hard deadline, growing-file limit, or upload admission changes.
 - No URL/host/path/baseURL input-defense expansion.
 - No GitHub/remote CI changes.
+
+## Resolution
+
+- Android validates `UploadFile` existence after request-epoch/retry-boundary
+  checks and before publishing logical progress. Module commit: `d10896b`;
+  parent gitlink commit: `da83944`.
+- Android RED proved the old pipeline could reach transport and emit `0.0` for
+  a deleted file. A second RED source-order gate proved request activity was not
+  rechecked after the suspending retry boundary; both are now required tests.
+- Android verification: 704 unfiltered tests with 0 failures/errors and one
+  existing skip; 83 required tests with 0 failures/errors/skips; coverage and
+  `check` passed.
+- iOS verification: focused missing-file XCTest, all exact required SwiftPM
+  filters, and the complete 655-test SwiftPM suite passed with 0 failures.
+- Two independent reviewers found no remaining in-scope P1/P2. Invalid-path
+  classification was explicitly excluded as path input-defense work.
+- The full iOS CI validator remains blocked only by the intentionally untouched
+  GitHub Android checkout pin (`da83944` versus `d6bb3c`); Ruby/shell syntax and
+  the local required-test execution proof passed.
