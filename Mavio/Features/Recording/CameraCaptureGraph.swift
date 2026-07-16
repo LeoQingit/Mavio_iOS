@@ -165,6 +165,7 @@ enum CameraCaptureGraphEvent: Equatable, Sendable {
     case encoderReady
     case videoTrackStarted
     case audioTrackStarted
+    case recordingStarted(CMTime)
     case mediaServicesReset
     case interruptionBegan
     case interruptionEnded
@@ -397,6 +398,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     private var hasBegunWriterSession = false
     private var hasStartedVideoTrack = false
     private var hasStartedAudioTrack = false
+    private var hasEmittedRecordingStarted = false
     private var hasEmittedCaptureFailure = false
 
     init(
@@ -458,6 +460,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             hasBegunWriterSession = false
             hasStartedVideoTrack = false
             hasStartedAudioTrack = false
+            hasEmittedRecordingStarted = false
             hasEmittedCaptureFailure = false
             stopBoundaryGate.reset()
         }
@@ -491,6 +494,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             hasBegunWriterSession = false
             hasStartedVideoTrack = false
             hasStartedAudioTrack = false
+            hasEmittedRecordingStarted = false
             hasEmittedCaptureFailure = false
             stopBoundaryGate.beginRecording(writer: createdWriter)
         }
@@ -637,6 +641,13 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
                 hasStartedAudioTrack = true
                 emit(.audioTrackStarted)
             }
+        }
+        if hasStartedVideoTrack,
+           hasStartedAudioTrack,
+           !hasEmittedRecordingStarted,
+           let commonStart = timeline.start {
+            hasEmittedRecordingStarted = true
+            emit(.recordingStarted(commonStart.hostTime))
         }
         if case .terminal = result {
             emitCaptureFailureIfNeeded()

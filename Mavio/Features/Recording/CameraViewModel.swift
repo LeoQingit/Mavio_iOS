@@ -48,18 +48,18 @@ struct CameraTiming: Sendable {
     }
 }
 
-struct CameraClock {
-    let hostTime: @MainActor () -> CMTime
-    let date: @MainActor () -> Date
+struct CameraClock: Sendable {
+    let hostTime: @MainActor @Sendable () -> CMTime
+    let date: @MainActor @Sendable () -> Date
 
     static let live = CameraClock(
         hostTime: { CMClockGetTime(CMClockGetHostTimeClock()) },
-        date: Date.init
+        date: { Date() }
     )
 }
 
-struct CameraHaptics {
-    let light: @MainActor () -> Void
+struct CameraHaptics: Sendable {
+    let light: @MainActor @Sendable () -> Void
 
     static let live = CameraHaptics {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -82,7 +82,6 @@ struct CameraAnalysisOperations {
 @MainActor
 protocol CameraCaptureControlling: AnyObject {
     var runtimeEventHandler: ((CameraCaptureRuntimeEvent) -> Void)? { get set }
-    var recordingStartedHandler: (() -> Void)? { get set }
     var previewSession: AVCaptureSession? { get }
     var isReady: Bool { get }
     var isRecording: Bool { get }
@@ -92,7 +91,7 @@ protocol CameraCaptureControlling: AnyObject {
         configuration: RecordingConfiguration,
         orientation: RecordingLandscapeOrientation
     ) async throws
-    func startRecording(draft: RecordingDraft) throws
+    func startRecording(draft: RecordingDraft) throws -> Bool
     func stop(boundary: CMTime) -> RecordingFinalizationHandle?
     func discard()
     func beginZoomGesture()
@@ -104,7 +103,6 @@ protocol CameraCaptureControlling: AnyObject {
 @MainActor
 final class CameraCaptureController: CameraCaptureControlling {
     var runtimeEventHandler: ((CameraCaptureRuntimeEvent) -> Void)?
-    var recordingStartedHandler: (() -> Void)?
 
     var previewSession: AVCaptureSession? { graph.captureSession }
     var isReady: Bool { service.isReady }
@@ -113,8 +111,6 @@ final class CameraCaptureController: CameraCaptureControlling {
 
     private let graph: CameraCaptureGraph
     private let service: CameraCaptureService
-    private var recordingStartTask: Task<Void, Never>?
-    private var rebuildReadinessTask: Task<Void, Never>?
     private var preparationInProgress = false
     private var prepared = false
     private var cleanupRequested = false
@@ -147,26 +143,15 @@ final class CameraCaptureController: CameraCaptureControlling {
         }
     }
 
-    func startRecording(draft: RecordingDraft) throws {
+    func startRecording(draft: RecordingDraft) throws -> Bool {
         try service.startRecording(draft: draft)
-        recordingStartTask?.cancel()
-        recordingStartTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled, !service.isRecording {
-                await Task.yield()
-            }
-            guard !Task.isCancelled, service.isRecording else { return }
-            recordingStartedHandler?()
-        }
     }
 
     func stop(boundary: CMTime) -> RecordingFinalizationHandle? {
-        recordingStartTask?.cancel()
         return service.stop(boundary: boundary)
     }
 
     func discard() {
-        recordingStartTask?.cancel()
         service.discard()
     }
 
@@ -185,8 +170,6 @@ final class CameraCaptureController: CameraCaptureControlling {
     func cleanup() async {
         guard !cleaned else { return }
         cleanupRequested = true
-        recordingStartTask?.cancel()
-        rebuildReadinessTask?.cancel()
         guard !preparationInProgress else { return }
         await cleanPreparedResources()
     }
@@ -201,22 +184,17 @@ final class CameraCaptureController: CameraCaptureControlling {
 
     private func receive(_ event: CameraCaptureRuntimeEvent) {
         runtimeEventHandler?(event)
-        guard event == .rebuilding else { return }
-        rebuildReadinessTask?.cancel()
-        rebuildReadinessTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled, !service.isReady {
-                await Task.yield()
-            }
-            guard !Task.isCancelled, service.isReady else { return }
-            runtimeEventHandler?(.recovered)
-        }
     }
 }
 
 @MainActor
 @Observable
 final class CameraViewModel {
+    private enum ExitVisualDisposition {
+        case hiddenControls
+        case recordingStop
+    }
+
     private static let exitDuration = Duration.milliseconds(200)
     private static let storageInterval = Duration.seconds(1)
 
@@ -244,7 +222,11 @@ final class CameraViewModel {
     private var pinchIsActive = false
     private var startGeneration: UInt = 0
     private var terminalResourcesWereReleased = false
-    private var hasShownPreview = false
+    private var sceneIsSuspended = false
+    private var captureIsInterrupted = false
+    private var rebuildIsInProgress = false
+    private var exitVisualDisposition = ExitVisualDisposition.hiddenControls
+    private var outputWasConsumed = false
     private var capturePreparationTask: Task<Void, Never>?
     private var reservationTask: Task<Void, Never>?
     private var draftTask: Task<Void, Never>?
@@ -253,19 +235,64 @@ final class CameraViewModel {
 
     private(set) var state = CameraState.initializing
     private(set) var output: CameraNavigationOutput?
-    private(set) var showsStoppingSpinner = false
 
     var previewSession: AVCaptureSession? { capture.previewSession }
     var currentZoom: CGFloat { capture.currentZoom }
     var controlsEnabled: Bool { state != .exiting && state != .terminal }
-    var showsPreview: Bool {
-        hasShownPreview && state != .initializing && state != .terminal
+    var visualState: CameraVisualState {
+        switch state {
+        case .initializing:
+            CameraVisualState(
+                previewOpacity: 0,
+                guidanceOpacity: 0,
+                showsInitializationSpinner: true,
+                showsClose: true,
+                recordControl: .hidden
+            )
+        case .preview:
+            CameraVisualState(
+                previewOpacity: 1,
+                guidanceOpacity: 1,
+                showsInitializationSpinner: false,
+                showsClose: true,
+                recordControl: .idle
+            )
+        case .starting, .recording:
+            CameraVisualState(
+                previewOpacity: 1,
+                guidanceOpacity: 0,
+                showsInitializationSpinner: false,
+                showsClose: true,
+                recordControl: .active
+            )
+        case .exiting:
+            CameraVisualState(
+                previewOpacity: 0,
+                guidanceOpacity: 0,
+                showsInitializationSpinner: false,
+                showsClose: false,
+                recordControl: exitVisualDisposition == .recordingStop
+                    ? .stoppingSpinner
+                    : .hidden
+            )
+        case .terminal:
+            CameraVisualState(
+                previewOpacity: 0,
+                guidanceOpacity: 0,
+                showsInitializationSpinner: false,
+                showsClose: false,
+                recordControl: .hidden
+            )
+        }
     }
-    var showsGuidance: Bool { state == .preview }
-    var showsClose: Bool { state != .terminal }
-    var showsRecordControl: Bool { state != .initializing && state != .terminal }
-    var recordControlIsActive: Bool { state == .starting || state == .recording }
+    var showsPreview: Bool { visualState.previewOpacity > 0 }
+    var showsGuidance: Bool { visualState.guidanceOpacity > 0 }
+    var showsClose: Bool { visualState.showsClose }
+    var showsRecordControl: Bool { visualState.recordControl != .hidden }
+    var showsStoppingSpinner: Bool { visualState.recordControl == .stoppingSpinner }
+    var recordControlIsActive: Bool { visualState.recordControl == .active }
     var recordControlIsEnabled: Bool { state == .preview || state == .recording }
+    var hasConsumableOutput: Bool { output != nil && !outputWasConsumed }
 
     init(
         capture: any CameraCaptureControlling,
@@ -292,18 +319,16 @@ final class CameraViewModel {
         capture.runtimeEventHandler = { [weak self] event in
             self?.receiveCaptureEvent(event)
         }
-        capture.recordingStartedHandler = { [weak self] in
-            self?.recordingDidStart()
-        }
     }
 
     func enter() {
         guard !hasEntered, state == .initializing else { return }
         hasEntered = true
 
-        reservationTask = Task { @MainActor [weak self, analysis] in
+        reservationTask = Task { @MainActor [self, analysis] in
             let reservation = await analysis.beginReservation()
-            self?.receiveReservation(reservation)
+            receiveReservation(reservation)
+            reservationTask = nil
         }
         capturePreparationTask = Task { @MainActor [weak self, capture, configuration, orientation] in
             do {
@@ -364,26 +389,51 @@ final class CameraViewModel {
 
     func sceneDidEnterBackground() {
         switch state {
-        case .initializing:
-            beginExit(output: .home(toast: nil), preservingDraft: false)
-        case .starting:
-            cancelStartAndReturnToPreview()
+        case .initializing, .preview, .starting:
+            suspendBeforeTrueStart(scene: true)
         case .recording:
             stopRecording(RecordingTerminalEvent(reason: .background))
-        case .preview, .exiting, .terminal:
+        case .exiting, .terminal:
             break
         }
     }
 
     func deviceDidLock() {
         switch state {
-        case .starting:
-            cancelStartAndReturnToPreview()
+        case .initializing, .preview, .starting:
+            suspendBeforeTrueStart(scene: true)
         case .recording:
             stopRecording(RecordingTerminalEvent(reason: .lock))
-        case .initializing, .preview, .exiting, .terminal:
+        case .exiting, .terminal:
             break
         }
+    }
+
+    func sceneDidBecomeActive() {
+        sceneIsSuspended = false
+        enterPreviewIfReady()
+    }
+
+    func hostDidDisappear() {
+        guard !outputWasConsumed else { return }
+        switch state {
+        case .initializing, .preview:
+            beginExit(output: .home(toast: nil), preservingDraft: false)
+        case .starting:
+            cancelPendingStart()
+            beginExit(output: .home(toast: nil), preservingDraft: false)
+        case .recording:
+            capture.discard()
+            beginExit(output: .home(toast: nil), preservingDraft: false)
+        case .exiting, .terminal:
+            break
+        }
+    }
+
+    func consumeOutputOnce() -> CameraNavigationOutput? {
+        guard !outputWasConsumed, let output else { return nil }
+        outputWasConsumed = true
+        return output
     }
 
     private func receiveReservation(_ reservation: AnalysisCameraReservation?) {
@@ -420,10 +470,12 @@ final class CameraViewModel {
               capturePreparationResolved,
               captureIsPrepared,
               reservationResolved,
-              reservation != nil else {
+              reservation != nil,
+              !sceneIsSuspended,
+              !captureIsInterrupted,
+              !rebuildIsInProgress else {
             return
         }
-        hasShownPreview = true
         state = .preview
     }
 
@@ -431,17 +483,17 @@ final class CameraViewModel {
         endActivePinch()
         haptics.light()
         state = .starting
-        showsStoppingSpinner = false
         startGeneration &+= 1
         let generation = startGeneration
         let startedAt = clock.date()
-        draftTask = Task { @MainActor [weak self, analysis, identity] in
+        draftTask = Task { @MainActor [self, analysis, identity] in
             do {
                 let paths = try await analysis.createDraft(startedAt, identity)
-                self?.receiveDraft(paths, generation: generation)
+                receiveDraft(paths, generation: generation)
             } catch {
-                self?.receiveDraftFailure(generation: generation)
+                receiveDraftFailure(generation: generation)
             }
+            draftTask = nil
         }
     }
 
@@ -452,7 +504,10 @@ final class CameraViewModel {
         }
         currentDraftPaths = paths
         do {
-            try capture.startRecording(draft: paths.draft)
+            guard try capture.startRecording(draft: paths.draft) else {
+                beginExit(output: .home(toast: .recordingFailed), preservingDraft: false)
+                return
+            }
         } catch {
             beginExit(output: .home(toast: .recordingFailed), preservingDraft: false)
         }
@@ -463,14 +518,14 @@ final class CameraViewModel {
         beginExit(output: .home(toast: .recordingFailed), preservingDraft: false)
     }
 
-    private func recordingDidStart() {
+    private func recordingDidStart(at commonHostTime: CMTime) {
         guard state == .starting, currentDraftPaths != nil else { return }
-        recordingStartedHostTime = clock.hostTime()
+        recordingStartedHostTime = commonHostTime
         state = .recording
         startStoragePolling()
     }
 
-    private func cancelStartAndReturnToPreview() {
+    private func cancelPendingStart() {
         guard state == .starting else { return }
         invalidateStart()
         capture.discard()
@@ -478,13 +533,30 @@ final class CameraViewModel {
             removeDraftIfNeeded(currentDraftPaths)
             self.currentDraftPaths = nil
         }
-        state = .preview
+        recordingStartedHostTime = nil
     }
 
     private func invalidateStart() {
         startGeneration &+= 1
         draftTask?.cancel()
         draftTask = nil
+    }
+
+    private func suspendBeforeTrueStart(
+        scene: Bool = false,
+        interruption: Bool = false,
+        rebuild: Bool = false
+    ) {
+        guard state == .initializing || state == .preview || state == .starting else { return }
+        if scene { sceneIsSuspended = true }
+        if interruption { captureIsInterrupted = true }
+        if rebuild {
+            rebuildIsInProgress = true
+            captureIsPrepared = false
+        }
+        endActivePinch()
+        cancelPendingStart()
+        state = .initializing
     }
 
     private func startStoragePolling() {
@@ -518,23 +590,23 @@ final class CameraViewModel {
         guard state != .exiting, state != .terminal else { return }
         switch event {
         case .rebuilding:
-            if state == .preview {
-                captureIsPrepared = false
-                state = .initializing
-            }
+            suspendBeforeTrueStart(rebuild: true)
         case .recovered:
-            if state == .initializing, reservation != nil {
+            captureIsInterrupted = false
+            rebuildIsInProgress = false
+            if capture.isReady {
                 captureIsPrepared = true
-                hasShownPreview = true
-                state = .preview
             }
+            enterPreviewIfReady()
+        case let .recordingStarted(commonHostTime):
+            recordingDidStart(at: commonHostTime)
         case .cameraUnavailable:
             beginExit(output: .home(toast: .cameraUnavailable), preservingDraft: false)
         case .interrupted:
-            if state == .starting {
-                cancelStartAndReturnToPreview()
-            } else if state == .recording {
+            if state == .recording {
                 stopRecording(RecordingTerminalEvent(reason: .background))
+            } else {
+                suspendBeforeTrueStart(interruption: true)
             }
         case .systemPressure(.critical), .systemPressure(.shutdown):
             if state == .recording {
@@ -623,8 +695,10 @@ final class CameraViewModel {
         guard state != .exiting, state != .terminal else { return }
         let previousState = state
         endActivePinch()
+        exitVisualDisposition = previousState == .recording && preservingDraft
+            ? .recordingStop
+            : .hiddenControls
         state = .exiting
-        showsStoppingSpinner = previousState == .recording && preservingDraft
         capturePreparationTask?.cancel()
         storageTask?.cancel()
         storageTask = nil

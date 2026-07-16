@@ -1,15 +1,18 @@
 import CoreGraphics
 
-enum CameraPreviewContentMode: Equatable, Sendable {
-    case aspectFill
+enum CameraRecordControlVisual: Equatable, Sendable {
+    case hidden
+    case idle
+    case active
+    case stoppingSpinner
 }
 
-enum CameraFontWeight: Equatable, Sendable {
-    case semibold
-}
-
-enum CameraMotionCurve: Equatable, Sendable {
-    case easeInOut
+struct CameraVisualState: Equatable, Sendable {
+    let previewOpacity: Double
+    let guidanceOpacity: Double
+    let showsInitializationSpinner: Bool
+    let showsClose: Bool
+    let recordControl: CameraRecordControlVisual
 }
 
 struct CameraSafeArea: Equatable, Sendable {
@@ -26,8 +29,40 @@ struct CameraViewport: Equatable, Sendable {
     let safeArea: CameraSafeArea
 }
 
+struct CameraRenderModel: Equatable, Sendable {
+    let viewportFrame: CGRect
+    let previewFrame: CGRect
+    let alignmentFrame: CGRect
+    let captionFrame: CGRect
+    let closeFrame: CGRect
+    let recordFrame: CGRect
+    let visualState: CameraVisualState
+    let caption: String
+    let backgroundHex: UInt32
+    let entryMaskHex: UInt32
+    let entryMaskOpacity: Double
+    let alignmentHex: UInt32
+    let alignmentStrokeWidth: CGFloat
+    let alignmentFillOpacity: Double
+    let alignmentCornerRadius: CGFloat
+    let captionFontSize: CGFloat
+    let captionLineHeight: CGFloat
+    let closeControlSize: CGFloat
+    let closeIconSize: CGFloat
+    let closeBackgroundHex: UInt32
+    let closeBackgroundOpacity: Double
+    let recordControlSize: CGFloat
+    let recordOuterStrokeWidth: CGFloat
+    let recordOuterHex: UInt32
+    let recordIdleDiameter: CGFloat
+    let recordActiveSize: CGFloat
+    let recordActiveCornerRadius: CGFloat
+    let recordActiveHex: UInt32
+    let spinnerSize: CGFloat
+    let transitionDuration: Double
+}
+
 enum CameraLayout {
-    static let previewContentMode = CameraPreviewContentMode.aspectFill
     static let backgroundHex: UInt32 = 0x0C0C10
     static let entryMaskHex: UInt32 = 0x000000
     static let entryMaskOpacity = 0.8
@@ -42,9 +77,7 @@ enum CameraLayout {
     static let caption = "Align the near service line to sit just inside the box"
     static let captionFontSize: CGFloat = 14
     static let captionLineHeight: CGFloat = 17
-    static let captionFontWeight = CameraFontWeight.semibold
     static let captionMaximumLines = 1
-    static let usesFixedTypography = true
 
     static let closeControlSize: CGFloat = 44
     static let closeIconSize: CGFloat = 18
@@ -62,26 +95,48 @@ enum CameraLayout {
     static let recordActiveCornerRadius: CGFloat = 4
     static let recordActiveHex: UInt32 = 0xFF3B30
     static let spinnerSize: CGFloat = 32
+    static let transitionDuration = 0.2
 
-    static let contentTransitionDuration = 0.2
-    static let guidanceFadeDuration = 0.2
-    static let recordMorphDuration = 0.2
-    static let exitDuration = 0.2
-    static let motionCurve = CameraMotionCurve.easeInOut
-    static let recordMorphUsesCrossfade = true
-    static let recordMorphUsesScale = true
-    static let guidanceMovement = CGVector.zero
+    static func renderModel(
+        in viewport: CameraViewport,
+        visualState: CameraVisualState
+    ) -> CameraRenderModel {
+        let viewportFrame = CGRect(origin: .zero, size: viewport.size)
+        return CameraRenderModel(
+            viewportFrame: viewportFrame,
+            previewFrame: viewportFrame,
+            alignmentFrame: alignmentFrame(in: viewport),
+            captionFrame: captionFrame(in: viewport),
+            closeFrame: closeControlFrame(in: viewport),
+            recordFrame: recordControlFrame(in: viewport),
+            visualState: visualState,
+            caption: caption,
+            backgroundHex: backgroundHex,
+            entryMaskHex: entryMaskHex,
+            entryMaskOpacity: entryMaskOpacity,
+            alignmentHex: alignmentHex,
+            alignmentStrokeWidth: alignmentStrokeWidth,
+            alignmentFillOpacity: alignmentFillOpacity,
+            alignmentCornerRadius: alignmentCornerRadius,
+            captionFontSize: captionFontSize,
+            captionLineHeight: captionLineHeight,
+            closeControlSize: closeControlSize,
+            closeIconSize: closeIconSize,
+            closeBackgroundHex: closeBackgroundHex,
+            closeBackgroundOpacity: closeBackgroundOpacity,
+            recordControlSize: recordControlSize,
+            recordOuterStrokeWidth: recordOuterStrokeWidth,
+            recordOuterHex: recordOuterHex,
+            recordIdleDiameter: recordIdleDiameter,
+            recordActiveSize: recordActiveSize,
+            recordActiveCornerRadius: recordActiveCornerRadius,
+            recordActiveHex: recordActiveHex,
+            spinnerSize: spinnerSize,
+            transitionDuration: transitionDuration
+        )
+    }
 
-    static let showsCountdown = false
-    static let playsStartSound = false
-    static let usesFlash = false
-    static let showsDuration = false
-    static let showsFrameRate = false
-    static let showsZoomHUD = false
-    static let allowsTapFocus = false
-    static let allowsVolumeButtonRecording = false
-
-    static func alignmentFrame(in viewport: CameraViewport) -> CGRect {
+    private static func alignmentFrame(in viewport: CameraViewport) -> CGRect {
         CGRect(
             x: (viewport.size.width - alignmentSize.width) / 2,
             y: (viewport.size.height - alignmentSize.height) / 2,
@@ -90,7 +145,7 @@ enum CameraLayout {
         )
     }
 
-    static func captionFrame(in viewport: CameraViewport) -> CGRect {
+    private static func captionFrame(in viewport: CameraViewport) -> CGRect {
         let alignment = alignmentFrame(in: viewport)
         return CGRect(
             x: 0,
@@ -100,7 +155,7 @@ enum CameraLayout {
         )
     }
 
-    static func closeControlFrame(in viewport: CameraViewport) -> CGRect {
+    private static func closeControlFrame(in viewport: CameraViewport) -> CGRect {
         CGRect(
             x: viewport.safeArea.leading + closeSafeLeading,
             y: viewport.safeArea.top + closeSafeTop,
@@ -109,7 +164,7 @@ enum CameraLayout {
         )
     }
 
-    static func recordControlFrame(in viewport: CameraViewport) -> CGRect {
+    private static func recordControlFrame(in viewport: CameraViewport) -> CGRect {
         CGRect(
             x: viewport.size.width
                 - viewport.safeArea.trailing

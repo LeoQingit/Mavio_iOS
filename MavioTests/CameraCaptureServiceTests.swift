@@ -135,19 +135,33 @@ final class CameraCaptureServiceTests: XCTestCase {
         let graph = FakeCameraCaptureGraph()
         let service = try await makeReadyService(graph: graph)
         let draft = makeDraft()
+        let commonStart = time(101.25)
+        var events: [CameraCaptureRuntimeEvent] = []
+        service.runtimeEventHandler = { events.append($0) }
 
-        try service.startRecording(draft: draft)
-        try service.startRecording(draft: draft)
+        XCTAssertTrue(try service.startRecording(draft: draft))
+        XCTAssertFalse(try service.startRecording(draft: draft))
         graph.emit(.videoTrackStarted)
-        try service.startRecording(draft: draft)
+        XCTAssertFalse(try service.startRecording(draft: draft))
 
         XCTAssertEqual(graph.startedDrafts, [draft])
         XCTAssertFalse(service.isRecording)
 
         graph.emit(.audioTrackStarted)
+        XCTAssertFalse(service.isRecording)
+        graph.emit(.recordingStarted(commonStart))
 
         XCTAssertTrue(service.isRecording)
         XCTAssertEqual(graph.startedDrafts, [draft])
+        XCTAssertEqual(events, [.recordingStarted(commonStart)])
+    }
+
+    func testStartIsExplicitlyRejectedUntilCaptureIsReady() throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = CameraCaptureService(graph: graph)
+
+        XCTAssertFalse(try service.startRecording(draft: makeDraft()))
+        XCTAssertTrue(graph.startedDrafts.isEmpty)
     }
 
     func testCancellationBeforeTrueStartDiscardsDraftAndReturnsToIdlePreview() async throws {
@@ -155,7 +169,7 @@ final class CameraCaptureServiceTests: XCTestCase {
         let service = try await makeReadyService(graph: graph)
         let draft = makeDraft()
 
-        try service.startRecording(draft: draft)
+        XCTAssertTrue(try service.startRecording(draft: draft))
         graph.emit(.audioTrackStarted)
 
         service.discard()
@@ -164,7 +178,7 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertTrue(service.isReady)
         XCTAssertFalse(service.isRecording)
 
-        try service.startRecording(draft: draft)
+        XCTAssertTrue(try service.startRecording(draft: draft))
         XCTAssertEqual(graph.startedDrafts, [draft, draft])
     }
 
@@ -734,15 +748,17 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertTrue(failedEvents.isEmpty)
     }
 
-    func testSamplePipelineConvertsHostTimeAndRetimesActualPayloadFromCommonStart() throws {
+    func testSamplePipelineConvertsHostTimeAndEmitsExactCommonStartAfterBothTracksAppend() async throws {
         let converter = CameraHostTimeConverterProbe(offset: time(90))
         let writer = CameraSampleWriterProbe()
+        let events = CameraGraphEventProbe()
         let pipeline = CameraCaptureSamplePipeline(
             hostTimeConverter: CameraCaptureHostTimeConverter { sourceTime, _ in
                 converter.convert(sourceTime)
             },
             writerFactory: { _, _ in writer.makeWriter() }
         )
+        pipeline.setEventHandler { event in events.append(event) }
         try pipeline.resetForActivation(masterClock: nil)
         try pipeline.startRecording(
             outputURL: URL(fileURLWithPath: "/tmp/camera-retiming.mov"),
@@ -780,6 +796,7 @@ final class CameraCaptureServiceTests: XCTestCase {
                 track: .video
             )
         )
+        for _ in 0..<100 where events.values.count < 3 { await Task.yield() }
 
         XCTAssertEqual(writer.startSessionTime, .zero)
         XCTAssertEqual(writer.videoSamples.count, 1)
@@ -800,6 +817,16 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertEqual(audio.capturedHostTime, time(100.25))
         XCTAssertEqual(video.capturedHostTime, time(100.25))
         XCTAssertEqual(converter.sourceTimes, [time(10), time(10.25), time(10.25)])
+        XCTAssertEqual(
+            events.values,
+            [
+                .previewFrame,
+                .microphoneWarm,
+                .audioTrackStarted,
+                .videoTrackStarted,
+                .recordingStarted(time(100.25)),
+            ]
+        )
     }
 
     func testSamplePipelineEnforcesThreeSecondStartupWindow() async throws {
@@ -912,12 +939,13 @@ final class CameraCaptureServiceTests: XCTestCase {
         for _ in 0..<10 { await Task.yield() }
 
         XCTAssertTrue(service.isReady)
+        XCTAssertEqual(events, [.rebuilding, .recovered])
 
         graph.emit(.mediaServicesReset)
         for _ in 0..<10 { await Task.yield() }
 
         XCTAssertEqual(graph.rebuiltConfigurations.count, 1)
-        XCTAssertEqual(events, [.rebuilding, .cameraUnavailable])
+        XCTAssertEqual(events, [.rebuilding, .recovered, .cameraUnavailable])
         XCTAssertEqual(graph.cleanupCount, 1)
         XCTAssertFalse(service.isReady)
     }
@@ -990,6 +1018,7 @@ final class CameraCaptureServiceTests: XCTestCase {
         try await rebuild.value
 
         XCTAssertTrue(service.isReady)
+        XCTAssertEqual(events, [.rebuilding, .recovered])
     }
 
     func testRebuildTimeoutCoversHungGraphAndCancelsAttempt() async throws {
@@ -1134,12 +1163,16 @@ final class CameraCaptureServiceTests: XCTestCase {
         try service.startRecording(draft: makeDraft())
         graph.emit(.videoTrackStarted)
         graph.emit(.audioTrackStarted)
+        graph.emit(.recordingStarted(time(10)))
 
         graph.emit(.microphoneRouteLost)
 
         XCTAssertEqual(
             events,
-            [.terminal(RecordingTerminalEvent(reason: .microphoneLoss))]
+            [
+                .recordingStarted(time(10)),
+                .terminal(RecordingTerminalEvent(reason: .microphoneLoss)),
+            ]
         )
         XCTAssertEqual(graph.rebuiltConfigurations.count, 0)
     }
@@ -1197,12 +1230,16 @@ final class CameraCaptureServiceTests: XCTestCase {
         try recordingService.startRecording(draft: makeDraft())
         recordingGraph.emit(.videoTrackStarted)
         recordingGraph.emit(.audioTrackStarted)
+        recordingGraph.emit(.recordingStarted(time(10)))
 
         recordingGraph.emit(.captureFailed)
 
         XCTAssertEqual(
             recordingEvents,
-            [.terminal(RecordingTerminalEvent(reason: .runtimeError))]
+            [
+                .recordingStarted(time(10)),
+                .terminal(RecordingTerminalEvent(reason: .runtimeError)),
+            ]
         )
         XCTAssertEqual(recordingGraph.cleanupCount, 0)
     }
@@ -1262,12 +1299,16 @@ final class CameraCaptureServiceTests: XCTestCase {
         try service.startRecording(draft: makeDraft())
         graph.emit(.videoTrackStarted)
         graph.emit(.audioTrackStarted)
+        graph.emit(.recordingStarted(time(10)))
 
         graph.emit(.mediaServicesReset)
 
         XCTAssertEqual(
             events,
-            [.terminal(RecordingTerminalEvent(reason: .mediaServicesReset))]
+            [
+                .recordingStarted(time(10)),
+                .terminal(RecordingTerminalEvent(reason: .mediaServicesReset)),
+            ]
         )
         XCTAssertEqual(graph.rebuiltConfigurations.count, 0)
         XCTAssertEqual(graph.cleanupCount, 0)
@@ -1364,6 +1405,7 @@ final class CameraCaptureServiceTests: XCTestCase {
         try service.startRecording(draft: makeDraft())
         graph.emit(.videoTrackStarted)
         graph.emit(.audioTrackStarted)
+        graph.emit(.recordingStarted(time(10)))
 
         service.beginZoomGesture()
         try service.updateZoomGesture(scale: 1.5)
@@ -1386,6 +1428,7 @@ final class CameraCaptureServiceTests: XCTestCase {
         try service.startRecording(draft: draft)
         graph.emit(.videoTrackStarted)
         graph.emit(.audioTrackStarted)
+        graph.emit(.recordingStarted(time(10)))
         _ = try XCTUnwrap(
             service.stop(boundary: CMTime(value: 90, timescale: 60))
         )

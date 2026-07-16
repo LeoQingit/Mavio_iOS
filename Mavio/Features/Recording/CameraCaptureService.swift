@@ -18,6 +18,7 @@ enum CameraCaptureRuntimeEvent: Equatable, Sendable {
     case cameraUnavailable
     case interrupted
     case recovered
+    case recordingStarted(CMTime)
     case systemPressure(CameraSystemPressureLevel)
     case thermal(CameraThermalLevel)
     case terminal(RecordingTerminalEvent)
@@ -40,7 +41,7 @@ struct CameraCaptureReadiness: Equatable, Sendable {
             hasMicrophoneWarmup = true
         case .encoderReady:
             hasEncoderReadiness = true
-        case .videoTrackStarted, .audioTrackStarted, .mediaServicesReset,
+        case .videoTrackStarted, .audioTrackStarted, .recordingStarted, .mediaServicesReset,
              .interruptionBegan, .interruptionEnded, .systemPressure, .thermal,
              .microphoneRouteLost, .captureFailed:
             break
@@ -134,8 +135,9 @@ final class CameraCaptureService {
         }
     }
 
-    func startRecording(draft: RecordingDraft) throws {
-        guard isReady, !startRequested, !isRecording else { return }
+    @discardableResult
+    func startRecording(draft: RecordingDraft) throws -> Bool {
+        guard isReady, !startRequested, !isRecording else { return false }
         startRequested = true
         do {
             try graph.startRecording(draft: draft)
@@ -143,6 +145,7 @@ final class CameraCaptureService {
             startRequested = false
             throw error
         }
+        return true
     }
 
     func discard() {
@@ -217,6 +220,7 @@ final class CameraCaptureService {
             try await performReadinessOperation(.rebuild(rebuildConfiguration))
             isRebuilding = false
             isPreparedForRecording = true
+            runtimeEventHandler?(.recovered)
         } catch {
             await becomeCameraUnavailable()
             throw CameraCaptureError.cameraUnavailable
@@ -350,6 +354,9 @@ final class CameraCaptureService {
             hasStartedVideoTrack = true
         case .audioTrackStarted:
             hasStartedAudioTrack = true
+        case let .recordingStarted(commonHostTime):
+            isRecording = true
+            runtimeEventHandler?(.recordingStarted(commonHostTime))
         case .previewFrame, .microphoneWarm, .encoderReady:
             break
         case .mediaServicesReset:
@@ -365,7 +372,6 @@ final class CameraCaptureService {
         case .captureFailed:
             break
         }
-        isRecording = hasStartedVideoTrack && hasStartedAudioTrack
         completeReadinessIfNeeded()
     }
 

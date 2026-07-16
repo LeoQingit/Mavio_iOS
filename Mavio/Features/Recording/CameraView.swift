@@ -20,59 +20,65 @@ struct CameraView: View {
     var body: some View {
         GeometryReader { geometry in
             let viewport = cameraViewport(geometry: geometry)
+            let render = CameraLayout.renderModel(in: viewport, visualState: model.visualState)
 
             ZStack {
-                Color.camera(hex: CameraLayout.backgroundHex)
+                Color.camera(hex: render.backgroundHex)
                     .ignoresSafeArea()
 
                 preview
-                    .opacity(model.showsPreview ? 1 : 0)
+                    .frame(width: render.previewFrame.width, height: render.previewFrame.height)
+                    .opacity(render.visualState.previewOpacity)
 
-                if model.showsGuidance {
-                    guidance(in: viewport)
+                if render.visualState.guidanceOpacity > 0 {
+                    guidance(render)
+                        .opacity(render.visualState.guidanceOpacity)
                         .transition(.opacity)
                 }
 
-                if model.state == .initializing {
+                if render.visualState.showsInitializationSpinner {
                     AnalysisSessionSpinner()
                         .frame(
-                            width: CameraLayout.spinnerSize,
-                            height: CameraLayout.spinnerSize
+                            width: render.spinnerSize,
+                            height: render.spinnerSize
                         )
                 }
 
-                if model.showsClose {
-                    closeButton(in: viewport)
+                if render.visualState.showsClose {
+                    closeButton(render)
                 }
 
-                if model.showsRecordControl {
-                    recordButton(in: viewport)
+                if render.visualState.recordControl != .hidden {
+                    recordButton(render)
                 }
             }
-            .frame(width: viewport.size.width, height: viewport.size.height)
+            .frame(width: render.viewportFrame.width, height: render.viewportFrame.height)
             .clipped()
         }
         .ignoresSafeArea()
         .dynamicTypeSize(.medium)
         .preferredColorScheme(.dark)
         .animation(
-            .easeInOut(duration: CameraLayout.contentTransitionDuration),
-            value: model.state == .initializing
+            .easeInOut(duration: CameraLayout.transitionDuration),
+            value: model.visualState.previewOpacity
         )
         .animation(
-            .easeInOut(duration: CameraLayout.guidanceFadeDuration),
-            value: model.showsGuidance
+            .easeInOut(duration: CameraLayout.transitionDuration),
+            value: model.visualState.guidanceOpacity
         )
         .animation(
-            .easeInOut(duration: CameraLayout.recordMorphDuration),
-            value: model.recordControlIsActive
+            .easeInOut(duration: CameraLayout.transitionDuration),
+            value: model.visualState.recordControl
         )
-        .task {
+        .onAppear {
             model.enter()
+            deliverOutputIfAvailable()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 model.sceneDidEnterBackground()
+            } else if phase == .active {
+                model.sceneDidBecomeActive()
             }
         }
         .onReceive(
@@ -82,9 +88,14 @@ struct CameraView: View {
         ) { _ in
             model.deviceDidLock()
         }
-        .onChange(of: model.state) { _, state in
-            guard state == .terminal, let output = model.output else { return }
-            onOutput(output)
+        .onChange(of: model.state) { _, _ in
+            deliverOutputIfAvailable()
+        }
+        .onChange(of: model.hasConsumableOutput) { _, _ in
+            deliverOutputIfAvailable()
+        }
+        .onDisappear {
+            model.hostDidDisappear()
         }
     }
 
@@ -110,119 +121,120 @@ struct CameraView: View {
         }
     }
 
-    private func guidance(in viewport: CameraViewport) -> some View {
+    private func guidance(_ render: CameraRenderModel) -> some View {
         ZStack {
-            Color.camera(hex: CameraLayout.entryMaskHex, opacity: CameraLayout.entryMaskOpacity)
+            Color.camera(hex: render.entryMaskHex, opacity: render.entryMaskOpacity)
                 .ignoresSafeArea()
 
-            let alignmentFrame = CameraLayout.alignmentFrame(in: viewport)
-            RoundedRectangle(cornerRadius: CameraLayout.alignmentCornerRadius)
+            RoundedRectangle(cornerRadius: render.alignmentCornerRadius)
                 .fill(
                     Color.camera(
-                        hex: CameraLayout.alignmentHex,
-                        opacity: CameraLayout.alignmentFillOpacity
+                        hex: render.alignmentHex,
+                        opacity: render.alignmentFillOpacity
                     )
                 )
                 .overlay {
-                    RoundedRectangle(cornerRadius: CameraLayout.alignmentCornerRadius)
+                    RoundedRectangle(cornerRadius: render.alignmentCornerRadius)
                         .stroke(
-                            Color.camera(hex: CameraLayout.alignmentHex),
-                            lineWidth: CameraLayout.alignmentStrokeWidth
+                            Color.camera(hex: render.alignmentHex),
+                            lineWidth: render.alignmentStrokeWidth
                         )
                 }
-                .frame(width: alignmentFrame.width, height: alignmentFrame.height)
-                .position(x: alignmentFrame.midX, y: alignmentFrame.midY)
+                .frame(width: render.alignmentFrame.width, height: render.alignmentFrame.height)
+                .position(x: render.alignmentFrame.midX, y: render.alignmentFrame.midY)
 
-            let captionFrame = CameraLayout.captionFrame(in: viewport)
-            Text(CameraLayout.caption)
+            Text(render.caption)
                 .font(
                     Font.custom(
                         MavioUI.Typography.FontName.interSemiBold,
-                        fixedSize: CameraLayout.captionFontSize
+                        fixedSize: render.captionFontSize
                     )
                 )
                 .foregroundStyle(.white)
                 .lineLimit(CameraLayout.captionMaximumLines)
                 .multilineTextAlignment(.center)
-                .frame(width: captionFrame.width, height: captionFrame.height)
-                .position(x: captionFrame.midX, y: captionFrame.midY)
+                .frame(width: render.captionFrame.width, height: render.captionFrame.height)
+                .position(x: render.captionFrame.midX, y: render.captionFrame.midY)
         }
         .allowsHitTesting(false)
     }
 
-    private func closeButton(in viewport: CameraViewport) -> some View {
-        let frame = CameraLayout.closeControlFrame(in: viewport)
+    private func closeButton(_ render: CameraRenderModel) -> some View {
         return Button {
             model.close()
         } label: {
             Image(MavioUI.Assets.recordingGuideClose)
                 .resizable()
                 .scaledToFit()
-                .frame(width: CameraLayout.closeIconSize, height: CameraLayout.closeIconSize)
-                .frame(width: CameraLayout.closeControlSize, height: CameraLayout.closeControlSize)
+                .frame(width: render.closeIconSize, height: render.closeIconSize)
+                .frame(width: render.closeControlSize, height: render.closeControlSize)
                 .background {
                     Circle()
                         .fill(
                             Color.camera(
-                                hex: CameraLayout.closeBackgroundHex,
-                                opacity: CameraLayout.closeBackgroundOpacity
+                                hex: render.closeBackgroundHex,
+                                opacity: render.closeBackgroundOpacity
                             )
                         )
                 }
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(!model.controlsEnabled)
+        .allowsHitTesting(model.controlsEnabled)
         .accessibilityLabel("Close camera")
-        .position(x: frame.midX, y: frame.midY)
+        .position(x: render.closeFrame.midX, y: render.closeFrame.midY)
     }
 
-    private func recordButton(in viewport: CameraViewport) -> some View {
-        let frame = CameraLayout.recordControlFrame(in: viewport)
+    private func recordButton(_ render: CameraRenderModel) -> some View {
         return Button {
             model.recordButtonTapped()
         } label: {
             ZStack {
                 Circle()
                     .stroke(
-                        Color.camera(hex: CameraLayout.recordOuterHex),
-                        lineWidth: CameraLayout.recordOuterStrokeWidth
+                        Color.camera(hex: render.recordOuterHex),
+                        lineWidth: render.recordOuterStrokeWidth
                     )
 
-                if model.showsStoppingSpinner {
+                if render.visualState.recordControl == .stoppingSpinner {
                     AnalysisSessionSpinner()
                         .frame(
-                            width: CameraLayout.spinnerSize,
-                            height: CameraLayout.spinnerSize
+                            width: render.spinnerSize,
+                            height: render.spinnerSize
                         )
                         .transition(.opacity)
                 } else {
                     Circle()
-                        .fill(Color.camera(hex: CameraLayout.recordOuterHex))
+                        .fill(Color.camera(hex: render.recordOuterHex))
                         .frame(
-                            width: CameraLayout.recordIdleDiameter,
-                            height: CameraLayout.recordIdleDiameter
+                            width: render.recordIdleDiameter,
+                            height: render.recordIdleDiameter
                         )
-                        .opacity(model.recordControlIsActive ? 0 : 1)
-                        .scaleEffect(model.recordControlIsActive ? 0.6 : 1)
+                        .opacity(render.visualState.recordControl == .idle ? 1 : 0)
+                        .scaleEffect(render.visualState.recordControl == .idle ? 1 : 0.6)
 
-                    RoundedRectangle(cornerRadius: CameraLayout.recordActiveCornerRadius)
-                        .fill(Color.camera(hex: CameraLayout.recordActiveHex))
+                    RoundedRectangle(cornerRadius: render.recordActiveCornerRadius)
+                        .fill(Color.camera(hex: render.recordActiveHex))
                         .frame(
-                            width: CameraLayout.recordActiveSize,
-                            height: CameraLayout.recordActiveSize
+                            width: render.recordActiveSize,
+                            height: render.recordActiveSize
                         )
-                        .opacity(model.recordControlIsActive ? 1 : 0)
-                        .scaleEffect(model.recordControlIsActive ? 1 : 0.6)
+                        .opacity(render.visualState.recordControl == .active ? 1 : 0)
+                        .scaleEffect(render.visualState.recordControl == .active ? 1 : 0.6)
                 }
             }
-            .frame(width: CameraLayout.recordControlSize, height: CameraLayout.recordControlSize)
+            .frame(width: render.recordControlSize, height: render.recordControlSize)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(!model.recordControlIsEnabled)
+        .allowsHitTesting(model.recordControlIsEnabled)
         .accessibilityLabel(model.recordControlIsActive ? "Stop recording" : "Start recording")
-        .position(x: frame.midX, y: frame.midY)
+        .position(x: render.recordFrame.midX, y: render.recordFrame.midY)
+    }
+
+    private func deliverOutputIfAvailable() {
+        guard let output = model.consumeOutputOnce() else { return }
+        onOutput(output)
     }
 
     private func cameraViewport(geometry: GeometryProxy) -> CameraViewport {

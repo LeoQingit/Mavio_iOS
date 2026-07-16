@@ -85,6 +85,7 @@ final class CameraViewModelTests: XCTestCase {
         XCTAssertEqual(fixture.haptics.lightCount, 1)
         fixture.model.sceneDidEnterBackground()
         await fixture.waitForDraftRemovalCount(1)
+        fixture.model.sceneDidBecomeActive()
 
         XCTAssertEqual(fixture.model.state, .preview)
         XCTAssertNil(fixture.model.output)
@@ -357,6 +358,230 @@ final class CameraViewModelTests: XCTestCase {
         XCTAssertEqual(fixture.analysis.cancelledReservations.count, 0)
     }
 
+    func testLateReservationIsCancelledAfterExternalModelOwnerReleasesIt() async {
+        let fixture = CameraViewModelFixture()
+        fixture.capture.suspendPreparation = true
+        fixture.analysis.suspendReservation = true
+        fixture.model.enter()
+        await fixture.analysis.waitUntilReservationStarted()
+
+        let weakModel = CameraWeakBox(fixture.model)
+        fixture.model.close()
+        await fixture.waitForExitSleep()
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+        fixture.releaseModel()
+
+        XCTAssertNotNil(weakModel.value)
+        fixture.analysis.finishReservation()
+        fixture.capture.finishPreparation()
+        for _ in 0..<500 where fixture.analysis.cancelledReservations.isEmpty {
+            await Task.yield()
+        }
+        for _ in 0..<500 where weakModel.value != nil { await Task.yield() }
+
+        XCTAssertEqual(fixture.analysis.cancelledReservations, [fixture.analysis.reservation])
+        XCTAssertNil(weakModel.value)
+    }
+
+    func testLateDraftIsRemovedAfterExternalModelOwnerReleasesIt() async {
+        let fixture = CameraViewModelFixture()
+        await fixture.enterPreview()
+        fixture.analysis.suspendDraft = true
+        fixture.model.recordButtonTapped()
+        await fixture.analysis.waitUntilDraftStarted()
+
+        let weakModel = CameraWeakBox(fixture.model)
+        fixture.model.close()
+        await fixture.waitForExitSleep()
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+        fixture.releaseModel()
+
+        XCTAssertNotNil(weakModel.value)
+        fixture.analysis.finishDraft()
+        await fixture.waitForDraftRemovalCount(1)
+        for _ in 0..<500 where weakModel.value != nil { await Task.yield() }
+
+        XCTAssertEqual(fixture.analysis.removedDrafts.count, 1)
+        XCTAssertNil(weakModel.value)
+    }
+
+    func testRebuildDuringPendingStartCleansLateDraftAndRecoversIdlePreview() async {
+        let fixture = CameraViewModelFixture()
+        await fixture.enterPreview()
+        fixture.analysis.suspendDraft = true
+        fixture.model.recordButtonTapped()
+        await fixture.analysis.waitUntilDraftStarted()
+
+        fixture.capture.isReady = false
+        fixture.capture.emit(.rebuilding)
+
+        XCTAssertEqual(fixture.model.state, .initializing)
+        XCTAssertTrue(fixture.capture.startedDrafts.isEmpty)
+        fixture.analysis.finishDraft()
+        await fixture.waitForDraftRemovalCount(1)
+        fixture.capture.isReady = true
+        fixture.capture.emit(.recovered)
+        await fixture.waitForState(.preview)
+
+        XCTAssertEqual(fixture.capture.discardCount, 1)
+        XCTAssertEqual(fixture.analysis.removedDrafts.count, 1)
+        XCTAssertNil(fixture.model.output)
+    }
+
+    func testCommonAVStartHostTimeDefinesProvisionalDurationDespiteCallbackDelay() async throws {
+        let fixture = CameraViewModelFixture()
+        await fixture.enterPreview()
+        fixture.clock.hostTime = CMTime(seconds: 10, preferredTimescale: 600)
+        fixture.model.recordButtonTapped()
+        await fixture.waitForCaptureStart()
+
+        fixture.clock.hostTime = CMTime(seconds: 11, preferredTimescale: 600)
+        fixture.capture.markRecordingStarted(
+            at: CMTime(seconds: 10.25, preferredTimescale: 600)
+        )
+        await fixture.waitForState(.recording)
+        fixture.clock.hostTime = CMTime(seconds: 13, preferredTimescale: 600)
+        fixture.model.recordButtonTapped()
+        await fixture.waitForExitSleep()
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+
+        let preparation = try assertUpload(fixture.model.output, toast: nil)
+        XCTAssertEqual(
+            preparation.provisionalDuration,
+            CMTime(seconds: 2.75, preferredTimescale: 600)
+        )
+    }
+
+    func testBackgroundAndLockSuspendAndRestoreEveryPreStartPhase() async {
+        for event in CameraPreStartSuspensionEvent.allCases {
+            for phase in CameraPreStartPhase.allCases {
+                let fixture = CameraViewModelFixture()
+                await fixture.enter(phase)
+                fixture.capture.currentZoom = 2.4
+
+                event.send(to: fixture.model)
+
+                XCTAssertEqual(fixture.model.state, .initializing, "\(event) \(phase)")
+                XCTAssertNil(fixture.model.output, "\(event) \(phase)")
+                XCTAssertEqual(fixture.capture.cleanupCount, 0, "\(event) \(phase)")
+                XCTAssertTrue(fixture.analysis.cancelledReservations.isEmpty, "\(event) \(phase)")
+                if phase == .initializing {
+                    fixture.capture.finishPreparation()
+                    fixture.analysis.finishReservation()
+                    await Task.yield()
+                }
+                fixture.model.sceneDidBecomeActive()
+                await fixture.waitForState(.preview)
+
+                XCTAssertEqual(fixture.capture.currentZoom, 2.4, "\(event) \(phase)")
+                XCTAssertNil(fixture.model.output, "\(event) \(phase)")
+                if phase == .starting {
+                    XCTAssertEqual(fixture.capture.discardCount, 1, "\(event) \(phase)")
+                    await fixture.waitForDraftRemovalCount(1)
+                }
+            }
+        }
+    }
+
+    func testInterruptionSuspendsAndRecoveryRestoresEveryPreStartPhase() async {
+        for phase in CameraPreStartPhase.allCases {
+            let fixture = CameraViewModelFixture()
+            await fixture.enter(phase)
+
+            fixture.capture.emit(.interrupted)
+            XCTAssertEqual(fixture.model.state, .initializing, "\(phase)")
+            XCTAssertNil(fixture.model.output, "\(phase)")
+            if phase == .initializing {
+                fixture.capture.finishPreparation()
+                fixture.analysis.finishReservation()
+                await Task.yield()
+            }
+            fixture.capture.emit(.recovered)
+            await fixture.waitForState(.preview)
+
+            XCTAssertNil(fixture.model.output, "\(phase)")
+            XCTAssertTrue(fixture.analysis.cancelledReservations.isEmpty, "\(phase)")
+        }
+    }
+
+    func testExitVisualDispositionHidesPreviewAndControlsExceptUploadSpinner() async {
+        let initializing = CameraViewModelFixture()
+        initializing.capture.suspendPreparation = true
+        initializing.analysis.suspendReservation = true
+        initializing.model.enter()
+        initializing.model.close()
+        XCTAssertEqual(initializing.model.visualState.previewOpacity, 0)
+        XCTAssertFalse(initializing.model.visualState.showsInitializationSpinner)
+        XCTAssertFalse(initializing.model.visualState.showsClose)
+        XCTAssertEqual(initializing.model.visualState.recordControl, .hidden)
+        initializing.analysis.finishReservation()
+        initializing.capture.finishPreparation()
+
+        let preview = CameraViewModelFixture()
+        await preview.enterPreview()
+        preview.model.close()
+        XCTAssertEqual(preview.model.visualState.previewOpacity, 0)
+        XCTAssertFalse(preview.model.visualState.showsClose)
+        XCTAssertEqual(preview.model.visualState.recordControl, .hidden)
+
+        let starting = CameraViewModelFixture()
+        await starting.enterPreview()
+        starting.model.recordButtonTapped()
+        await starting.waitForCaptureStart()
+        starting.model.close()
+        XCTAssertEqual(starting.model.visualState.previewOpacity, 0)
+        XCTAssertFalse(starting.model.visualState.showsClose)
+        XCTAssertEqual(starting.model.visualState.recordControl, .hidden)
+
+        let recording = CameraViewModelFixture()
+        await recording.enterRecording()
+        recording.model.recordButtonTapped()
+        XCTAssertEqual(recording.model.visualState.previewOpacity, 0)
+        XCTAssertFalse(recording.model.visualState.showsClose)
+        XCTAssertEqual(recording.model.visualState.recordControl, .stoppingSpinner)
+    }
+
+    func testHostDisappearanceCleansEveryPhaseExactlyOnce() async {
+        for phase in CameraHostedPhase.allCases {
+            let fixture = CameraViewModelFixture()
+            await fixture.enter(phase)
+
+            fixture.model.hostDidDisappear()
+            fixture.model.hostDidDisappear()
+            await fixture.waitForExitSleep()
+
+            XCTAssertEqual(fixture.capture.cleanupCount, 1, "\(phase)")
+            XCTAssertEqual(fixture.resources.idleTimerReleaseCount, 1, "\(phase)")
+            XCTAssertFalse(fixture.model.controlsEnabled, "\(phase)")
+            if phase == .recording || phase == .starting {
+                XCTAssertEqual(fixture.capture.discardCount, 1, "\(phase)")
+            }
+            if phase == .initializing {
+                fixture.analysis.finishReservation()
+                fixture.capture.finishPreparation()
+            }
+        }
+    }
+
+    func testOutputCanBeConsumedOnlyOnceAndTransferredTerminalDisappearIsNoOp() async {
+        let fixture = CameraViewModelFixture()
+        await fixture.enterPreview()
+        fixture.model.close()
+        await fixture.waitForExitSleep()
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+
+        XCTAssertNotNil(fixture.model.consumeOutputOnce())
+        XCTAssertNil(fixture.model.consumeOutputOnce())
+        fixture.model.hostDidDisappear()
+
+        XCTAssertEqual(fixture.capture.cleanupCount, 1)
+        XCTAssertEqual(fixture.resources.idleTimerReleaseCount, 1)
+    }
+
     func testPinchIsAcceptedOnlyInIdlePreviewAndControlsKeepTheirOwnActions() async {
         let fixture = CameraViewModelFixture()
         await fixture.enterPreview()
@@ -417,6 +642,40 @@ private enum CameraViewModelTestError: Error {
     case start
 }
 
+private final class CameraWeakBox<Value: AnyObject> {
+    weak var value: Value?
+
+    init(_ value: Value) {
+        self.value = value
+    }
+}
+
+private enum CameraPreStartSuspensionEvent: CaseIterable {
+    case background
+    case lock
+
+    @MainActor
+    func send(to model: CameraViewModel) {
+        switch self {
+        case .background: model.sceneDidEnterBackground()
+        case .lock: model.deviceDidLock()
+        }
+    }
+}
+
+private enum CameraPreStartPhase: CaseIterable {
+    case initializing
+    case preview
+    case starting
+}
+
+private enum CameraHostedPhase: CaseIterable {
+    case initializing
+    case preview
+    case starting
+    case recording
+}
+
 @MainActor
 private final class CameraViewModelFixture {
     let capture = CameraCaptureFake()
@@ -426,7 +685,7 @@ private final class CameraViewModelFixture {
     let clock = CameraClockFake()
     let haptics = CameraHapticsFake()
     let resources = CameraResourceFake()
-    let model: CameraViewModel
+    private(set) var model: CameraViewModel!
 
     init() {
         model = CameraViewModel(
@@ -453,8 +712,48 @@ private final class CameraViewModelFixture {
         clock.hostTime = CMTime(seconds: 10, preferredTimescale: 600)
         model.recordButtonTapped()
         await waitForCaptureStart()
-        capture.markRecordingStarted()
+        capture.markRecordingStarted(at: clock.hostTime)
         await waitForState(.recording)
+    }
+
+    func enter(_ phase: CameraPreStartPhase) async {
+        switch phase {
+        case .initializing:
+            capture.suspendPreparation = true
+            analysis.suspendReservation = true
+            model.enter()
+            await capture.waitUntilPreparationStarted()
+            await analysis.waitUntilReservationStarted()
+        case .preview:
+            await enterPreview()
+        case .starting:
+            await enterPreview()
+            model.recordButtonTapped()
+            await waitForCaptureStart()
+        }
+    }
+
+    func enter(_ phase: CameraHostedPhase) async {
+        switch phase {
+        case .initializing:
+            capture.suspendPreparation = true
+            analysis.suspendReservation = true
+            model.enter()
+            await capture.waitUntilPreparationStarted()
+            await analysis.waitUntilReservationStarted()
+        case .preview:
+            await enterPreview()
+        case .starting:
+            await enterPreview()
+            model.recordButtonTapped()
+            await waitForCaptureStart()
+        case .recording:
+            await enterRecording()
+        }
+    }
+
+    func releaseModel() {
+        model = nil
     }
 
     func waitForState(_ expected: CameraState) async {
@@ -491,7 +790,6 @@ private final class CameraViewModelFixture {
 @MainActor
 private final class CameraCaptureFake: CameraCaptureControlling {
     var runtimeEventHandler: ((CameraCaptureRuntimeEvent) -> Void)?
-    var recordingStartedHandler: (() -> Void)?
     var previewSession: AVCaptureSession? = AVCaptureSession()
     var isReady = false
     var isRecording = false
@@ -528,9 +826,10 @@ private final class CameraCaptureFake: CameraCaptureControlling {
         isReady = true
     }
 
-    func startRecording(draft: RecordingDraft) throws {
+    func startRecording(draft: RecordingDraft) throws -> Bool {
         if let startError { throw startError }
         startedDrafts.append(draft)
+        return true
     }
 
     func stop(boundary: CMTime) -> RecordingFinalizationHandle? {
@@ -568,9 +867,9 @@ private final class CameraCaptureFake: CameraCaptureControlling {
         runtimeEventHandler?(event)
     }
 
-    func markRecordingStarted() {
+    func markRecordingStarted(at hostTime: CMTime) {
         isRecording = true
-        recordingStartedHandler?()
+        runtimeEventHandler?(.recordingStarted(hostTime))
     }
 
     func waitUntilPreparationStarted() async {
@@ -590,12 +889,15 @@ private final class CameraAnalysisFake {
     let identity = UserSessionIdentity(userID: "camera-user", generation: 7)
     let reservation: AnalysisCameraReservation
     var suspendReservation = false
+    var suspendDraft = false
     private(set) var beginReservationCount = 0
     private(set) var cancelledReservations: [AnalysisCameraReservation] = []
     private(set) var createdDrafts: [RecordingDraftPaths] = []
     private(set) var removedDrafts: [RecordingDraftPaths] = []
     private var reservationStarted = false
     private var reservationContinuation: CheckedContinuation<Void, Never>?
+    private var draftStarted = false
+    private var draftContinuation: CheckedContinuation<Void, Never>?
 
     init() {
         reservation = AnalysisCameraReservation(
@@ -618,6 +920,10 @@ private final class CameraAnalysisFake {
                 cancelledReservations.append(reservation)
             },
             createDraft: { [self] startedAt, identity in
+                draftStarted = true
+                if suspendDraft {
+                    await withCheckedContinuation { draftContinuation = $0 }
+                }
                 let draft = RecordingDraft(
                     sessionID: UUID(),
                     ownerUserID: identity.userID,
@@ -649,6 +955,17 @@ private final class CameraAnalysisFake {
         suspendReservation = false
         reservationContinuation?.resume()
         reservationContinuation = nil
+    }
+
+    func waitUntilDraftStarted() async {
+        for _ in 0..<500 where !draftStarted { await Task.yield() }
+        XCTAssertTrue(draftStarted)
+    }
+
+    func finishDraft() {
+        suspendDraft = false
+        draftContinuation?.resume()
+        draftContinuation = nil
     }
 }
 
