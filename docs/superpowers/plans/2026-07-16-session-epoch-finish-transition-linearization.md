@@ -479,6 +479,39 @@ commit. Re-review until both tasks have no unresolved P1/P2.
 - Consumes: reviewed iOS and Android commits.
 - Produces: complete gate evidence and a closed P1 issue.
 
+- [ ] **Step 0: Correct the production lifetime settlement gap found by final review**
+
+The controller-only tests are necessary but insufficient: both production
+request-lifetime wrappers currently dismantle their last cancellation identity
+before controller-owned `finish()` settles. Preserve ordering model A without
+changing the lease SPI:
+
+1. Add a deterministic controller test on each platform with a start handshake
+   and an outside-lock cancellation barrier. It must prove that when transition
+   wins, the losing `finish()` publishes the already-recorded retirement before
+   `finish()` returns, even while transition's normal outside-lock cancellation
+   loop is paused.
+2. Add a production request-lifetime regression on each platform whose test
+   lease retires synchronously from `finish()`. Against the current code a
+   successful operation escapes; the intended RED is that success instead of
+   cancellation.
+3. Retain the native cancellation closure/Job in the retired lease state. After
+   controller settlement returns, a losing `finish()` invokes that identity
+   outside both locks. The transition path may invoke it again; cancellation
+   must remain idempotent.
+4. Settle the owned request lifetime before returning its operation outcome and
+   perform a post-settlement retirement fence. If retirement won, deliver
+   cancellation (subject to the existing authoritative-failure and caller-
+   cancellation precedence); if finish won, preserve the original outcome.
+5. Strengthen the original 100 ms negative probes with explicit worker-start
+   handshakes so they cannot pass merely because the finish worker was never
+   scheduled.
+
+Run focused RED/GREEN tests in the iOS package and app target, and in the
+Android network and app-networking modules. Register the new exact test
+identities in every existing required-test map/mirror before running the full
+gates below.
+
 - [ ] **Step 1: Run complete Android app-networking gates**
 
 ```bash

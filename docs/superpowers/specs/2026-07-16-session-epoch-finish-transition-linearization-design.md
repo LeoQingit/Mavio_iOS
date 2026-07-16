@@ -54,6 +54,20 @@ The lease must not first change itself to finished and then call the controller;
 that is the current race. The controller callback is invoked without holding the
 lease state lock, preventing reverse lock acquisition.
 
+If transition won but its collected outside-lock cancellation has not run yet,
+the losing `finish()` must synchronously publish the retirement recorded in the
+lease before returning. The retired state therefore retains its native
+cancellation closure or Job. The invocation happens after controller settlement
+and outside both locks; the transition's later duplicate invocation is
+idempotent.
+
+The production request-lifetime wrapper settles its owned lease before it
+delivers the operation outcome, then checks the existing retirement evidence.
+This post-settlement fence is not a second acknowledgement state machine: it
+only exposes which side already won the controller-owned finish/transition
+linearization. A transition-winning request cannot return its stale success or
+ordinary failure to the new session.
+
 ## Transition and close
 
 While holding the controller lock, `beginTransition` and `close`:
