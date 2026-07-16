@@ -67,5 +67,42 @@ final class DebugUserBootstrapTests: XCTestCase {
         let token = await userCore.currentToken()
         XCTAssertNil(token)
     }
+
+    @MainActor
+    func testMainTabDebugStartupInstallsIdentityBeforeReloadAndSessionCreation() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        let coordinator = AnalysisSessionCoordinator(store: store, userCore: userCore)
+        var identityObservedByReload: UserSessionIdentity?
+
+        await MainTabDebugStartup.run(userCore: userCore, environment: [:]) {
+            identityObservedByReload = await userCore.currentIdentity()
+            await coordinator.reload()
+        }
+
+        XCTAssertEqual(
+            identityObservedByReload?.userID,
+            DebugUserBootstrap.fallbackUserID
+        )
+
+        let sessionID = try await coordinator.createProvisionalSession(
+            asset: PhotoLibraryVideo(
+                id: "debug-bootstrap-photo",
+                creationDate: Date(timeIntervalSince1970: 2_000),
+                duration: 42
+            ),
+            thumbnailData: nil
+        )
+        await coordinator.waitForThumbnailPersistence(sessionID: sessionID)
+        let session = try await store.load(
+            id: sessionID,
+            ownerUserID: DebugUserBootstrap.fallbackUserID
+        )
+
+        XCTAssertEqual(session.ownerUserID, DebugUserBootstrap.fallbackUserID)
+    }
 }
 #endif

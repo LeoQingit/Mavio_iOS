@@ -17,11 +17,6 @@ struct MavioApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .task {
-                    #if DEBUG
-                    await DebugUserBootstrap.installIfNeeded()
-                    #endif
-                }
         }
     }
 }

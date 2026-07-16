@@ -103,9 +103,12 @@ struct MainTabView: View {
         }
         .task {
             #if DEBUG
-            await DebugUserBootstrap.installIfNeeded()
-            #endif
+            await MainTabDebugStartup.run {
+                await coordinator.reload()
+            }
+            #else
             await coordinator.reload()
+            #endif
             #if DEBUG
             if let rawID = ProcessInfo.processInfo.environment["MAVIO_DEBUG_CLIPS_SESSION_ID"],
                let sessionID = UUID(uuidString: rawID),
@@ -298,6 +301,23 @@ struct MainTabView: View {
         .buttonStyle(.plain)
     }
 }
+
+#if DEBUG
+@MainActor
+enum MainTabDebugStartup {
+    static func run(
+        userCore: UserCore = .shared,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        reload: () async -> Void
+    ) async {
+        await DebugUserBootstrap.installIfNeeded(
+            in: userCore,
+            environment: environment
+        )
+        await reload()
+    }
+}
+#endif
 
 @MainActor
 final class MainTabRecordingTaskOwner {
