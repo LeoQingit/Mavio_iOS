@@ -18,6 +18,19 @@ enum RecordingTimelineError: Error, Equatable {
 }
 
 struct RecordingTimelineStart: Equatable, Sendable {
+    let hostTime: CMTime
+    let videoSourceTime: CMTime
+    let audioSourceTime: CMTime
+
+    func sourceTime(for track: RecordingMediaTrack) -> CMTime {
+        switch track {
+        case .video: videoSourceTime
+        case .audio: audioSourceTime
+        }
+    }
+}
+
+private struct RecordingTrackStart: Sendable {
     let sourceTime: CMTime
     let hostTime: CMTime
 }
@@ -45,8 +58,9 @@ struct RecordingStopBoundary: Equatable, Sendable {
 struct RecordingTimeline: Sendable {
     let createdAt: Date
 
-    private var firstVideoSample: RecordingTimelineStart?
-    private var firstAudioSample: RecordingTimelineStart?
+    private var firstVideoSample: RecordingTrackStart?
+    private var firstAudioSample: RecordingTrackStart?
+    private var startupTimedOut = false
     private(set) var start: RecordingTimelineStart?
 
     init(createdAt: Date) {
@@ -58,9 +72,10 @@ struct RecordingTimeline: Sendable {
         sourceTime: CMTime,
         hostTime: CMTime
     ) throws -> RecordingTimelineStart? {
+        guard !startupTimedOut else { throw RecordingTimelineError.startupTimedOut }
         if let start { return start }
 
-        let sample = RecordingTimelineStart(sourceTime: sourceTime, hostTime: hostTime)
+        let sample = RecordingTrackStart(sourceTime: sourceTime, hostTime: hostTime)
         switch track {
         case .video:
             firstVideoSample = firstVideoSample ?? sample
@@ -74,13 +89,16 @@ struct RecordingTimeline: Sendable {
             .min(by: { CMTimeCompare($0, $1) < 0 })
         if let firstHostTime,
            CMTimeCompare(CMTimeSubtract(hostTime, firstHostTime), CMTime(seconds: 3, preferredTimescale: 600)) > 0 {
+            startupTimedOut = true
             throw RecordingTimelineError.startupTimedOut
         }
 
         guard let video = firstVideoSample, let audio = firstAudioSample else { return nil }
+        let commonHostTime = later(video.hostTime, audio.hostTime)
         let selected = RecordingTimelineStart(
-            sourceTime: later(video.sourceTime, audio.sourceTime),
-            hostTime: later(video.hostTime, audio.hostTime)
+            hostTime: commonHostTime,
+            videoSourceTime: sourceOrigin(for: video, at: commonHostTime),
+            audioSourceTime: sourceOrigin(for: audio, at: commonHostTime)
         )
         start = selected
         return selected
@@ -90,9 +108,11 @@ struct RecordingTimeline: Sendable {
         for track: RecordingMediaTrack,
         sourceTime: CMTime
     ) -> CMTime? {
-        guard let start, CMTimeCompare(sourceTime, start.sourceTime) >= 0 else { return nil }
+        guard let start else { return nil }
+        let sourceOrigin = start.sourceTime(for: track)
+        guard CMTimeCompare(sourceTime, sourceOrigin) >= 0 else { return nil }
         return CMTimeConvertScale(
-            CMTimeSubtract(sourceTime, start.sourceTime),
+            CMTimeSubtract(sourceTime, sourceOrigin),
             timescale: track.timescale,
             method: .default
         )
@@ -114,4 +134,8 @@ struct RecordingTimeline: Sendable {
 
 private func later(_ lhs: CMTime, _ rhs: CMTime) -> CMTime {
     CMTimeCompare(lhs, rhs) >= 0 ? lhs : rhs
+}
+
+private func sourceOrigin(for start: RecordingTrackStart, at hostTime: CMTime) -> CMTime {
+    CMTimeAdd(start.sourceTime, CMTimeSubtract(hostTime, start.hostTime))
 }

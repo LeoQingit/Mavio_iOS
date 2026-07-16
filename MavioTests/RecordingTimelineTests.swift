@@ -3,26 +3,35 @@ import XCTest
 @testable import Mavio
 
 final class RecordingTimelineTests: XCTestCase {
-    func testAudioFirstWaitsForVideoAndSelectsTheLaterCommonStart() throws {
+    func testAudioFirstProjectsEachTrackSourceOriginToTheCommonHostStart() throws {
         var timeline = RecordingTimeline(createdAt: Date(timeIntervalSince1970: 1_000))
 
         XCTAssertNil(
             try timeline.observeFirstSample(
                 track: .audio,
-                sourceTime: time(10, timescale: 48_000),
+                sourceTime: time(1_000, timescale: 48_000),
                 hostTime: time(100)
             )
         )
         let start = try XCTUnwrap(
             timeline.observeFirstSample(
                 track: .video,
-                sourceTime: time(10.1, timescale: 600),
-                hostTime: time(100.1)
+                sourceTime: time(10, timescale: 600),
+                hostTime: time(100.25)
             )
         )
 
-        XCTAssertEqual(start.sourceTime, time(10.1, timescale: 600))
-        XCTAssertEqual(start.hostTime, time(100.1))
+        XCTAssertEqual(start.hostTime, time(100.25))
+        XCTAssertEqual(start.videoSourceTime, time(10, timescale: 600))
+        XCTAssertEqual(start.audioSourceTime, time(1_000.25, timescale: 48_000))
+        XCTAssertEqual(
+            timeline.normalizedTime(for: .video, sourceTime: time(10, timescale: 600)),
+            CMTime(value: 0, timescale: 600)
+        )
+        XCTAssertEqual(
+            timeline.normalizedTime(for: .audio, sourceTime: time(1_000.25, timescale: 48_000)),
+            CMTime(value: 0, timescale: 48_000)
+        )
     }
 
     func testVideoFirstWaitsForAudioAndSelectsTheLaterCommonStart() throws {
@@ -43,8 +52,9 @@ final class RecordingTimelineTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(start.sourceTime, time(20.25, timescale: 48_000))
         XCTAssertEqual(start.hostTime, time(200.25))
+        XCTAssertEqual(start.videoSourceTime, time(20.25, timescale: 600))
+        XCTAssertEqual(start.audioSourceTime, time(20.25, timescale: 48_000))
     }
 
     func testEarlyUnilateralSamplesAreDiscardedBeforeTheCommonStart() throws {
@@ -77,12 +87,21 @@ final class RecordingTimelineTests: XCTestCase {
             )
         )
 
-        XCTAssertNoThrow(
-            try timeline.observeFirstSample(
+        let start = try XCTUnwrap(
+            timeline.observeFirstSample(
                 track: .audio,
                 sourceTime: time(43, timescale: 48_000),
                 hostTime: time(403)
             )
+        )
+        XCTAssertEqual(start.hostTime, time(403))
+        XCTAssertEqual(
+            timeline.normalizedTime(for: .video, sourceTime: time(43, timescale: 600)),
+            CMTime(value: 0, timescale: 600)
+        )
+        XCTAssertEqual(
+            timeline.normalizedTime(for: .audio, sourceTime: time(43, timescale: 48_000)),
+            CMTime(value: 0, timescale: 48_000)
         )
     }
 
@@ -103,6 +122,35 @@ final class RecordingTimelineTests: XCTestCase {
         ) { error in
             XCTAssertEqual(error as? RecordingTimelineError, .startupTimedOut)
         }
+    }
+
+    func testUnilateralStartupTimeoutLatchesAndCannotBeRevived() throws {
+        var timeline = RecordingTimeline(createdAt: Date())
+        _ = try timeline.observeFirstSample(
+            track: .video,
+            sourceTime: time(80, timescale: 600),
+            hostTime: time(800)
+        )
+
+        XCTAssertThrowsError(
+            try timeline.observeFirstSample(
+                track: .video,
+                sourceTime: time(83.001, timescale: 600),
+                hostTime: time(803.001)
+            )
+        ) { error in
+            XCTAssertEqual(error as? RecordingTimelineError, .startupTimedOut)
+        }
+        XCTAssertThrowsError(
+            try timeline.observeFirstSample(
+                track: .audio,
+                sourceTime: time(80.5, timescale: 48_000),
+                hostTime: time(800.5)
+            )
+        ) { error in
+            XCTAssertEqual(error as? RecordingTimelineError, .startupTimedOut)
+        }
+        XCTAssertNil(timeline.start)
     }
 
     func testNormalizedTimesUseTheConfiguredTrackTimescalesAndStartAtZero() throws {

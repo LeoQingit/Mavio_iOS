@@ -77,6 +77,28 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertEqual(audio.appended, [1, 2])
     }
 
+    func testAudioDrainRechecksReadinessAndRetainsNewSampleInFIFO() {
+        let audio = WriterInputFake<Int>(isReady: false)
+        let writer = makeWriter(audio: audio)
+        XCTAssertEqual(writer.appendAudio(sample(1, source: 1, host: 1)), .buffered)
+        XCTAssertEqual(writer.appendAudio(sample(2, source: 1.1, host: 1.1)), .buffered)
+        audio.onAppend { _, count in
+            if count == 1 { audio.isReady = false }
+        }
+
+        audio.isReady = true
+        XCTAssertEqual(
+            writer.appendAudio(sample(3, source: 1.2, host: 1.2)),
+            .buffered
+        )
+        XCTAssertEqual(audio.appended, [1])
+
+        audio.onAppend(nil)
+        audio.isReady = true
+        XCTAssertEqual(writer.flushAudioBuffer(), .appended)
+        XCTAssertEqual(audio.appended, [1, 2, 3])
+    }
+
     func testAudioAppendFailureIsTerminal() {
         let audio = WriterInputFake<Int>(appendResult: false)
         let writer = makeWriter(audio: audio)
@@ -96,7 +118,7 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertEqual(writer.commonEndTime, writerTime(4.25, timescale: 48_000))
     }
 
-    func testEveryTerminalReasonCanWinAndRetainsItsOutcomeIntents() {
+    func testEveryTerminalReasonMapsAndRetainsItsOutcomeIntents() {
         let cases: [RecordingTerminalEvent] = [
             RecordingTerminalEvent(
                 reason: .userStop,
@@ -148,6 +170,11 @@ final class RecordingWriterTests: XCTestCase {
         ]
 
         for expected in cases {
+            XCTAssertEqual(
+                RecordingTerminalEvent(reason: expected.reason),
+                expected,
+                "Expected direct mapping for \(expected.reason)"
+            )
             let arbiter = RecordingTerminalEventArbiter()
 
             XCTAssertTrue(arbiter.accept(expected), "Expected \(expected.reason) to win")
@@ -213,7 +240,7 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertEqual(prepared, [2])
     }
 
-    func testRequestStopReturnsTransferableHandleBeforeFinalizationCompletes() async throws {
+    func testRequestStopWaitsForDelayedAcceptedVideoBeforeFinalization() async throws {
         let video = WriterInputFake<Int>()
         let audio = WriterInputFake<Int>()
         let finalizer = RecordingAssetWriterFake()
@@ -223,27 +250,141 @@ final class RecordingWriterTests: XCTestCase {
             assetWriter: finalizer.adapter
         )
         writer.beginSession(atSourceTime: writerTime(0.75))
-        _ = writer.appendVideo(sample(1, source: 1, host: 1, duration: 0.4))
-        _ = writer.appendAudio(sample(2, source: 1, host: 1, duration: 0.25))
+        _ = writer.appendVideo(sample(1, source: 1, host: 1, duration: 0.2))
+        _ = writer.appendAudio(sample(2, source: 1, host: 1, duration: 1))
 
         let handle = writer.requestStop(boundary: writerTime(10))
         requireSendable(handle)
 
         XCTAssertEqual(writer.appendVideo(sample(3, source: 2, host: 2)), .rejected)
-        XCTAssertEqual(video.markAsFinishedCount, 1)
-        XCTAssertEqual(audio.markAsFinishedCount, 1)
+        XCTAssertEqual(video.markAsFinishedCount, 0)
+        XCTAssertEqual(audio.markAsFinishedCount, 0)
+        XCTAssertFalse(finalizer.hasStarted)
+        XCTAssertEqual(
+            writer.flushAcceptedVideo(sample(4, source: 1.4, host: 10, duration: 0.2)),
+            .appended
+        )
+        XCTAssertFalse(finalizer.hasStarted)
         XCTAssertFalse(handle.isCompleted)
 
+        writer.completeAcceptedVideoFlush()
         await finalizer.waitUntilStarted()
         XCTAssertEqual(finalizer.startSessionTime, writerTime(0.75))
-        XCTAssertEqual(finalizer.endSessionTime, writerTime(1.25))
+        XCTAssertEqual(finalizer.endSessionTime, writerTime(1.6))
+        XCTAssertEqual(video.markAsFinishedCount, 1)
+        XCTAssertEqual(audio.markAsFinishedCount, 1)
         XCTAssertFalse(handle.isCompleted)
 
         finalizer.completeSuccessfully()
         let outcome = try await handle.value()
         XCTAssertEqual(outcome.boundary, writerTime(10))
-        XCTAssertEqual(outcome.commonEndTime, writerTime(1.25))
+        XCTAssertEqual(outcome.commonEndTime, writerTime(1.6))
         XCTAssertTrue(handle.isCompleted)
+    }
+
+    func testConcurrentRequestStopCallsShareOneFinalization() async throws {
+        let video = WriterInputFake<Int>()
+        let audio = WriterInputFake<Int>()
+        let finalizer = RecordingAssetWriterFake()
+        let writer = RecordingWriter(
+            videoInput: video.adapter,
+            audioInput: audio.adapter,
+            assetWriter: finalizer.adapter
+        )
+        _ = writer.appendVideo(sample(1, source: 1, host: 1, duration: 0.5))
+        _ = writer.appendAudio(sample(2, source: 1, host: 1, duration: 0.5))
+
+        let handles = await withTaskGroup(
+            of: RecordingFinalizationHandle.self,
+            returning: [RecordingFinalizationHandle].self
+        ) { group in
+            group.addTask { writer.requestStop(boundary: writerTime(10)) }
+            group.addTask { writer.requestStop(boundary: writerTime(20)) }
+            var handles: [RecordingFinalizationHandle] = []
+            for await handle in group { handles.append(handle) }
+            return handles
+        }
+
+        writer.completeAcceptedVideoFlush()
+        await finalizer.waitUntilStarted()
+        XCTAssertEqual(finalizer.finishWritingCallCount, 1)
+        XCTAssertEqual(video.markAsFinishedCount, 1)
+        XCTAssertEqual(audio.markAsFinishedCount, 1)
+
+        finalizer.completeSuccessfully()
+        let first = try await handles[0].value()
+        let second = try await handles[1].value()
+        XCTAssertEqual(first, second)
+        XCTAssertTrue([writerTime(10), writerTime(20)].contains(first.boundary))
+    }
+
+    func testTerminalFailureBeforeStopFailsFinalizationImmediately() async {
+        let cases: [
+            (
+                failure: RecordingWriterFailure,
+                make: () -> (
+                    writer: RecordingWriter<Int>,
+                    finalizer: RecordingAssetWriterFake,
+                    result: RecordingWriterAppendResult
+                )
+            )
+        ] = [
+            (.videoAppendFailed, {
+                let finalizer = RecordingAssetWriterFake()
+                let writer = RecordingWriter(
+                    videoInput: WriterInputFake<Int>(appendResult: false).adapter,
+                    audioInput: WriterInputFake<Int>().adapter,
+                    assetWriter: finalizer.adapter
+                )
+                return (
+                    writer,
+                    finalizer,
+                    writer.appendVideo(sample(1, source: 1, host: 1))
+                )
+            }),
+            (.audioAppendFailed, {
+                let finalizer = RecordingAssetWriterFake()
+                let writer = RecordingWriter(
+                    videoInput: WriterInputFake<Int>().adapter,
+                    audioInput: WriterInputFake<Int>(appendResult: false).adapter,
+                    assetWriter: finalizer.adapter
+                )
+                return (
+                    writer,
+                    finalizer,
+                    writer.appendAudio(sample(1, source: 1, host: 1))
+                )
+            }),
+            (.audioBufferOverflow, {
+                let audio = WriterInputFake<Int>(isReady: false)
+                let finalizer = RecordingAssetWriterFake()
+                let writer = RecordingWriter(
+                    videoInput: WriterInputFake<Int>().adapter,
+                    audioInput: audio.adapter,
+                    assetWriter: finalizer.adapter
+                )
+                _ = writer.appendAudio(sample(1, source: 1, host: 1, duration: 0.02))
+                return (
+                    writer,
+                    finalizer,
+                    writer.appendAudio(sample(2, source: 1.481, host: 1.481, duration: 0.02))
+                )
+            })
+        ]
+
+        for testCase in cases {
+            let value = testCase.make()
+            XCTAssertEqual(value.result, .terminal(testCase.failure))
+            let handle = value.writer.requestStop(boundary: writerTime(30))
+
+            do {
+                _ = try await handle.value()
+                XCTFail("Expected \(testCase.failure) to fail finalization")
+            } catch {
+                XCTAssertEqual(error as? RecordingWriterFinalizationError, .writerFailed)
+            }
+            XCTAssertFalse(value.finalizer.hasStarted)
+        }
     }
 
     func testFinalizationHandleRetainsRecoverableWriterFailure() async {
@@ -255,6 +396,7 @@ final class RecordingWriterTests: XCTestCase {
         )
 
         let handle = writer.requestStop(boundary: writerTime(20))
+        writer.completeAcceptedVideoFlush()
         await finalizer.waitUntilStarted()
         finalizer.fail()
 
@@ -264,6 +406,26 @@ final class RecordingWriterTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? RecordingWriterFinalizationError, .writerFailed)
         }
+    }
+
+    func testDuplicateFinishCallbacksRetainFirstResult() async throws {
+        let finalizer = RecordingAssetWriterFake()
+        let writer = RecordingWriter(
+            videoInput: WriterInputFake<Int>().adapter,
+            audioInput: WriterInputFake<Int>().adapter,
+            assetWriter: finalizer.adapter
+        )
+        let handle = writer.requestStop(boundary: writerTime(25))
+        writer.completeAcceptedVideoFlush()
+        await finalizer.waitUntilStarted()
+
+        finalizer.completeSuccessfully()
+        await Task.detached { finalizer.fail() }.value
+
+        let outcome = try await handle.value()
+        XCTAssertEqual(outcome.boundary, writerTime(25))
+        XCTAssertEqual(finalizer.finishWritingCallCount, 1)
+        XCTAssertTrue(handle.isCompleted)
     }
 
     func testRequestStopOwnsPendingAudioFlushBeforeFinalization() async throws {
@@ -277,6 +439,7 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertEqual(writer.appendAudio(sample(1, source: 1, host: 1)), .buffered)
 
         let handle = writer.requestStop(boundary: writerTime(30))
+        writer.completeAcceptedVideoFlush()
 
         XCTAssertFalse(handle.isCompleted)
         XCTAssertEqual(audio.markAsFinishedCount, 0)
@@ -287,6 +450,38 @@ final class RecordingWriterTests: XCTestCase {
 
         XCTAssertEqual(audio.appended, [1])
         XCTAssertEqual(audio.markAsFinishedCount, 1)
+        finalizer.completeSuccessfully()
+        _ = try await handle.value()
+    }
+
+    func testReadinessCallbackRacingStopDrainsBeforeInputsFinish() async throws {
+        let audio = WriterInputFake<Int>(isReady: false)
+        let video = WriterInputFake<Int>()
+        let finalizer = RecordingAssetWriterFake()
+        let writer = RecordingWriter(
+            videoInput: video.adapter,
+            audioInput: audio.adapter,
+            assetWriter: finalizer.adapter
+        )
+        XCTAssertEqual(writer.appendAudio(sample(1, source: 1, host: 1)), .buffered)
+        let handle = writer.requestStop(boundary: writerTime(40))
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { writer.completeAcceptedVideoFlush() }
+            group.addTask { audio.isReady = true }
+            await group.waitForAll()
+        }
+
+        await finalizer.waitUntilStarted()
+        XCTAssertEqual(audio.appended, [1])
+        XCTAssertEqual(audio.markAsFinishedCount, 1)
+        XCTAssertEqual(video.markAsFinishedCount, 1)
+        XCTAssertEqual(finalizer.finishWritingCallCount, 1)
+        XCTAssertEqual(
+            writer.flushAcceptedVideo(sample(2, source: 2, host: 39)),
+            .rejected
+        )
+
         finalizer.completeSuccessfully()
         _ = try await handle.value()
     }
@@ -312,39 +507,76 @@ private func conditionalFailureEvent(reason: RecordingTerminalReason) -> Recordi
     )
 }
 
-private final class WriterInputFake<Sample> {
+private final class WriterInputFake<Sample>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedIsReady: Bool
+    private var storedAppendResult: Bool
+    private var storedAppended: [Sample] = []
+    private var storedMarkAsFinishedCount = 0
+    private var readinessCallbacks: [() -> Void] = []
+    private var appendHook: ((Sample, Int) -> Void)?
+
     var isReady: Bool {
-        didSet {
-            guard isReady else { return }
-            let callbacks = readinessCallbacks
-            readinessCallbacks.removeAll()
+        get { lock.withLock { storedIsReady } }
+        set {
+            let callbacks = lock.withLock { () -> [() -> Void] in
+                storedIsReady = newValue
+                guard newValue else { return [] }
+                let callbacks = readinessCallbacks
+                readinessCallbacks.removeAll()
+                return callbacks
+            }
             callbacks.forEach { $0() }
         }
     }
-    var appendResult: Bool
-    private(set) var appended: [Sample] = []
-    private(set) var markAsFinishedCount = 0
-    private var readinessCallbacks: [() -> Void] = []
+
+    var appendResult: Bool {
+        get { lock.withLock { storedAppendResult } }
+        set { lock.withLock { storedAppendResult = newValue } }
+    }
+
+    var appended: [Sample] {
+        lock.withLock { storedAppended }
+    }
+
+    var markAsFinishedCount: Int {
+        lock.withLock { storedMarkAsFinishedCount }
+    }
 
     init(isReady: Bool = true, appendResult: Bool = true) {
-        self.isReady = isReady
-        self.appendResult = appendResult
+        storedIsReady = isReady
+        storedAppendResult = appendResult
+    }
+
+    func onAppend(_ hook: ((Sample, Int) -> Void)?) {
+        lock.withLock { appendHook = hook }
     }
 
     var adapter: RecordingWriterInput<Sample> {
         RecordingWriterInput(
             isReadyForMoreMediaData: { self.isReady },
-            append: {
-                self.appended.append($0)
-                return self.appendResult
-            },
-            markAsFinished: { self.markAsFinishedCount += 1 },
-            whenReady: {
-                if self.isReady {
-                    $0()
-                } else {
-                    self.readinessCallbacks.append($0)
+            append: { sample in
+                let (result, hook, count) = self.lock.withLock {
+                    self.storedAppended.append(sample)
+                    return (
+                        self.storedAppendResult,
+                        self.appendHook,
+                        self.storedAppended.count
+                    )
                 }
+                hook?(sample, count)
+                return result
+            },
+            markAsFinished: {
+                self.lock.withLock { self.storedMarkAsFinishedCount += 1 }
+            },
+            whenReady: { callback in
+                let callNow = self.lock.withLock {
+                    guard !self.storedIsReady else { return true }
+                    self.readinessCallbacks.append(callback)
+                    return false
+                }
+                if callNow { callback() }
             }
         )
     }
@@ -357,6 +589,7 @@ private final class RecordingAssetWriterFake: @unchecked Sendable {
     private var completion: (@Sendable (Result<Void, RecordingWriterFinalizationError>) -> Void)?
     private var storedStartSessionTime: CMTime?
     private var storedEndSessionTime: CMTime?
+    private var storedFinishWritingCallCount = 0
 
     init() {
         (startedStream, startedContinuation) = AsyncStream.makeStream(of: Void.self)
@@ -371,7 +604,10 @@ private final class RecordingAssetWriterFake: @unchecked Sendable {
                 lock.withLock { storedEndSessionTime = time }
             },
             finishWriting: { [self] completion in
-                lock.withLock { self.completion = completion }
+                lock.withLock {
+                    self.completion = completion
+                    storedFinishWritingCallCount += 1
+                }
                 startedContinuation.yield()
             }
         )
@@ -387,6 +623,10 @@ private final class RecordingAssetWriterFake: @unchecked Sendable {
 
     var hasStarted: Bool {
         lock.withLock { completion != nil }
+    }
+
+    var finishWritingCallCount: Int {
+        lock.withLock { storedFinishWritingCallCount }
     }
 
     func waitUntilStarted() async {

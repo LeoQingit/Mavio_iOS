@@ -110,16 +110,16 @@ private final class RecordingFinalizationState: @unchecked Sendable {
     }
 }
 
-private final class RecordingFinalizationPreparation: @unchecked Sendable {
-    typealias PreparationResult = Result<CMTime?, RecordingWriterFinalizationError>
+private final class RecordingFinalizationCompletion: @unchecked Sendable {
+    typealias FinalResult = Result<RecordingFinalizationOutcome, RecordingWriterFinalizationError>
 
     private let lock = NSLock()
-    private var result: PreparationResult?
-    private var continuation: CheckedContinuation<PreparationResult, Never>?
+    private var result: FinalResult?
+    private var continuation: CheckedContinuation<FinalResult, Never>?
 
-    func value() async -> PreparationResult {
+    func value() async -> FinalResult {
         await withCheckedContinuation { continuation in
-            let completed = lock.withLock { () -> PreparationResult? in
+            let completed = lock.withLock { () -> FinalResult? in
                 if let result { return result }
                 self.continuation = continuation
                 return nil
@@ -130,8 +130,8 @@ private final class RecordingFinalizationPreparation: @unchecked Sendable {
         }
     }
 
-    func complete(_ result: PreparationResult) {
-        let continuation = lock.withLock { () -> CheckedContinuation<PreparationResult, Never>? in
+    func complete(_ result: FinalResult) {
+        let continuation = lock.withLock { () -> CheckedContinuation<FinalResult, Never>? in
             guard self.result == nil else { return nil }
             self.result = result
             let continuation = self.continuation
@@ -166,19 +166,28 @@ struct RecordingFinalizationHandle: Sendable {
     }
 }
 
-final class RecordingWriter<Sample> {
+final class RecordingWriter<Sample>: @unchecked Sendable {
     private let videoInput: RecordingWriterInput<Sample>
     private let audioInput: RecordingWriterInput<Sample>
     private let assetWriter: RecordingAssetWriterAdapter
     private let prepareFirstVideoSample: (Sample) -> Void
+    private let stateQueue = DispatchQueue(label: "com.mavio.recording-writer.state")
+    private let stateQueueKey = DispatchSpecificKey<Void>()
     private var bufferedAudio: [RecordingWriterSample<Sample>] = []
     private var stopBoundary: RecordingStopBoundary?
     private var terminalFailure: RecordingWriterFailure?
     private var videoEndTime: CMTime?
     private var audioEndTime: CMTime?
     private var hasPreparedFirstVideoSample = false
-    private var didPrepareFinalization = false
+    private var audioReadinessArmed = false
+    private var acceptedVideoFlushCompleted = false
+    private var didFinishInputs = false
+    private var finishWritingStarted = false
+    private var finalizationResolved = false
     private var finalizationHandle: RecordingFinalizationHandle?
+    private var finalizationCompletion: RecordingFinalizationCompletion?
+    private var finalizationState: RecordingFinalizationState?
+    private var finalizationBoundary: CMTime?
 
     init(
         videoInput: RecordingWriterInput<Sample>,
@@ -190,108 +199,140 @@ final class RecordingWriter<Sample> {
         self.audioInput = audioInput
         self.assetWriter = assetWriter
         self.prepareFirstVideoSample = prepareFirstVideoSample
+        stateQueue.setSpecific(key: stateQueueKey, value: ())
     }
 
     var commonEndTime: CMTime? {
+        withState { commonEndTimeOnStateQueue }
+    }
+
+    private var commonEndTimeOnStateQueue: CMTime? {
         guard let videoEndTime, let audioEndTime else { return nil }
         return RecordingTimeline.commonEnd(videoEnd: videoEndTime, audioEnd: audioEndTime)
     }
 
     func closeAdmission(at hostTime: CMTime) {
-        stopBoundary = stopBoundary ?? RecordingStopBoundary(hostTime: hostTime)
+        withState {
+            stopBoundary = stopBoundary ?? RecordingStopBoundary(hostTime: hostTime)
+        }
     }
 
     func beginSession(atSourceTime sourceTime: CMTime) {
-        assetWriter.startSession(sourceTime)
+        withState {
+            guard !didFinishInputs, !finalizationResolved else { return }
+            assetWriter.startSession(sourceTime)
+        }
     }
 
     func requestStop(boundary: CMTime) -> RecordingFinalizationHandle {
-        if let finalizationHandle { return finalizationHandle }
+        let handle = withState { () -> RecordingFinalizationHandle in
+            if let finalizationHandle { return finalizationHandle }
 
-        closeAdmission(at: boundary)
-        let acceptedBoundary = stopBoundary?.hostTime ?? boundary
-        let state = RecordingFinalizationState()
-        let preparation = RecordingFinalizationPreparation()
-        let assetWriter = assetWriter
-        let task: Task<
-            Result<RecordingFinalizationOutcome, RecordingWriterFinalizationError>,
-            Never
-        > = Task {
-            let prepared = await preparation.value()
-            guard case let .success(commonEndTime) = prepared else {
-                state.markCompleted()
-                return .failure(.writerFailed)
+            stopBoundary = stopBoundary ?? RecordingStopBoundary(hostTime: boundary)
+            let completion = RecordingFinalizationCompletion()
+            let state = RecordingFinalizationState()
+            let task: Task<
+                Result<RecordingFinalizationOutcome, RecordingWriterFinalizationError>,
+                Never
+            > = Task {
+                await completion.value()
             }
-            let outcome = RecordingFinalizationOutcome(
-                boundary: acceptedBoundary,
-                commonEndTime: commonEndTime
-            )
-            return await withCheckedContinuation { continuation in
-                assetWriter.finishWriting { result in
-                    state.markCompleted()
-                    continuation.resume(returning: result.map { outcome })
-                }
-            }
+            let handle = RecordingFinalizationHandle(task: task, state: state)
+            finalizationHandle = handle
+            finalizationCompletion = completion
+            finalizationState = state
+            finalizationBoundary = stopBoundary?.hostTime ?? boundary
+            return handle
         }
-        let handle = RecordingFinalizationHandle(task: task, state: state)
-        finalizationHandle = handle
-        prepareFinalization(whenReady: preparation)
+        advanceFinalizationAsync()
         return handle
+    }
+
+    func completeAcceptedVideoFlush() {
+        let shouldAdvance = withState {
+            guard stopBoundary != nil,
+                  !acceptedVideoFlushCompleted,
+                  !didFinishInputs,
+                  !finalizationResolved else {
+                return false
+            }
+            acceptedVideoFlushCompleted = true
+            return true
+        }
+        if shouldAdvance { advanceFinalizationAsync() }
     }
 
     func appendVideo(
         _ sample: RecordingWriterSample<Sample>
     ) -> RecordingWriterAppendResult {
-        guard stopBoundary == nil else { return .rejected }
-        return appendVideoPayload(sample)
+        withState {
+            if let terminalFailure { return .terminal(terminalFailure) }
+            guard stopBoundary == nil, !didFinishInputs, !finalizationResolved else {
+                return .rejected
+            }
+            return appendVideoPayload(sample)
+        }
     }
 
     func flushAcceptedVideo(
         _ sample: RecordingWriterSample<Sample>
     ) -> RecordingWriterAppendResult {
-        guard let stopBoundary,
-              stopBoundary.disposition(
-                for: sample.capturedHostTime,
-                wasAcceptedBeforeStop: true
-              ) == .flush else {
-            return .rejected
+        withState {
+            if let terminalFailure { return .terminal(terminalFailure) }
+            guard !acceptedVideoFlushCompleted,
+                  !didFinishInputs,
+                  !finalizationResolved,
+                  let stopBoundary,
+                  stopBoundary.disposition(
+                    for: sample.capturedHostTime,
+                    wasAcceptedBeforeStop: true
+                  ) == .flush else {
+                return .rejected
+            }
+            return appendVideoPayload(sample)
         }
-        return appendVideoPayload(sample)
     }
 
     func appendAudio(
         _ sample: RecordingWriterSample<Sample>
     ) -> RecordingWriterAppendResult {
-        if let terminalFailure { return .terminal(terminalFailure) }
-        guard stopBoundary == nil else { return .rejected }
-        guard audioInput.isReadyForMoreMediaData() else {
+        withState {
+            if let terminalFailure { return .terminal(terminalFailure) }
+            guard stopBoundary == nil, !didFinishInputs, !finalizationResolved else {
+                return .rejected
+            }
+
+            if bufferedAudio.isEmpty, audioInput.isReadyForMoreMediaData() {
+                return appendAudioPayload(sample)
+            }
             bufferedAudio.append(sample)
             guard bufferedAudioDuration <= CMTime(seconds: 0.5, preferredTimescale: 48_000) else {
-                terminalFailure = .audioBufferOverflow
-                return .terminal(.audioBufferOverflow)
+                return recordTerminalFailure(.audioBufferOverflow)
             }
-            return .buffered
+            return drainAudioBuffer()
         }
-        if !bufferedAudio.isEmpty {
-            let flushResult = flushAudioBuffer()
-            guard flushResult == .appended else { return flushResult }
-        }
-        return appendAudioPayload(sample)
     }
 
     func flushAudioBuffer() -> RecordingWriterAppendResult {
-        if let terminalFailure { return .terminal(terminalFailure) }
-        guard !bufferedAudio.isEmpty else { return .appended }
-        guard audioInput.isReadyForMoreMediaData() else { return .buffered }
+        withState { drainAudioBuffer() }
+    }
 
-        for sample in bufferedAudio {
-            guard audioInput.append(sample.payload) else {
-                terminalFailure = .audioAppendFailed
-                return .terminal(.audioAppendFailed)
+    private func drainAudioBuffer() -> RecordingWriterAppendResult {
+        if let terminalFailure { return .terminal(terminalFailure) }
+        guard !didFinishInputs, !finalizationResolved else { return .rejected }
+        guard !bufferedAudio.isEmpty else { return .appended }
+
+        while let sample = bufferedAudio.first {
+            guard audioInput.isReadyForMoreMediaData() else {
+                armAudioReadiness()
+                return .buffered
             }
+            guard audioInput.append(sample.payload) else {
+                return recordTerminalFailure(.audioAppendFailed)
+            }
+            bufferedAudio.removeFirst()
             updateEnd(&audioEndTime, with: sample.endTime)
         }
-        bufferedAudio.removeAll(keepingCapacity: true)
         return .appended
     }
 
@@ -303,15 +344,13 @@ final class RecordingWriter<Sample> {
     private func appendVideoPayload(
         _ sample: RecordingWriterSample<Sample>
     ) -> RecordingWriterAppendResult {
-        if let terminalFailure { return .terminal(terminalFailure) }
         guard videoInput.isReadyForMoreMediaData() else { return .dropped }
         if !hasPreparedFirstVideoSample {
             prepareFirstVideoSample(sample.payload)
             hasPreparedFirstVideoSample = true
         }
         guard videoInput.append(sample.payload) else {
-            terminalFailure = .videoAppendFailed
-            return .terminal(.videoAppendFailed)
+            return recordTerminalFailure(.videoAppendFailed)
         }
         updateEnd(&videoEndTime, with: sample.endTime)
         return .appended
@@ -321,36 +360,117 @@ final class RecordingWriter<Sample> {
         _ sample: RecordingWriterSample<Sample>
     ) -> RecordingWriterAppendResult {
         guard audioInput.append(sample.payload) else {
-            terminalFailure = .audioAppendFailed
-            return .terminal(.audioAppendFailed)
+            return recordTerminalFailure(.audioAppendFailed)
         }
         updateEnd(&audioEndTime, with: sample.endTime)
         return .appended
     }
 
-    private func prepareFinalization(
-        whenReady preparation: RecordingFinalizationPreparation
-    ) {
-        guard !didPrepareFinalization else { return }
-        if !bufferedAudio.isEmpty, !audioInput.isReadyForMoreMediaData() {
-            audioInput.whenReady { [self] in
-                prepareFinalization(whenReady: preparation)
+    private func armAudioReadiness() {
+        guard !audioReadinessArmed,
+              !bufferedAudio.isEmpty,
+              !didFinishInputs,
+              !finalizationResolved else {
+            return
+        }
+        audioReadinessArmed = true
+        audioInput.whenReady { [weak self] in
+            guard let self else { return }
+            self.stateQueue.async { [weak self] in
+                guard let self else { return }
+                self.audioReadinessArmed = false
+                guard !self.didFinishInputs, !self.finalizationResolved else { return }
+                _ = self.drainAudioBuffer()
+                self.advanceFinalization()
             }
-            return
         }
-        if !bufferedAudio.isEmpty, flushAudioBuffer() != .appended {
-            preparation.complete(.failure(.writerFailed))
-            return
-        }
+    }
 
-        didPrepareFinalization = true
+    private func recordTerminalFailure(
+        _ failure: RecordingWriterFailure
+    ) -> RecordingWriterAppendResult {
+        terminalFailure = terminalFailure ?? failure
+        if finalizationCompletion != nil {
+            resolveFinalization(.failure(.writerFailed))
+        }
+        return .terminal(terminalFailure ?? failure)
+    }
+
+    private func advanceFinalizationAsync() {
+        stateQueue.async { [weak self] in
+            self?.advanceFinalization()
+        }
+    }
+
+    private func advanceFinalization() {
+        guard finalizationCompletion != nil,
+              !finalizationResolved,
+              !finishWritingStarted else {
+            return
+        }
+        if terminalFailure != nil {
+            resolveFinalization(.failure(.writerFailed))
+            return
+        }
+        guard acceptedVideoFlushCompleted else { return }
+
+        let audioResult = drainAudioBuffer()
+        if case .terminal = audioResult {
+            resolveFinalization(.failure(.writerFailed))
+            return
+        }
+        guard bufferedAudio.isEmpty else { return }
+
+        didFinishInputs = true
         videoInput.markAsFinished()
         audioInput.markAsFinished()
-        let commonEndTime = commonEndTime
+        let commonEndTime = commonEndTimeOnStateQueue
         if let commonEndTime {
             assetWriter.endSession(commonEndTime)
         }
-        preparation.complete(.success(commonEndTime))
+        guard let boundary = finalizationBoundary else {
+            resolveFinalization(.failure(.writerFailed))
+            return
+        }
+        let outcome = RecordingFinalizationOutcome(
+            boundary: boundary,
+            commonEndTime: commonEndTime
+        )
+        finishWritingStarted = true
+        assetWriter.finishWriting { [weak self] result in
+            guard let self else { return }
+            self.stateQueue.async { [weak self] in
+                self?.finishWritingCompleted(result, outcome: outcome)
+            }
+        }
+    }
+
+    private func finishWritingCompleted(
+        _ result: Result<Void, RecordingWriterFinalizationError>,
+        outcome: RecordingFinalizationOutcome
+    ) {
+        guard finishWritingStarted, !finalizationResolved else { return }
+        resolveFinalization(result.map { outcome })
+    }
+
+    private func resolveFinalization(
+        _ result: Result<RecordingFinalizationOutcome, RecordingWriterFinalizationError>
+    ) {
+        guard !finalizationResolved,
+              let completion = finalizationCompletion,
+              let state = finalizationState else {
+            return
+        }
+        finalizationResolved = true
+        state.markCompleted()
+        completion.complete(result)
+    }
+
+    private func withState<T>(_ body: () -> T) -> T {
+        if DispatchQueue.getSpecific(key: stateQueueKey) != nil {
+            return body()
+        }
+        return stateQueue.sync(execute: body)
     }
 }
 
