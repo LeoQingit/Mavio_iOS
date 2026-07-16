@@ -1032,10 +1032,21 @@ def skip_android_repo_assertion(name)
 end
 
 def extract_shell_function(body, name)
-  matches = body.scan(/^#{Regexp.escape(name)}\(\) \{\n.*?^\}/m)
-  assert(matches.length == 1,
-         "expected exactly one shell function #{name}, found #{matches.length}")
-  matches.first
+  escaped_name = Regexp.escape(name)
+  definition_pattern = /
+    ^[ \t]*
+    (?:
+      function[ \t]+#{escaped_name}(?=[ \t\(\{\r\n])
+      |
+      #{escaped_name}[ \t]*\([ \t]*\)
+    )
+  /x
+  definition_count = body.scan(definition_pattern).length
+  canonical_matches = body.scan(/^#{escaped_name}\(\) \{\n.*?^\}/m)
+  assert(definition_count == 1 && canonical_matches.length == 1,
+         "expected exactly one canonical shell function #{name}; " \
+           "found #{definition_count} definition(s), #{canonical_matches.length} canonical")
+  canonical_matches.first
 end
 
 def extract_braced_declaration(body, marker, label)
@@ -1467,8 +1478,13 @@ def mutate_required_test_registry(source, format:, mutation:, identities:)
         "\n      registry_alias = required_tests\n" \
           "      registry_alias[\"#{suite}\"][\"testSyntheticAliasMutation()\"] = false\n\n      walk ="
       )
-    when :hoisted_seen_marker
-      source.sub(
+    when :moved_seen_marker
+      live_seen_marker = source.lines.find do |line|
+        line.strip == 'required_tests.fetch(current_suite)[node["name"]] = true'
+      end
+      assert(live_seen_marker, "missing live required_tests seen-marker write")
+      source_without_marker = source.sub(live_seen_marker, "")
+      source_without_marker.sub(
         "\n\n      walk =",
         "\n      node = { \"name\" => \"#{first_test_name}\" }\n" \
           "      current_suite = \"#{suite}\"\n" \
@@ -1550,6 +1566,33 @@ def assert_required_test_registry_mutation_behavior
   end
   assert(duplicate_function_rejected,
          "duplicate ios_package_required_swift_test_filters function definition was accepted")
+  alternate_package_functions = {
+    "function_keyword" => <<~BASH,
+
+      function ios_package_required_swift_test_filters {
+        cat <<'EOF'
+      SyntheticRequiredTests/testFunctionKeywordReplacement
+      EOF
+      }
+    BASH
+    "spaced_parentheses" => <<~BASH
+
+      ios_package_required_swift_test_filters () {
+        cat <<'EOF'
+      SyntheticRequiredTests/testSpacedParenthesesReplacement
+      EOF
+      }
+    BASH
+  }
+  accepted_alternate_definitions = alternate_package_functions.each_with_object([]) do |(form, definition), accepted|
+    rejected = exits_with_status?(1) do
+      extract_shell_function(unit_body + definition, "ios_package_required_swift_test_filters")
+    end
+    accepted << form unless rejected
+  end
+  assert(accepted_alternate_definitions.empty?,
+         "alternate ios_package_required_swift_test_filters definition(s) accepted: " \
+           "#{accepted_alternate_definitions.join(", ")}")
 
   comparison_mutations = %i[missing_middle extra rename class_substitution]
   base_parser_mutations = %i[duplicate_display_name malformed_token duplicate_declaration unterminated_map]
@@ -1634,7 +1677,7 @@ def assert_required_test_registry_mutation_behavior
         interpolated_key
         post_literal_mutation
         alias_escape
-        hoisted_seen_marker
+        moved_seen_marker
       ]
     else
       parser_mutations += [:post_heredoc_emission]
