@@ -212,7 +212,8 @@ Rename/strengthen `fatal throwable during async upload body write reaches caller
 
 Keep its real `UploadProgressRequestBody.writeTo` failure. Use a one-worker Dispatcher/executor whose thread records uncaught failures. Construct with `OkHttpNetworkTransport.testing(client, ownsClient = true)`. Assert `assertSame(fatal, callerFailure)`, close the owned transport, await executor termination, then assert the uncaught list is empty.
 
-Current expected RED: caller identity assertion passes, but the uncaught list contains the exact same `AssertionError` after pinned `AsyncCall.run()` returns.
+Current expected RED: the fatal reaches the caller and the uncaught list also
+contains the exact same `AssertionError` after pinned `AsyncCall.run()` returns.
 
 - [ ] **Step 2: Write ordinary and cancellation RED controls**
 
@@ -220,7 +221,11 @@ Add `pre callback ordinary throwable has one caller owner`: a borrowed client ap
 
 Add `pre callback cancellation preserves exact caller identity`: a borrowed client application interceptor throws one named `CancellationException`; assert exact identity reaches the caller, then prove Dispatcher completion and zero uncaught failures.
 
-Current expected RED: both caller assertions can complete, but each original throwable is independently recorded uncaught by the Dispatcher thread.
+Current expected RED: ordinary failure retains the synthetic OkHttp
+`IOException` rather than the original cause, cancellation is classified as
+`RequestFailed`, and each original throwable is independently recorded uncaught
+by the Dispatcher thread. GREEN must correct both caller classification and the
+second uncaught owner.
 
 - [ ] **Step 3: Run Task 1 RED**
 
@@ -235,7 +240,8 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' \
   --rerun-tasks
 ```
 
-Expected: all three fail only on the second uncaught owner; no test hangs.
+Expected: fatal fails on the second uncaught owner; ordinary and cancellation
+also expose the caller-classification defects described above. No test hangs.
 
 - [ ] **Step 4: Implement the minimal effective-client ownership fix**
 
