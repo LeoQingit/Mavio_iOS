@@ -79,6 +79,54 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertFalse(service.isReady)
     }
 
+    func testPreparationTimeoutIncludesActivationAndCancelsHungAttempt() async {
+        let graph = FakeCameraCaptureGraph()
+        graph.waitForActivationCancellation = true
+        let activationProbe = FlagProbe()
+        let reservationReleaseProbe = CounterProbe()
+        let timingProbe = TimingProbe()
+        graph.onActivationStarted = { activationProbe.mark() }
+        let service = CameraCaptureService(
+            graph: graph,
+            timing: .init(sleep: { duration in
+                while !activationProbe.isMarked {
+                    await Task.yield()
+                }
+                timingProbe.record(duration)
+            }),
+            releaseCameraReservation: { reservationReleaseProbe.increment() }
+        )
+        let preparation = Task {
+            try await service.prepare(
+                configuration: makeConfiguration(),
+                orientation: .landscapeRight
+            )
+        }
+
+        for _ in 0..<100 where timingProbe.duration == nil {
+            await Task.yield()
+        }
+        guard timingProbe.duration != nil else {
+            XCTFail("Five-second timeout did not start while activation was suspended")
+            preparation.cancel()
+            _ = await preparation.result
+            return
+        }
+
+        let result = await preparation.result
+
+        guard case let .failure(error) = result else {
+            XCTFail("Expected Camera preparation to time out")
+            return
+        }
+        XCTAssertEqual(error as? CameraCaptureError, .cameraUnavailable)
+        XCTAssertEqual(timingProbe.duration, .seconds(5))
+        XCTAssertEqual(graph.activationCancellationCount, 1)
+        XCTAssertEqual(graph.cleanupCount, 1)
+        XCTAssertEqual(reservationReleaseProbe.count, 1)
+        XCTAssertFalse(service.isReady)
+    }
+
     func testSecondStartIsSuppressedUntilBothTracksHaveStarted() async throws {
         let graph = FakeCameraCaptureGraph()
         let service = try await makeReadyService(graph: graph)
@@ -121,7 +169,11 @@ final class CameraCaptureServiceTests: XCTestCase {
         graph.suspendActivation = true
         let activationStarted = expectation(description: "activation started")
         graph.onActivationStarted = { activationStarted.fulfill() }
-        let service = CameraCaptureService(graph: graph)
+        let reservationReleaseProbe = CounterProbe()
+        let service = CameraCaptureService(
+            graph: graph,
+            releaseCameraReservation: { reservationReleaseProbe.increment() }
+        )
         let preparation = Task {
             try await service.prepare(
                 configuration: makeConfiguration(),
@@ -138,13 +190,18 @@ final class CameraCaptureServiceTests: XCTestCase {
 
         XCTAssertEqual(cleanupCountBeforeActivationReturned, 1)
         XCTAssertEqual(graph.cleanupCount, 1)
+        XCTAssertEqual(reservationReleaseProbe.count, 1)
         XCTAssertFalse(service.isReady)
     }
 
     func testActivationFailureCleansUpAndReturnsCameraUnavailable() async {
         let graph = FakeCameraCaptureGraph()
         graph.activationError = TestFailure.activation
-        let service = CameraCaptureService(graph: graph)
+        let reservationReleaseProbe = CounterProbe()
+        let service = CameraCaptureService(
+            graph: graph,
+            releaseCameraReservation: { reservationReleaseProbe.increment() }
+        )
 
         do {
             try await service.prepare(
@@ -157,7 +214,20 @@ final class CameraCaptureServiceTests: XCTestCase {
         }
 
         XCTAssertEqual(graph.cleanupCount, 1)
+        XCTAssertEqual(reservationReleaseProbe.count, 1)
         XCTAssertFalse(service.isReady)
+    }
+
+    func testSuccessfulPrepareDoesNotReleaseCameraReservation() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let reservationReleaseProbe = CounterProbe()
+
+        _ = try await makeReadyService(
+            graph: graph,
+            releaseCameraReservation: { reservationReleaseProbe.increment() }
+        )
+
+        XCTAssertEqual(reservationReleaseProbe.count, 0)
     }
 
     func testActivationRequestsExactRearWideVideoConfigurationForThirtyAndSixtyFPS() async throws {
@@ -274,6 +344,13 @@ final class CameraCaptureServiceTests: XCTestCase {
 
         XCTAssertEqual(graph.rebuiltConfigurations.count, 1)
         XCTAssertEqual(events, [.rebuilding])
+        XCTAssertFalse(service.isReady)
+
+        graph.emit(.previewFrame)
+        graph.emit(.microphoneWarm)
+        graph.emit(.encoderReady)
+        for _ in 0..<10 { await Task.yield() }
+
         XCTAssertTrue(service.isReady)
 
         graph.emit(.mediaServicesReset)
@@ -285,10 +362,101 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertFalse(service.isReady)
     }
 
+    func testRebuildClearsReadinessReportsRebuildingPreservesZoomAndAwaitsFreshSignals() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = try await makeReadyService(graph: graph)
+        try service.setZoom(2)
+        graph.suspendRebuild = true
+        let rebuildStarted = expectation(description: "rebuild started")
+        graph.onRebuildStarted = { rebuildStarted.fulfill() }
+        var events: [CameraCaptureRuntimeEvent] = []
+        var readinessWhenRebuildingWasReported: Bool?
+        service.runtimeEventHandler = { event in
+            events.append(event)
+            if event == .rebuilding {
+                readinessWhenRebuildingWasReported = service.isReady
+            }
+        }
+        let rebuild = Task {
+            try await service.rebuildOnce()
+        }
+
+        await fulfillment(of: [rebuildStarted], timeout: 1)
+
+        XCTAssertEqual(events, [.rebuilding])
+        XCTAssertEqual(readinessWhenRebuildingWasReported, false)
+        XCTAssertFalse(service.isReady)
+        XCTAssertEqual(graph.rebuiltConfigurations.last?.zoom, 2)
+        XCTAssertEqual(service.currentZoom, 2)
+
+        graph.releaseRebuild()
+        await Task.yield()
+        graph.emit(.previewFrame)
+        graph.emit(.microphoneWarm)
+        XCTAssertFalse(service.isReady)
+
+        graph.emit(.encoderReady)
+        try await rebuild.value
+
+        XCTAssertTrue(service.isReady)
+    }
+
+    func testRebuildTimeoutCoversHungGraphAndCancelsAttempt() async throws {
+        let graph = FakeCameraCaptureGraph()
+        graph.waitForRebuildCancellation = true
+        let rebuildStartedProbe = FlagProbe()
+        graph.onRebuildStarted = { rebuildStartedProbe.mark() }
+        let timingProbe = SequencedTimingProbe(
+            timeoutCall: 2,
+            timeoutGate: rebuildStartedProbe
+        )
+        let reservationReleaseProbe = CounterProbe()
+        let service = try await makeReadyService(
+            graph: graph,
+            timing: .init(sleep: { duration in
+                try await timingProbe.sleep(duration)
+            }),
+            releaseCameraReservation: { reservationReleaseProbe.increment() }
+        )
+        var events: [CameraCaptureRuntimeEvent] = []
+        service.runtimeEventHandler = { events.append($0) }
+        let rebuild = Task {
+            try await service.rebuildOnce()
+        }
+
+        for _ in 0..<100 where timingProbe.callCount < 2 {
+            await Task.yield()
+        }
+        guard timingProbe.callCount == 2 else {
+            XCTFail("Five-second timeout did not start while rebuild was suspended")
+            rebuild.cancel()
+            _ = await rebuild.result
+            return
+        }
+
+        let result = await rebuild.result
+
+        guard case let .failure(error) = result else {
+            XCTFail("Expected Camera rebuild to time out")
+            return
+        }
+        XCTAssertEqual(error as? CameraCaptureError, .cameraUnavailable)
+        XCTAssertEqual(timingProbe.durations, [.seconds(5), .seconds(5)])
+        XCTAssertEqual(graph.rebuildCancellationCount, 1)
+        XCTAssertEqual(graph.cleanupCount, 1)
+        XCTAssertEqual(reservationReleaseProbe.count, 0)
+        XCTAssertEqual(events, [.rebuilding, .cameraUnavailable])
+        XCTAssertFalse(service.isReady)
+    }
+
     func testFailedMediaServicesRebuildCleansUpAndBecomesUnavailable() async throws {
         let graph = FakeCameraCaptureGraph()
         graph.rebuildError = CameraCaptureError.cameraUnavailable
-        let service = try await makeReadyService(graph: graph)
+        let reservationReleaseProbe = CounterProbe()
+        let service = try await makeReadyService(
+            graph: graph,
+            releaseCameraReservation: { reservationReleaseProbe.increment() }
+        )
         var events: [CameraCaptureRuntimeEvent] = []
         service.runtimeEventHandler = { events.append($0) }
 
@@ -298,6 +466,7 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertEqual(graph.rebuiltConfigurations.count, 1)
         XCTAssertEqual(events, [.rebuilding, .cameraUnavailable])
         XCTAssertEqual(graph.cleanupCount, 1)
+        XCTAssertEqual(reservationReleaseProbe.count, 0)
         XCTAssertFalse(service.isReady)
     }
 
@@ -479,6 +648,11 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertEqual(graph.rebuiltConfigurations.last?.zoom, 2)
         XCTAssertEqual(service.currentZoom, 2)
 
+        graph.emit(.previewFrame)
+        graph.emit(.microphoneWarm)
+        graph.emit(.encoderReady)
+        for _ in 0..<10 { await Task.yield() }
+
         let preparation = Task {
             try await service.prepare(
                 configuration: makeConfiguration(),
@@ -493,6 +667,21 @@ final class CameraCaptureServiceTests: XCTestCase {
 
         XCTAssertEqual(service.currentZoom, 1)
         XCTAssertEqual(graph.activatedConfigurations.last?.zoom, 1)
+    }
+
+    func testStopIsIgnoredUntilBothTracksHaveStarted() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = try await makeReadyService(graph: graph)
+        try service.startRecording(draft: makeDraft())
+        graph.emit(.videoTrackStarted)
+        let stop: (CMTime) -> RecordingFinalizationHandle? = service.stop(boundary:)
+        let boundary = CMTime(value: 90, timescale: 60)
+
+        let handle = stop(boundary)
+
+        XCTAssertNil(handle)
+        XCTAssertTrue(graph.stopBoundaries.isEmpty)
+        XCTAssertFalse(service.isRecording)
     }
 
     func testStopReturnsFinalizationHandleImmediatelyAndZoomIsLockedWhileRecording() async throws {
@@ -510,13 +699,45 @@ final class CameraCaptureServiceTests: XCTestCase {
         service.endZoomGesture()
         let boundary = CMTime(value: 90, timescale: 60)
 
-        let handle = service.stop(boundary: boundary)
+        let handle = try XCTUnwrap(service.stop(boundary: boundary))
 
         XCTAssertEqual(graph.stopBoundaries, [boundary])
         XCTAssertFalse(handle.isCompleted)
         XCTAssertEqual(service.currentZoom, 2)
         XCTAssertEqual(graph.zoomValues, [2])
         XCTAssertFalse(service.isRecording)
+    }
+
+    func testSuccessfulStopRequiresNewPrepareBeforeAnotherStart() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = try await makeReadyService(graph: graph)
+        let draft = makeDraft()
+        try service.startRecording(draft: draft)
+        graph.emit(.videoTrackStarted)
+        graph.emit(.audioTrackStarted)
+        _ = try XCTUnwrap(
+            service.stop(boundary: CMTime(value: 90, timescale: 60))
+        )
+
+        XCTAssertFalse(service.isReady)
+        try service.startRecording(draft: draft)
+        XCTAssertEqual(graph.startedDrafts, [draft])
+
+        let preparation = Task {
+            try await service.prepare(
+                configuration: makeConfiguration(),
+                orientation: .landscapeLeft
+            )
+        }
+        await Task.yield()
+        graph.emit(.previewFrame)
+        graph.emit(.microphoneWarm)
+        graph.emit(.encoderReady)
+        try await preparation.value
+        try service.startRecording(draft: draft)
+
+        XCTAssertTrue(service.isReady)
+        XCTAssertEqual(graph.startedDrafts, [draft, draft])
     }
 
     func testAcceptedVideoFlushCompletesOnlyAfterEverySampleAtOrBeforeBoundaryWasOffered() throws {
@@ -583,13 +804,16 @@ final class CameraCaptureServiceTests: XCTestCase {
     private func makeReadyService(
         graph: FakeCameraCaptureGraph,
         configuration: RecordingConfiguration? = nil,
-        orientation: RecordingLandscapeOrientation = .landscapeRight
+        orientation: RecordingLandscapeOrientation = .landscapeRight,
+        timing: CameraCaptureTiming? = nil,
+        releaseCameraReservation: @escaping @MainActor @Sendable () -> Void = {}
     ) async throws -> CameraCaptureService {
         let service = CameraCaptureService(
             graph: graph,
-            timing: .init(sleep: { _ in
+            timing: timing ?? .init(sleep: { _ in
                 try await Task.sleep(for: .seconds(60))
-            })
+            }),
+            releaseCameraReservation: releaseCameraReservation
         )
         let preparation = Task {
             try await service.prepare(
@@ -627,9 +851,16 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
     private(set) var stopBoundaries: [CMTime] = []
     var rebuildError: (any Error)?
     var suspendActivation = false
+    var waitForActivationCancellation = false
+    var suspendRebuild = false
+    var waitForRebuildCancellation = false
     var activationError: (any Error)?
     var onActivationStarted: (() -> Void)?
+    var onRebuildStarted: (() -> Void)?
+    private(set) var activationCancellationCount = 0
+    private(set) var rebuildCancellationCount = 0
     private var activationContinuation: CheckedContinuation<Void, Never>?
+    private var rebuildContinuation: CheckedContinuation<Void, Never>?
     private let stopWriter = RecordingWriter<Int>(
         videoInput: RecordingWriterInput(
             isReadyForMoreMediaData: { true },
@@ -647,6 +878,16 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
         activatedConfigurations.append(configuration)
         onActivationStarted?()
         if let activationError { throw activationError }
+        if waitForActivationCancellation {
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                if error is CancellationError {
+                    activationCancellationCount += 1
+                }
+                throw error
+            }
+        }
         guard suspendActivation else { return }
         await withCheckedContinuation { continuation in
             activationContinuation = continuation
@@ -664,7 +905,22 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
     }
     func rebuild(configuration: CameraCaptureGraphConfiguration) async throws {
         rebuiltConfigurations.append(configuration)
+        onRebuildStarted?()
         if let rebuildError { throw rebuildError }
+        if waitForRebuildCancellation {
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                if error is CancellationError {
+                    rebuildCancellationCount += 1
+                }
+                throw error
+            }
+        }
+        guard suspendRebuild else { return }
+        await withCheckedContinuation { continuation in
+            rebuildContinuation = continuation
+        }
     }
     func setZoom(_ zoom: CGFloat) throws {
         zoomValues.append(zoom)
@@ -682,6 +938,11 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
         activationContinuation?.resume()
         activationContinuation = nil
     }
+
+    func releaseRebuild() {
+        rebuildContinuation?.resume()
+        rebuildContinuation = nil
+    }
 }
 
 private enum TestFailure: Error {
@@ -698,5 +959,65 @@ private final class TimingProbe: @unchecked Sendable {
 
     func record(_ duration: Duration) {
         lock.withLock { recordedDuration = duration }
+    }
+}
+
+private final class FlagProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var marked = false
+
+    var isMarked: Bool {
+        lock.withLock { marked }
+    }
+
+    func mark() {
+        lock.withLock { marked = true }
+    }
+}
+
+private final class CounterProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var count: Int {
+        lock.withLock { value }
+    }
+
+    func increment() {
+        lock.withLock { value += 1 }
+    }
+}
+
+private final class SequencedTimingProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let timeoutCall: Int
+    private let timeoutGate: FlagProbe
+    private var recordedDurations: [Duration] = []
+
+    init(timeoutCall: Int, timeoutGate: FlagProbe) {
+        self.timeoutCall = timeoutCall
+        self.timeoutGate = timeoutGate
+    }
+
+    var callCount: Int {
+        lock.withLock { recordedDurations.count }
+    }
+
+    var durations: [Duration] {
+        lock.withLock { recordedDurations }
+    }
+
+    func sleep(_ duration: Duration) async throws {
+        let call = lock.withLock {
+            recordedDurations.append(duration)
+            return recordedDurations.count
+        }
+        guard call == timeoutCall else {
+            try await Task.sleep(for: .seconds(60))
+            return
+        }
+        while !timeoutGate.isMarked {
+            await Task.yield()
+        }
     }
 }

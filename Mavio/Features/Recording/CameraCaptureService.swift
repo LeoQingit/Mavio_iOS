@@ -50,14 +50,25 @@ struct CameraCaptureReadiness: Equatable, Sendable {
 
 @MainActor
 final class CameraCaptureService {
+    private enum ReadinessOperation {
+        case activate(CameraCaptureGraphConfiguration)
+        case rebuild(CameraCaptureGraphConfiguration)
+    }
+
     private let graph: any CameraCaptureGraphing
     private let timing: CameraCaptureTiming
+    private let releaseCameraReservation: @MainActor @Sendable () -> Void
     private var readiness = CameraCaptureReadiness()
     private var readinessContinuation: CheckedContinuation<Void, any Error>?
+    private var readinessOperationTask: Task<Void, Never>?
     private var readinessTimeoutTask: Task<Void, Never>?
+    private var readinessOperationGeneration = 0
+    private var graphOperationCompleted = false
     private var activeConfiguration: CameraCaptureGraphConfiguration?
     private var preparationCleanupTask: Task<Void, Never>?
+    private var cameraReservationWasReleased = false
     private var rebuildAttempts = 0
+    private var isPreparedForRecording = false
     private var startRequested = false
     private var hasStartedVideoTrack = false
     private var hasStartedAudioTrack = false
@@ -68,15 +79,17 @@ final class CameraCaptureService {
     var runtimeEventHandler: ((CameraCaptureRuntimeEvent) -> Void)?
 
     var isReady: Bool {
-        readiness.isReady
+        isPreparedForRecording && readiness.isReady
     }
 
     init(
         graph: any CameraCaptureGraphing,
-        timing: CameraCaptureTiming = .live
+        timing: CameraCaptureTiming = .live,
+        releaseCameraReservation: @escaping @MainActor @Sendable () -> Void = {}
     ) {
         self.graph = graph
         self.timing = timing
+        self.releaseCameraReservation = releaseCameraReservation
         graph.eventHandler = { [weak self] event in
             self?.receive(event)
         }
@@ -94,7 +107,9 @@ final class CameraCaptureService {
         currentZoom = 1
         zoomGestureStart = nil
         preparationCleanupTask = nil
+        cameraReservationWasReleased = false
         rebuildAttempts = 0
+        isPreparedForRecording = false
         let graphConfiguration = CameraCaptureGraphConfiguration(
             recording: configuration,
             orientation: orientation,
@@ -103,15 +118,10 @@ final class CameraCaptureService {
         activeConfiguration = graphConfiguration
 
         do {
-            try await withTaskCancellationHandler {
-                try await graph.activate(configuration: graphConfiguration)
-                try await waitUntilReady()
-            } onCancel: {
-                Task { @MainActor [weak self] in
-                    await self?.cancelPreparation()
-                }
-            }
+            try await performReadinessOperation(.activate(graphConfiguration))
+            isPreparedForRecording = true
         } catch {
+            releaseCameraReservationIfNeeded()
             await cleanUpPreparation()
             if error is CancellationError {
                 throw error
@@ -161,14 +171,16 @@ final class CameraCaptureService {
         currentZoom = clampedZoom
     }
 
-    func stop(boundary: CMTime) -> RecordingFinalizationHandle {
-        precondition(isRecording, "Camera stop requires both recording tracks")
+    func stop(boundary: CMTime) -> RecordingFinalizationHandle? {
+        guard isRecording else { return nil }
         let handle = graph.requestStop(boundary: boundary)
         startRequested = false
         hasStartedVideoTrack = false
         hasStartedAudioTrack = false
         isRecording = false
         zoomGestureStart = nil
+        readiness = CameraCaptureReadiness()
+        isPreparedForRecording = false
         return handle
     }
 
@@ -184,6 +196,8 @@ final class CameraCaptureService {
         }
 
         rebuildAttempts = 1
+        readiness = CameraCaptureReadiness()
+        isPreparedForRecording = false
         runtimeEventHandler?(.rebuilding)
         let rebuildConfiguration = CameraCaptureGraphConfiguration(
             recording: activeConfiguration.recording,
@@ -192,7 +206,8 @@ final class CameraCaptureService {
         )
         self.activeConfiguration = rebuildConfiguration
         do {
-            try await graph.rebuild(configuration: rebuildConfiguration)
+            try await performReadinessOperation(.rebuild(rebuildConfiguration))
+            isPreparedForRecording = true
         } catch {
             runtimeEventHandler?(.cameraUnavailable)
             await cleanUpPreparation()
@@ -200,18 +215,31 @@ final class CameraCaptureService {
         }
     }
 
-    private func waitUntilReady() async throws {
-        if readiness.isReady { return }
-        try Task.checkCancellation()
-
+    private func performReadinessOperation(_ operation: ReadinessOperation) async throws {
+        readinessOperationGeneration += 1
+        let generation = readinessOperationGeneration
+        graphOperationCompleted = false
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                if readiness.isReady {
-                    continuation.resume()
-                } else if Task.isCancelled {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                 } else {
                     readinessContinuation = continuation
+                    readinessOperationTask = Task { @MainActor [weak self, graph] in
+                        do {
+                            switch operation {
+                            case let .activate(configuration):
+                                try await graph.activate(configuration: configuration)
+                            case let .rebuild(configuration):
+                                try await graph.rebuild(configuration: configuration)
+                            }
+                        } catch {
+                            self?.failReadinessOperation(error, generation: generation)
+                            return
+                        }
+                        self?.completeGraphOperation(generation: generation)
+                    }
                     readinessTimeoutTask = Task { [weak self, timing] in
                         do {
                             try await timing.sleep(.seconds(5))
@@ -219,15 +247,26 @@ final class CameraCaptureService {
                             return
                         }
                         guard !Task.isCancelled else { return }
-                        self?.timeOutReadinessWait()
+                        self?.timeOutReadinessWait(generation: generation)
                     }
                 }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.cancelReadinessWait()
+                self?.cancelReadinessWait(generation: generation)
             }
         }
+    }
+
+    private func completeGraphOperation(generation: Int) {
+        guard generation == readinessOperationGeneration else { return }
+        graphOperationCompleted = true
+        completeReadinessIfNeeded()
+    }
+
+    private func failReadinessOperation(_ error: any Error, generation: Int) {
+        guard generation == readinessOperationGeneration else { return }
+        finishReadinessWait(throwing: error)
     }
 
     private func receive(_ event: CameraCaptureGraphEvent) {
@@ -310,45 +349,60 @@ final class CameraCaptureService {
     }
 
     private func completeReadinessIfNeeded() {
-        guard readiness.isReady, let continuation = readinessContinuation else { return }
+        guard graphOperationCompleted, readiness.isReady else { return }
+        finishReadinessWait()
+    }
+
+    @discardableResult
+    private func finishReadinessWait(throwing error: (any Error)? = nil) -> Bool {
+        guard let continuation = readinessContinuation else { return false }
         readinessContinuation = nil
         readinessTimeoutTask?.cancel()
         readinessTimeoutTask = nil
-        continuation.resume()
+        let operationTask = readinessOperationTask
+        readinessOperationTask = nil
+        if let error {
+            operationTask?.cancel()
+            continuation.resume(throwing: error)
+        } else {
+            continuation.resume()
+        }
+        return true
     }
 
-    private func cancelReadinessWait() {
-        guard let continuation = readinessContinuation else { return }
-        readinessContinuation = nil
-        readinessTimeoutTask?.cancel()
-        readinessTimeoutTask = nil
-        continuation.resume(throwing: CancellationError())
-    }
-
-    private func cancelPreparation() async {
-        cancelReadinessWait()
-        await cleanUpPreparation()
+    private func cancelReadinessWait(generation: Int) {
+        guard generation == readinessOperationGeneration else { return }
+        guard finishReadinessWait(throwing: CancellationError()) else { return }
+        _ = startPreparationCleanup()
     }
 
     private func cleanUpPreparation() async {
-        let cleanupTask: Task<Void, Never>
-        if let preparationCleanupTask {
-            cleanupTask = preparationCleanupTask
-        } else {
-            cleanupTask = Task { @MainActor [graph] in
-                await graph.cleanup()
-            }
-            preparationCleanupTask = cleanupTask
-        }
+        let cleanupTask = startPreparationCleanup()
         await cleanupTask.value
         readiness = CameraCaptureReadiness()
+        isPreparedForRecording = false
         activeConfiguration = nil
     }
 
-    private func timeOutReadinessWait() {
-        guard let continuation = readinessContinuation else { return }
-        readinessContinuation = nil
-        readinessTimeoutTask = nil
-        continuation.resume(throwing: CameraCaptureError.cameraUnavailable)
+    private func startPreparationCleanup() -> Task<Void, Never> {
+        if let preparationCleanupTask {
+            return preparationCleanupTask
+        }
+        let cleanupTask = Task { @MainActor [graph] in
+            await graph.cleanup()
+        }
+        preparationCleanupTask = cleanupTask
+        return cleanupTask
+    }
+
+    private func releaseCameraReservationIfNeeded() {
+        guard !cameraReservationWasReleased else { return }
+        cameraReservationWasReleased = true
+        releaseCameraReservation()
+    }
+
+    private func timeOutReadinessWait(generation: Int) {
+        guard generation == readinessOperationGeneration else { return }
+        finishReadinessWait(throwing: CameraCaptureError.cameraUnavailable)
     }
 }
