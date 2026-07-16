@@ -6,6 +6,320 @@ import XCTest
 
 @MainActor
 final class AnalysisSessionCoordinatorTests: XCTestCase {
+    func testRecordedPreparationCreatesImmediateZeroPercentUploadBeforeWriterCompletes() async throws {
+        let runner = AnalysisStartProbe()
+        let fixture = try await makeRecordedPreparationFixture(
+            runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(8))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(7.5)
+        )
+
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+        await fixture.coordinator.waitForScheduling()
+
+        let session = try XCTUnwrap(fixture.coordinator.session(id: sessionID))
+        let ring = AnalysisProgressRing.renderedProgress(for: session.overallFraction)
+        XCTAssertEqual(sessionID, preparation.draftPaths.draft.sessionID)
+        XCTAssertEqual(session.originalDuration.cmTime, recordedTime(7.5))
+        XCTAssertEqual(session.resolvedSourceAvailability, .localFile)
+        XCTAssertEqual(session.resolvedPhase, .preparingVideo)
+        XCTAssertEqual(session.stageFraction, 0)
+        XCTAssertEqual(session.overallFraction, 0)
+        XCTAssertEqual(ring.percent, 0)
+        XCTAssertFalse(ring.showsArc)
+        XCTAssertTrue(ring.showsDot)
+        XCTAssertEqual(
+            AnalysisProgressPresentation.status(
+                state: session.state,
+                phase: session.resolvedPhase,
+                failure: session.failureKind
+            ),
+            "analyzing"
+        )
+        XCTAssertEqual(
+            AnalysisProgressPresentation.stageStates(
+                state: session.state,
+                phase: session.resolvedPhase
+            ),
+            [.loading, .inactive, .inactive, .inactive, .inactive]
+        )
+        XCTAssertFalse(finalization.handle.isCompleted)
+        let invocationCount = await runner.invocationCount
+        XCTAssertEqual(invocationCount, 0)
+
+        await finalization.fail()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+    }
+
+    func testRecordedPreparationMovesSourceCorrectsManifestAndStartsThumbnailAsynchronously() async throws {
+        let runner = AnalysisStartProbe()
+        let thumbnail = RecordedThumbnailGenerationProbe()
+        let modificationDate = Date(timeIntervalSince1970: 5_000)
+        let fixture = try await makeRecordedPreparationFixture(
+            inspection: RecordedSourceInspection(
+                videoTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(6))],
+                audioTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(5))],
+                byteCount: 4,
+                modificationDate: modificationDate
+            ),
+            thumbnailGeneration: { source, destination, requestedTime in
+                try await thumbnail.generate(
+                    sourceURL: source,
+                    destinationURL: destination,
+                    requestedTime: requestedTime
+                )
+            },
+            runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(4))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3.5),
+            bytes: Data([1, 2, 3, 4])
+        )
+        let inputFileNumber = try XCTUnwrap(
+            FileManager.default.attributesOfItem(
+                atPath: preparation.draftPaths.output.path
+            )[.systemFileNumber] as? NSNumber
+        )
+
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+        await finalization.succeed()
+        await thumbnail.waitUntilStarted()
+        await runner.waitUntilStarted()
+
+        let paths = try await fixture.store.paths(id: sessionID, ownerUserID: "user-a")
+        let persisted = try await fixture.store.load(id: sessionID, ownerUserID: "user-a")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: preparation.draftPaths.output.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.source.path))
+        XCTAssertEqual(
+            try FileManager.default.attributesOfItem(atPath: paths.source.path)[.systemFileNumber]
+                as? NSNumber,
+            inputFileNumber
+        )
+        XCTAssertEqual(persisted.sourceByteCount, 4)
+        XCTAssertEqual(persisted.sourceModificationDate, modificationDate)
+        XCTAssertEqual(persisted.originalDuration.cmTime, recordedTime(4))
+        XCTAssertEqual(persisted.resolvedPhase, .detectingBallHits)
+        XCTAssertEqual(persisted.overallFraction, 0.20)
+        let requestedTimes = await thumbnail.requestedTimes
+        XCTAssertEqual(requestedTimes, [recordedTime(1)])
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: paths.thumbnails.appendingPathComponent("session.png").path
+            )
+        )
+
+        await thumbnail.release()
+        await fixture.coordinator.waitForThumbnailPersistence(sessionID: sessionID)
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: paths.thumbnails.appendingPathComponent("session.png").path
+            )
+        )
+        await runner.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+    }
+
+    func testRecordedFormalizationFailureUsesExistingRetryStateAndPreventsDuplicateRetry() async throws {
+        let move = RetryingRecordedMoveProbe()
+        let fixture = try await makeRecordedPreparationFixture(
+            recordedSourceMove: { fileManager, input, source in
+                try move.move(fileManager: fileManager, input: input, source: source)
+            }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(4))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(4)
+        )
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+        await finalization.succeed()
+        await move.waitForInvocationCount(1)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+
+        let failed = try XCTUnwrap(fixture.coordinator.session(id: sessionID))
+        XCTAssertEqual(failed.state, .failed)
+        XCTAssertEqual(failed.failureKind, .preparing)
+        XCTAssertEqual(failed.resolvedSourceAvailability, .localFile)
+        XCTAssertNil(fixture.coordinator.recordingFailureSessionID)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
+
+        fixture.coordinator.retrySession(sessionID)
+        fixture.coordinator.retrySession(sessionID)
+        await move.waitForInvocationCount(2)
+
+        XCTAssertEqual(fixture.coordinator.session(id: sessionID)?.state, .active)
+        XCTAssertEqual(move.invocationCount, 2)
+
+        move.releaseSecondFailure()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+
+        XCTAssertEqual(fixture.coordinator.session(id: sessionID)?.state, .failed)
+        XCTAssertEqual(move.invocationCount, 2)
+    }
+
+    func testUnrecoverableRecordedCorruptionDeletesSessionAndResumesPriorAnalysis() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let prior = makeSession(owner: "user-a")
+        let priorInput = root.appendingPathComponent("prior.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([7, 8, 9]).write(to: priorInput)
+        _ = try await store.create(prior, sourceURL: priorInput)
+        let runner = ControlledPriorityAnalysisRunner()
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            recordedSourcePreparationService: RecordedSourcePreparationService(
+                inspectSource: { _ in
+                    RecordedSourceInspection(
+                        videoTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(2))],
+                        audioTimeRanges: [],
+                        byteCount: 3,
+                        modificationDate: Date()
+                    )
+                }
+            ),
+            analysisRunner: { source, _, _, callbacks in
+                try await runner.run(sourceURL: source, callbacks: callbacks)
+            }
+        )
+        await coordinator.reload()
+        coordinator.enterSession(prior.id)
+        await runner.waitForInvocationCount(1)
+        let reservationValue = await coordinator.beginCameraReservation()
+        let reservation = try XCTUnwrap(reservationValue)
+        await runner.resolve(prior.id, with: .failure)
+        await coordinator.waitForAnalysisWorker(sessionID: prior.id)
+        let identityValue = await userCore.currentIdentity()
+        let identity = try XCTUnwrap(identityValue)
+        let draft = try await coordinator.createRecordingDraft(startedAt: Date(), identity: identity)
+        try Data([1, 2, 3]).write(to: draft.output)
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(2))
+        let preparation = CameraUploadPreparation(
+            draftPaths: draft,
+            finalizationHandle: finalization.handle,
+            reservation: reservation,
+            terminalEvent: RecordingTerminalEvent(reason: .userStop),
+            stopBoundary: recordedTime(20),
+            provisionalDuration: recordedTime(2)
+        )
+
+        _ = try await coordinator.beginRecordedSourcePreparation(preparation)
+        await finalization.succeed()
+        for _ in 0..<500 where coordinator.recordingFailureSessionID == nil {
+            await Task.yield()
+        }
+        await runner.waitForInvocationCount(2)
+
+        XCTAssertEqual(coordinator.recordingFailureSessionID, draft.draft.sessionID)
+        XCTAssertNil(coordinator.session(id: draft.draft.sessionID))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.path))
+        let invocationIDs = await runner.invocationIDs
+        XCTAssertEqual(invocationIDs, [prior.id, prior.id])
+
+        await coordinator.pauseForLogout()
+        await runner.resolve(prior.id, with: .failure)
+        await coordinator.waitForAnalysisWorker(sessionID: prior.id)
+    }
+
+    func testRecordedPreparationContinuesAfterBackButWaitsForForegroundBeforeAnalysis() async throws {
+        let runner = AnalysisStartProbe()
+        let fixture = try await makeRecordedPreparationFixture(
+            runner: { source, _, _, _ in try await runner.run(sourceURL: source) }
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3)
+        )
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+
+        fixture.coordinator.leaveSession(sessionID, destination: .home)
+        fixture.coordinator.pauseForBackground()
+        await finalization.succeed()
+        let paths = try await fixture.store.paths(id: sessionID, ownerUserID: "user-a")
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: paths.source.path) {
+            await Task.yield()
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.source.path))
+        XCTAssertNotNil(fixture.coordinator.session(id: sessionID))
+        let backgroundInvocationCount = await runner.invocationCount
+        XCTAssertEqual(backgroundInvocationCount, 0)
+
+        fixture.coordinator.resumeAfterBackground()
+        await runner.waitUntilStarted()
+        let foregroundInvocationCount = await runner.invocationCount
+        XCTAssertEqual(foregroundInvocationCount, 1)
+
+        await runner.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+    }
+
+    func testInterruptedRecordedDraftReloadRequiresManualRetryWithoutAutoAnalysis() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 1)
+        let draft = try await store.createRecordingDraft(
+            startedAt: Date(timeIntervalSince1970: 2_000),
+            identity: identity
+        )
+        try Data([1, 2, 3]).write(to: draft.output)
+        var interrupted = AnalysisSession.provisionalRecorded(
+            from: draft.draft,
+            duration: recordedTime(3)
+        )
+        interrupted.state = .active
+        _ = try await store.createProvisional(interrupted)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: identity.userID))
+        let runner = NonblockingAnalysisProbe()
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            analysisRunner: { source, _, _, _ in await runner.run(sourceURL: source) }
+        )
+
+        await coordinator.reload()
+
+        let reloaded = try XCTUnwrap(coordinator.session(id: draft.draft.sessionID))
+        XCTAssertEqual(reloaded.state, .failed)
+        XCTAssertEqual(reloaded.failureKind, .preparing)
+        XCTAssertEqual(reloaded.resolvedPhase, .preparingVideo)
+
+        coordinator.enterSession(draft.draft.sessionID)
+        await coordinator.waitForScheduling()
+        XCTAssertNil(coordinator.analysisTaskToken(sessionID: draft.draft.sessionID))
+        let openInvocationCount = await runner.invocationCount
+        XCTAssertEqual(openInvocationCount, 0)
+
+        coordinator.retrySession(draft.draft.sessionID)
+        await coordinator.waitForAnalysisWorker(sessionID: draft.draft.sessionID)
+
+        let retried = try XCTUnwrap(coordinator.session(id: draft.draft.sessionID))
+        XCTAssertEqual(retried.state, .failed)
+        XCTAssertEqual(retried.failureKind, .preparing)
+        let retryInvocationCount = await runner.invocationCount
+        XCTAssertEqual(retryInvocationCount, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.output.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.manifest.path))
+    }
+
     func testCameraReservationCheckpointsThenCancellationResumesWithoutOverlap() async throws {
         let fixture = try await makePriorityFixture(count: 1)
         let session = fixture.sessions[0]
@@ -2085,6 +2399,77 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         return (coordinator, store, session, root, userCore)
     }
 
+    private func makeRecordedPreparationFixture(
+        inspection: RecordedSourceInspection = RecordedSourceInspection(
+            videoTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(10))],
+            audioTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(10))],
+            byteCount: 3,
+            modificationDate: Date(timeIntervalSince1970: 3_000)
+        ),
+        recordedSourceMove: @escaping AnalysisSessionStore.RecordedSourceMove = {
+            fileManager, input, source in
+            try fileManager.moveItem(at: input, to: source)
+        },
+        thumbnailGeneration: @escaping AnalysisSessionCoordinator.RecordedThumbnailGeneration = {
+            _, _, _ in
+        },
+        runner: @escaping AnalysisSessionCoordinator.AnalysisRunner = { _, _, _, _ in }
+    ) async throws -> (
+        coordinator: AnalysisSessionCoordinator,
+        store: AnalysisSessionStore,
+        root: URL,
+        userCore: UserCore
+    ) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            recordedSourceMove: recordedSourceMove
+        )
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            recordedSourcePreparationService: RecordedSourcePreparationService(
+                inspectSource: { _ in inspection }
+            ),
+            recordedThumbnailGeneration: thumbnailGeneration,
+            analysisRunner: runner
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return (coordinator, store, root, userCore)
+    }
+
+    private func makeRecordedPreparation(
+        fixture: (
+            coordinator: AnalysisSessionCoordinator,
+            store: AnalysisSessionStore,
+            root: URL,
+            userCore: UserCore
+        ),
+        finalization: RecordingFinalizationTestDriver,
+        provisionalDuration: CMTime,
+        bytes: Data = Data([1, 2, 3])
+    ) async throws -> CameraUploadPreparation {
+        let identityValue = await fixture.userCore.currentIdentity()
+        let identity = try XCTUnwrap(identityValue)
+        let draft = try await fixture.coordinator.createRecordingDraft(
+            startedAt: Date(timeIntervalSince1970: 2_000),
+            identity: identity
+        )
+        try bytes.write(to: draft.output)
+        let reservationValue = await fixture.coordinator.beginCameraReservation()
+        let reservation = try XCTUnwrap(reservationValue)
+        return CameraUploadPreparation(
+            draftPaths: draft,
+            finalizationHandle: finalization.handle,
+            reservation: reservation,
+            terminalEvent: RecordingTerminalEvent(reason: .userStop),
+            stopBoundary: recordedTime(20),
+            provisionalDuration: provisionalDuration
+        )
+    }
+
     private func makePriorityFixture(
         count: Int
     ) async throws -> (
@@ -2740,6 +3125,80 @@ private actor AnalysisStartProbe {
     func release() {
         continuation?.resume()
         continuation = nil
+    }
+}
+
+private actor NonblockingAnalysisProbe {
+    private(set) var invocationCount = 0
+
+    func run(sourceURL _: URL) {
+        invocationCount += 1
+    }
+}
+
+private actor RecordedThumbnailGenerationProbe {
+    private(set) var requestedTimes: [CMTime] = []
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func generate(sourceURL: URL, destinationURL: URL, requestedTime: CMTime) async throws {
+        requestedTimes.append(requestedTime)
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+        await withCheckedContinuation { releaseContinuation = $0 }
+        try Data([9, 8, 7]).write(to: destinationURL, options: .atomic)
+    }
+
+    func waitUntilStarted() async {
+        if !requestedTimes.isEmpty { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
+private enum RetryingRecordedMoveError: Error {
+    case expected
+}
+
+private final class RetryingRecordedMoveProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let invocations: AsyncStream<Int>
+    private let invocationContinuation: AsyncStream<Int>.Continuation
+    private let secondFailureRelease = DispatchSemaphore(value: 0)
+    private var storedInvocationCount = 0
+
+    init() {
+        let pair = AsyncStream<Int>.makeStream()
+        invocations = pair.stream
+        invocationContinuation = pair.continuation
+    }
+
+    var invocationCount: Int {
+        lock.withLock { storedInvocationCount }
+    }
+
+    func move(fileManager: FileManager, input: URL, source: URL) throws {
+        let count = lock.withLock {
+            storedInvocationCount += 1
+            return storedInvocationCount
+        }
+        invocationContinuation.yield(count)
+        if count == 2 { secondFailureRelease.wait() }
+        throw RetryingRecordedMoveError.expected
+    }
+
+    func waitForInvocationCount(_ expected: Int) async {
+        if invocationCount >= expected { return }
+        for await count in invocations where count >= expected { return }
+    }
+
+    func releaseSecondFailure() {
+        secondFailureRelease.signal()
     }
 }
 

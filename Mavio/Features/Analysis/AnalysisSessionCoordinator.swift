@@ -166,6 +166,11 @@ final class AnalysisSessionCoordinator {
     ) async throws -> Void
 
     typealias ThumbnailDataPreparation = @Sendable (Data?) async -> Data?
+    typealias RecordedThumbnailGeneration = @Sendable (
+        URL,
+        URL,
+        CMTime
+    ) async throws -> Void
     typealias PersistencePreparation = @Sendable (
         AnalysisSession,
         AnalysisSession
@@ -193,7 +198,9 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let store: AnalysisSessionStore
     @ObservationIgnored private let userCore: UserCore
     @ObservationIgnored private let sourcePreparationService: VideoSourcePreparationService
+    @ObservationIgnored private let recordedSourcePreparationService: RecordedSourcePreparationService
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
+    @ObservationIgnored private let recordedThumbnailGeneration: RecordedThumbnailGeneration
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
     @ObservationIgnored private let guideStateClearing: GuideStateClearing
     @ObservationIgnored private let fileManager: FileManager
@@ -207,6 +214,10 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private var cameraReservation: AnalysisCameraReservation?
     @ObservationIgnored private var visibleSessionID: UUID?
     @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var recordedPreparations: [UUID: CameraUploadPreparation] = [:]
+    @ObservationIgnored private var isApplicationForeground = true
+
+    private(set) var recordingFailureSessionID: UUID?
 
     init(
         store: AnalysisSessionStore = AnalysisSessionStore(),
@@ -215,7 +226,15 @@ final class AnalysisSessionCoordinator {
             source: PhotoLibraryVideoService(),
             validator: AVFoundationVideoValidator()
         ),
+        recordedSourcePreparationService: RecordedSourcePreparationService = RecordedSourcePreparationService(),
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
+        recordedThumbnailGeneration: @escaping RecordedThumbnailGeneration = {
+            sourceURL, destinationURL, _ in
+            try await AnalysisSessionThumbnailGenerator().generate(
+                sourceURL: sourceURL,
+                destinationURL: destinationURL
+            )
+        },
         persistencePreparation: @escaping PersistencePreparation = { _, _ in },
         guideStateClearing: @escaping GuideStateClearing = { userID in
             RecordingGuideStore().clear(userID: userID)
@@ -239,7 +258,9 @@ final class AnalysisSessionCoordinator {
         self.store = store
         self.userCore = userCore
         self.sourcePreparationService = sourcePreparationService
+        self.recordedSourcePreparationService = recordedSourcePreparationService
         self.thumbnailDataPreparation = thumbnailDataPreparation
+        self.recordedThumbnailGeneration = recordedThumbnailGeneration
         self.persistencePreparation = persistencePreparation
         self.guideStateClearing = guideStateClearing
         self.fileManager = fileManager
@@ -277,6 +298,11 @@ final class AnalysisSessionCoordinator {
                     id: session.id,
                     ownerUserID: identity.userID
                 )
+                if unresolvedRecordingDraft(for: session, paths: sessionPaths) != nil,
+                   session.state != .failed {
+                    session = Self.recordedPreparationFailed(session)
+                    try await store.save(session, expectedOwnerUserID: identity.userID)
+                }
                 paths[session.id] = sessionPaths
                 try? StagedDerivedMediaDeletion.recover(
                     session: session,
@@ -469,6 +495,38 @@ final class AnalysisSessionCoordinator {
         return paths
     }
 
+    func beginRecordedSourcePreparation(
+        _ preparation: CameraUploadPreparation
+    ) async throws -> UUID {
+        let identity = preparation.reservation.identity
+        let draft = preparation.draftPaths.draft
+        guard await userCore.currentIdentity() == identity,
+              cameraReservation == preparation.reservation,
+              draft.ownerUserID == identity.userID,
+              draft.userSessionGeneration == identity.generation else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+
+        let session = AnalysisSession.provisionalRecorded(
+            from: draft,
+            duration: preparation.provisionalDuration
+        )
+        let paths = try await store.createProvisional(session)
+        guard await userCore.currentIdentity() == identity,
+              cameraReservation == preparation.reservation else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+
+        sessions.insert(session, at: 0)
+        pathsBySessionID[session.id] = paths
+        recordedPreparations[session.id] = preparation
+        recordingFailureSessionID = nil
+        visibleSessionID = session.id
+        promoteCameraReservation(preparation.reservation, to: session.id)
+        await waitForScheduling()
+        return session.id
+    }
+
     func resumeAnalysis(sessionID: UUID) {
         if session(id: sessionID)?.state == .failed {
             retrySession(sessionID)
@@ -638,7 +696,11 @@ final class AnalysisSessionCoordinator {
     }
 
     func pauseForBackground() {
-        // Process-lifetime work continues while iOS permits it.
+        isApplicationForeground = false
+    }
+
+    func resumeAfterBackground() {
+        isApplicationForeground = true
     }
 
     func pauseForLogout() async {
@@ -744,7 +806,12 @@ final class AnalysisSessionCoordinator {
             return .released
         }
 
+        let hasRecordedPreparation = recordedPreparations[sessionID] != nil
+        let hasInterruptedRecordedPreparation = !hasRecordedPreparation
+            && unresolvedRecordingDraft(for: session, paths: paths) != nil
         var analysisStarted = session.resolvedSourceAvailability == .localFile
+            && !hasRecordedPreparation
+            && !hasInterruptedRecordedPreparation
         var progressPipeline: OrderedAnalysisProgressPipeline?
         var commitGate: AnalysisCommitGate?
         do {
@@ -761,6 +828,8 @@ final class AnalysisSessionCoordinator {
             session.failureKind = nil
             session.errorMessage = nil
             if session.resolvedSourceAvailability == .localFile,
+               !hasRecordedPreparation,
+               !hasInterruptedRecordedPreparation,
                session.overallFraction < 0.20 {
                 session.phase = .detectingBallHits
                 session.stageName = TennisVideoAnalysisStage.detectingBallHits.title
@@ -772,8 +841,20 @@ final class AnalysisSessionCoordinator {
                 capturedIdentity: identity,
                 lease: lease
             )
+            if hasInterruptedRecordedPreparation {
+                throw RecordedSourcePreparationError.writerFinalizationFailed
+            }
 
-            if session.resolvedSourceAvailability == .photoAsset {
+            if let recordedPreparation = recordedPreparations[sessionID] {
+                session = try await prepareRecordedSource(
+                    preparation: recordedPreparation,
+                    session: session,
+                    paths: paths,
+                    identity: identity,
+                    lease: lease
+                )
+                try await waitUntilForeground()
+            } else if session.resolvedSourceAvailability == .photoAsset {
                 session = try await prepareSource(
                     session: session,
                     paths: paths,
@@ -849,6 +930,19 @@ final class AnalysisSessionCoordinator {
                 )
                 return .stopped
             }
+            if let preparationError = workerError as? RecordedSourcePreparationError,
+               !preparationError.isRecoverable {
+                do {
+                    try await discardUnrecoverableRecording(
+                        sessionID: sessionID,
+                        capturedIdentity: identity,
+                        lease: lease
+                    )
+                    return .released
+                } catch {
+                    workerError = error
+                }
+            }
             if workerError as? AnalysisSessionCoordinatorError == .staleUser
                 || workerError as? AnalysisSessionStoreError == .staleWrite
                 || workerError as? AnalysisSessionPersistenceError == .candidateRestored {
@@ -907,6 +1001,148 @@ final class AnalysisSessionCoordinator {
            !completed.clips.isEmpty {
             completedSessionID = lease.sessionID
         }
+    }
+
+    private func prepareRecordedSource(
+        preparation: CameraUploadPreparation,
+        session: AnalysisSession,
+        paths: AnalysisSessionPaths,
+        identity: UserSessionIdentity,
+        lease: AnalysisExecutionLease
+    ) async throws -> AnalysisSession {
+        let draftPaths = preparation.draftPaths
+        let validationURL = fileManager.fileExists(atPath: draftPaths.output.path)
+            ? draftPaths.output
+            : paths.source
+        let prepared = try await recordedSourcePreparationService.prepare(
+            outputURL: validationURL,
+            finalizationHandle: preparation.finalizationHandle
+        )
+        guard await userCore.currentIdentity() == identity,
+              await isCurrentWorker(lease),
+              let current = self.session(id: session.id),
+              current.ownerUserID == identity.userID else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+
+        do {
+            if fileManager.fileExists(atPath: draftPaths.manifest.path) {
+                try await store.finalizeRecordedSourceByMoving(
+                    draftPaths.output,
+                    for: current,
+                    expectedOwnerUserID: identity.userID
+                )
+            } else if !fileManager.fileExists(atPath: paths.source.path) {
+                throw AnalysisSessionStoreError.invalidRecordingDraft
+            }
+
+            let metadata = PreparedVideoSource(
+                temporaryURL: paths.source,
+                duration: prepared.duration,
+                byteCount: prepared.byteCount,
+                modificationDate: prepared.modificationDate
+            )
+            let updated = Self.installing(metadata, in: current, state: .active)
+            try await persistAndReplace(
+                updated,
+                capturedIdentity: identity,
+                lease: lease
+            )
+            recordedPreparations[session.id] = nil
+            startRecordedThumbnail(
+                session: updated,
+                paths: paths,
+                requestedTime: prepared.thumbnailTime,
+                identity: identity
+            )
+            return updated
+        } catch {
+            if VideoSourcePreparationService.isCapacityError(error) {
+                throw VideoSourcePreparationError.insufficientStorage
+            }
+            throw error
+        }
+    }
+
+    private func startRecordedThumbnail(
+        session: AnalysisSession,
+        paths: AnalysisSessionPaths,
+        requestedTime: CMTime,
+        identity: UserSessionIdentity
+    ) {
+        guard let fileName = session.cardThumbnailFileName else { return }
+        let generate = recordedThumbnailGeneration
+        let task = Task { [weak self] in
+            defer { self?.thumbnailTasks[session.id] = nil }
+            guard let self,
+                  await self.userCore.currentIdentity() == identity,
+                  self.session(id: session.id)?.ownerUserID == identity.userID else {
+                return
+            }
+            try? await generate(
+                paths.source,
+                paths.thumbnails.appendingPathComponent(fileName),
+                requestedTime
+            )
+        }
+        thumbnailTasks[session.id] = task
+    }
+
+    private func waitUntilForeground() async throws {
+        while !isApplicationForeground {
+            try await Task.sleep(for: .milliseconds(50))
+            try Task.checkCancellation()
+        }
+    }
+
+    private func discardUnrecoverableRecording(
+        sessionID: UUID,
+        capturedIdentity: UserSessionIdentity,
+        lease: AnalysisExecutionLease
+    ) async throws {
+        guard await userCore.currentIdentity() == capturedIdentity,
+              await isCurrentWorker(lease),
+              session(id: sessionID)?.ownerUserID == capturedIdentity.userID else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+        try await store.delete(id: sessionID, ownerUserID: capturedIdentity.userID)
+        recordedPreparations[sessionID] = nil
+        thumbnailTasks.removeValue(forKey: sessionID)?.cancel()
+        sessions.removeAll { $0.id == sessionID }
+        pathsBySessionID[sessionID] = nil
+        if visibleSessionID == sessionID { visibleSessionID = nil }
+        recordingFailureSessionID = sessionID
+    }
+
+    private func unresolvedRecordingDraft(
+        for session: AnalysisSession,
+        paths: AnalysisSessionPaths
+    ) -> RecordingDraft? {
+        guard session.resolvedSourceAvailability == .localFile,
+              session.sourceFileName == "source.mov" else {
+            return nil
+        }
+        let manifest = paths.directory.appendingPathComponent(".recording-draft.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
+              draft.isValid(sessionID: session.id, ownerUserID: session.ownerUserID) else {
+            return nil
+        }
+        return draft
+    }
+
+    private static func recordedPreparationFailed(
+        _ session: AnalysisSession
+    ) -> AnalysisSession {
+        var failed = retainingReliableCounts(session)
+        failed.state = .failed
+        failed.phase = .preparingVideo
+        failed.failureKind = .preparing
+        failed.stageName = TennisVideoAnalysisStage.preparingVideo.title
+        failed.stageFraction = 0
+        failed.overallFraction = 0
+        failed.errorMessage = nil
+        return failed
     }
 
     private func prepareSource(

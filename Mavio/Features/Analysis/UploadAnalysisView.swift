@@ -85,6 +85,10 @@ struct UploadAnalysisView: View {
         } message: {
             Text("Allow photo library access in Settings to choose videos.")
         }
+        .onAppear(perform: leaveAfterUnrecoverableRecordingFailure)
+        .onChange(of: coordinator.recordingFailureSessionID) { _, _ in
+            leaveAfterUnrecoverableRecordingFailure()
+        }
     }
 
     private var navigationBar: some View {
@@ -95,6 +99,7 @@ struct UploadAnalysisView: View {
 
             HStack {
                 Button {
+                    coordinator.leaveSession(sessionID, destination: .home)
                     flow.showHome()
                 } label: {
                     Image(MavioUI.Assets.iconNavBack)
@@ -150,6 +155,11 @@ struct UploadAnalysisView: View {
             return
         }
         coordinator.retrySession(session.id)
+    }
+
+    private func leaveAfterUnrecoverableRecordingFailure() {
+        guard coordinator.recordingFailureSessionID == sessionID else { return }
+        flow.showHome()
     }
 }
 
