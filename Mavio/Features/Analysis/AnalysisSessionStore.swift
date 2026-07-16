@@ -480,7 +480,10 @@ actor AnalysisSessionStore {
                     RecordingDraft.self,
                     from: Data(contentsOf: manifest)
                   ),
-                  draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID) else {
+                  draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID),
+                  try fileType(
+                    at: directory.appendingPathComponent(draft.outputFileName)
+                  ) == .typeRegular else {
                 return nil
             }
             return RecordingDraftPaths(
@@ -599,9 +602,15 @@ actor AnalysisSessionStore {
                 try fileManager.removeItem(at: entry)
             }
             guard let sessionID = UUID(uuidString: directory.lastPathComponent) else { continue }
+            let canonicalOutput = directory.appendingPathComponent(
+                RecordingDraft.canonicalOutputFileName(for: sessionID)
+            )
+            if try fileType(at: canonicalOutput) == .typeSymbolicLink {
+                try fileManager.removeItem(at: canonicalOutput)
+            }
             let draftManifest = directory.appendingPathComponent(".recording-draft.json")
             if try fileType(at: draftManifest) == .typeRegular,
-               !hasValidRecordingDraft(
+               !hasRecoverableRecordingDraft(
                     in: directory,
                     sessionID: sessionID,
                     ownerUserID: ownerUserID
@@ -743,10 +752,11 @@ actor AnalysisSessionStore {
             return true
         }
 
-        let draftManifest = directory.appendingPathComponent(".recording-draft.json")
-        if let data = try? Data(contentsOf: draftManifest),
-           let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
-           draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID) {
+        if hasRecoverableRecordingDraft(
+            in: directory,
+            sessionID: sessionID,
+            ownerUserID: ownerUserID
+        ) {
             return true
         }
         return false
@@ -774,6 +784,22 @@ actor AnalysisSessionStore {
             return false
         }
         return draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID)
+    }
+
+    private func hasRecoverableRecordingDraft(
+        in directory: URL,
+        sessionID: UUID,
+        ownerUserID: String
+    ) -> Bool {
+        let manifest = directory.appendingPathComponent(".recording-draft.json")
+        guard (try? fileType(at: manifest)) == .typeRegular,
+              let data = try? Data(contentsOf: manifest),
+              let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
+              draft.isValid(sessionID: sessionID, ownerUserID: ownerUserID) else {
+            return false
+        }
+        let output = directory.appendingPathComponent(draft.outputFileName)
+        return (try? fileType(at: output)) == .typeRegular
     }
 
     private func applyStoragePolicy(to url: URL) throws {

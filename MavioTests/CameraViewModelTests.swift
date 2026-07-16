@@ -292,7 +292,7 @@ final class CameraViewModelTests: XCTestCase {
         let cases: [(CameraCaptureRuntimeEvent, RecordingTerminalReason, CameraToast?)] = [
             (.thermal(.critical), .criticalThermal, .recordingStoppedDeviceTooHot),
             (.terminal(RecordingTerminalEvent(reason: .microphoneLoss)), .microphoneLoss, .recordingStopped),
-            (.terminal(RecordingTerminalEvent(reason: .runtimeError)), .runtimeError, .recordingStopped),
+            (.terminal(RecordingTerminalEvent(reason: .runtimeError)), .runtimeError, nil),
         ]
 
         for (event, reason, toast) in cases {
@@ -354,7 +354,11 @@ final class CameraViewModelTests: XCTestCase {
         valid.timing.resume(duration: .milliseconds(200))
         await valid.waitForState(.terminal)
 
-        _ = try assertUpload(valid.model.output, toast: .recordingStopped)
+        let preparation = try assertUpload(valid.model.output, toast: nil)
+        XCTAssertEqual(
+            preparation.terminalEvent.toast,
+            .recordingStoppedIfValidOtherwiseRecordingFailed
+        )
         XCTAssertEqual(valid.analysis.removedDrafts.count, 0)
         XCTAssertEqual(valid.analysis.cancelledReservations.count, 0)
     }
@@ -370,7 +374,7 @@ final class CameraViewModelTests: XCTestCase {
         fixture.timing.resume(duration: .milliseconds(200))
         await fixture.waitForState(.terminal)
 
-        let preparation = try assertUpload(fixture.model.output, toast: .recordingStopped)
+        let preparation = try assertUpload(fixture.model.output, toast: nil)
         XCTAssertEqual(preparation.terminalEvent.reason, .runtimeError)
         XCTAssertEqual(fixture.capture.stopBoundaries.count, 1)
         XCTAssertEqual(fixture.capture.discardCount, 0)
@@ -546,7 +550,7 @@ final class CameraViewModelTests: XCTestCase {
         fixture.timing.resume(duration: .milliseconds(200))
         await fixture.waitForState(.terminal)
 
-        let preparation = try assertUpload(fixture.model.output, toast: .recordingStopped)
+        let preparation = try assertUpload(fixture.model.output, toast: nil)
         XCTAssertEqual(preparation.terminalEvent.reason, .writerFailure)
         XCTAssertEqual(
             preparation.provisionalDuration,
@@ -575,7 +579,7 @@ final class CameraViewModelTests: XCTestCase {
         fixture.timing.resume(duration: .milliseconds(200))
         await fixture.waitForState(.terminal)
 
-        let preparation = try assertUpload(fixture.model.output, toast: .recordingStopped)
+        let preparation = try assertUpload(fixture.model.output, toast: nil)
         XCTAssertEqual(preparation.terminalEvent.reason, .writerFailure)
         XCTAssertEqual(fixture.capture.discardCount, 0)
     }
@@ -595,7 +599,7 @@ final class CameraViewModelTests: XCTestCase {
 
         let closePreparation = try assertUpload(
             closeFixture.model.output,
-            toast: .recordingStopped
+            toast: nil
         )
         XCTAssertEqual(closePreparation.terminalEvent.reason, .writerFailure)
         XCTAssertEqual(closeFixture.capture.discardCount, 0)
@@ -614,7 +618,7 @@ final class CameraViewModelTests: XCTestCase {
 
         let disappearPreparation = try assertUpload(
             disappearFixture.model.output,
-            toast: .recordingStopped
+            toast: nil
         )
         XCTAssertEqual(disappearPreparation.terminalEvent.reason, .writerFailure)
         XCTAssertEqual(disappearFixture.capture.discardCount, 0)

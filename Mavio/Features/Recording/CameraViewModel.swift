@@ -797,7 +797,7 @@ final class CameraViewModel {
         case .recordingFailed:
             .recordingFailed
         case .recordingStoppedIfValidOtherwiseRecordingFailed:
-            .recordingStopped
+            nil
         }
     }
 

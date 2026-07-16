@@ -98,7 +98,7 @@ struct MainTabView: View {
                                         sessionID: id,
                                         coordinator: coordinator,
                                         flow: flow,
-                                        onRecordingFailurePresentation: {
+                                        onRecordingPresentation: {
                                             recordingIntegration.present($0)
                                         }
                                     )

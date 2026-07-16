@@ -4,6 +4,7 @@ import Foundation
 
 enum RecordedSourcePreparationError: Error, Equatable, Sendable {
     case writerFinalizationFailed
+    case writerFinalizationExpired
     case inspectionUnavailable
     case unreadableSource
     case noVideoTrack
@@ -11,7 +12,9 @@ enum RecordedSourcePreparationError: Error, Equatable, Sendable {
     case invalidDuration
 
     var isRecoverable: Bool {
-        self == .writerFinalizationFailed || self == .inspectionUnavailable
+        self == .writerFinalizationFailed
+            || self == .writerFinalizationExpired
+            || self == .inspectionUnavailable
     }
 }
 
@@ -61,6 +64,13 @@ struct RecordedSourcePreparationService: Sendable {
         outputURL: URL,
         finalizationHandle: RecordingFinalizationHandle
     ) async throws -> PreparedRecordedSource {
+        let outcome = try await awaitFinalization(finalizationHandle)
+        return try await prepare(outputURL: outputURL, finalizationOutcome: outcome)
+    }
+
+    func awaitFinalization(
+        _ finalizationHandle: RecordingFinalizationHandle
+    ) async throws -> RecordingFinalizationOutcome {
         let outcome: RecordingFinalizationOutcome
         do {
             outcome = try await finalizationHandle.value()
@@ -70,7 +80,13 @@ struct RecordedSourcePreparationService: Sendable {
             throw RecordedSourcePreparationError.writerFinalizationFailed
         }
         try Task.checkCancellation()
+        return outcome
+    }
 
+    func prepare(
+        outputURL: URL,
+        finalizationOutcome outcome: RecordingFinalizationOutcome
+    ) async throws -> PreparedRecordedSource {
         guard let writerCommonEnd = outcome.commonEndTime,
               Self.isPositiveFinite(writerCommonEnd) else {
             throw RecordedSourcePreparationError.invalidDuration

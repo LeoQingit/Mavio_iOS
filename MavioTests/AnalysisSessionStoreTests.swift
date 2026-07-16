@@ -602,6 +602,61 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: formalPartial.path))
     }
 
+    func testOrphanCleanupRemovesValidDraftWhenCanonicalOutputIsMissing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 11)
+        let draft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+
+        try await store.removeOrphanRecordingTemporaryFiles(
+            ownerUserID: identity.userID,
+            includingUncommittedOutputs: true
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.path))
+        let drafts = try await store.listRecordingDrafts(ownerUserID: identity.userID)
+        XCTAssertTrue(drafts.isEmpty)
+    }
+
+    func testOrphanCleanupRejectsSymlinkAndWrongOwnerDraftOutputsWithoutFollowingTargets() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let identity = UserSessionIdentity(userID: "user-a", generation: 11)
+        let symlinkDraft = try await store.createRecordingDraft(startedAt: Date(), identity: identity)
+        let target = root.appendingPathComponent("outside.mov")
+        try Data([9, 8, 7]).write(to: target)
+        try FileManager.default.createSymbolicLink(
+            at: symlinkDraft.output,
+            withDestinationURL: target
+        )
+
+        let wrongOwnerDraft = try await store.createRecordingDraft(
+            startedAt: Date().addingTimeInterval(1),
+            identity: identity
+        )
+        try Data([1, 2, 3]).write(to: wrongOwnerDraft.output)
+        let wrongOwner = RecordingDraft(
+            sessionID: wrongOwnerDraft.draft.sessionID,
+            ownerUserID: "user-b",
+            userSessionGeneration: identity.generation,
+            startedAt: wrongOwnerDraft.draft.startedAt
+        )
+        try JSONEncoder().encode(wrongOwner).write(to: wrongOwnerDraft.manifest, options: .atomic)
+
+        try await store.removeOrphanRecordingTemporaryFiles(
+            ownerUserID: identity.userID,
+            includingUncommittedOutputs: true
+        )
+
+        XCTAssertEqual(try Data(contentsOf: target), Data([9, 8, 7]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: symlinkDraft.directory.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: wrongOwnerDraft.directory.path))
+        let drafts = try await store.listRecordingDrafts(ownerUserID: identity.userID)
+        XCTAssertTrue(drafts.isEmpty)
+    }
+
     func testFailedSourceInstallRemovesPartialFile() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

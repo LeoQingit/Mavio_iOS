@@ -32,19 +32,19 @@ struct UploadAnalysisView: View {
     let sessionID: UUID
     let coordinator: AnalysisSessionCoordinator
     let flow: HomeAnalysisFlow
-    let onRecordingFailurePresentation: (CameraToast) -> Void
+    let onRecordingPresentation: (CameraToast) -> Void
     @State private var isPermissionAlertVisible = false
 
     init(
         sessionID: UUID,
         coordinator: AnalysisSessionCoordinator,
         flow: HomeAnalysisFlow,
-        onRecordingFailurePresentation: @escaping (CameraToast) -> Void = { _ in }
+        onRecordingPresentation: @escaping (CameraToast) -> Void = { _ in }
     ) {
         self.sessionID = sessionID
         self.coordinator = coordinator
         self.flow = flow
-        self.onRecordingFailurePresentation = onRecordingFailurePresentation
+        self.onRecordingPresentation = onRecordingPresentation
     }
 
     var body: some View {
@@ -98,9 +98,9 @@ struct UploadAnalysisView: View {
         } message: {
             Text("Allow photo library access in Settings to choose videos.")
         }
-        .onAppear(perform: handleUnrecoverableRecordingFailure)
-        .onChange(of: coordinator.recordingFailureSessionID) { _, _ in
-            handleUnrecoverableRecordingFailure()
+        .onAppear(perform: handleRecordingPresentation)
+        .onChange(of: coordinator.recordingPresentationSessionID) { _, _ in
+            handleRecordingPresentation()
         }
     }
 
@@ -171,11 +171,15 @@ struct UploadAnalysisView: View {
     }
 
     func handleUnrecoverableRecordingFailure() {
-        guard let presentation = coordinator.consumeRecordingFailurePresentation(
-            for: sessionID
-        ) else { return }
-        flow.showHome()
-        onRecordingFailurePresentation(presentation)
+        handleRecordingPresentation()
+    }
+
+    func handleRecordingPresentation() {
+        guard let presentation = coordinator.consumeRecordingPresentation(for: sessionID) else {
+            return
+        }
+        if presentation == .recordingFailed { flow.showHome() }
+        onRecordingPresentation(presentation)
     }
 }
 

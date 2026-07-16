@@ -5,6 +5,56 @@ import Observation
 import Photos
 import UIKit
 
+@MainActor
+struct RecordingFinalizationBackgroundTasks {
+    typealias Expiration = @MainActor @Sendable () -> Void
+    typealias End = @MainActor @Sendable () -> Void
+    typealias Begin = @MainActor @Sendable (@escaping Expiration) -> End?
+
+    let begin: Begin
+
+    init(_ begin: @escaping Begin) {
+        self.begin = begin
+    }
+
+    static let live = RecordingFinalizationBackgroundTasks { expiration in
+        let identifier = UIApplication.shared.beginBackgroundTask(
+            withName: "Recording finalization",
+            expirationHandler: {
+                Task { @MainActor in expiration() }
+            }
+        )
+        guard identifier != .invalid else { return nil }
+        return { UIApplication.shared.endBackgroundTask(identifier) }
+    }
+}
+
+@MainActor
+private final class RecordingFinalizationBackgroundWait {
+    let task: Task<RecordingFinalizationOutcome, any Error>
+    private(set) var expired = false
+    private var end: RecordingFinalizationBackgroundTasks.End?
+
+    init(task: Task<RecordingFinalizationOutcome, any Error>) {
+        self.task = task
+    }
+
+    func start(using backgroundTasks: RecordingFinalizationBackgroundTasks) {
+        end = backgroundTasks.begin { [weak self] in
+            guard let self else { return }
+            expired = true
+            task.cancel()
+            finish()
+        }
+    }
+
+    func finish() {
+        let end = end
+        self.end = nil
+        end?()
+    }
+}
+
 private final class AnalysisProgressInput: @unchecked Sendable {
     private let lock = NSLock()
     private let continuation: AsyncStream<TennisVideoAnalysisProgress>.Continuation
@@ -203,6 +253,8 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let sourcePreparationService: VideoSourcePreparationService
     @ObservationIgnored private let recordedSourcePreparationService: RecordedSourcePreparationService
     @ObservationIgnored private let recordingFinalizationRegistry: RecordingFinalizationRegistry
+    @ObservationIgnored private let recordingFinalizationBackgroundTasks:
+        RecordingFinalizationBackgroundTasks
     @ObservationIgnored private let recordedPromotionApplicationPreparation:
         RecordedPromotionApplicationPreparation
     @ObservationIgnored private let recordedAnalysisStartPreparation:
@@ -228,7 +280,14 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private var isApplicationForeground = true
     @ObservationIgnored private var foregroundGeneration: UInt64 = 0
 
-    private(set) var recordingFailureSessionID: UUID?
+    private(set) var recordingPresentationSessionID: UUID?
+    private var recordingPresentationToast: CameraToast?
+
+    var recordingFailureSessionID: UUID? {
+        recordingPresentationToast == .recordingFailed
+            ? recordingPresentationSessionID
+            : nil
+    }
 
     init(
         store: AnalysisSessionStore = AnalysisSessionStore(),
@@ -239,6 +298,7 @@ final class AnalysisSessionCoordinator {
         ),
         recordedSourcePreparationService: RecordedSourcePreparationService = RecordedSourcePreparationService(),
         recordingFinalizationRegistry: RecordingFinalizationRegistry = .shared,
+        recordingFinalizationBackgroundTasks: RecordingFinalizationBackgroundTasks = .live,
         recordedPromotionApplicationPreparation: @escaping
             RecordedPromotionApplicationPreparation = {},
         recordedAnalysisStartPreparation: @escaping RecordedAnalysisStartPreparation = {},
@@ -278,6 +338,7 @@ final class AnalysisSessionCoordinator {
         self.sourcePreparationService = sourcePreparationService
         self.recordedSourcePreparationService = recordedSourcePreparationService
         self.recordingFinalizationRegistry = recordingFinalizationRegistry
+        self.recordingFinalizationBackgroundTasks = recordingFinalizationBackgroundTasks
         self.recordedPromotionApplicationPreparation = recordedPromotionApplicationPreparation
         self.recordedAnalysisStartPreparation = recordedAnalysisStartPreparation
         self.recordedDraftRecoveryPostCreatePreparation =
@@ -617,7 +678,15 @@ final class AnalysisSessionCoordinator {
                 generation: draft.finalizationOwnerGeneration
             )
         )
-        let paths = try await store.createProvisional(session)
+        let paths: AnalysisSessionPaths
+        do {
+            paths = try await store.createProvisional(session)
+        } catch {
+            if (try? await store.load(id: session.id, ownerUserID: identity.userID)) == nil {
+                await releaseCameraReservationAfterProvisionalFailure(preparation.reservation)
+            }
+            throw error
+        }
         do {
             guard await userCore.currentIdentity() == identity,
                   cameraReservation == preparation.reservation else {
@@ -631,7 +700,7 @@ final class AnalysisSessionCoordinator {
         sessions.insert(session, at: 0)
         pathsBySessionID[session.id] = paths
         recordedPreparations[session.id] = preparation
-        recordingFailureSessionID = nil
+        clearRecordingPresentation()
         visibleSessionID = session.id
         let promoted = await promoteCameraReservation(preparation.reservation, to: session.id)
         let currentIdentity = await userCore.currentIdentity()
@@ -641,6 +710,23 @@ final class AnalysisSessionCoordinator {
             throw AnalysisSessionCoordinatorError.staleUser
         }
         return session.id
+    }
+
+    private func releaseCameraReservationAfterProvisionalFailure(
+        _ reservation: AnalysisCameraReservation
+    ) async {
+        let task = enqueueSchedulerOperation { coordinator in
+            guard coordinator.cameraReservation == reservation else { return }
+            coordinator.cameraReservation = nil
+            guard await coordinator.userCore.currentIdentity() == reservation.identity else {
+                await coordinator.apply(await coordinator.scheduler.logout())
+                return
+            }
+            await coordinator.apply(
+                await coordinator.scheduler.cancelCameraReservation(token: reservation.token)
+            )
+        }
+        await task.value
     }
 
     func resumeAnalysis(sessionID: UUID) {
@@ -778,8 +864,14 @@ final class AnalysisSessionCoordinator {
 
     func consumeRecordingFailurePresentation(for sessionID: UUID) -> CameraToast? {
         guard recordingFailureSessionID == sessionID else { return nil }
-        recordingFailureSessionID = nil
-        return .recordingFailed
+        return consumeRecordingPresentation(for: sessionID)
+    }
+
+    func consumeRecordingPresentation(for sessionID: UUID) -> CameraToast? {
+        guard recordingPresentationSessionID == sessionID,
+              let toast = recordingPresentationToast else { return nil }
+        clearRecordingPresentation()
+        return toast
     }
 
     func currentPhotoLibraryAuthorization() -> PhotoLibraryAuthorization {
@@ -957,7 +1049,7 @@ final class AnalysisSessionCoordinator {
         pathsBySessionID = [:]
         visibleSessionID = nil
         completedSessionID = nil
-        recordingFailureSessionID = nil
+        clearRecordingPresentation()
     }
 
     private func runSession(lease: AnalysisExecutionLease) async {
@@ -1220,11 +1312,11 @@ final class AnalysisSessionCoordinator {
         let validationURL = fileManager.fileExists(atPath: draftPaths.output.path)
             ? draftPaths.output
             : paths.source
-        let prepared = try await recordedSourcePreparationService.prepare(
+        let prepared = try await prepareRecordedFinalization(
             outputURL: validationURL,
-            finalizationHandle: preparation.finalizationHandle
+            handle: preparation.finalizationHandle
         )
-        return try await formalizeRecordedSource(
+        let updated = try await formalizeRecordedSource(
             prepared,
             draft: draftPaths.draft,
             inputURL: draftPaths.output,
@@ -1233,6 +1325,14 @@ final class AnalysisSessionCoordinator {
             identity: identity,
             lease: lease
         )
+        if preparation.terminalEvent.toast == .recordingStoppedIfValidOtherwiseRecordingFailed {
+            try await publishRecordingStopped(
+                for: updated,
+                capturedIdentity: identity,
+                lease: lease
+            )
+        }
+        return updated
     }
 
     private func prepareInterruptedRecordedSource(
@@ -1256,9 +1356,9 @@ final class AnalysisSessionCoordinator {
             recordingIdentity: recordingIdentity,
             requestingIdentity: identity
         ) {
-            prepared = try await recordedSourcePreparationService.prepare(
+            prepared = try await prepareRecordedFinalization(
                 outputURL: validationURL,
-                finalizationHandle: handle
+                handle: handle
             )
         } else {
             prepared = try await recordedSourcePreparationService.prepareFinalizedFile(
@@ -1273,6 +1373,38 @@ final class AnalysisSessionCoordinator {
             paths: paths,
             identity: identity,
             lease: lease
+        )
+    }
+
+    private func prepareRecordedFinalization(
+        outputURL: URL,
+        handle: RecordingFinalizationHandle
+    ) async throws -> PreparedRecordedSource {
+        let outcome: RecordingFinalizationOutcome
+        if handle.isCompleted {
+            outcome = try await recordedSourcePreparationService.awaitFinalization(handle)
+        } else {
+            let task = Task {
+                try await recordedSourcePreparationService.awaitFinalization(handle)
+            }
+            let wait = RecordingFinalizationBackgroundWait(task: task)
+            wait.start(using: recordingFinalizationBackgroundTasks)
+            defer { wait.finish() }
+            do {
+                outcome = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+            } catch is CancellationError where wait.expired {
+                throw RecordedSourcePreparationError.writerFinalizationExpired
+            } catch {
+                throw error
+            }
+        }
+        return try await recordedSourcePreparationService.prepare(
+            outputURL: outputURL,
+            finalizationOutcome: outcome
         )
     }
 
@@ -1370,6 +1502,31 @@ final class AnalysisSessionCoordinator {
         thumbnailTasks[session.id] = task
     }
 
+    private func publishRecordingStopped(
+        for expectedSession: AnalysisSession,
+        capturedIdentity: UserSessionIdentity,
+        lease: AnalysisExecutionLease
+    ) async throws {
+        guard await isCurrentWorker(lease),
+              !isWorkerCancelled(lease),
+              session(id: expectedSession.id) == expectedSession,
+              expectedSession.ownerUserID == capturedIdentity.userID else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+        guard await userCore.currentIdentity() == capturedIdentity,
+              !isWorkerCancelled(lease),
+              session(id: expectedSession.id) == expectedSession else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+        recordingPresentationSessionID = expectedSession.id
+        recordingPresentationToast = .recordingStopped
+    }
+
+    private func clearRecordingPresentation() {
+        recordingPresentationSessionID = nil
+        recordingPresentationToast = nil
+    }
+
     private func waitForRecordedAnalysisStart(
         expectedSession: AnalysisSession,
         capturedIdentity: UserSessionIdentity,
@@ -1414,7 +1571,8 @@ final class AnalysisSessionCoordinator {
         sessions.removeAll { $0.id == sessionID }
         pathsBySessionID[sessionID] = nil
         if visibleSessionID == sessionID { visibleSessionID = nil }
-        recordingFailureSessionID = sessionID
+        recordingPresentationSessionID = sessionID
+        recordingPresentationToast = .recordingFailed
     }
 
     private func unresolvedRecordingDraft(
