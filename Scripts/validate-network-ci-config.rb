@@ -193,6 +193,9 @@ G2A_REQUIRED_SHELL_FUNCTIONS = %w[
   assert_ios_app_xctest_executed
   assert_ios_package_swift_tests_executed
   ios_package_required_swift_test_filters
+  phase_ios_app_coverage
+  phase_ios_app_network_wiring_tests
+  phase_ios_package_tests
 ].freeze
 IOS_APP_REAL_BACKEND_CONFIGURATION_REQUIRED_TESTS = [
   "testLoadRequiresExplicitVerificationCodeByDefault()",
@@ -1642,6 +1645,28 @@ def assert_required_test_registry_mutation_behavior
   assert(accepted_alternate_definitions.empty?,
          "alternate ios_package_required_swift_test_filters definition(s) accepted: " \
            "#{accepted_alternate_definitions.join(", ")}")
+  phase_override_mutations = [
+    [unit_body, "phase_ios_package_tests"],
+    [unit_body, "phase_ios_app_network_wiring_tests"],
+    [coverage_body, "phase_ios_app_coverage"]
+  ]
+  accepted_phase_overrides = phase_override_mutations.each_with_object([]) do |(body, name), accepted|
+    guard_omitting_override = <<~BASH
+
+      #{name}() {
+        :
+      }
+    BASH
+    mutated_body = body + guard_omitting_override
+    _stdout, stderr, status = Open3.capture3("bash", "-n", stdin_data: mutated_body)
+    assert(status.success?, "#{name} duplicate override mutation must be valid Bash: #{stderr}")
+    rejected = exits_with_status?(1) do
+      extract_shell_function(mutated_body, name)
+    end
+    accepted << name unless rejected
+  end
+  assert(accepted_phase_overrides.empty?,
+         "duplicate guard-omitting phase override(s) accepted: #{accepted_phase_overrides.join(", ")}")
   accepted_separator_controls = []
   registries.select { |registry| registry.fetch(:format) == :ruby_map }.each do |registry|
     identities = parse_required_test_registry(
