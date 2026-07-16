@@ -104,6 +104,13 @@ struct RecordingTimeline: Sendable {
         return selected
     }
 
+    @discardableResult
+    mutating func expireStartup() -> Bool {
+        guard start == nil, !startupTimedOut else { return false }
+        startupTimedOut = true
+        return true
+    }
+
     func normalizedTime(
         for track: RecordingMediaTrack,
         sourceTime: CMTime

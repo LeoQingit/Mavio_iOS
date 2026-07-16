@@ -655,6 +655,80 @@ final class CameraCaptureServiceTests: XCTestCase {
         await graph.cleanup()
     }
 
+    func testProductionGraphRouteChangeReselectsRearBuiltInBeforeReportingLoss() async throws {
+        let rear = CameraMicrophoneCandidate(
+            id: "rear",
+            isBuiltIn: true,
+            isDefaultBuiltIn: false,
+            orientation: .back
+        )
+        let notificationCenter = NotificationCenter()
+        let audioSession = AVAudioSession.sharedInstance()
+        let hardware = CameraCaptureHardwareProbe(microphones: [rear])
+        let graph = CameraCaptureGraph(
+            outputURLForDraft: { _ in URL(fileURLWithPath: "/tmp/camera-route.mov") },
+            audioSession: audioSession,
+            notificationCenter: notificationCenter,
+            encoderWarmup: successfulEncoderWarmup(),
+            hardware: hardware
+        )
+        var events: [CameraCaptureGraphEvent] = []
+        graph.eventHandler = { events.append($0) }
+        try await graph.activate(
+            configuration: CameraCaptureGraphConfiguration(
+                recording: makeConfiguration(),
+                orientation: .landscapeRight,
+                zoom: 1
+            )
+        )
+
+        notificationCenter.post(
+            name: AVAudioSession.routeChangeNotification,
+            object: audioSession
+        )
+
+        XCTAssertEqual(hardware.selectedMicrophones, [rear, rear])
+        XCTAssertFalse(events.contains(.microphoneRouteLost))
+        await graph.cleanup()
+    }
+
+    func testProductionGraphRouteChangeReportsLossWhenBuiltInReselectionFails() async throws {
+        let rear = CameraMicrophoneCandidate(
+            id: "rear",
+            isBuiltIn: true,
+            isDefaultBuiltIn: false,
+            orientation: .back
+        )
+        let notificationCenter = NotificationCenter()
+        let audioSession = AVAudioSession.sharedInstance()
+        let hardware = CameraCaptureHardwareProbe(microphones: [rear])
+        let graph = CameraCaptureGraph(
+            outputURLForDraft: { _ in URL(fileURLWithPath: "/tmp/camera-route-failure.mov") },
+            audioSession: audioSession,
+            notificationCenter: notificationCenter,
+            encoderWarmup: successfulEncoderWarmup(),
+            hardware: hardware
+        )
+        var events: [CameraCaptureGraphEvent] = []
+        graph.eventHandler = { events.append($0) }
+        try await graph.activate(
+            configuration: CameraCaptureGraphConfiguration(
+                recording: makeConfiguration(),
+                orientation: .landscapeRight,
+                zoom: 1
+            )
+        )
+        hardware.failNextMicrophoneSelection()
+
+        notificationCenter.post(
+            name: AVAudioSession.routeChangeNotification,
+            object: audioSession
+        )
+
+        XCTAssertEqual(Array(events.suffix(1)), [.microphoneRouteLost])
+        await graph.cleanup()
+    }
+
     func testProductionGraphCleansEveryPartialHardwareActivationFailure() async {
         for failure in CameraCaptureHardwareProbe.FailurePoint.allCases {
             let hardware = CameraCaptureHardwareProbe(
@@ -888,10 +962,232 @@ final class CameraCaptureServiceTests: XCTestCase {
         )
         for _ in 0..<100 where events.values.count < 2 { await Task.yield() }
 
-        XCTAssertEqual(events.values, [.previewFrame, .captureFailed])
+        XCTAssertEqual(
+            events.values,
+            [
+                .previewFrame,
+                .terminal(RecordingTerminalEvent(reason: .startupFailure)),
+            ]
+        )
         XCTAssertTrue(events.deliveryWasOnMainThread)
         XCTAssertTrue(failureWriter.videoSamples.isEmpty)
         XCTAssertTrue(failureWriter.audioSamples.isEmpty)
+    }
+
+    func testSamplePipelineArbitratesCommonStartAndWriterFailureBeforeMainActorDelivery() async throws {
+        let writer = CameraSampleWriterProbe()
+        let events = CameraGraphEventProbe()
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in writer.makeWriter() }
+        )
+        pipeline.setEventHandler { events.append($0) }
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-boundary-arbitration.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+
+        XCTAssertNil(
+            pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(10)),
+                track: .video
+            )
+        )
+        XCTAssertNotNil(
+            pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(10.25)),
+                track: .audio
+            )
+        )
+        XCTAssertNotNil(
+            pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(10.25)),
+                track: .video
+            )
+        )
+        writer.failNextVideoAppend()
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(10.5)),
+            track: .video
+        )
+
+        let stateBeforeMainActorDelivery = pipeline.recordingBoundaryState
+        let userStopWinner = pipeline.acceptTerminalEvent(
+            RecordingTerminalEvent(reason: .userStop)
+        )
+
+        XCTAssertEqual(stateBeforeMainActorDelivery.commonStartHostTime, time(10.25))
+        XCTAssertEqual(
+            stateBeforeMainActorDelivery.terminalEvent,
+            RecordingTerminalEvent(reason: .writerFailure)
+        )
+        XCTAssertEqual(userStopWinner.reason, .writerFailure)
+
+        for _ in 0..<100 where !events.values.contains(
+            .terminal(RecordingTerminalEvent(reason: .writerFailure))
+        ) {
+            await Task.yield()
+        }
+        XCTAssertTrue(events.values.contains(.recordingStarted(time(10.25))))
+        XCTAssertTrue(
+            events.values.contains(.terminal(RecordingTerminalEvent(reason: .writerFailure)))
+        )
+        pipeline.discard(boundary: time(11))
+    }
+
+    func testSamplePipelineStartupDeadlineExpiresWithoutAnotherSample() async throws {
+        let sleeper = CameraCaptureStartupSleeper()
+        let writer = CameraSampleWriterProbe()
+        let events = CameraGraphEventProbe()
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in writer.makeWriter() },
+            startupSleep: { duration in try await sleeper.sleep(duration) }
+        )
+        pipeline.setEventHandler { events.append($0) }
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-no-sample-timeout.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        await sleeper.waitUntilScheduled()
+
+        let durations = await sleeper.scheduledDurations()
+        XCTAssertEqual(durations, [.seconds(3)])
+        await sleeper.expire()
+        for _ in 0..<100 where events.values.isEmpty { await Task.yield() }
+
+        XCTAssertEqual(
+            pipeline.recordingBoundaryState.terminalEvent,
+            RecordingTerminalEvent(reason: .startupFailure)
+        )
+        XCTAssertEqual(
+            events.values,
+            [.terminal(RecordingTerminalEvent(reason: .startupFailure))]
+        )
+        XCTAssertTrue(writer.videoSamples.isEmpty)
+        XCTAssertTrue(writer.audioSamples.isEmpty)
+        pipeline.discard(boundary: time(4))
+    }
+
+    func testSamplePipelineCancelsStartupDeadlineOnCommonStartStopDiscardAndReset() async throws {
+        let commonStartSleeper = CameraCaptureStartupSleeper()
+        let commonStartPipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in CameraSampleWriterProbe().makeWriter() },
+            startupSleep: { duration in try await commonStartSleeper.sleep(duration) }
+        )
+        try commonStartPipeline.resetForActivation(masterClock: nil)
+        try commonStartPipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-common-start-cancel.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        await commonStartSleeper.waitUntilScheduled()
+        _ = commonStartPipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .video
+        )
+        _ = commonStartPipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .audio
+        )
+        _ = commonStartPipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .video
+        )
+        await commonStartSleeper.waitUntilCancelled()
+
+        let stopSleeper = CameraCaptureStartupSleeper()
+        let stopPipeline = CameraCaptureSamplePipeline(
+            writerFactory: { _, _ in CameraSampleWriterProbe().makeWriter() },
+            startupSleep: { duration in try await stopSleeper.sleep(duration) }
+        )
+        try stopPipeline.resetForActivation(masterClock: nil)
+        try stopPipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-stop-cancel.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        await stopSleeper.waitUntilScheduled()
+        XCTAssertNotNil(stopPipeline.requestStop(boundary: time(1)))
+        await stopSleeper.waitUntilCancelled()
+
+        let discardSleeper = CameraCaptureStartupSleeper()
+        let discardPipeline = CameraCaptureSamplePipeline(
+            writerFactory: { _, _ in CameraSampleWriterProbe().makeWriter() },
+            startupSleep: { duration in try await discardSleeper.sleep(duration) }
+        )
+        try discardPipeline.resetForActivation(masterClock: nil)
+        try discardPipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-discard-cancel.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        await discardSleeper.waitUntilScheduled()
+        discardPipeline.discard(boundary: time(1))
+        await discardSleeper.waitUntilCancelled()
+
+        let resetSleeper = CameraCaptureStartupSleeper()
+        let resetPipeline = CameraCaptureSamplePipeline(
+            writerFactory: { _, _ in CameraSampleWriterProbe().makeWriter() },
+            startupSleep: { duration in try await resetSleeper.sleep(duration) }
+        )
+        try resetPipeline.resetForActivation(masterClock: nil)
+        try resetPipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-reset-cancel.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        await resetSleeper.waitUntilScheduled()
+        try resetPipeline.resetForActivation(masterClock: nil)
+        await resetSleeper.waitUntilCancelled()
+
+        XCTAssertNil(commonStartPipeline.recordingBoundaryState.terminalEvent)
+        let commonStartCancellations = await commonStartSleeper.cancellationCount()
+        let stopCancellations = await stopSleeper.cancellationCount()
+        let discardCancellations = await discardSleeper.cancellationCount()
+        let resetCancellations = await resetSleeper.cancellationCount()
+        XCTAssertEqual(commonStartCancellations, 1)
+        XCTAssertEqual(stopCancellations, 1)
+        XCTAssertEqual(discardCancellations, 1)
+        XCTAssertEqual(resetCancellations, 1)
+        commonStartPipeline.discard(boundary: time(2))
+    }
+
+    func testSamplePipelineDropsQueuedReadinessFromPreviousActivationGeneration() async throws {
+        let events = CameraGraphEventProbe()
+        let pipeline = CameraCaptureSamplePipeline(hostTimeConverter: .identity)
+        pipeline.setEventHandler { events.append($0) }
+        try pipeline.resetForActivation(masterClock: nil)
+
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(1)),
+            track: .audio
+        )
+        try pipeline.resetForActivation(masterClock: nil)
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertTrue(events.values.isEmpty)
+
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(2)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(2)),
+            track: .audio
+        )
+        for _ in 0..<100 where events.values.count < 2 { await Task.yield() }
+
+        XCTAssertEqual(events.values, [.previewFrame, .microphoneWarm])
     }
 
     func testMicrophoneSelectionPrefersRearBuiltInAndFallsBackOnlyToDefaultBuiltIn() {
@@ -1024,6 +1320,34 @@ final class CameraCaptureServiceTests: XCTestCase {
 
         XCTAssertTrue(service.isReady)
         XCTAssertEqual(events, [.rebuilding, .recovered])
+    }
+
+    func testRebuildInvalidatesOldReadinessBeforeAsyncGraphWorkBegins() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = try await makeReadyService(graph: graph)
+        var events: [CameraCaptureRuntimeEvent] = []
+        service.runtimeEventHandler = { events.append($0) }
+        graph.suspendRebuild = true
+        graph.queueGenerationBound(.previewFrame)
+        graph.queueGenerationBound(.microphoneWarm)
+
+        graph.emit(.mediaServicesReset)
+        await graph.waitUntilRebuildStarted()
+        graph.deliverGenerationBoundEvents()
+        graph.releaseRebuild()
+        graph.emit(.encoderReady)
+        for _ in 0..<100 where graph.rebuildReturnCount == 0 { await Task.yield() }
+        for _ in 0..<100 where events.contains(.recovered) == false { await Task.yield() }
+
+        XCTAssertFalse(events.contains(.recovered))
+        XCTAssertFalse(service.isReady)
+
+        graph.emit(.previewFrame)
+        graph.emit(.microphoneWarm)
+        for _ in 0..<100 where !events.contains(.recovered) { await Task.yield() }
+
+        XCTAssertTrue(events.contains(.recovered))
+        XCTAssertTrue(service.isReady)
     }
 
     func testRebuildTimeoutCoversHungGraphAndCancelsAttempt() async throws {
@@ -1398,6 +1722,19 @@ final class CameraCaptureServiceTests: XCTestCase {
 
         XCTAssertNil(handle)
         XCTAssertTrue(graph.stopBoundaries.isEmpty)
+        XCTAssertFalse(service.isRecording)
+    }
+
+    func testStopUsesCaptureBoundaryCommonStartBeforeRuntimeDelivery() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = try await makeReadyService(graph: graph)
+        try service.startRecording(draft: makeDraft())
+        graph.establishCommonStart(at: time(10.25))
+
+        let handle = service.stop(boundary: time(11))
+
+        XCTAssertNotNil(handle)
+        XCTAssertEqual(graph.stopBoundaries, [time(11)])
         XCTAssertFalse(service.isRecording)
     }
 
@@ -1936,6 +2273,7 @@ final class CameraCaptureServiceTests: XCTestCase {
 @MainActor
 private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
     var eventHandler: ((CameraCaptureGraphEvent) -> Void)?
+    var recordingBoundaryState = RecordingCaptureBoundaryState()
     private(set) var cleanupCount = 0
     private(set) var startedDrafts: [RecordingDraft] = []
     private(set) var discardCount = 0
@@ -1954,6 +2292,11 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
     var onRebuildCancelled: (() -> Void)?
     private(set) var activationCancellationCount = 0
     private(set) var rebuildCancellationCount = 0
+    private(set) var rebuildReturnCount = 0
+    private var readinessDeliveryGeneration = 0
+    private var queuedGenerationEvents: [(Int, CameraCaptureGraphEvent)] = []
+    private var rebuildStarted = false
+    private var rebuildStartedWaiters: [CheckedContinuation<Void, Never>] = []
     private var activationContinuation: CheckedContinuation<Void, Never>?
     private var rebuildContinuation: CheckedContinuation<Void, Never>?
     private let stopWriter = RecordingWriter<Int>(
@@ -1995,11 +2338,32 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
         stopBoundaries.append(boundary)
         return stopWriter.requestStop(boundary: boundary)
     }
+
+    func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent {
+        if let accepted = recordingBoundaryState.terminalEvent { return accepted }
+        recordingBoundaryState = RecordingCaptureBoundaryState(
+            commonStartHostTime: recordingBoundaryState.commonStartHostTime,
+            terminalEvent: candidate
+        )
+        return candidate
+    }
+
+    func establishCommonStart(at hostTime: CMTime) {
+        recordingBoundaryState = RecordingCaptureBoundaryState(
+            commonStartHostTime: hostTime,
+            terminalEvent: recordingBoundaryState.terminalEvent
+        )
+    }
     func discard() {
         discardCount += 1
     }
     func rebuild(configuration: CameraCaptureGraphConfiguration) async throws {
+        defer { rebuildReturnCount += 1 }
         rebuiltConfigurations.append(configuration)
+        rebuildStarted = true
+        let waiters = rebuildStartedWaiters
+        rebuildStartedWaiters.removeAll()
+        waiters.forEach { $0.resume() }
         onRebuildStarted?()
         if let rebuildError { throw rebuildError }
         if waitForRebuildCancellation {
@@ -2017,6 +2381,23 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
         await withCheckedContinuation { continuation in
             rebuildContinuation = continuation
         }
+    }
+    func invalidateReadinessGeneration() {
+        readinessDeliveryGeneration += 1
+    }
+    func queueGenerationBound(_ event: CameraCaptureGraphEvent) {
+        queuedGenerationEvents.append((readinessDeliveryGeneration, event))
+    }
+    func deliverGenerationBoundEvents() {
+        let queued = queuedGenerationEvents
+        queuedGenerationEvents.removeAll()
+        for (generation, event) in queued where generation == readinessDeliveryGeneration {
+            eventHandler?(event)
+        }
+    }
+    func waitUntilRebuildStarted() async {
+        if rebuildStarted { return }
+        await withCheckedContinuation { rebuildStartedWaiters.append($0) }
     }
     func setZoom(_ zoom: CGFloat) throws {
         zoomValues.append(zoom)
@@ -2171,6 +2552,7 @@ private final class CameraSampleWriterProbe: @unchecked Sendable {
     private var storedEndSessionTime: CMTime?
     private var storedEvents: [String] = []
     private var storedFinishWritingCallCount = 0
+    private var shouldFailNextVideoAppend = false
     private var finishCompletion: (@Sendable (
         Result<Void, RecordingWriterFinalizationError>
     ) -> Void)?
@@ -2208,6 +2590,10 @@ private final class CameraSampleWriterProbe: @unchecked Sendable {
         completion?(.success(()))
     }
 
+    func failNextVideoAppend() {
+        lock.withLock { shouldFailNextVideoAppend = true }
+    }
+
     func makeWriter() -> RecordingWriter<CMSampleBuffer> {
         RecordingWriter(
             videoInput: RecordingWriterInput(
@@ -2216,8 +2602,12 @@ private final class CameraSampleWriterProbe: @unchecked Sendable {
                     lock.withLock {
                         storedVideoSamples.append(sample)
                         storedEvents.append("append-video")
+                        if shouldFailNextVideoAppend {
+                            shouldFailNextVideoAppend = false
+                            return false
+                        }
+                        return true
                     }
-                    return true
                 },
                 markAsFinished: { [self] in
                     lock.withLock { storedEvents.append("finish-video") }
@@ -2255,6 +2645,48 @@ private final class CameraSampleWriterProbe: @unchecked Sendable {
                 }
             )
         )
+    }
+}
+
+private actor CameraCaptureStartupSleeper {
+    private var durations: [Duration] = []
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var continuation: CheckedContinuation<Void, any Error>?
+    private var cancellations = 0
+
+    func sleep(_ duration: Duration) async throws {
+        durations.append(duration)
+        let pendingWaiters = waiters
+        waiters.removeAll()
+        pendingWaiters.forEach { $0.resume() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation = $0 }
+        } onCancel: {
+            Task { await self.cancel() }
+        }
+    }
+
+    func waitUntilScheduled() async {
+        if continuation != nil { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func scheduledDurations() -> [Duration] { durations }
+    func cancellationCount() -> Int { cancellations }
+
+    func waitUntilCancelled() async {
+        while cancellations == 0 { await Task.yield() }
+    }
+
+    func expire() {
+        continuation?.resume()
+        continuation = nil
+    }
+
+    private func cancel() {
+        cancellations += 1
+        continuation?.resume(throwing: CancellationError())
+        continuation = nil
     }
 }
 
@@ -2559,8 +2991,9 @@ private final class CameraCaptureHardwareProbe: CameraCaptureHardwareConfiguring
         case captureConfiguration
     }
 
-    private let microphones: [CameraMicrophoneCandidate]
+    private var microphones: [CameraMicrophoneCandidate]
     private let failurePoint: FailurePoint?
+    private var shouldFailNextMicrophoneSelection = false
     private(set) var audioConfigurations: [CameraCaptureAudioConfiguration] = []
     private(set) var selectedMicrophones: [CameraMicrophoneCandidate] = []
     private(set) var captureConfigurations: [CameraCaptureGraphConfiguration] = []
@@ -2584,11 +3017,19 @@ private final class CameraCaptureHardwareProbe: CameraCaptureHardwareConfiguring
         microphones
     }
 
+    func failNextMicrophoneSelection() {
+        shouldFailNextMicrophoneSelection = true
+    }
+
     func selectMicrophone(
         _ microphone: CameraMicrophoneCandidate,
         channelCount: Int
     ) throws {
         selectedMicrophones.append(microphone)
+        if shouldFailNextMicrophoneSelection {
+            shouldFailNextMicrophoneSelection = false
+            throw TestFailure.activation
+        }
         if failurePoint == .microphoneSelection { throw TestFailure.activation }
     }
 

@@ -27,6 +27,33 @@ final class CameraViewModelTests: XCTestCase {
         XCTAssertEqual(fixture.capture.prepareCount, 1)
     }
 
+    func testOverallInitializationDeadlineIncludesReservationAndFencesLateCompletions() async {
+        let fixture = CameraViewModelFixture()
+        fixture.capture.suspendPreparation = true
+        fixture.analysis.suspendReservation = true
+        fixture.model.enter()
+        await fixture.capture.waitUntilPreparationStarted()
+        await fixture.analysis.waitUntilReservationStarted()
+        await fixture.timing.waitUntilPending(.seconds(5))
+
+        fixture.timing.resume(duration: .seconds(5))
+        await fixture.waitForExitSleep()
+
+        XCTAssertEqual(fixture.model.state, .exiting)
+        fixture.capture.finishPreparation()
+        fixture.analysis.finishReservation()
+        for _ in 0..<100 where fixture.analysis.cancelledReservations.isEmpty {
+            await Task.yield()
+        }
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+
+        assertHome(fixture.model.output, toast: .cameraUnavailable)
+        XCTAssertEqual(fixture.capture.cleanupCount, 1)
+        XCTAssertEqual(fixture.analysis.cancelledReservations, [fixture.analysis.reservation])
+        XCTAssertEqual(fixture.analysis.beginReservationCount, 1)
+    }
+
     func testCloseDuringInitializationWinsAndReleasesLateReservationExactlyOnce() async {
         let fixture = CameraViewModelFixture()
         fixture.capture.suspendPreparation = true
@@ -455,6 +482,100 @@ final class CameraViewModelTests: XCTestCase {
         )
     }
 
+    func testCaptureBoundaryCommonStartAndWriterFailureBeatBackgroundBeforeDelivery() async throws {
+        let fixture = CameraViewModelFixture()
+        let startTap = CMTime(seconds: 10, preferredTimescale: 600)
+        let commonStart = CMTime(seconds: 10.25, preferredTimescale: 600)
+        let stop = CMTime(seconds: 11, preferredTimescale: 600)
+        await fixture.enterPreview()
+        fixture.clock.hostTime = startTap
+        fixture.model.recordButtonTapped()
+        await fixture.waitForCaptureStart()
+        fixture.capture.establishCommonStart(at: commonStart)
+        _ = fixture.capture.acceptTerminalEvent(
+            RecordingTerminalEvent(reason: .writerFailure)
+        )
+
+        fixture.clock.hostTime = stop
+        fixture.model.sceneDidEnterBackground()
+        await fixture.waitForExitSleep()
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+
+        let preparation = try assertUpload(fixture.model.output, toast: .recordingStopped)
+        XCTAssertEqual(preparation.terminalEvent.reason, .writerFailure)
+        XCTAssertEqual(
+            preparation.provisionalDuration,
+            CMTime(seconds: 0.75, preferredTimescale: 600)
+        )
+        XCTAssertEqual(fixture.capture.discardCount, 0)
+        XCTAssertEqual(fixture.capture.stopBoundaries, [stop])
+    }
+
+    func testCaptureBoundaryResolutionIsAtomicWithConcurrentStartAndWriterFailure() async throws {
+        let fixture = CameraViewModelFixture()
+        let commonStart = CMTime(seconds: 10.25, preferredTimescale: 600)
+        await fixture.enterPreview()
+        fixture.model.recordButtonTapped()
+        await fixture.waitForCaptureStart()
+        fixture.capture.onResolveTerminal = { capture in
+            capture.establishCommonStart(at: commonStart)
+            _ = capture.acceptTerminalEvent(
+                RecordingTerminalEvent(reason: .writerFailure)
+            )
+        }
+
+        fixture.clock.hostTime = CMTime(seconds: 11, preferredTimescale: 600)
+        fixture.model.sceneDidEnterBackground()
+        await fixture.waitForExitSleep()
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+
+        let preparation = try assertUpload(fixture.model.output, toast: .recordingStopped)
+        XCTAssertEqual(preparation.terminalEvent.reason, .writerFailure)
+        XCTAssertEqual(fixture.capture.discardCount, 0)
+    }
+
+    func testCloseAndHostDisappearPreserveEarlierBoundaryWriterFailure() async throws {
+        let closeFixture = CameraViewModelFixture()
+        await closeFixture.enterRecording()
+        closeFixture.capture.establishCommonStart(at: closeFixture.clock.hostTime)
+        _ = closeFixture.capture.acceptTerminalEvent(
+            RecordingTerminalEvent(reason: .writerFailure)
+        )
+
+        closeFixture.model.close()
+        await closeFixture.waitForExitSleep()
+        closeFixture.timing.resume(duration: .milliseconds(200))
+        await closeFixture.waitForState(.terminal)
+
+        let closePreparation = try assertUpload(
+            closeFixture.model.output,
+            toast: .recordingStopped
+        )
+        XCTAssertEqual(closePreparation.terminalEvent.reason, .writerFailure)
+        XCTAssertEqual(closeFixture.capture.discardCount, 0)
+
+        let disappearFixture = CameraViewModelFixture()
+        await disappearFixture.enterRecording()
+        disappearFixture.capture.establishCommonStart(at: disappearFixture.clock.hostTime)
+        _ = disappearFixture.capture.acceptTerminalEvent(
+            RecordingTerminalEvent(reason: .writerFailure)
+        )
+
+        disappearFixture.model.hostDidDisappear()
+        await disappearFixture.waitForExitSleep()
+        disappearFixture.timing.resume(duration: .milliseconds(200))
+        await disappearFixture.waitForState(.terminal)
+
+        let disappearPreparation = try assertUpload(
+            disappearFixture.model.output,
+            toast: .recordingStopped
+        )
+        XCTAssertEqual(disappearPreparation.terminalEvent.reason, .writerFailure)
+        XCTAssertEqual(disappearFixture.capture.discardCount, 0)
+    }
+
     func testBackgroundAndLockSuspendAndRestoreEveryPreStartPhase() async {
         for event in CameraPreStartSuspensionEvent.allCases {
             for phase in CameraPreStartPhase.allCases {
@@ -794,10 +915,12 @@ private final class CameraCaptureFake: CameraCaptureControlling {
     var isReady = false
     var isRecording = false
     var currentZoom: CGFloat = 1
+    var recordingBoundaryState = RecordingCaptureBoundaryState()
     var suspendPreparation = false
     var preparationError: (any Error)?
     var startError: (any Error)?
     var stopReturnsHandle = true
+    var onResolveTerminal: ((CameraCaptureFake) -> Void)?
     private(set) var prepareCount = 0
     private(set) var startedDrafts: [RecordingDraft] = []
     private(set) var stopBoundaries: [CMTime] = []
@@ -838,6 +961,32 @@ private final class CameraCaptureFake: CameraCaptureControlling {
         guard stopReturnsHandle else { return nil }
         finalizer = CameraFinalizationFake(boundary: boundary)
         return finalizer.handle
+    }
+
+    func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent {
+        if let accepted = recordingBoundaryState.terminalEvent { return accepted }
+        recordingBoundaryState = RecordingCaptureBoundaryState(
+            commonStartHostTime: recordingBoundaryState.commonStartHostTime,
+            terminalEvent: candidate
+        )
+        return candidate
+    }
+
+    func resolveTerminalEvent(
+        _ candidate: RecordingTerminalEvent
+    ) -> RecordingCaptureBoundaryState {
+        let action = onResolveTerminal
+        onResolveTerminal = nil
+        action?(self)
+        _ = acceptTerminalEvent(candidate)
+        return recordingBoundaryState
+    }
+
+    func establishCommonStart(at hostTime: CMTime) {
+        recordingBoundaryState = RecordingCaptureBoundaryState(
+            commonStartHostTime: hostTime,
+            terminalEvent: recordingBoundaryState.terminalEvent
+        )
     }
 
     func discard() {
@@ -982,17 +1131,29 @@ private final class CameraStorageFake: RecordingCapacityReading {
 }
 
 private final class CameraTimingFake: @unchecked Sendable {
+    private struct PendingSleep {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
     private let lock = NSLock()
-    private var continuations: [Duration: [CheckedContinuation<Void, any Error>]] = [:]
+    private var continuations: [Duration: [PendingSleep]] = [:]
     private var durations: [Duration] = []
 
     var dependencies: CameraTiming {
         CameraTiming { [self] duration in
-            try await withCheckedThrowingContinuation { continuation in
-                lock.withLock {
-                    durations.append(duration)
-                    continuations[duration, default: []].append(continuation)
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    lock.withLock {
+                        durations.append(duration)
+                        continuations[duration, default: []].append(
+                            PendingSleep(id: id, continuation: continuation)
+                        )
+                    }
                 }
+            } onCancel: {
+                cancel(id: id, duration: duration)
             }
         }
     }
@@ -1005,14 +1166,35 @@ private final class CameraTimingFake: @unchecked Sendable {
         lock.withLock { !(continuations[.milliseconds(200)] ?? []).isEmpty }
     }
 
+    func waitUntilPending(_ duration: Duration) async {
+        for _ in 0..<500 {
+            if lock.withLock({ !(continuations[duration] ?? []).isEmpty }) { return }
+            await Task.yield()
+        }
+        XCTFail("Expected pending sleep for \(duration)")
+    }
+
     func resume(duration: Duration) {
         let continuation = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
             guard var pending = continuations[duration], !pending.isEmpty else { return nil }
-            let continuation = pending.removeFirst()
+            let continuation = pending.removeFirst().continuation
             continuations[duration] = pending
             return continuation
         }
         continuation?.resume()
+    }
+
+    private func cancel(id: UUID, duration: Duration) {
+        let continuation = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
+            guard var pending = continuations[duration],
+                  let index = pending.firstIndex(where: { $0.id == id }) else {
+                return nil
+            }
+            let continuation = pending.remove(at: index).continuation
+            continuations[duration] = pending
+            return continuation
+        }
+        continuation?.resume(throwing: CancellationError())
     }
 }
 

@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 
 enum RecordingTerminalReason: CaseIterable, Equatable, Sendable {
@@ -134,6 +135,16 @@ struct RecordingTerminalEvent: Equatable, Sendable {
 final class RecordingTerminalEventArbiter: @unchecked Sendable {
     private let lock = NSLock()
     private var event: RecordingTerminalEvent?
+    private var commonStartHostTime: CMTime?
+
+    var state: RecordingCaptureBoundaryState {
+        lock.withLock {
+            RecordingCaptureBoundaryState(
+                commonStartHostTime: commonStartHostTime,
+                terminalEvent: event
+            )
+        }
+    }
 
     var acceptedEvent: RecordingTerminalEvent? {
         lock.withLock { event }
@@ -146,5 +157,52 @@ final class RecordingTerminalEventArbiter: @unchecked Sendable {
             event = candidate
             return true
         }
+    }
+
+    func acceptAndReturn(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent {
+        lock.withLock {
+            if let event { return event }
+            event = candidate
+            return candidate
+        }
+    }
+
+    func resolve(_ candidate: RecordingTerminalEvent) -> RecordingCaptureBoundaryState {
+        lock.withLock {
+            if event == nil { event = candidate }
+            return RecordingCaptureBoundaryState(
+                commonStartHostTime: commonStartHostTime,
+                terminalEvent: event
+            )
+        }
+    }
+
+    @discardableResult
+    func establishCommonStart(at hostTime: CMTime) -> Bool {
+        lock.withLock {
+            guard commonStartHostTime == nil, event == nil else { return false }
+            commonStartHostTime = hostTime
+            return true
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            event = nil
+            commonStartHostTime = nil
+        }
+    }
+}
+
+struct RecordingCaptureBoundaryState: Equatable, Sendable {
+    let commonStartHostTime: CMTime?
+    let terminalEvent: RecordingTerminalEvent?
+
+    init(
+        commonStartHostTime: CMTime? = nil,
+        terminalEvent: RecordingTerminalEvent? = nil
+    ) {
+        self.commonStartHostTime = commonStartHostTime
+        self.terminalEvent = terminalEvent
     }
 }

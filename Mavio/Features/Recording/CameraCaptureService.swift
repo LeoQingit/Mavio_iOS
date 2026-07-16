@@ -43,7 +43,7 @@ struct CameraCaptureReadiness: Equatable, Sendable {
             hasEncoderReadiness = true
         case .videoTrackStarted, .audioTrackStarted, .recordingStarted, .mediaServicesReset,
              .interruptionBegan, .interruptionEnded, .systemPressure, .thermal,
-             .microphoneRouteLost, .captureFailed:
+             .microphoneRouteLost, .captureFailed, .terminal:
             break
         }
     }
@@ -83,6 +83,10 @@ final class CameraCaptureService {
 
     var isReady: Bool {
         isPreparedForRecording && readiness.isReady
+    }
+
+    var recordingBoundaryState: RecordingCaptureBoundaryState {
+        graph.recordingBoundaryState
     }
 
     init(
@@ -179,7 +183,10 @@ final class CameraCaptureService {
     }
 
     func stop(boundary: CMTime) -> RecordingFinalizationHandle? {
-        guard isRecording else { return nil }
+        guard isRecording
+                || (startRequested && recordingBoundaryState.commonStartHostTime != nil) else {
+            return nil
+        }
         let handle = graph.requestStop(boundary: boundary)
         startRequested = false
         hasStartedVideoTrack = false
@@ -189,6 +196,16 @@ final class CameraCaptureService {
         readiness = CameraCaptureReadiness()
         isPreparedForRecording = false
         return handle
+    }
+
+    func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent {
+        graph.acceptTerminalEvent(candidate)
+    }
+
+    func resolveTerminalEvent(
+        _ candidate: RecordingTerminalEvent
+    ) -> RecordingCaptureBoundaryState {
+        graph.resolveTerminalEvent(candidate)
     }
 
     func rebuildOnce() async throws {
@@ -207,6 +224,7 @@ final class CameraCaptureService {
 
         rebuildAttempts = 1
         isRebuilding = true
+        graph.invalidateReadinessGeneration()
         readiness = CameraCaptureReadiness()
         isPreparedForRecording = false
         runtimeEventHandler?(.rebuilding)
@@ -345,6 +363,9 @@ final class CameraCaptureService {
                 }
             }
         }
+        if case let .terminal(event) = event {
+            runtimeEventHandler?(.terminal(event))
+        }
         guard startRequested else {
             completeReadinessIfNeeded()
             return
@@ -370,6 +391,8 @@ final class CameraCaptureService {
         case .microphoneRouteLost:
             break
         case .captureFailed:
+            break
+        case .terminal:
             break
         }
         completeReadinessIfNeeded()

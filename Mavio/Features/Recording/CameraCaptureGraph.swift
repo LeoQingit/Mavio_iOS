@@ -173,6 +173,7 @@ enum CameraCaptureGraphEvent: Equatable, Sendable {
     case thermal(CameraThermalLevel)
     case microphoneRouteLost
     case captureFailed
+    case terminal(RecordingTerminalEvent)
 }
 
 struct CameraCaptureHostTimeConverter: Sendable {
@@ -384,7 +385,9 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     private let writerFactory: WriterFactory
     private let beforeAppendAdmissionCheck: @Sendable () -> Void
     private let beforeWriterAppend: @Sendable () -> Void
+    private let startupSleep: @Sendable (Duration) async throws -> Void
     private let stopBoundaryGate = CameraCaptureStopBoundaryGate()
+    private let terminalEventArbiter = RecordingTerminalEventArbiter()
     private var eventHandler: (@MainActor @Sendable (CameraCaptureGraphEvent) -> Void)?
     private var masterClock: CMClock?
     private var writer: RecordingWriter<CMSampleBuffer>?
@@ -400,6 +403,9 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     private var hasStartedAudioTrack = false
     private var hasEmittedRecordingStarted = false
     private var hasEmittedCaptureFailure = false
+    private var activationGeneration: UInt = 0
+    private var startupDeadlineGeneration: UInt = 0
+    private var startupDeadlineTask: Task<Void, Never>?
 
     init(
         hostTimeConverter: CameraCaptureHostTimeConverter = .live,
@@ -410,17 +416,39 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             )
         },
         beforeAppendAdmissionCheck: @escaping @Sendable () -> Void = {},
-        beforeWriterAppend: @escaping @Sendable () -> Void = {}
+        beforeWriterAppend: @escaping @Sendable () -> Void = {},
+        startupSleep: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        }
     ) {
         self.hostTimeConverter = hostTimeConverter
         self.writerFactory = writerFactory
         self.beforeAppendAdmissionCheck = beforeAppendAdmissionCheck
         self.beforeWriterAppend = beforeWriterAppend
+        self.startupSleep = startupSleep
         queue.setSpecific(key: queueKey, value: ())
     }
 
     var publishedStopBoundary: CMTime? {
         stopBoundaryGate.publishedBoundary
+    }
+
+    var recordingBoundaryState: RecordingCaptureBoundaryState {
+        terminalEventArbiter.state
+    }
+
+    func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent {
+        terminalEventArbiter.acceptAndReturn(candidate)
+    }
+
+    func resolveTerminalEvent(
+        _ candidate: RecordingTerminalEvent
+    ) -> RecordingCaptureBoundaryState {
+        terminalEventArbiter.resolve(candidate)
+    }
+
+    func invalidateReadinessGeneration() {
+        withQueue { activationGeneration &+= 1 }
     }
 
     func setEventHandler(
@@ -442,6 +470,9 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             if let finalizationHandle, !finalizationHandle.isCompleted {
                 throw CameraCaptureGraphError.recordingAlreadyStarted
             }
+            cancelStartupDeadline()
+            activationGeneration &+= 1
+            terminalEventArbiter.reset()
             self.masterClock = masterClock
             writer = nil
             outputURL = nil
@@ -489,7 +520,9 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             hasStartedAudioTrack = false
             hasEmittedRecordingStarted = false
             hasEmittedCaptureFailure = false
+            terminalEventArbiter.reset()
             stopBoundaryGate.beginRecording(writer: createdWriter)
+            scheduleStartupDeadline()
         }
     }
 
@@ -510,6 +543,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     func requestStop(boundary: CMTime) -> RecordingFinalizationHandle? {
         guard stopBoundaryGate.publish(boundary) else { return nil }
         return withQueue { () -> RecordingFinalizationHandle? in
+            cancelStartupDeadline()
             guard let writer else {
                 stopBoundaryGate.reset()
                 return nil
@@ -532,6 +566,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     func discard(boundary: CMTime) {
         guard stopBoundaryGate.publish(boundary) else { return }
         let discarded: (RecordingFinalizationHandle, URL)? = withQueue {
+            cancelStartupDeadline()
             guard let writer, let outputURL else {
                 stopBoundaryGate.reset()
                 return nil
@@ -571,7 +606,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
         guard sourceTime.isValid else { return nil }
         let capturedHostTime = hostTimeConverter.convert(sourceTime, from: masterClock)
         guard capturedHostTime.isValid else {
-            emitCaptureFailureIfNeeded()
+            emitTerminalFailureIfNeeded(reason: .runtimeError)
             return nil
         }
 
@@ -581,9 +616,16 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
                 sourceTime: sourceTime,
                 hostTime: capturedHostTime
             )
+        } catch let error as RecordingTimelineError {
+            self.timeline = timeline
+            let reason: RecordingTerminalReason = error == .startupTimedOut
+                ? .startupFailure
+                : .runtimeError
+            emitTerminalFailureIfNeeded(reason: reason)
+            return nil
         } catch {
             self.timeline = timeline
-            emitCaptureFailureIfNeeded()
+            emitTerminalFailureIfNeeded(reason: .runtimeError)
             return nil
         }
         self.timeline = timeline
@@ -632,11 +674,14 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
            hasStartedAudioTrack,
            !hasEmittedRecordingStarted,
            let commonStart = timeline.start {
-            hasEmittedRecordingStarted = true
-            emit(.recordingStarted(commonStart.hostTime))
+            if terminalEventArbiter.establishCommonStart(at: commonStart.hostTime) {
+                hasEmittedRecordingStarted = true
+                cancelStartupDeadline()
+                emit(.recordingStarted(commonStart.hostTime))
+            }
         }
         if case .terminal = result {
-            emitCaptureFailureIfNeeded()
+            emitTerminalFailureIfNeeded(reason: .writerFailure)
         }
         return CameraCaptureProcessedSample(
             payload: retimed,
@@ -723,15 +768,62 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
         }
     }
 
-    private func emitCaptureFailureIfNeeded() {
+    private func emitTerminalFailureIfNeeded(reason: RecordingTerminalReason) {
         guard !hasEmittedCaptureFailure else { return }
         hasEmittedCaptureFailure = true
-        emit(.captureFailed)
+        cancelStartupDeadline()
+        let accepted = terminalEventArbiter.acceptAndReturn(
+            RecordingTerminalEvent(reason: reason)
+        )
+        emit(.terminal(accepted))
     }
 
     private func emit(_ event: CameraCaptureGraphEvent) {
         guard let eventHandler else { return }
-        Task { @MainActor in eventHandler(event) }
+        let generation = activationGeneration
+        Task { @MainActor [weak self] in
+            guard self?.isCurrentActivationGeneration(generation) == true else { return }
+            eventHandler(event)
+        }
+    }
+
+    private func scheduleStartupDeadline() {
+        cancelStartupDeadline()
+        let generation = startupDeadlineGeneration
+        startupDeadlineTask = Task { [weak self, startupSleep] in
+            do {
+                try await startupSleep(.seconds(3))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.queue.async { [weak self] in
+                self?.expireStartup(generation: generation)
+            }
+        }
+    }
+
+    private func cancelStartupDeadline() {
+        startupDeadlineGeneration &+= 1
+        startupDeadlineTask?.cancel()
+        startupDeadlineTask = nil
+    }
+
+    private func expireStartup(generation: UInt) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard generation == startupDeadlineGeneration,
+              writer != nil,
+              var timeline,
+              timeline.expireStartup() else {
+            return
+        }
+        self.timeline = timeline
+        startupDeadlineTask = nil
+        emitTerminalFailureIfNeeded(reason: .startupFailure)
+    }
+
+    private func isCurrentActivationGeneration(_ generation: UInt) -> Bool {
+        withQueue { activationGeneration == generation }
     }
 
     private func sampleDuration(
@@ -790,14 +882,36 @@ private final class CameraCaptureOutputDelegate: NSObject,
 @MainActor
 protocol CameraCaptureGraphing: AnyObject {
     var eventHandler: ((CameraCaptureGraphEvent) -> Void)? { get set }
+    var recordingBoundaryState: RecordingCaptureBoundaryState { get }
 
     func activate(configuration: CameraCaptureGraphConfiguration) async throws
     func startRecording(draft: RecordingDraft) throws
+    func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent
+    func resolveTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingCaptureBoundaryState
+    func invalidateReadinessGeneration()
     func requestStop(boundary: CMTime) -> RecordingFinalizationHandle?
     func discard()
     func rebuild(configuration: CameraCaptureGraphConfiguration) async throws
     func setZoom(_ zoom: CGFloat) throws
     func cleanup() async
+}
+
+extension CameraCaptureGraphing {
+    var recordingBoundaryState: RecordingCaptureBoundaryState {
+        RecordingCaptureBoundaryState()
+    }
+
+    func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent {
+        candidate
+    }
+
+    func resolveTerminalEvent(
+        _ candidate: RecordingTerminalEvent
+    ) -> RecordingCaptureBoundaryState {
+        RecordingCaptureBoundaryState(terminalEvent: candidate)
+    }
+
+    func invalidateReadinessGeneration() {}
 }
 
 @MainActor
@@ -1546,6 +1660,10 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
     private var notificationObservers: [NSObjectProtocol] = []
     private var pressureObservation: NSKeyValueObservation?
 
+    var recordingBoundaryState: RecordingCaptureBoundaryState {
+        samplePipeline.recordingBoundaryState
+    }
+
     init(
         outputURLForDraft: @escaping OutputURLForDraft,
         audioSession: AVAudioSession = .sharedInstance(),
@@ -1629,6 +1747,20 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
             configuration: configuration.recording,
             createdAt: draft.startedAt
         )
+    }
+
+    func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent {
+        samplePipeline.acceptTerminalEvent(candidate)
+    }
+
+    func resolveTerminalEvent(
+        _ candidate: RecordingTerminalEvent
+    ) -> RecordingCaptureBoundaryState {
+        samplePipeline.resolveTerminalEvent(candidate)
+    }
+
+    func invalidateReadinessGeneration() {
+        samplePipeline.invalidateReadinessGeneration()
     }
 
     func requestStop(boundary: CMTime) -> RecordingFinalizationHandle? {
@@ -1764,10 +1896,19 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
     }
 
     private func handleAudioRouteChange() {
-        let retainsBuiltInMicrophone = audioSession.currentRoute.inputs.contains {
-            $0.portType == .builtInMic
+        guard let configuration,
+              let microphone = CameraMicrophoneSelection.select(
+                from: hardware.availableMicrophones()
+              ) else {
+            eventHandler?(.microphoneRouteLost)
+            return
         }
-        if !retainsBuiltInMicrophone {
+        do {
+            try hardware.selectMicrophone(
+                microphone,
+                channelCount: configuration.audio.channelCount
+            )
+        } catch {
             eventHandler?(.microphoneRouteLost)
         }
     }
