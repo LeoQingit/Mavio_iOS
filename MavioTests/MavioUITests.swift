@@ -209,7 +209,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ClipsMetrics.backIconSize, 20)
     }
 
-    func testAuthenticationBackButtonsKeepSafeAreaSpacingAndCircularFill() throws {
+    func testAuthenticationBackButtonsKeepAuthAssetSpacingSizingAndCircularFill() throws {
         for path in [
             "Mavio/App/SignUpView.swift",
             "Mavio/App/LoginView.swift",
@@ -225,20 +225,61 @@ final class MavioUITests: XCTestCase {
                 source.contains(".background(MavioUI.Colors.inputFill, in: Circle())"),
                 "\(path) must keep the circular back-button fill"
             )
+            XCTAssertTrue(
+                source.contains("Image(MavioUI.Assets.iconNavBack)"),
+                "\(path) must keep the authentication back asset"
+            )
+            XCTAssertFalse(
+                source.contains("Image(MavioUI.Assets.iconNavBackNavigation)"),
+                "\(path) must not use the non-authentication back asset"
+            )
+            XCTAssertTrue(
+                source.contains(".frame(width: Metrics.backIconSize, height: Metrics.backIconSize)"),
+                "\(path) must wire its 18-point icon metric to the image frame"
+            )
+            XCTAssertTrue(
+                source.contains(".frame(width: Metrics.backButtonSize, height: Metrics.backButtonSize)"),
+                "\(path) must wire its 44-point button metric to the label frame"
+            )
         }
     }
 
-    func testNonAuthenticationBackButtonsUseNavigationAsset() throws {
-        for path in [
-            "Mavio/Features/Analysis/VideoPickerView.swift",
-            "Mavio/Features/Analysis/UploadAnalysisView.swift",
-            "Mavio/Features/Clips/ClipsView.swift",
-            "Mavio/Features/Recording/RecordingGuideView.swift"
-        ] {
+    func testNonAuthenticationBackButtonsUseNavigationAssetAndBackIconSize() throws {
+        let fixtures: [(path: String, frameFragments: [String])] = [
+            (
+                "Mavio/Features/Analysis/VideoPickerView.swift",
+                [".frame(width: Metrics.backIconSize, height: Metrics.backIconSize)"]
+            ),
+            (
+                "Mavio/Features/Analysis/UploadAnalysisView.swift",
+                [".frame(width: Metrics.backIconSize, height: Metrics.backIconSize)"]
+            ),
+            (
+                "Mavio/Features/Clips/ClipsView.swift",
+                [".frame(width: ClipsMetrics.backIconSize, height: ClipsMetrics.backIconSize)"]
+            ),
+            (
+                "Mavio/Features/Recording/RecordingGuideView.swift",
+                [
+                    "width: RecordingGuideLayout.backIconSize",
+                    "height: RecordingGuideLayout.backIconSize"
+                ]
+            )
+        ]
+
+        for (path, frameFragments) in fixtures {
+            let source = try source(at: path)
+
             XCTAssertTrue(
-                try source(at: path).contains("Image(MavioUI.Assets.iconNavBackNavigation)"),
+                source.contains("Image(MavioUI.Assets.iconNavBackNavigation)"),
                 "\(path) must use the non-authentication back asset"
             )
+            for fragment in frameFragments {
+                XCTAssertTrue(
+                    source.contains(fragment),
+                    "\(path) must wire its 20-point back-icon metric to the image frame"
+                )
+            }
         }
     }
 
