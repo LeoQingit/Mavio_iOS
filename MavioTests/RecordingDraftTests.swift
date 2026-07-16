@@ -51,6 +51,35 @@ final class RecordingDraftTests: XCTestCase {
         XCTAssertEqual(prepared.outputFileName, legacy.outputFileName)
     }
 
+    func testLegacyManifestDefaultsImmutableFinalizationOwnerAndAdoptionPreservesIt() throws {
+        let sessionID = UUID(uuidString: "A16BBD9A-061F-4EAE-A41C-EB80DF65777F")!
+        let original = RecordingDraft(
+            sessionID: sessionID,
+            ownerUserID: "user-a",
+            userSessionGeneration: 42,
+            startedAt: Date(timeIntervalSince1970: 1_000)
+        )
+        var legacyObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any]
+        )
+        legacyObject.removeValue(forKey: "finalizationOwnerGeneration")
+
+        let legacy = try JSONDecoder().decode(
+            RecordingDraft.self,
+            from: JSONSerialization.data(withJSONObject: legacyObject)
+        )
+        let adopted = legacy.adopting(userSessionGeneration: 43)
+        let prepared = adopted.preparingSourceMove()
+
+        XCTAssertEqual(original.finalizationOwnerGeneration, 42)
+        XCTAssertEqual(legacy.finalizationOwnerGeneration, 42)
+        XCTAssertEqual(adopted.userSessionGeneration, 43)
+        XCTAssertEqual(adopted.finalizationOwnerGeneration, 42)
+        XCTAssertEqual(prepared.userSessionGeneration, 43)
+        XCTAssertEqual(prepared.finalizationOwnerGeneration, 42)
+        XCTAssertEqual(prepared.finalizationState, .sourceMovePrepared)
+    }
+
     func testCanonicalOutputNameAndValidationRejectTamperedManifest() throws {
         let sessionID = UUID(uuidString: "A16BBD9A-061F-4EAE-A41C-EB80DF65777F")!
         let draft = RecordingDraft(

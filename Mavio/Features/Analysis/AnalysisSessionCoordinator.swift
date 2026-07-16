@@ -525,7 +525,10 @@ final class AnalysisSessionCoordinator {
         await recordingFinalizationRegistry.register(
             preparation.finalizationHandle,
             sessionID: session.id,
-            identity: identity
+            identity: UserSessionIdentity(
+                userID: draft.ownerUserID,
+                generation: draft.finalizationOwnerGeneration
+            )
         )
         let paths = try await store.createProvisional(session)
         do {
@@ -841,7 +844,7 @@ final class AnalysisSessionCoordinator {
         let interruptedRecordingIdentity = interruptedRecordingDraft.map {
             UserSessionIdentity(
                 userID: $0.ownerUserID,
-                generation: $0.userSessionGeneration
+                generation: $0.finalizationOwnerGeneration
             )
         }
         let hasInterruptedRecordedPreparation = interruptedRecordingDraft != nil

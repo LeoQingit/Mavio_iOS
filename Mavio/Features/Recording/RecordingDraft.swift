@@ -9,6 +9,7 @@ struct RecordingDraft: Codable, Equatable, Sendable {
     let sessionID: UUID
     let ownerUserID: String
     let userSessionGeneration: UInt64
+    let finalizationOwnerGeneration: UInt64
     let startedAt: Date
     let outputFileName: String
     let finalizationState: RecordingDraftFinalizationState
@@ -22,6 +23,7 @@ struct RecordingDraft: Codable, Equatable, Sendable {
         self.sessionID = sessionID
         self.ownerUserID = ownerUserID
         self.userSessionGeneration = userSessionGeneration
+        finalizationOwnerGeneration = userSessionGeneration
         self.startedAt = startedAt
         outputFileName = Self.canonicalOutputFileName(for: sessionID)
         finalizationState = .recording
@@ -31,6 +33,7 @@ struct RecordingDraft: Codable, Equatable, Sendable {
         sessionID: UUID,
         ownerUserID: String,
         userSessionGeneration: UInt64,
+        finalizationOwnerGeneration: UInt64,
         startedAt: Date,
         outputFileName: String,
         finalizationState: RecordingDraftFinalizationState
@@ -38,6 +41,7 @@ struct RecordingDraft: Codable, Equatable, Sendable {
         self.sessionID = sessionID
         self.ownerUserID = ownerUserID
         self.userSessionGeneration = userSessionGeneration
+        self.finalizationOwnerGeneration = finalizationOwnerGeneration
         self.startedAt = startedAt
         self.outputFileName = outputFileName
         self.finalizationState = finalizationState
@@ -47,6 +51,7 @@ struct RecordingDraft: Codable, Equatable, Sendable {
         case sessionID
         case ownerUserID
         case userSessionGeneration
+        case finalizationOwnerGeneration
         case startedAt
         case outputFileName
         case finalizationState
@@ -57,6 +62,10 @@ struct RecordingDraft: Codable, Equatable, Sendable {
         sessionID = try container.decode(UUID.self, forKey: .sessionID)
         ownerUserID = try container.decode(String.self, forKey: .ownerUserID)
         userSessionGeneration = try container.decode(UInt64.self, forKey: .userSessionGeneration)
+        finalizationOwnerGeneration = try container.decodeIfPresent(
+            UInt64.self,
+            forKey: .finalizationOwnerGeneration
+        ) ?? userSessionGeneration
         startedAt = try container.decode(Date.self, forKey: .startedAt)
         outputFileName = try container.decode(String.self, forKey: .outputFileName)
         finalizationState = try container.decodeIfPresent(
@@ -80,6 +89,7 @@ struct RecordingDraft: Codable, Equatable, Sendable {
             sessionID: sessionID,
             ownerUserID: ownerUserID,
             userSessionGeneration: userSessionGeneration,
+            finalizationOwnerGeneration: finalizationOwnerGeneration,
             startedAt: startedAt,
             outputFileName: outputFileName,
             finalizationState: .sourceMovePrepared
@@ -91,6 +101,7 @@ struct RecordingDraft: Codable, Equatable, Sendable {
             sessionID: sessionID,
             ownerUserID: ownerUserID,
             userSessionGeneration: userSessionGeneration,
+            finalizationOwnerGeneration: finalizationOwnerGeneration,
             startedAt: startedAt,
             outputFileName: outputFileName,
             finalizationState: finalizationState

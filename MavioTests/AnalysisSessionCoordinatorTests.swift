@@ -783,7 +783,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
     }
 
-    func testReplacementCoordinatorColdRetryWaitsForLiveFinalizationOwner() async throws {
+    func testTwoReloginsAndCancelledAdoptedRetryJoinOriginalFinalizationOwner() async throws {
         let registry = RecordingFinalizationRegistry()
         let move = RecordedMoveObservationProbe()
         let inspection = RecordedSourceInspectionProbe(
@@ -811,14 +811,15 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             provisionalDuration: recordedTime(3)
         )
         let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+        let originalGeneration = preparation.draftPaths.draft.userSessionGeneration
 
         await fixture.coordinator.pauseForLogout()
         await fixture.userCore.clearSession()
         await fixture.userCore.update(user: User(id: "user-a"))
-        let currentIdentityValue = await fixture.userCore.currentIdentity()
-        let currentIdentity = try XCTUnwrap(currentIdentityValue)
+        let firstIdentityValue = await fixture.userCore.currentIdentity()
+        let firstIdentity = try XCTUnwrap(firstIdentityValue)
         _ = try await fixture.store.load(id: sessionID, ownerUserID: "user-a")
-        let replacement = AnalysisSessionCoordinator(
+        let firstReplacement = AnalysisSessionCoordinator(
             store: fixture.store,
             userCore: fixture.userCore,
             recordedSourcePreparationService: RecordedSourcePreparationService(
@@ -827,20 +828,20 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             recordingFinalizationRegistry: registry,
             analysisRunner: { source, _, _, _ in await runner.run(sourceURL: source) }
         )
-        await replacement.reload()
-        let reloaded = try XCTUnwrap(replacement.session(id: sessionID))
+        await firstReplacement.reload()
+        let reloaded = try XCTUnwrap(firstReplacement.session(id: sessionID))
         XCTAssertEqual(reloaded.state, .failed)
         XCTAssertEqual(reloaded.failureKind, .preparing)
-        replacement.enterSession(sessionID)
-        await replacement.waitForScheduling()
-        replacement.retrySession(sessionID)
+        firstReplacement.enterSession(sessionID)
+        await firstReplacement.waitForScheduling()
+        firstReplacement.retrySession(sessionID)
 
         for _ in 0..<200 {
             let persistedDraft = try? JSONDecoder().decode(
                 RecordingDraft.self,
                 from: Data(contentsOf: preparation.draftPaths.manifest)
             )
-            if persistedDraft?.userSessionGeneration == currentIdentity.generation
+            if persistedDraft?.userSessionGeneration == firstIdentity.generation
                 || inspection.invocationCount > 0 {
                 break
             }
@@ -849,14 +850,61 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(inspection.invocationCount, 0)
         XCTAssertEqual(move.invocationCount, 0)
+        let firstAdopted = try JSONDecoder().decode(
+            RecordingDraft.self,
+            from: Data(contentsOf: preparation.draftPaths.manifest)
+        )
+        XCTAssertEqual(firstAdopted.userSessionGeneration, firstIdentity.generation)
+        XCTAssertEqual(firstAdopted.finalizationOwnerGeneration, originalGeneration)
+
+        await firstReplacement.pauseForLogout()
+        await fixture.userCore.clearSession()
+        await fixture.userCore.update(user: User(id: "user-a"))
+        let secondIdentityValue = await fixture.userCore.currentIdentity()
+        let secondIdentity = try XCTUnwrap(secondIdentityValue)
+        let secondReplacement = AnalysisSessionCoordinator(
+            store: fixture.store,
+            userCore: fixture.userCore,
+            recordedSourcePreparationService: RecordedSourcePreparationService(
+                inspectSource: { url in try inspection.inspect(url) }
+            ),
+            recordingFinalizationRegistry: registry,
+            analysisRunner: { source, _, _, _ in await runner.run(sourceURL: source) }
+        )
+        await secondReplacement.reload()
+        secondReplacement.enterSession(sessionID)
+        await secondReplacement.waitForScheduling()
+        secondReplacement.retrySession(sessionID)
+
+        for _ in 0..<200 {
+            let persistedDraft = try? JSONDecoder().decode(
+                RecordingDraft.self,
+                from: Data(contentsOf: preparation.draftPaths.manifest)
+            )
+            if persistedDraft?.userSessionGeneration == secondIdentity.generation
+                || inspection.invocationCount > 0 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let secondAdopted = try JSONDecoder().decode(
+            RecordingDraft.self,
+            from: Data(contentsOf: preparation.draftPaths.manifest)
+        )
+        XCTAssertEqual(secondAdopted.userSessionGeneration, secondIdentity.generation)
+        XCTAssertEqual(secondAdopted.finalizationOwnerGeneration, originalGeneration)
+        XCTAssertEqual(inspection.invocationCount, 0)
+        XCTAssertEqual(move.invocationCount, 0)
         let pendingInvocationCount = await runner.invocationCount
         XCTAssertEqual(pendingInvocationCount, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.output.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
-        XCTAssertNotNil(replacement.session(id: sessionID))
+        XCTAssertNotNil(secondReplacement.session(id: sessionID))
 
         await finalization.succeed()
-        await replacement.waitForAnalysisWorker(sessionID: sessionID)
+        await secondReplacement.waitForAnalysisWorker(sessionID: sessionID)
+        await firstReplacement.waitForAnalysisWorker(sessionID: sessionID)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
 
         let paths = try await fixture.store.paths(id: sessionID, ownerUserID: "user-a")
