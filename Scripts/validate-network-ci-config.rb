@@ -188,6 +188,12 @@ IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS = [
   "NetworkPipelineTests/testRequestLoggingRedactsAuthorizationHeader",
   "NetworkPipelineTests/testQueuedUploadProgressReleasesHandlerAfterCancellation"
 ].freeze
+G2A_REQUIRED_SHELL_FUNCTIONS = %w[
+  assert_ios_app_coverage_xctest_executed
+  assert_ios_app_xctest_executed
+  assert_ios_package_swift_tests_executed
+  ios_package_required_swift_test_filters
+].freeze
 IOS_APP_REAL_BACKEND_CONFIGURATION_REQUIRED_TESTS = [
   "testLoadRequiresExplicitVerificationCodeByDefault()",
   "testLoadRequiresExplicitBaseURLInReleaseGateMode()"
@@ -1033,6 +1039,12 @@ end
 
 def extract_shell_function(body, name)
   escaped_name = Regexp.escape(name)
+  canonical_matches = body.scan(/^#{escaped_name}\(\) \{\n.*?^\}/m)
+  unless G2A_REQUIRED_SHELL_FUNCTIONS.include?(name)
+    assert(!canonical_matches.empty?, "missing shell function #{name}")
+    return canonical_matches.first
+  end
+
   definition_pattern = /
     ^[ \t]*
     (?:
@@ -1042,7 +1054,6 @@ def extract_shell_function(body, name)
     )
   /x
   definition_count = body.scan(definition_pattern).length
-  canonical_matches = body.scan(/^#{escaped_name}\(\) \{\n.*?^\}/m)
   assert(definition_count == 1 && canonical_matches.length == 1,
          "expected exactly one canonical shell function #{name}; " \
            "found #{definition_count} definition(s), #{canonical_matches.length} canonical")
@@ -1393,6 +1404,14 @@ def assert_ios_required_test_registry_mirrors
   assert(differences.empty?, differences.join("\n"))
 end
 
+def replace_registry_mutation_source_once(source, target, replacement, label)
+  match_count = source.scan(Regexp.new(Regexp.escape(target))).length
+  assert(match_count == 1, "#{label} expected exactly one source match, found #{match_count}")
+  result = source.sub(target, replacement)
+  assert(result != source, "#{label} did not change source")
+  result
+end
+
 def mutate_required_test_registry(source, format:, mutation:, identities:)
   middle_identity = identities.fetch(identities.length / 2)
   suite, test_name = middle_identity.split("/", 2)
@@ -1479,16 +1498,24 @@ def mutate_required_test_registry(source, format:, mutation:, identities:)
           "      registry_alias[\"#{suite}\"][\"testSyntheticAliasMutation()\"] = false\n\n      walk ="
       )
     when :moved_seen_marker
-      live_seen_marker = source.lines.find do |line|
+      live_seen_markers = source.lines.select do |line|
         line.strip == 'required_tests.fetch(current_suite)[node["name"]] = true'
       end
-      assert(live_seen_marker, "missing live required_tests seen-marker write")
-      source_without_marker = source.sub(live_seen_marker, "")
-      source_without_marker.sub(
+      assert(live_seen_markers.length == 1,
+             "moved seen-marker mutation expected exactly one live marker, found #{live_seen_markers.length}")
+      source_without_marker = replace_registry_mutation_source_once(
+        source,
+        live_seen_markers.first,
+        "",
+        "moved seen-marker removal"
+      )
+      replace_registry_mutation_source_once(
+        source_without_marker,
         "\n\n      walk =",
         "\n      node = { \"name\" => \"#{first_test_name}\" }\n" \
           "      current_suite = \"#{suite}\"\n" \
-          "      required_tests.fetch(current_suite)[node[\"name\"]] = true\n\n      walk ="
+          "      required_tests.fetch(current_suite)[node[\"name\"]] = true\n\n      walk =",
+        "moved seen-marker insertion"
       )
     when :class_substitution
       source.sub("\"#{suite}\" => {", "\"SyntheticRequiredTests\" => {")
@@ -1566,6 +1593,28 @@ def assert_required_test_registry_mutation_behavior
   end
   assert(duplicate_function_rejected,
          "duplicate ios_package_required_swift_test_filters function definition was accepted")
+  unrelated_heredoc_control = <<~'BASH'
+    heredoc_owner() {
+      cat <<'EOF'
+    function unrelated_required_guard {
+    EOF
+    }
+    unrelated_required_guard() {
+      :
+    }
+  BASH
+  _stdout, syntax_stderr, syntax_status = Open3.capture3(
+    "bash",
+    "-n",
+    stdin_data: unrelated_heredoc_control
+  )
+  assert(syntax_status.success?,
+         "unrelated function-looking heredoc control must be valid Bash: #{syntax_stderr}")
+  unrelated_control_rejected = exits_with_status?(1) do
+    extract_shell_function(unrelated_heredoc_control, "unrelated_required_guard")
+  end
+  assert(!unrelated_control_rejected,
+         "extract_shell_function rejected function-looking text inside an unrelated valid heredoc")
   alternate_package_functions = {
     "function_keyword" => <<~BASH,
 
@@ -1593,6 +1642,39 @@ def assert_required_test_registry_mutation_behavior
   assert(accepted_alternate_definitions.empty?,
          "alternate ios_package_required_swift_test_filters definition(s) accepted: " \
            "#{accepted_alternate_definitions.join(", ")}")
+  accepted_separator_controls = []
+  registries.select { |registry| registry.fetch(:format) == :ruby_map }.each do |registry|
+    identities = parse_required_test_registry(
+      registry.fetch(:source),
+      format: registry.fetch(:format),
+      label: registry.fetch(:label)
+    )
+    separator_control = registry.fetch(:source).sub(
+      "\n\n      walk =",
+      "\n      \n      walk ="
+    )
+    assert(separator_control != registry.fetch(:source),
+           "#{registry.fetch(:label)} separator control did not change source")
+    control_identities = parse_required_test_registry(
+      separator_control,
+      format: registry.fetch(:format),
+      label: "#{registry.fetch(:label)} separator-format control"
+    )
+    assert(control_identities == identities,
+           "#{registry.fetch(:label)} separator-format control changed parsed identities")
+    construction_rejected = exits_with_status?(1) do
+      mutate_required_test_registry(
+        separator_control,
+        format: registry.fetch(:format),
+        mutation: :moved_seen_marker,
+        identities: identities
+      )
+    end
+    accepted_separator_controls << registry.fetch(:label) unless construction_rejected
+  end
+  assert(accepted_separator_controls.empty?,
+         "moved seen-marker mutation construction accepted unmatched separator for: " \
+           "#{accepted_separator_controls.join(", ")}")
 
   comparison_mutations = %i[missing_middle extra rename class_substitution]
   base_parser_mutations = %i[duplicate_display_name malformed_token duplicate_declaration unterminated_map]
