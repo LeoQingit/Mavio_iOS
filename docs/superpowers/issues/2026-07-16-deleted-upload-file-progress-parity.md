@@ -1,6 +1,6 @@
 # Align deleted upload-file progress semantics
 
-Status: needs-triage
+Status: completed
 Type: AFK
 Priority: P2
 
@@ -28,14 +28,14 @@ move Android file-existence preflight before logical initial progress.
 
 - [x] Android missing-file send returns `NetworkError.FileNotFound`, emits no
   progress, and does not invoke transport.
-- [ ] iOS missing-file upload through `EndpointPipeline` returns
+- [x] iOS missing-file upload through `EndpointPipeline` returns
   `NetworkError.fileNotFound`,
   emits no progress, and avoids URL loading.
 - [x] Pre-cancelled requests retain cancellation precedence and emit no progress.
 - [x] Normal uploads still begin at `0.0`; success/retry semantics are unchanged.
-- [ ] Both platform pipeline regressions are mandatory in their required-test
+- [x] Both platform pipeline regressions are mandatory in their required-test
   gates.
-- [ ] Focused, required, and full local gates pass with no public API changes.
+- [x] Focused, required, and full local gates pass with no public API changes.
 
 ## Exclusions
 
@@ -71,12 +71,22 @@ detects the missing file. The required XCTest added by this issue calls
 `URLSessionNetworkSession.upload` directly and therefore does not cover the
 pipeline publication path.
 
-Confirmed follow-up:
+Completed follow-up:
 
 - Add an endpoint-pipeline regression using default upload options.
 - Check file existence before initial logical progress even when no expected
   size is supplied.
 - Register the pipeline regression in the exact SwiftPM required-test mirror.
+
+Closure evidence:
+
+- The endpoint-level test failed on the old code with three independent
+  observations: no `fileNotFound`, non-empty progress, and one session request.
+- `EndpointPipeline` now checks existence before its optional expected-size
+  branch and before logical `0.0`; directory/type/size behavior is unchanged.
+- Focused tests, all exact required filters, the complete 656-test SwiftPM
+  suite, and the 656-test TSan suite passed with zero failures.
+- Two independent reviewers found no P1/P2/P3. Package commit: `56cdbb7`.
 
 Rejected audit candidates:
 

@@ -48,9 +48,9 @@ pin check; its syntax checks and local exact required-test proof passed.
 
 ### Task 4: Final-audit iOS pipeline closure
 
-- [ ] Add a RED `NetworkClient.send` regression with default `UploadOptions`.
-- [ ] Assert file-not-found, empty progress, and zero session requests.
-- [ ] Make file existence validation unconditional before logical `0.0` while
+- [x] Add a RED `NetworkClient.send` regression with default `UploadOptions`.
+- [x] Assert file-not-found, empty progress, and zero session requests.
+- [x] Make file existence validation unconditional before logical `0.0` while
   preserving expected-size validation behavior.
-- [ ] Add the endpoint-level regression to the SwiftPM required filter and Ruby
+- [x] Add the endpoint-level regression to the SwiftPM required filter and Ruby
   exact mirror, then rerun focused, required, full, and TSan tests.
