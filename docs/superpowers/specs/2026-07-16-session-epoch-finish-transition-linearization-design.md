@@ -1,6 +1,6 @@
-# Session Epoch Finish/Transition Linearization Design
+# Session Epoch Outcome/Finish Transition Linearization Design
 
-Status: approved
+Status: approved, amended after final review
 
 ## Goal
 
@@ -11,25 +11,31 @@ that transition and return a result.
 
 ## Chosen semantics
 
-Lease finish and session transition use the session epoch controller lock as
-their single linearization point:
+Outcome delivery and lifetime cleanup are separate operations that use the
+same session epoch controller lock for different purposes:
 
-- If finish acquires the controller lock first, the request is complete in the
-  old epoch and may return successfully. The later transition does not retire
-  that completed lease.
-- If transition acquires the controller lock first, it retires the lease before
-  detaching it. A later finish is a no-op and the request observes cancellation.
+- The final `checkActive()`/`ensureActive()` before exposing a success or
+  ordinary failure is the outcome-commit linearization point. If commit wins,
+  that outcome may be delivered even when transition later wins before the
+  lifetime's final `finish()`. If transition wins, commit fails with native
+  cancellation and the old outcome is not delivered.
+- `finish()` remains the lifetime-cleanup linearization point. It runs only
+  after the owner has closed and every inherited or detached borrow has
+  drained. Finish-first removes the exact lease; transition-first retires it
+  and makes later finish a no-op.
 
-This is ordering model A approved by the maintainer. The design does not track
-whether the caller's executor has physically resumed after a successful return.
-Session transitions continue not to wait for old work to drain.
+This amendment is required because a parent request may validly return while a
+detached child still borrows the same lifetime. Waiting for every borrow would
+change that established behavior and could hang parent delivery. Session
+transitions continue not to wait for old work to drain.
 
 ## Architecture
 
 Keep the existing controller and lease types, public/SPI protocols, and native
 cancellation mechanisms. The controller remains the registry owner. The lease
-retains its small private state lock for active, retired, and finished state,
-but it may no longer mark itself finished before consulting the controller.
+retains its small private state lock for active, retired, and finished state.
+Both its existing activity check and finish callback consult the controller;
+no public or stable SPI signature changes.
 
 The only lock order is:
 
@@ -40,6 +46,29 @@ session epoch controller lock -> lease state lock
 No path may acquire the controller lock while holding the lease state lock.
 Cancellation callbacks and Android `Job.cancel` calls run only after both locks
 have been released.
+
+## Outcome commit
+
+The concrete app lease routes its existing `checkActive()`/`ensureActive()` to
+the controller without first taking the lease lock. Under the controller lock,
+the controller verifies all of the following:
+
+1. admission is still open for the lease epoch;
+2. the registry identity still maps to the same lease instance; and
+3. the lease is still active under the controller-to-lease lock order.
+
+A successful check commits only the current outcome; it does not finish,
+detach, or otherwise mutate the shared lifetime. A failed check releases the
+controller lock, synchronously publishes the retained native retirement
+identity if transition already retired the lease, and then throws native
+cancellation. This preserves authoritative-failure handling that depends on
+retirement evidence while keeping callbacks and `Job.cancel` outside locks.
+
+The existing final activity checks in the iOS and Android request wrappers are
+the commit calls. Caller cancellation remains checked first. Fatal Android VM
+errors remain dominant. The post-settlement retirement fence introduced by the
+first correction is removed because it would reject an outcome whose commit
+already won before a later transition.
 
 ## Lease finish
 
@@ -60,13 +89,6 @@ lease before returning. The retired state therefore retains its native
 cancellation closure or Job. The invocation happens after controller settlement
 and outside both locks; the transition's later duplicate invocation is
 idempotent.
-
-The production request-lifetime wrapper settles its owned lease before it
-delivers the operation outcome, then checks the existing retirement evidence.
-This post-settlement fence is not a second acknowledgement state machine: it
-only exposes which side already won the controller-owned finish/transition
-linearization. A transition-winning request cannot return its stale success or
-ordinary failure to the new session.
 
 ## Transition and close
 
@@ -109,6 +131,18 @@ An inverse control finishes the lease before transition and asserts that the
 completed lease is not cancelled. Existing tests continue to cover late
 registration, finish idempotency, stale transitions, close, and epoch reopening.
 
+The amended outcome regression keeps a detached/inherited borrow alive while
+the parent reaches its final activity check. It pauses transition after the
+controller has retired the lease but before the normal outside-lock
+cancellation loop. The final check must block behind the controller lock and,
+after transition releases it, synchronously publish retirement and throw
+cancellation. The inverse control commits first, then allows transition before
+final lifetime drain, and proves the already-committed outcome remains
+deliverable. Both tests use explicit start handshakes rather than timing alone.
+
+The earlier tests that required finish-time retirement to reject an outcome are
+replaced: that expectation conflicts with the approved outcome-commit ordering.
+
 The test barrier is internal and optional, has no app-facing API, and performs
 no work in production construction.
 
@@ -133,8 +167,10 @@ test intent and required-test registration provide the parity guard.
 
 ## Verification
 
-Both deterministic tests must be observed failing against the old ordering and
-passing after the controller-owned settlement is implemented. Run focused app
-epoch tests first, then the existing request-epoch and session-epoch contract
-tests, complete iOS package/app and Android module gates, and an independent
-review of the dual-platform diff.
+Both detached-borrow outcome tests must be observed failing against the current
+lease-local activity checks and passing after controller-owned outcome commit
+is implemented. Run focused app epoch tests first, then the existing request-
+epoch and session-epoch contract tests, complete iOS package/app and Android
+module gates, and an independent review of the dual-platform diff. The existing
+`AppNetworkEnvironmentProvider.swift` per-file coverage threshold remains an
+explicitly accepted exclusion and does not block this concurrency issue.
