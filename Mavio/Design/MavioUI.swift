@@ -3,6 +3,7 @@ import SwiftUI
 enum MavioUI {
     enum Assets {
         static let loginRegistrationBackground = "login_registration_background"
+        static let launchVolosophyLogo = "launch_volosophy_logo"
         static let logo = "mavio_logo"
         static let iconNavBack = "icon_nav_back"
         static let iconNavBackNavigation = "icon_nav_back_navigation"
