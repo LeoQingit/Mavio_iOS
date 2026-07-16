@@ -331,15 +331,17 @@ private final class CameraCaptureStopBoundaryGate: @unchecked Sendable {
     private let lock = NSLock()
     private var isRecording = false
     private var boundary: CMTime?
+    private var writer: RecordingWriter<CMSampleBuffer>?
 
     var publishedBoundary: CMTime? {
         lock.withLock { boundary }
     }
 
-    func beginRecording() {
+    func beginRecording(writer: RecordingWriter<CMSampleBuffer>) {
         lock.withLock {
             isRecording = true
             boundary = nil
+            self.writer = writer
         }
     }
 
@@ -347,18 +349,23 @@ private final class CameraCaptureStopBoundaryGate: @unchecked Sendable {
         lock.withLock {
             guard isRecording, self.boundary == nil else { return false }
             self.boundary = boundary
+            writer?.closeAdmission(at: boundary)
             return true
         }
     }
 
     func finishRecording() {
-        lock.withLock { isRecording = false }
+        lock.withLock {
+            isRecording = false
+            writer = nil
+        }
     }
 
     func reset() {
         lock.withLock {
             isRecording = false
             boundary = nil
+            writer = nil
         }
     }
 }
@@ -375,6 +382,7 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
     private let hostTimeConverter: CameraCaptureHostTimeConverter
     private let writerFactory: WriterFactory
     private let beforeAppendAdmissionCheck: @Sendable () -> Void
+    private let beforeWriterAppend: @Sendable () -> Void
     private let stopBoundaryGate = CameraCaptureStopBoundaryGate()
     private var eventHandler: (@MainActor @Sendable (CameraCaptureGraphEvent) -> Void)?
     private var masterClock: CMClock?
@@ -399,11 +407,13 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
                 configuration: configuration
             )
         },
-        beforeAppendAdmissionCheck: @escaping @Sendable () -> Void = {}
+        beforeAppendAdmissionCheck: @escaping @Sendable () -> Void = {},
+        beforeWriterAppend: @escaping @Sendable () -> Void = {}
     ) {
         self.hostTimeConverter = hostTimeConverter
         self.writerFactory = writerFactory
         self.beforeAppendAdmissionCheck = beforeAppendAdmissionCheck
+        self.beforeWriterAppend = beforeWriterAppend
         queue.setSpecific(key: queueKey, value: ())
     }
 
@@ -468,19 +478,21 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             if FileManager.default.fileExists(atPath: outputURL.path) {
                 try FileManager.default.removeItem(at: outputURL)
             }
+            let createdWriter: RecordingWriter<CMSampleBuffer>
             do {
-                writer = try writerFactory(outputURL, configuration)
+                createdWriter = try writerFactory(outputURL, configuration)
             } catch {
                 try? FileManager.default.removeItem(at: outputURL)
                 throw error
             }
+            writer = createdWriter
             self.outputURL = outputURL
             timeline = RecordingTimeline(createdAt: createdAt)
             hasBegunWriterSession = false
             hasStartedVideoTrack = false
             hasStartedAudioTrack = false
             hasEmittedCaptureFailure = false
-            stopBoundaryGate.beginRecording()
+            stopBoundaryGate.beginRecording(writer: createdWriter)
         }
     }
 
@@ -505,7 +517,11 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
                 stopBoundaryGate.reset()
                 return nil
             }
-            let handle = writer.requestStop(boundary: boundary)
+            let maximumSourceTime = timeline?.provisionalDuration(stoppingAt: boundary)
+            let handle = writer.requestStop(
+                boundary: boundary,
+                maximumSourceTime: maximumSourceTime
+            )
             writer.completeAcceptedVideoFlush()
             self.writer = nil
             timeline = nil
@@ -524,7 +540,11 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
                 stopBoundaryGate.reset()
                 return nil
             }
-            let handle = writer.requestStop(boundary: boundary)
+            let maximumSourceTime = timeline?.provisionalDuration(stoppingAt: boundary)
+            let handle = writer.requestStop(
+                boundary: boundary,
+                maximumSourceTime: maximumSourceTime
+            )
             writer.completeAcceptedVideoFlush()
             self.writer = nil
             timeline = nil
@@ -602,16 +622,17 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
             duration: sampleDuration(retimed, fallback: nil),
             capturedHostTime: capturedHostTime
         )
+        beforeWriterAppend()
         let result: RecordingWriterAppendResult
         switch track {
         case .video:
-            result = writer.appendVideo(sample)
+            result = writer.appendVideoRespectingAdmission(sample)
             if result == .appended, !hasStartedVideoTrack {
                 hasStartedVideoTrack = true
                 emit(.videoTrackStarted)
             }
         case .audio:
-            result = writer.appendAudio(sample)
+            result = writer.appendAudioRespectingAdmission(sample)
             if result == .appended, !hasStartedAudioTrack {
                 hasStartedAudioTrack = true
                 emit(.audioTrackStarted)
@@ -799,24 +820,465 @@ protocol CameraCaptureHardwareConfiguring: AnyObject {
     func deactivateAudioSession(notifyOthers: Bool) throws
 }
 
-@MainActor
-private final class CameraCaptureSystemHardware: CameraCaptureHardwareConfiguring {
-    private struct MicrophoneRoute {
-        let candidate: CameraMicrophoneCandidate
-        let port: AVAudioSessionPortDescription
-        let dataSource: AVAudioSessionDataSourceDescription?
+struct CameraCaptureAudioDataSourceDescriptor: Equatable {
+    let id: String
+    let orientation: AVAudioSession.Orientation?
+}
+
+struct CameraCaptureAudioInputDescriptor: Equatable {
+    let id: String
+    let portType: AVAudioSession.Port
+    let dataSources: [CameraCaptureAudioDataSourceDescriptor]
+}
+
+struct CameraCaptureFormatDescriptor {
+    let id: String
+    let width: Int32
+    let height: Int32
+    let mediaSubtype: OSType
+    let frameRateRanges: [ClosedRange<Double>]
+    let colorSpaces: [AVCaptureColorSpace]
+    fileprivate let systemFormat: AVCaptureDevice.Format?
+
+    init(
+        id: String,
+        width: Int32,
+        height: Int32,
+        mediaSubtype: OSType,
+        frameRateRanges: [ClosedRange<Double>],
+        colorSpaces: [AVCaptureColorSpace]
+    ) {
+        self.id = id
+        self.width = width
+        self.height = height
+        self.mediaSubtype = mediaSubtype
+        self.frameRateRanges = frameRateRanges
+        self.colorSpaces = colorSpaces
+        systemFormat = nil
     }
 
-    private let audioSession: AVAudioSession
+    fileprivate init(id: String, format: AVCaptureDevice.Format) {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        self.id = id
+        width = dimensions.width
+        height = dimensions.height
+        mediaSubtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+        frameRateRanges = format.videoSupportedFrameRateRanges.map {
+            $0.minFrameRate...$0.maxFrameRate
+        }
+        colorSpaces = format.supportedColorSpaces
+        systemFormat = format
+    }
+}
 
-    init(audioSession: AVAudioSession) {
-        self.audioSession = audioSession
+struct CameraCaptureDeviceReference {
+    let id: String
+    fileprivate let systemDevice: AVCaptureDevice?
+
+    init(id: String) {
+        self.id = id
+        systemDevice = nil
+    }
+
+    fileprivate init(device: AVCaptureDevice) {
+        id = device.uniqueID
+        systemDevice = device
+    }
+}
+
+struct CameraCaptureInputReference {
+    let id: String
+    fileprivate let systemInput: AVCaptureInput?
+
+    init(id: String) {
+        self.id = id
+        systemInput = nil
+    }
+
+    fileprivate init(device: CameraCaptureDeviceReference, input: AVCaptureInput) {
+        id = "\(device.id)-input"
+        systemInput = input
+    }
+}
+
+enum CameraCaptureOutputKind: Equatable {
+    case video
+    case audio
+}
+
+@MainActor
+protocol CameraCaptureAudioSessionEffecting: AnyObject {
+    func setCategory(
+        _ category: AVAudioSession.Category,
+        mode: AVAudioSession.Mode,
+        options: AVAudioSession.CategoryOptions
+    ) throws
+    func setPreferredSampleRate(_ sampleRate: Double) throws
+    func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws
+    func availableInputs() -> [CameraCaptureAudioInputDescriptor]
+    func setPreferredDataSource(inputID: String, dataSourceID: String?) throws
+    func setPreferredInput(_ inputID: String?) throws
+    func setPreferredInputNumberOfChannels(_ channelCount: Int) throws
+}
+
+@MainActor
+protocol CameraCaptureVideoDeviceEffecting: AnyObject {
+    var reference: CameraCaptureDeviceReference { get }
+    var formats: [CameraCaptureFormatDescriptor] { get }
+    var maxAvailableVideoZoomFactor: CGFloat { get }
+    var isGeometricDistortionCorrectionSupported: Bool { get }
+    var isLowLightBoostSupported: Bool { get }
+    var isFocusPointOfInterestSupported: Bool { get }
+    var isExposurePointOfInterestSupported: Bool { get }
+    var isAutoFocusRangeRestrictionSupported: Bool { get }
+    var isSmoothAutoFocusSupported: Bool { get }
+
+    func lockForConfiguration() throws
+    func unlockForConfiguration()
+    func setActiveFormat(_ format: CameraCaptureFormatDescriptor)
+    func setAutoVideoFrameRateEnabled(_ enabled: Bool)
+    func setFrameDurations(minimum: CMTime, maximum: CMTime)
+    func setVideoHDR(automaticallyAdjusts: Bool, enabled: Bool)
+    func setActiveColorSpace(_ colorSpace: AVCaptureColorSpace)
+    func setGeometricDistortionCorrectionEnabled(_ enabled: Bool)
+    func setLowLightBoostAutomaticallyEnabled(_ enabled: Bool)
+    func supportsFocusMode(_ mode: AVCaptureDevice.FocusMode) -> Bool
+    func supportsExposureMode(_ mode: AVCaptureDevice.ExposureMode) -> Bool
+    func supportsWhiteBalanceMode(_ mode: AVCaptureDevice.WhiteBalanceMode) -> Bool
+    func setFocusPoint(_ point: CGPoint)
+    func setFaceDrivenAutoFocus(automaticallyAdjusts: Bool, enabled: Bool)
+    func setAutoFocusRangeRestriction(_ restriction: AVCaptureDevice.AutoFocusRangeRestriction)
+    func setSmoothAutoFocusEnabled(_ enabled: Bool)
+    func setFocusMode(_ mode: AVCaptureDevice.FocusMode)
+    func setExposurePoint(_ point: CGPoint)
+    func setFaceDrivenAutoExposure(automaticallyAdjusts: Bool, enabled: Bool)
+    func setExposureTargetBias(_ bias: Float)
+    func setExposureMode(_ mode: AVCaptureDevice.ExposureMode)
+    func setWhiteBalanceMode(_ mode: AVCaptureDevice.WhiteBalanceMode)
+    func setSubjectAreaChangeMonitoringEnabled(_ enabled: Bool)
+    func setZoom(_ zoom: CGFloat)
+}
+
+@MainActor
+protocol CameraCaptureVideoConnectionEffecting: AnyObject {
+    func setPreferredVideoStabilizationMode(_ mode: AVCaptureVideoStabilizationMode)
+    func isVideoRotationAngleSupported(_ angle: CGFloat) -> Bool
+    func setVideoRotationAngle(_ angle: CGFloat)
+}
+
+@MainActor
+protocol CameraCaptureSessionEffecting: AnyObject {
+    func beginConfiguration(
+        _ session: AVCaptureSession,
+        videoOutput: AVCaptureVideoDataOutput,
+        audioOutput: AVCaptureAudioDataOutput
+    )
+    func commitConfiguration()
+    func removeAllInputs()
+    func removeAllOutputs()
+    func setSessionPreset(_ preset: AVCaptureSession.Preset)
+    func setAutomaticallyConfiguresCaptureDeviceForWideColor(_ enabled: Bool)
+    func rearWideVideoDevice() -> (any CameraCaptureVideoDeviceEffecting)?
+    func defaultAudioDevice() -> CameraCaptureDeviceReference?
+    func makeInput(for device: CameraCaptureDeviceReference) throws -> CameraCaptureInputReference
+    func canAddInput(_ input: CameraCaptureInputReference) -> Bool
+    func addInput(_ input: CameraCaptureInputReference)
+    func removeInput(_ input: CameraCaptureInputReference)
+    func setVideoSettings(_ settings: [String: Any], on output: AVCaptureVideoDataOutput)
+    func canAddOutput(_ kind: CameraCaptureOutputKind) -> Bool
+    func addOutput(_ kind: CameraCaptureOutputKind)
+    func removeOutput(_ kind: CameraCaptureOutputKind)
+    func videoConnection(
+        for output: AVCaptureVideoDataOutput
+    ) -> (any CameraCaptureVideoConnectionEffecting)?
+}
+
+@MainActor
+private final class CameraCaptureAVAudioSessionEffects: CameraCaptureAudioSessionEffecting {
+    private let session: AVAudioSession
+
+    init(session: AVAudioSession) {
+        self.session = session
+    }
+
+    func setCategory(
+        _ category: AVAudioSession.Category,
+        mode: AVAudioSession.Mode,
+        options: AVAudioSession.CategoryOptions
+    ) throws {
+        try session.setCategory(category, mode: mode, options: options)
+    }
+
+    func setPreferredSampleRate(_ sampleRate: Double) throws {
+        try session.setPreferredSampleRate(sampleRate)
+    }
+
+    func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
+        try session.setActive(active, options: options)
+    }
+
+    func availableInputs() -> [CameraCaptureAudioInputDescriptor] {
+        (session.availableInputs ?? []).map { input in
+            CameraCaptureAudioInputDescriptor(
+                id: input.uid,
+                portType: input.portType,
+                dataSources: (input.dataSources ?? []).map { source in
+                    CameraCaptureAudioDataSourceDescriptor(
+                        id: String(describing: source.dataSourceID),
+                        orientation: source.orientation
+                    )
+                }
+            )
+        }
+    }
+
+    func setPreferredDataSource(inputID: String, dataSourceID: String?) throws {
+        guard let input = session.availableInputs?.first(where: { $0.uid == inputID }) else {
+            throw CameraCaptureGraphError.builtInMicrophoneUnavailable
+        }
+        let source = input.dataSources?.first {
+            String(describing: $0.dataSourceID) == dataSourceID
+        }
+        try input.setPreferredDataSource(source)
+    }
+
+    func setPreferredInput(_ inputID: String?) throws {
+        let input = inputID.flatMap { id in
+            session.availableInputs?.first(where: { $0.uid == id })
+        }
+        try session.setPreferredInput(input)
+    }
+
+    func setPreferredInputNumberOfChannels(_ channelCount: Int) throws {
+        try session.setPreferredInputNumberOfChannels(channelCount)
+    }
+}
+
+@MainActor
+private final class CameraCaptureAVVideoDeviceEffects: CameraCaptureVideoDeviceEffecting {
+    private let device: AVCaptureDevice
+
+    init(device: AVCaptureDevice) {
+        self.device = device
+    }
+
+    var reference: CameraCaptureDeviceReference { CameraCaptureDeviceReference(device: device) }
+    var formats: [CameraCaptureFormatDescriptor] {
+        device.formats.enumerated().map {
+            CameraCaptureFormatDescriptor(id: String($0.offset), format: $0.element)
+        }
+    }
+    var maxAvailableVideoZoomFactor: CGFloat { device.maxAvailableVideoZoomFactor }
+    var isGeometricDistortionCorrectionSupported: Bool {
+        device.isGeometricDistortionCorrectionSupported
+    }
+    var isLowLightBoostSupported: Bool { device.isLowLightBoostSupported }
+    var isFocusPointOfInterestSupported: Bool { device.isFocusPointOfInterestSupported }
+    var isExposurePointOfInterestSupported: Bool { device.isExposurePointOfInterestSupported }
+    var isAutoFocusRangeRestrictionSupported: Bool {
+        device.isAutoFocusRangeRestrictionSupported
+    }
+    var isSmoothAutoFocusSupported: Bool { device.isSmoothAutoFocusSupported }
+
+    func lockForConfiguration() throws { try device.lockForConfiguration() }
+    func unlockForConfiguration() { device.unlockForConfiguration() }
+    func setActiveFormat(_ format: CameraCaptureFormatDescriptor) {
+        if let systemFormat = format.systemFormat { device.activeFormat = systemFormat }
+    }
+    func setAutoVideoFrameRateEnabled(_ enabled: Bool) {
+        if #available(iOS 18.0, *) { device.isAutoVideoFrameRateEnabled = enabled }
+    }
+    func setFrameDurations(minimum: CMTime, maximum: CMTime) {
+        device.activeVideoMinFrameDuration = minimum
+        device.activeVideoMaxFrameDuration = maximum
+    }
+    func setVideoHDR(automaticallyAdjusts: Bool, enabled: Bool) {
+        device.automaticallyAdjustsVideoHDREnabled = automaticallyAdjusts
+        device.isVideoHDREnabled = enabled
+    }
+    func setActiveColorSpace(_ colorSpace: AVCaptureColorSpace) {
+        device.activeColorSpace = colorSpace
+    }
+    func setGeometricDistortionCorrectionEnabled(_ enabled: Bool) {
+        device.isGeometricDistortionCorrectionEnabled = enabled
+    }
+    func setLowLightBoostAutomaticallyEnabled(_ enabled: Bool) {
+        device.automaticallyEnablesLowLightBoostWhenAvailable = enabled
+    }
+    func supportsFocusMode(_ mode: AVCaptureDevice.FocusMode) -> Bool {
+        device.isFocusModeSupported(mode)
+    }
+    func supportsExposureMode(_ mode: AVCaptureDevice.ExposureMode) -> Bool {
+        device.isExposureModeSupported(mode)
+    }
+    func supportsWhiteBalanceMode(_ mode: AVCaptureDevice.WhiteBalanceMode) -> Bool {
+        device.isWhiteBalanceModeSupported(mode)
+    }
+    func setFocusPoint(_ point: CGPoint) { device.focusPointOfInterest = point }
+    func setFaceDrivenAutoFocus(automaticallyAdjusts: Bool, enabled: Bool) {
+        device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = automaticallyAdjusts
+        device.isFaceDrivenAutoFocusEnabled = enabled
+    }
+    func setAutoFocusRangeRestriction(_ restriction: AVCaptureDevice.AutoFocusRangeRestriction) {
+        device.autoFocusRangeRestriction = restriction
+    }
+    func setSmoothAutoFocusEnabled(_ enabled: Bool) { device.isSmoothAutoFocusEnabled = enabled }
+    func setFocusMode(_ mode: AVCaptureDevice.FocusMode) { device.focusMode = mode }
+    func setExposurePoint(_ point: CGPoint) { device.exposurePointOfInterest = point }
+    func setFaceDrivenAutoExposure(automaticallyAdjusts: Bool, enabled: Bool) {
+        device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = automaticallyAdjusts
+        device.isFaceDrivenAutoExposureEnabled = enabled
+    }
+    func setExposureTargetBias(_ bias: Float) { device.setExposureTargetBias(bias) }
+    func setExposureMode(_ mode: AVCaptureDevice.ExposureMode) { device.exposureMode = mode }
+    func setWhiteBalanceMode(_ mode: AVCaptureDevice.WhiteBalanceMode) {
+        device.whiteBalanceMode = mode
+    }
+    func setSubjectAreaChangeMonitoringEnabled(_ enabled: Bool) {
+        device.isSubjectAreaChangeMonitoringEnabled = enabled
+    }
+    func setZoom(_ zoom: CGFloat) { device.videoZoomFactor = zoom }
+}
+
+@MainActor
+private final class CameraCaptureAVVideoConnectionEffects: CameraCaptureVideoConnectionEffecting {
+    private let connection: AVCaptureConnection
+
+    init(connection: AVCaptureConnection) {
+        self.connection = connection
+    }
+
+    func setPreferredVideoStabilizationMode(_ mode: AVCaptureVideoStabilizationMode) {
+        connection.preferredVideoStabilizationMode = mode
+    }
+    func isVideoRotationAngleSupported(_ angle: CGFloat) -> Bool {
+        connection.isVideoRotationAngleSupported(angle)
+    }
+    func setVideoRotationAngle(_ angle: CGFloat) { connection.videoRotationAngle = angle }
+}
+
+@MainActor
+private final class CameraCaptureAVSessionEffects: CameraCaptureSessionEffecting {
+    private var session: AVCaptureSession?
+    private var videoOutput: AVCaptureVideoDataOutput?
+    private var audioOutput: AVCaptureAudioDataOutput?
+
+    func beginConfiguration(
+        _ session: AVCaptureSession,
+        videoOutput: AVCaptureVideoDataOutput,
+        audioOutput: AVCaptureAudioDataOutput
+    ) {
+        self.session = session
+        self.videoOutput = videoOutput
+        self.audioOutput = audioOutput
+        session.beginConfiguration()
+    }
+
+    func commitConfiguration() {
+        session?.commitConfiguration()
+        session = nil
+        videoOutput = nil
+        audioOutput = nil
+    }
+    func removeAllInputs() { session?.inputs.forEach { session?.removeInput($0) } }
+    func removeAllOutputs() { session?.outputs.forEach { session?.removeOutput($0) } }
+    func setSessionPreset(_ preset: AVCaptureSession.Preset) { session?.sessionPreset = preset }
+    func setAutomaticallyConfiguresCaptureDeviceForWideColor(_ enabled: Bool) {
+        session?.automaticallyConfiguresCaptureDeviceForWideColor = enabled
+    }
+    func rearWideVideoDevice() -> (any CameraCaptureVideoDeviceEffecting)? {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+            .map(CameraCaptureAVVideoDeviceEffects.init)
+    }
+    func defaultAudioDevice() -> CameraCaptureDeviceReference? {
+        AVCaptureDevice.default(for: .audio).map(CameraCaptureDeviceReference.init)
+    }
+    func makeInput(for device: CameraCaptureDeviceReference) throws -> CameraCaptureInputReference {
+        guard let systemDevice = device.systemDevice else {
+            throw CameraCaptureGraphError.cannotAddInput
+        }
+        return CameraCaptureInputReference(
+            device: device,
+            input: try AVCaptureDeviceInput(device: systemDevice)
+        )
+    }
+    func canAddInput(_ input: CameraCaptureInputReference) -> Bool {
+        guard let systemInput = input.systemInput else { return false }
+        return session?.canAddInput(systemInput) == true
+    }
+    func addInput(_ input: CameraCaptureInputReference) {
+        if let systemInput = input.systemInput { session?.addInput(systemInput) }
+    }
+    func removeInput(_ input: CameraCaptureInputReference) {
+        if let systemInput = input.systemInput { session?.removeInput(systemInput) }
+    }
+    func setVideoSettings(_ settings: [String: Any], on output: AVCaptureVideoDataOutput) {
+        output.videoSettings = settings
+    }
+    func canAddOutput(_ kind: CameraCaptureOutputKind) -> Bool {
+        guard let output = output(for: kind) else { return false }
+        return session?.canAddOutput(output) == true
+    }
+    func addOutput(_ kind: CameraCaptureOutputKind) {
+        if let output = output(for: kind) { session?.addOutput(output) }
+    }
+    func removeOutput(_ kind: CameraCaptureOutputKind) {
+        if let output = output(for: kind) { session?.removeOutput(output) }
+    }
+    func videoConnection(
+        for output: AVCaptureVideoDataOutput
+    ) -> (any CameraCaptureVideoConnectionEffecting)? {
+        output.connection(with: .video).map(CameraCaptureAVVideoConnectionEffects.init)
+    }
+
+    private func output(for kind: CameraCaptureOutputKind) -> AVCaptureOutput? {
+        switch kind {
+        case .video: videoOutput
+        case .audio: audioOutput
+        }
+    }
+}
+
+@MainActor
+final class CameraCaptureSystemHardware: CameraCaptureHardwareConfiguring {
+    private struct MicrophoneRoute {
+        let candidate: CameraMicrophoneCandidate
+        let inputID: String
+        let dataSourceID: String?
+    }
+
+    private let audioEffects: any CameraCaptureAudioSessionEffecting
+    private let captureEffects: any CameraCaptureSessionEffecting
+
+    init(
+        audioEffects: any CameraCaptureAudioSessionEffecting,
+        captureEffects: any CameraCaptureSessionEffecting
+    ) {
+        self.audioEffects = audioEffects
+        self.captureEffects = captureEffects
+    }
+
+    convenience init(audioSession: AVAudioSession) {
+        self.init(
+            audioEffects: CameraCaptureAVAudioSessionEffects(session: audioSession),
+            captureEffects: CameraCaptureAVSessionEffects()
+        )
     }
 
     func activateAudioSession(configuration: CameraCaptureAudioConfiguration) throws {
-        try audioSession.setCategory(.record, mode: .measurement, options: [])
-        try audioSession.setPreferredSampleRate(configuration.sampleRate)
-        try audioSession.setActive(true)
+        do {
+            try audioEffects.setCategory(.record, mode: .measurement, options: [])
+            try audioEffects.setPreferredSampleRate(configuration.sampleRate)
+            try audioEffects.setActive(true, options: [])
+        } catch {
+            try? audioEffects.setActive(
+                false,
+                options: configuration.notifiesOthersOnDeactivation
+                    ? .notifyOthersOnDeactivation
+                    : []
+            )
+            throw error
+        }
     }
 
     func availableMicrophones() -> [CameraMicrophoneCandidate] {
@@ -832,9 +1294,12 @@ private final class CameraCaptureSystemHardware: CameraCaptureHardwareConfigurin
         }) else {
             throw CameraCaptureGraphError.builtInMicrophoneUnavailable
         }
-        try route.port.setPreferredDataSource(route.dataSource)
-        try audioSession.setPreferredInput(route.port)
-        try audioSession.setPreferredInputNumberOfChannels(channelCount)
+        try audioEffects.setPreferredDataSource(
+            inputID: route.inputID,
+            dataSourceID: route.dataSourceID
+        )
+        try audioEffects.setPreferredInput(route.inputID)
+        try audioEffects.setPreferredInputNumberOfChannels(channelCount)
     }
 
     func configureCaptureSession(
@@ -843,136 +1308,149 @@ private final class CameraCaptureSystemHardware: CameraCaptureHardwareConfigurin
         videoOutput: AVCaptureVideoDataOutput,
         audioOutput: AVCaptureAudioDataOutput
     ) throws -> AVCaptureDevice? {
-        captureSession.beginConfiguration()
-        defer { captureSession.commitConfiguration() }
-
-        captureSession.inputs.forEach(captureSession.removeInput)
-        captureSession.outputs.forEach(captureSession.removeOutput)
-        captureSession.sessionPreset = .inputPriority
-        captureSession.automaticallyConfiguresCaptureDeviceForWideColor = false
-
-        guard let videoDevice = AVCaptureDevice.default(
-            .builtInWideAngleCamera,
-            for: .video,
-            position: .back
-        ) else {
-            throw CameraCaptureGraphError.rearWideCameraUnavailable
-        }
-        let format = try exactFormat(
-            on: videoDevice,
-            recording: configuration.recording
+        captureEffects.beginConfiguration(
+            captureSession,
+            videoOutput: videoOutput,
+            audioOutput: audioOutput
         )
-        try configure(videoDevice, format: format, configuration: configuration)
+        var addedInputs: [CameraCaptureInputReference] = []
+        var addedOutputs: [CameraCaptureOutputKind] = []
+        defer { captureEffects.commitConfiguration() }
 
-        let videoInput = try AVCaptureDeviceInput(device: videoDevice)
-        guard captureSession.canAddInput(videoInput) else {
-            throw CameraCaptureGraphError.cannotAddInput
-        }
-        captureSession.addInput(videoInput)
+        do {
+            captureEffects.removeAllInputs()
+            captureEffects.removeAllOutputs()
+            captureEffects.setSessionPreset(.inputPriority)
+            captureEffects.setAutomaticallyConfiguresCaptureDeviceForWideColor(false)
 
-        guard let audioDevice = AVCaptureDevice.default(for: .audio) else {
-            throw CameraCaptureGraphError.builtInMicrophoneUnavailable
-        }
-        let audioInput = try AVCaptureDeviceInput(device: audioDevice)
-        guard captureSession.canAddInput(audioInput) else {
-            throw CameraCaptureGraphError.cannotAddInput
-        }
-        captureSession.addInput(audioInput)
+            guard let videoDevice = captureEffects.rearWideVideoDevice() else {
+                throw CameraCaptureGraphError.rearWideCameraUnavailable
+            }
+            let format = try exactFormat(
+                on: videoDevice,
+                recording: configuration.recording
+            )
+            try configure(videoDevice, format: format, configuration: configuration)
 
-        guard captureSession.canAddOutput(videoOutput) else {
-            throw CameraCaptureGraphError.cannotAddOutput
-        }
-        captureSession.addOutput(videoOutput)
-        guard captureSession.canAddOutput(audioOutput) else {
-            throw CameraCaptureGraphError.cannotAddOutput
-        }
-        captureSession.addOutput(audioOutput)
+            let videoInput = try captureEffects.makeInput(for: videoDevice.reference)
+            guard captureEffects.canAddInput(videoInput) else {
+                throw CameraCaptureGraphError.cannotAddInput
+            }
+            captureEffects.addInput(videoInput)
+            addedInputs.append(videoInput)
 
-        guard let videoConnection = videoOutput.connection(with: .video) else {
-            throw CameraCaptureGraphError.cannotAddOutput
+            guard let audioDevice = captureEffects.defaultAudioDevice() else {
+                throw CameraCaptureGraphError.builtInMicrophoneUnavailable
+            }
+            let audioInput = try captureEffects.makeInput(for: audioDevice)
+            guard captureEffects.canAddInput(audioInput) else {
+                throw CameraCaptureGraphError.cannotAddInput
+            }
+            captureEffects.addInput(audioInput)
+            addedInputs.append(audioInput)
+
+            captureEffects.setVideoSettings(
+                configuration.recording.videoPixelBufferAttributes,
+                on: videoOutput
+            )
+            guard captureEffects.canAddOutput(.video) else {
+                throw CameraCaptureGraphError.cannotAddOutput
+            }
+            captureEffects.addOutput(.video)
+            addedOutputs.append(.video)
+            guard captureEffects.canAddOutput(.audio) else {
+                throw CameraCaptureGraphError.cannotAddOutput
+            }
+            captureEffects.addOutput(.audio)
+            addedOutputs.append(.audio)
+
+            guard let videoConnection = captureEffects.videoConnection(for: videoOutput) else {
+                throw CameraCaptureGraphError.cannotAddOutput
+            }
+            videoConnection.setPreferredVideoStabilizationMode(.off)
+            let rotationAngle: CGFloat = configuration.orientation == .landscapeRight ? 0 : 180
+            guard videoConnection.isVideoRotationAngleSupported(rotationAngle) else {
+                throw CameraCaptureGraphError.unsupportedLandscapeRotation
+            }
+            videoConnection.setVideoRotationAngle(rotationAngle)
+            return videoDevice.reference.systemDevice
+        } catch {
+            addedOutputs.reversed().forEach(captureEffects.removeOutput)
+            addedInputs.reversed().forEach(captureEffects.removeInput)
+            throw error
         }
-        videoConnection.preferredVideoStabilizationMode = .off
-        let rotationAngle: CGFloat = configuration.orientation == .landscapeRight ? 0 : 180
-        guard videoConnection.isVideoRotationAngleSupported(rotationAngle) else {
-            throw CameraCaptureGraphError.unsupportedLandscapeRotation
-        }
-        videoConnection.videoRotationAngle = rotationAngle
-        return videoDevice
     }
 
     func deactivateAudioSession(notifyOthers: Bool) throws {
-        try audioSession.setActive(
+        try audioEffects.setActive(
             false,
             options: notifyOthers ? .notifyOthersOnDeactivation : []
         )
     }
 
     private func microphoneRoutes() -> [MicrophoneRoute] {
-        let inputs = audioSession.availableInputs ?? []
+        let inputs = audioEffects.availableInputs()
         var routes: [MicrophoneRoute] = inputs
             .filter { $0.portType != .builtInMic }
-            .map { port in
+            .map { input in
                 MicrophoneRoute(
                     candidate: CameraMicrophoneCandidate(
-                        id: port.uid,
+                        id: input.id,
                         isBuiltIn: false,
                         isDefaultBuiltIn: false,
                         orientation: .unspecified
                     ),
-                    port: port,
-                    dataSource: nil
+                    inputID: input.id,
+                    dataSourceID: nil
                 )
             }
         guard let builtIn = inputs.first(where: { $0.portType == .builtInMic }) else {
             return routes
         }
-        for dataSource in builtIn.dataSources ?? [] where
-            dataSource.location?.rawValue == AVAudioSession.Orientation.back.rawValue {
+        for dataSource in builtIn.dataSources where dataSource.orientation == .back {
             routes.append(
                 MicrophoneRoute(
                     candidate: CameraMicrophoneCandidate(
-                        id: "\(builtIn.uid):\(dataSource.dataSourceID)",
+                        id: "\(builtIn.id):\(dataSource.id)",
                         isBuiltIn: true,
                         isDefaultBuiltIn: false,
                         orientation: .back
                     ),
-                    port: builtIn,
-                    dataSource: dataSource
+                    inputID: builtIn.id,
+                    dataSourceID: dataSource.id
                 )
             )
         }
         routes.append(
             MicrophoneRoute(
                 candidate: CameraMicrophoneCandidate(
-                    id: "\(builtIn.uid):default",
+                    id: "\(builtIn.id):default",
                     isBuiltIn: true,
                     isDefaultBuiltIn: true,
                     orientation: .unspecified
                 ),
-                port: builtIn,
-                dataSource: nil
+                inputID: builtIn.id,
+                dataSourceID: nil
             )
         )
         return routes
     }
 
     private func exactFormat(
-        on device: AVCaptureDevice,
+        on device: any CameraCaptureVideoDeviceEffecting,
         recording: RecordingConfiguration
-    ) throws -> AVCaptureDevice.Format {
+    ) throws -> CameraCaptureFormatDescriptor {
         let criteria = recording.captureFormat
         let frameRate = Double(criteria.frameRate)
         guard let format = device.formats.first(where: { format in
-            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let mediaSubtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
-            let supportsFrameRate = format.videoSupportedFrameRateRanges.contains { range in
-                range.minFrameRate <= frameRate && range.maxFrameRate >= frameRate
+            let supportsFrameRate = format.frameRateRanges.contains { range in
+                range.lowerBound <= frameRate && range.upperBound >= frameRate
             }
-            return dimensions.width == criteria.width
-                && dimensions.height == criteria.height
-                && mediaSubtype == criteria.mediaSubtype
+            return format.width == criteria.width
+                && format.height == criteria.height
+                && format.mediaSubtype == criteria.mediaSubtype
                 && supportsFrameRate
-                && format.supportedColorSpaces.contains(criteria.activeColorSpace)
+                && format.colorSpaces.contains(criteria.activeColorSpace)
         }) else {
             throw CameraCaptureGraphError.exactVideoFormatUnavailable
         }
@@ -980,61 +1458,58 @@ private final class CameraCaptureSystemHardware: CameraCaptureHardwareConfigurin
     }
 
     private func configure(
-        _ device: AVCaptureDevice,
-        format: AVCaptureDevice.Format,
+        _ device: any CameraCaptureVideoDeviceEffecting,
+        format: CameraCaptureFormatDescriptor,
         configuration: CameraCaptureGraphConfiguration
     ) throws {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
 
         let recording = configuration.recording
-        device.activeFormat = format
-        if #available(iOS 18.0, *) {
-            device.isAutoVideoFrameRateEnabled = false
-        }
-        device.activeVideoMinFrameDuration = recording.frameDuration
-        device.activeVideoMaxFrameDuration = recording.frameDuration
-        device.automaticallyAdjustsVideoHDREnabled = false
-        device.isVideoHDREnabled = false
-        device.activeColorSpace = recording.activeColorSpace
+        device.setActiveFormat(format)
+        device.setAutoVideoFrameRateEnabled(false)
+        device.setFrameDurations(
+            minimum: recording.frameDuration,
+            maximum: recording.frameDuration
+        )
+        device.setVideoHDR(automaticallyAdjusts: false, enabled: false)
+        device.setActiveColorSpace(recording.activeColorSpace)
         if device.isGeometricDistortionCorrectionSupported {
-            device.isGeometricDistortionCorrectionEnabled = true
+            device.setGeometricDistortionCorrectionEnabled(true)
         }
         if device.isLowLightBoostSupported {
-            device.automaticallyEnablesLowLightBoostWhenAvailable = false
+            device.setLowLightBoostAutomaticallyEnabled(false)
         }
-        guard device.isFocusModeSupported(.continuousAutoFocus),
-              device.isExposureModeSupported(.continuousAutoExposure),
-              device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) else {
+        guard device.supportsFocusMode(.continuousAutoFocus),
+              device.supportsExposureMode(.continuousAutoExposure),
+              device.supportsWhiteBalanceMode(.continuousAutoWhiteBalance) else {
             throw CameraCaptureGraphError.exactVideoFormatUnavailable
         }
         if device.isFocusPointOfInterestSupported {
-            device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+            device.setFocusPoint(CGPoint(x: 0.5, y: 0.5))
         }
-        device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false
-        device.isFaceDrivenAutoFocusEnabled = false
+        device.setFaceDrivenAutoFocus(automaticallyAdjusts: false, enabled: false)
         if device.isAutoFocusRangeRestrictionSupported {
-            device.autoFocusRangeRestriction = .far
+            device.setAutoFocusRangeRestriction(.far)
         }
         if device.isSmoothAutoFocusSupported {
-            device.isSmoothAutoFocusEnabled = true
+            device.setSmoothAutoFocusEnabled(true)
         }
-        device.focusMode = .continuousAutoFocus
+        device.setFocusMode(.continuousAutoFocus)
         if device.isExposurePointOfInterestSupported {
-            device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+            device.setExposurePoint(CGPoint(x: 0.5, y: 0.5))
         }
-        device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = false
-        device.isFaceDrivenAutoExposureEnabled = false
+        device.setFaceDrivenAutoExposure(automaticallyAdjusts: false, enabled: false)
         device.setExposureTargetBias(0)
-        device.exposureMode = .continuousAutoExposure
-        device.whiteBalanceMode = .continuousAutoWhiteBalance
-        device.isSubjectAreaChangeMonitoringEnabled = true
+        device.setExposureMode(.continuousAutoExposure)
+        device.setWhiteBalanceMode(.continuousAutoWhiteBalance)
+        device.setSubjectAreaChangeMonitoringEnabled(true)
 
         let zoom = min(max(configuration.zoom, 1), 3)
         guard zoom <= device.maxAvailableVideoZoomFactor else {
             throw CameraCaptureGraphError.exactVideoFormatUnavailable
         }
-        device.videoZoomFactor = zoom
+        device.setZoom(zoom)
     }
 }
 
@@ -1126,7 +1601,6 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
             microphone,
             channelCount: configuration.audio.channelCount
         )
-        videoOutput.videoSettings = configuration.recording.videoPixelBufferAttributes
         configureSampleDelegates()
         videoDevice = try hardware.configureCaptureSession(
             captureSession,

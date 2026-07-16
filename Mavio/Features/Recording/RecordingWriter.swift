@@ -206,6 +206,7 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
     private var finalizationCompletion: RecordingFinalizationCompletion?
     private var finalizationState: RecordingFinalizationState?
     private var finalizationBoundary: CMTime?
+    private var maximumSourceTime: CMTime?
 
     init(
         videoInput: RecordingWriterInput<Sample>,
@@ -231,12 +232,20 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
 
     private var commonEndTimeOnStateQueue: CMTime? {
         guard let videoEndTime, let audioEndTime else { return nil }
-        return RecordingTimeline.commonEnd(videoEnd: videoEndTime, audioEnd: audioEndTime)
+        let commonEnd = RecordingTimeline.commonEnd(
+            videoEnd: videoEndTime,
+            audioEnd: audioEndTime
+        )
+        guard let maximumSourceTime else { return commonEnd }
+        return CMTimeCompare(commonEnd, maximumSourceTime) <= 0
+            ? commonEnd
+            : maximumSourceTime
     }
 
     func closeAdmission(at hostTime: CMTime) {
         withState {
             stopBoundary = stopBoundary ?? RecordingStopBoundary(hostTime: hostTime)
+            discardBufferedAudioAfterStopBoundary()
         }
     }
 
@@ -247,11 +256,16 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
         }
     }
 
-    func requestStop(boundary: CMTime) -> RecordingFinalizationHandle {
+    func requestStop(
+        boundary: CMTime,
+        maximumSourceTime: CMTime? = nil
+    ) -> RecordingFinalizationHandle {
         let handle = withState { () -> RecordingFinalizationHandle in
             if let finalizationHandle { return finalizationHandle }
 
             stopBoundary = stopBoundary ?? RecordingStopBoundary(hostTime: boundary)
+            self.maximumSourceTime = maximumSourceTime
+            discardBufferedAudioAfterStopBoundary()
             let completion = RecordingFinalizationCompletion()
             let state = RecordingFinalizationState()
             let task: Task<
@@ -318,6 +332,25 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
         }
     }
 
+    func appendVideoRespectingAdmission(
+        _ sample: RecordingWriterSample<Sample>
+    ) -> RecordingWriterAppendResult {
+        withState {
+            if let terminalFailure { return .terminal(terminalFailure) }
+            guard !didFinishInputs, !finalizationResolved else { return .rejected }
+            if let stopBoundary {
+                guard !acceptedVideoFlushCompleted,
+                      stopBoundary.disposition(
+                        for: sample.capturedHostTime,
+                        wasAcceptedBeforeStop: true
+                      ) == .flush else {
+                    return .rejected
+                }
+            }
+            return appendVideoPayload(sample)
+        }
+    }
+
     func appendAudio(
         _ sample: RecordingWriterSample<Sample>
     ) -> RecordingWriterAppendResult {
@@ -327,14 +360,24 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
                 return .rejected
             }
 
-            if bufferedAudio.isEmpty, audioInput.isReadyForMoreMediaData() {
-                return appendAudioPayload(sample)
+            return appendOrBufferAudio(sample)
+        }
+    }
+
+    func appendAudioRespectingAdmission(
+        _ sample: RecordingWriterSample<Sample>
+    ) -> RecordingWriterAppendResult {
+        withState {
+            if let terminalFailure { return .terminal(terminalFailure) }
+            guard !didFinishInputs, !finalizationResolved else { return .rejected }
+            if let stopBoundary,
+               stopBoundary.disposition(
+                for: sample.capturedHostTime,
+                wasAcceptedBeforeStop: true
+               ) != .flush {
+                return .rejected
             }
-            bufferedAudio.append(sample)
-            guard bufferedAudioDuration <= CMTime(seconds: 0.5, preferredTimescale: 48_000) else {
-                return recordTerminalFailure(.audioBufferOverflow)
-            }
-            return drainAudioBuffer()
+            return appendOrBufferAudio(sample)
         }
     }
 
@@ -348,6 +391,14 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
         guard !bufferedAudio.isEmpty else { return .appended }
 
         while let sample = bufferedAudio.first {
+            if let stopBoundary,
+               stopBoundary.disposition(
+                for: sample.capturedHostTime,
+                wasAcceptedBeforeStop: true
+               ) != .flush {
+                bufferedAudio.removeFirst()
+                continue
+            }
             guard audioInput.isReadyForMoreMediaData() else {
                 armAudioReadiness()
                 return .buffered
@@ -359,6 +410,29 @@ final class RecordingWriter<Sample>: @unchecked Sendable {
             updateEnd(&audioEndTime, with: sample.endTime)
         }
         return .appended
+    }
+
+    private func appendOrBufferAudio(
+        _ sample: RecordingWriterSample<Sample>
+    ) -> RecordingWriterAppendResult {
+        if bufferedAudio.isEmpty, audioInput.isReadyForMoreMediaData() {
+            return appendAudioPayload(sample)
+        }
+        bufferedAudio.append(sample)
+        guard bufferedAudioDuration <= CMTime(seconds: 0.5, preferredTimescale: 48_000) else {
+            return recordTerminalFailure(.audioBufferOverflow)
+        }
+        return drainAudioBuffer()
+    }
+
+    private func discardBufferedAudioAfterStopBoundary() {
+        guard let stopBoundary else { return }
+        bufferedAudio.removeAll { sample in
+            stopBoundary.disposition(
+                for: sample.capturedHostTime,
+                wasAcceptedBeforeStop: true
+            ) != .flush
+        }
     }
 
     private var bufferedAudioDuration: CMTime {

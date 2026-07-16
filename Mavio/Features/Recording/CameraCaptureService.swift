@@ -336,9 +336,8 @@ final class CameraCaptureService {
                     .terminal(RecordingTerminalEvent(reason: .runtimeError))
                 )
             } else {
-                runtimeEventHandler?(.cameraUnavailable)
                 Task { @MainActor [weak self] in
-                    await self?.cleanUpPreparation()
+                    await self?.becomeCameraUnavailable()
                 }
             }
         }

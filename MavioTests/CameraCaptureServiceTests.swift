@@ -320,6 +320,226 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertTrue(graph.videoOutput.alwaysDiscardsLateVideoFrames)
     }
 
+    func testSystemHardwareAppliesExactAudioSessionAndRearThenDefaultMicrophonePolicy() throws {
+        let rearSource = CameraCaptureAudioDataSourceDescriptor(
+            id: "rear-source",
+            orientation: .back
+        )
+        let builtIn = CameraCaptureAudioInputDescriptor(
+            id: "built-in",
+            portType: .builtInMic,
+            dataSources: [rearSource]
+        )
+        let audio = CameraCaptureAudioSessionEffectsProbe(inputs: [builtIn])
+        let hardware = CameraCaptureSystemHardware(
+            audioEffects: audio,
+            captureEffects: CameraCaptureSessionEffectsProbe()
+        )
+        let configuration = CameraCaptureAudioConfiguration()
+
+        try hardware.activateAudioSession(configuration: configuration)
+        let rear = try XCTUnwrap(
+            CameraMicrophoneSelection.select(from: hardware.availableMicrophones())
+        )
+        try hardware.selectMicrophone(rear, channelCount: configuration.channelCount)
+        try hardware.deactivateAudioSession(notifyOthers: true)
+
+        XCTAssertEqual(audio.order, [
+            "category", "sample-rate", "active-true", "data-source",
+            "preferred-input", "channels", "active-false",
+        ])
+        XCTAssertEqual(audio.category, .record)
+        XCTAssertEqual(audio.mode, .measurement)
+        XCTAssertEqual(audio.categoryOptions, [])
+        XCTAssertEqual(audio.sampleRate, 48_000)
+        XCTAssertEqual(audio.selectedInputID, "built-in")
+        XCTAssertEqual(audio.selectedDataSourceID, "rear-source")
+        XCTAssertEqual(audio.channelCount, 1)
+        XCTAssertEqual(audio.deactivationOptions, .notifyOthersOnDeactivation)
+
+        let fallbackAudio = CameraCaptureAudioSessionEffectsProbe(
+            inputs: [
+                CameraCaptureAudioInputDescriptor(
+                    id: "external",
+                    portType: .headsetMic,
+                    dataSources: []
+                ),
+                CameraCaptureAudioInputDescriptor(
+                    id: "built-in-default",
+                    portType: .builtInMic,
+                    dataSources: []
+                ),
+            ]
+        )
+        let fallbackHardware = CameraCaptureSystemHardware(
+            audioEffects: fallbackAudio,
+            captureEffects: CameraCaptureSessionEffectsProbe()
+        )
+        let fallback = try XCTUnwrap(
+            CameraMicrophoneSelection.select(from: fallbackHardware.availableMicrophones())
+        )
+        try fallbackHardware.selectMicrophone(fallback, channelCount: 1)
+
+        XCTAssertEqual(fallbackAudio.selectedInputID, "built-in-default")
+        XCTAssertNil(fallbackAudio.selectedDataSourceID)
+    }
+
+    func testSystemHardwareDeactivatesAudioAfterPartialActivationFailure() {
+        let audio = CameraCaptureAudioSessionEffectsProbe(
+            inputs: [],
+            failurePoint: .activation
+        )
+        let hardware = CameraCaptureSystemHardware(
+            audioEffects: audio,
+            captureEffects: CameraCaptureSessionEffectsProbe()
+        )
+
+        XCTAssertThrowsError(
+            try hardware.activateAudioSession(configuration: CameraCaptureAudioConfiguration())
+        )
+
+        XCTAssertEqual(audio.order, [
+            "category", "sample-rate", "active-true", "active-false",
+        ])
+        XCTAssertEqual(audio.deactivationOptions, .notifyOthersOnDeactivation)
+    }
+
+    func testSystemHardwareAppliesExactCaptureDeviceAndOutputEffects() throws {
+        for (orientation, expectedRotation) in [
+            (RecordingLandscapeOrientation.landscapeRight, CGFloat(0)),
+            (.landscapeLeft, CGFloat(180)),
+        ] {
+            let videoDevice = CameraCaptureVideoDeviceEffectsProbe(
+                formats: [
+                    CameraCaptureFormatDescriptor(
+                        id: "wrong-rate",
+                        width: 1_920,
+                        height: 1_080,
+                        mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                        frameRateRanges: [24...30],
+                        colorSpaces: [.sRGB]
+                    ),
+                    CameraCaptureFormatDescriptor(
+                        id: "exact",
+                        width: 1_920,
+                        height: 1_080,
+                        mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                        frameRateRanges: [30...60],
+                        colorSpaces: [.sRGB]
+                    ),
+                ]
+            )
+            let capture = CameraCaptureSessionEffectsProbe(videoDevice: videoDevice)
+            let hardware = CameraCaptureSystemHardware(
+                audioEffects: CameraCaptureAudioSessionEffectsProbe(inputs: []),
+                captureEffects: capture
+            )
+            let configuration = CameraCaptureGraphConfiguration(
+                recording: makeConfiguration(mode: .hevc1080p60CBR),
+                orientation: orientation,
+                zoom: 2
+            )
+
+            _ = try hardware.configureCaptureSession(
+                AVCaptureSession(),
+                configuration: configuration,
+                videoOutput: AVCaptureVideoDataOutput(),
+                audioOutput: AVCaptureAudioDataOutput()
+            )
+
+            XCTAssertEqual(capture.order, [
+                "begin", "remove-inputs", "remove-outputs", "preset", "wide-color",
+                "rear-wide", "make-video-input", "can-add-video-input", "add-video-input",
+                "default-audio", "make-audio-input", "can-add-audio-input",
+                "add-audio-input", "video-settings", "can-add-video-output",
+                "add-video-output", "can-add-audio-output", "add-audio-output", "video-connection",
+                "stabilization", "rotation", "commit",
+            ])
+            XCTAssertEqual(videoDevice.order, [
+                "lock", "format", "auto-fps", "frame-durations", "hdr", "color-space",
+                "distortion", "low-light", "focus-point", "face-focus", "focus-range",
+                "smooth-focus", "focus-mode", "exposure-point", "face-exposure", "bias",
+                "exposure-mode", "white-balance", "subject-area", "zoom", "unlock",
+            ])
+            XCTAssertEqual(videoDevice.selectedFormatID, "exact")
+            XCTAssertEqual(videoDevice.frameDurations?.0, CMTime(value: 1, timescale: 60))
+            XCTAssertEqual(videoDevice.frameDurations?.1, CMTime(value: 1, timescale: 60))
+            XCTAssertEqual(videoDevice.autoFrameRateEnabled, false)
+            XCTAssertEqual(videoDevice.hdrSettings?.0, false)
+            XCTAssertEqual(videoDevice.hdrSettings?.1, false)
+            XCTAssertEqual(videoDevice.colorSpace, .sRGB)
+            XCTAssertEqual(videoDevice.distortionCorrectionEnabled, true)
+            XCTAssertEqual(videoDevice.lowLightBoostEnabled, false)
+            XCTAssertEqual(videoDevice.focusPoint, CGPoint(x: 0.5, y: 0.5))
+            XCTAssertEqual(videoDevice.exposurePoint, CGPoint(x: 0.5, y: 0.5))
+            XCTAssertEqual(videoDevice.focusMode, .continuousAutoFocus)
+            XCTAssertEqual(videoDevice.exposureMode, .continuousAutoExposure)
+            XCTAssertEqual(videoDevice.whiteBalanceMode, .continuousAutoWhiteBalance)
+            XCTAssertEqual(videoDevice.exposureBias, 0)
+            XCTAssertEqual(videoDevice.autoFocusRangeRestriction, .far)
+            XCTAssertEqual(videoDevice.smoothAutoFocusEnabled, true)
+            XCTAssertEqual(videoDevice.faceFocusSettings?.0, false)
+            XCTAssertEqual(videoDevice.faceFocusSettings?.1, false)
+            XCTAssertEqual(videoDevice.faceExposureSettings?.0, false)
+            XCTAssertEqual(videoDevice.faceExposureSettings?.1, false)
+            XCTAssertEqual(videoDevice.subjectAreaMonitoringEnabled, true)
+            XCTAssertEqual(videoDevice.zoom, 2)
+            XCTAssertEqual(videoDevice.lockCount, 1)
+            XCTAssertEqual(videoDevice.unlockCount, 1)
+            XCTAssertEqual(capture.sessionPreset, .inputPriority)
+            XCTAssertEqual(capture.wideColorAutomatic, false)
+            XCTAssertEqual(capture.videoStabilization, .off)
+            XCTAssertEqual(capture.rotationAngle, expectedRotation)
+            XCTAssertEqual(
+                capture.videoSettings?[kCVPixelBufferPixelFormatTypeKey as String] as? OSType,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            )
+        }
+    }
+
+    func testSystemHardwareRollsBackAppliedCaptureResourcesOnPartialFailure() {
+        let videoDevice = CameraCaptureVideoDeviceEffectsProbe(
+            formats: [
+                CameraCaptureFormatDescriptor(
+                    id: "exact",
+                    width: 1_920,
+                    height: 1_080,
+                    mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                    frameRateRanges: [30...60],
+                    colorSpaces: [.sRGB]
+                ),
+            ]
+        )
+        let capture = CameraCaptureSessionEffectsProbe(
+            videoDevice: videoDevice,
+            failurePoint: .addAudioOutput
+        )
+        let hardware = CameraCaptureSystemHardware(
+            audioEffects: CameraCaptureAudioSessionEffectsProbe(inputs: []),
+            captureEffects: capture
+        )
+
+        XCTAssertThrowsError(
+            try hardware.configureCaptureSession(
+                AVCaptureSession(),
+                configuration: CameraCaptureGraphConfiguration(
+                    recording: makeConfiguration(),
+                    orientation: .landscapeRight,
+                    zoom: 1
+                ),
+                videoOutput: AVCaptureVideoDataOutput(),
+                audioOutput: AVCaptureAudioDataOutput()
+            )
+        )
+
+        XCTAssertEqual(capture.removedOutputs, [.video])
+        XCTAssertEqual(capture.removedInputs, ["audio-input", "video-input"])
+        XCTAssertEqual(capture.order.suffix(4), [
+            "remove-video-output", "remove-audio-input", "remove-video-input", "commit",
+        ])
+        XCTAssertEqual(videoDevice.unlockCount, 1)
+    }
+
     func testProductionGraphAppliesExactHardwareEffectsAndReinstallsDelegatesOnRebuild() async throws {
         let rear = CameraMicrophoneCandidate(
             id: "rear",
@@ -706,7 +926,9 @@ final class CameraCaptureServiceTests: XCTestCase {
         let graph = FakeCameraCaptureGraph()
         graph.waitForRebuildCancellation = true
         let rebuildStarted = expectation(description: "rebuild started")
+        let rebuildCancelled = expectation(description: "rebuild cancelled")
         graph.onRebuildStarted = { rebuildStarted.fulfill() }
+        graph.onRebuildCancelled = { rebuildCancelled.fulfill() }
         let reservationReleaseProbe = CounterProbe()
         let service = try await makeReadyService(
             graph: graph,
@@ -718,8 +940,8 @@ final class CameraCaptureServiceTests: XCTestCase {
         graph.emit(.mediaServicesReset)
         await fulfillment(of: [rebuildStarted], timeout: 1)
         graph.emit(.mediaServicesReset)
-        for _ in 0..<100 where
-            graph.rebuildCancellationCount == 0 || graph.cleanupCount == 0 || service.isReady {
+        await fulfillment(of: [rebuildCancelled], timeout: 1)
+        for _ in 0..<100 where graph.cleanupCount == 0 || service.isReady {
             await Task.yield()
         }
 
@@ -983,6 +1205,53 @@ final class CameraCaptureServiceTests: XCTestCase {
             [.terminal(RecordingTerminalEvent(reason: .runtimeError))]
         )
         XCTAssertEqual(recordingGraph.cleanupCount, 0)
+    }
+
+    func testRepeatedPreviewCaptureFailureEmitsUnavailableAndCleansUpOnce() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = try await makeReadyService(graph: graph)
+        var events: [CameraCaptureRuntimeEvent] = []
+        service.runtimeEventHandler = { events.append($0) }
+
+        graph.emit(.captureFailed)
+        graph.emit(.captureFailed)
+        for _ in 0..<100 where graph.cleanupCount == 0 || service.isReady {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(events, [.cameraUnavailable])
+        XCTAssertEqual(graph.cleanupCount, 1)
+        XCTAssertFalse(service.isReady)
+    }
+
+    func testCaptureFailureDuringSuspendedRebuildCancelsReadinessAndCleansUpOnce() async throws {
+        let graph = FakeCameraCaptureGraph()
+        graph.waitForRebuildCancellation = true
+        let rebuildStarted = expectation(description: "rebuild started")
+        let rebuildCancelled = expectation(description: "rebuild cancelled")
+        graph.onRebuildStarted = { rebuildStarted.fulfill() }
+        graph.onRebuildCancelled = { rebuildCancelled.fulfill() }
+        let reservationReleaseProbe = CounterProbe()
+        let service = try await makeReadyService(
+            graph: graph,
+            releaseCameraReservation: { reservationReleaseProbe.increment() }
+        )
+        var events: [CameraCaptureRuntimeEvent] = []
+        service.runtimeEventHandler = { events.append($0) }
+        graph.emit(.mediaServicesReset)
+        await fulfillment(of: [rebuildStarted], timeout: 1)
+
+        graph.emit(.captureFailed)
+        await fulfillment(of: [rebuildCancelled], timeout: 1)
+        for _ in 0..<100 where graph.cleanupCount == 0 || service.isReady {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(events, [.rebuilding, .cameraUnavailable])
+        XCTAssertEqual(graph.rebuildCancellationCount, 1)
+        XCTAssertEqual(graph.cleanupCount, 1)
+        XCTAssertEqual(reservationReleaseProbe.count, 0)
+        XCTAssertFalse(service.isReady)
     }
 
     func testMediaServicesResetDuringRecordingIsTerminalWithoutRebuild() async throws {
@@ -1250,6 +1519,107 @@ final class CameraCaptureServiceTests: XCTestCase {
         }
     }
 
+    func testWriterRechecksBoundaryAfterPipelineDecisionBeforeActualAppend() async throws {
+        for blockedTrack in [RecordingMediaTrack.video, .audio] {
+            let appendPause = BlockingSampleAdmissionProbe()
+            let writer = CameraSampleWriterProbe(finishesImmediately: false)
+            let pipeline = CameraCaptureSamplePipeline(
+                hostTimeConverter: .identity,
+                writerFactory: { _, _ in writer.makeWriter() },
+                beforeWriterAppend: { appendPause.pauseIfArmed() }
+            )
+            try pipeline.resetForActivation(masterClock: nil)
+            try pipeline.startRecording(
+                outputURL: URL(fileURLWithPath: "/tmp/camera-writer-stop-race.mov"),
+                configuration: makeConfiguration(),
+                createdAt: Date()
+            )
+            _ = pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(1)),
+                track: .video
+            )
+            _ = pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(1)),
+                track: .audio
+            )
+            _ = pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(1)),
+                track: .video
+            )
+            appendPause.arm()
+            let sample = CameraTestSampleBuffer(
+                value: try makeCameraSampleBuffer(presentationTime: time(3))
+            )
+            let processing = Task.detached {
+                pipeline.process(sample.value, track: blockedTrack)
+            }
+            for _ in 0..<100 where !appendPause.wasReached { await Task.yield() }
+            XCTAssertTrue(appendPause.wasReached)
+
+            let boundary = time(2)
+            let stopping = Task.detached {
+                pipeline.requestStop(boundary: boundary)
+            }
+            for _ in 0..<100 where pipeline.publishedStopBoundary != boundary {
+                await Task.yield()
+            }
+            XCTAssertEqual(pipeline.publishedStopBoundary, boundary)
+            appendPause.release()
+
+            let processed = await processing.value
+            let stoppedHandle = await stopping.value
+            XCTAssertEqual(processed?.appendResult, .rejected)
+            let handle = try XCTUnwrap(stoppedHandle)
+            XCTAssertEqual(writer.videoSamples.count, 1)
+            XCTAssertEqual(writer.audioSamples.count, 1)
+            for _ in 0..<100 where writer.finishWritingCallCount == 0 { await Task.yield() }
+            writer.completeSuccessfully()
+            _ = try await handle.value()
+        }
+    }
+
+    func testSamplePipelineClampsFinalSourceEndpointToTimelineStopDuration() async throws {
+        let writer = CameraSampleWriterProbe(finishesImmediately: false)
+        let pipeline = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in writer.makeWriter() }
+        )
+        try pipeline.resetForActivation(masterClock: nil)
+        try pipeline.startRecording(
+            outputURL: URL(fileURLWithPath: "/tmp/camera-stop-source-limit.mov"),
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(10)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(10)),
+            track: .audio
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(10)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(12)),
+            track: .video
+        )
+        _ = pipeline.process(
+            try makeCameraSampleBuffer(presentationTime: time(12)),
+            track: .audio
+        )
+
+        let handle = try XCTUnwrap(pipeline.requestStop(boundary: time(11)))
+        for _ in 0..<100 where writer.finishWritingCallCount == 0 { await Task.yield() }
+
+        XCTAssertEqual(writer.endSessionTime, time(1))
+        writer.completeSuccessfully()
+        let outcome = try await handle.value()
+        XCTAssertEqual(outcome.commonEndTime, time(1))
+    }
+
     func testSamplePipelineProtectsFinalizingOutputAndRequiresActivationBeforeRestart() async throws {
         let writer = CameraSampleWriterProbe(finishesImmediately: false)
         let outputURL = FileManager.default.temporaryDirectory
@@ -1465,6 +1835,7 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
     var activationError: (any Error)?
     var onActivationStarted: (() -> Void)?
     var onRebuildStarted: (() -> Void)?
+    var onRebuildCancelled: (() -> Void)?
     private(set) var activationCancellationCount = 0
     private(set) var rebuildCancellationCount = 0
     private var activationContinuation: CheckedContinuation<Void, Never>?
@@ -1521,6 +1892,7 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
             } catch {
                 if error is CancellationError {
                     rebuildCancellationCount += 1
+                    onRebuildCancelled?()
                 }
                 throw error
             }
@@ -1620,6 +1992,7 @@ private final class CameraSampleWriterProbe: @unchecked Sendable {
     private var storedVideoSamples: [CMSampleBuffer] = []
     private var storedAudioSamples: [CMSampleBuffer] = []
     private var storedStartSessionTime: CMTime?
+    private var storedEndSessionTime: CMTime?
     private var storedEvents: [String] = []
     private var storedFinishWritingCallCount = 0
     private var finishCompletion: (@Sendable (
@@ -1640,6 +2013,10 @@ private final class CameraSampleWriterProbe: @unchecked Sendable {
 
     var startSessionTime: CMTime? {
         lock.withLock { storedStartSessionTime }
+    }
+
+    var endSessionTime: CMTime? {
+        lock.withLock { storedEndSessionTime }
     }
 
     var events: [String] {
@@ -1687,7 +2064,9 @@ private final class CameraSampleWriterProbe: @unchecked Sendable {
                 startSession: { [self] time in
                     lock.withLock { storedStartSessionTime = time }
                 },
-                endSession: { _ in },
+                endSession: { [self] time in
+                    lock.withLock { storedEndSessionTime = time }
+                },
                 finishWriting: { [self] completion in
                     lock.withLock {
                         storedFinishWritingCallCount += 1
@@ -1722,6 +2101,277 @@ private final class CameraGraphEventProbe: @unchecked Sendable {
             allDeliveriesWereOnMainThread =
                 allDeliveriesWereOnMainThread && Thread.isMainThread
         }
+    }
+}
+
+@MainActor
+private final class CameraCaptureAudioSessionEffectsProbe: CameraCaptureAudioSessionEffecting {
+    enum FailurePoint {
+        case activation
+    }
+
+    private let inputs: [CameraCaptureAudioInputDescriptor]
+    private let failurePoint: FailurePoint?
+    private(set) var order: [String] = []
+    private(set) var category: AVAudioSession.Category?
+    private(set) var mode: AVAudioSession.Mode?
+    private(set) var categoryOptions: AVAudioSession.CategoryOptions?
+    private(set) var sampleRate: Double?
+    private(set) var selectedInputID: String?
+    private(set) var selectedDataSourceID: String?
+    private(set) var channelCount: Int?
+    private(set) var deactivationOptions: AVAudioSession.SetActiveOptions?
+
+    init(
+        inputs: [CameraCaptureAudioInputDescriptor],
+        failurePoint: FailurePoint? = nil
+    ) {
+        self.inputs = inputs
+        self.failurePoint = failurePoint
+    }
+
+    func setCategory(
+        _ category: AVAudioSession.Category,
+        mode: AVAudioSession.Mode,
+        options: AVAudioSession.CategoryOptions
+    ) throws {
+        order.append("category")
+        self.category = category
+        self.mode = mode
+        categoryOptions = options
+    }
+
+    func setPreferredSampleRate(_ sampleRate: Double) throws {
+        order.append("sample-rate")
+        self.sampleRate = sampleRate
+    }
+
+    func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
+        order.append(active ? "active-true" : "active-false")
+        if !active { deactivationOptions = options }
+        if active, failurePoint == .activation { throw TestFailure.activation }
+    }
+
+    func availableInputs() -> [CameraCaptureAudioInputDescriptor] {
+        inputs
+    }
+
+    func setPreferredDataSource(inputID: String, dataSourceID: String?) throws {
+        order.append("data-source")
+        selectedDataSourceID = dataSourceID
+    }
+
+    func setPreferredInput(_ inputID: String?) throws {
+        order.append("preferred-input")
+        selectedInputID = inputID
+    }
+
+    func setPreferredInputNumberOfChannels(_ channelCount: Int) throws {
+        order.append("channels")
+        self.channelCount = channelCount
+    }
+}
+
+@MainActor
+private final class CameraCaptureVideoDeviceEffectsProbe: CameraCaptureVideoDeviceEffecting {
+    let reference = CameraCaptureDeviceReference(id: "video")
+    let formats: [CameraCaptureFormatDescriptor]
+    let maxAvailableVideoZoomFactor: CGFloat = 3
+    let isGeometricDistortionCorrectionSupported = true
+    let isLowLightBoostSupported = true
+    let isFocusPointOfInterestSupported = true
+    let isExposurePointOfInterestSupported = true
+    let isAutoFocusRangeRestrictionSupported = true
+    let isSmoothAutoFocusSupported = true
+    private(set) var selectedFormatID: String?
+    private(set) var frameDurations: (CMTime, CMTime)?
+    private(set) var autoFrameRateEnabled: Bool?
+    private(set) var hdrSettings: (Bool, Bool)?
+    private(set) var colorSpace: AVCaptureColorSpace?
+    private(set) var distortionCorrectionEnabled: Bool?
+    private(set) var lowLightBoostEnabled: Bool?
+    private(set) var focusPoint: CGPoint?
+    private(set) var exposurePoint: CGPoint?
+    private(set) var focusMode: AVCaptureDevice.FocusMode?
+    private(set) var exposureMode: AVCaptureDevice.ExposureMode?
+    private(set) var whiteBalanceMode: AVCaptureDevice.WhiteBalanceMode?
+    private(set) var exposureBias: Float?
+    private(set) var autoFocusRangeRestriction: AVCaptureDevice.AutoFocusRangeRestriction?
+    private(set) var smoothAutoFocusEnabled: Bool?
+    private(set) var faceFocusSettings: (Bool, Bool)?
+    private(set) var faceExposureSettings: (Bool, Bool)?
+    private(set) var subjectAreaMonitoringEnabled: Bool?
+    private(set) var zoom: CGFloat?
+    private(set) var lockCount = 0
+    private(set) var unlockCount = 0
+    private(set) var order: [String] = []
+
+    init(formats: [CameraCaptureFormatDescriptor]) {
+        self.formats = formats
+    }
+
+    func lockForConfiguration() throws { lockCount += 1; order.append("lock") }
+    func unlockForConfiguration() { unlockCount += 1; order.append("unlock") }
+    func setActiveFormat(_ format: CameraCaptureFormatDescriptor) {
+        order.append("format"); selectedFormatID = format.id
+    }
+    func setAutoVideoFrameRateEnabled(_ enabled: Bool) {
+        order.append("auto-fps"); autoFrameRateEnabled = enabled
+    }
+    func setFrameDurations(minimum: CMTime, maximum: CMTime) {
+        order.append("frame-durations")
+        frameDurations = (minimum, maximum)
+    }
+    func setVideoHDR(automaticallyAdjusts: Bool, enabled: Bool) {
+        order.append("hdr")
+        hdrSettings = (automaticallyAdjusts, enabled)
+    }
+    func setActiveColorSpace(_ colorSpace: AVCaptureColorSpace) {
+        order.append("color-space"); self.colorSpace = colorSpace
+    }
+    func setGeometricDistortionCorrectionEnabled(_ enabled: Bool) {
+        order.append("distortion")
+        distortionCorrectionEnabled = enabled
+    }
+    func setLowLightBoostAutomaticallyEnabled(_ enabled: Bool) {
+        order.append("low-light")
+        lowLightBoostEnabled = enabled
+    }
+    func supportsFocusMode(_ mode: AVCaptureDevice.FocusMode) -> Bool { true }
+    func supportsExposureMode(_ mode: AVCaptureDevice.ExposureMode) -> Bool { true }
+    func supportsWhiteBalanceMode(_ mode: AVCaptureDevice.WhiteBalanceMode) -> Bool { true }
+    func setFocusPoint(_ point: CGPoint) { order.append("focus-point"); focusPoint = point }
+    func setFaceDrivenAutoFocus(automaticallyAdjusts: Bool, enabled: Bool) {
+        order.append("face-focus")
+        faceFocusSettings = (automaticallyAdjusts, enabled)
+    }
+    func setAutoFocusRangeRestriction(_ restriction: AVCaptureDevice.AutoFocusRangeRestriction) {
+        order.append("focus-range")
+        autoFocusRangeRestriction = restriction
+    }
+    func setSmoothAutoFocusEnabled(_ enabled: Bool) {
+        order.append("smooth-focus"); smoothAutoFocusEnabled = enabled
+    }
+    func setFocusMode(_ mode: AVCaptureDevice.FocusMode) {
+        order.append("focus-mode"); focusMode = mode
+    }
+    func setExposurePoint(_ point: CGPoint) {
+        order.append("exposure-point"); exposurePoint = point
+    }
+    func setFaceDrivenAutoExposure(automaticallyAdjusts: Bool, enabled: Bool) {
+        order.append("face-exposure")
+        faceExposureSettings = (automaticallyAdjusts, enabled)
+    }
+    func setExposureTargetBias(_ bias: Float) { order.append("bias"); exposureBias = bias }
+    func setExposureMode(_ mode: AVCaptureDevice.ExposureMode) {
+        order.append("exposure-mode"); exposureMode = mode
+    }
+    func setWhiteBalanceMode(_ mode: AVCaptureDevice.WhiteBalanceMode) {
+        order.append("white-balance")
+        whiteBalanceMode = mode
+    }
+    func setSubjectAreaChangeMonitoringEnabled(_ enabled: Bool) {
+        order.append("subject-area")
+        subjectAreaMonitoringEnabled = enabled
+    }
+    func setZoom(_ zoom: CGFloat) { order.append("zoom"); self.zoom = zoom }
+}
+
+@MainActor
+private final class CameraCaptureSessionEffectsProbe: CameraCaptureSessionEffecting,
+                                                      CameraCaptureVideoConnectionEffecting {
+    enum FailurePoint {
+        case addAudioOutput
+    }
+
+    private let videoDevice: (any CameraCaptureVideoDeviceEffecting)?
+    private let failurePoint: FailurePoint?
+    private(set) var order: [String] = []
+    private(set) var sessionPreset: AVCaptureSession.Preset?
+    private(set) var wideColorAutomatic: Bool?
+    private(set) var videoSettings: [String: Any]?
+    private(set) var videoStabilization: AVCaptureVideoStabilizationMode?
+    private(set) var rotationAngle: CGFloat?
+    private(set) var removedInputs: [String] = []
+    private(set) var removedOutputs: [CameraCaptureOutputKind] = []
+
+    init(
+        videoDevice: (any CameraCaptureVideoDeviceEffecting)? = nil,
+        failurePoint: FailurePoint? = nil
+    ) {
+        self.videoDevice = videoDevice
+        self.failurePoint = failurePoint
+    }
+
+    func beginConfiguration(
+        _ session: AVCaptureSession,
+        videoOutput: AVCaptureVideoDataOutput,
+        audioOutput: AVCaptureAudioDataOutput
+    ) {
+        order.append("begin")
+    }
+    func commitConfiguration() { order.append("commit") }
+    func removeAllInputs() { order.append("remove-inputs") }
+    func removeAllOutputs() { order.append("remove-outputs") }
+    func setSessionPreset(_ preset: AVCaptureSession.Preset) {
+        order.append("preset")
+        sessionPreset = preset
+    }
+    func setAutomaticallyConfiguresCaptureDeviceForWideColor(_ enabled: Bool) {
+        order.append("wide-color")
+        wideColorAutomatic = enabled
+    }
+    func rearWideVideoDevice() -> (any CameraCaptureVideoDeviceEffecting)? {
+        order.append("rear-wide")
+        return videoDevice
+    }
+    func defaultAudioDevice() -> CameraCaptureDeviceReference? {
+        order.append("default-audio")
+        return CameraCaptureDeviceReference(id: "audio")
+    }
+    func makeInput(for device: CameraCaptureDeviceReference) throws -> CameraCaptureInputReference {
+        order.append(device.id == "video" ? "make-video-input" : "make-audio-input")
+        return CameraCaptureInputReference(id: "\(device.id)-input")
+    }
+    func canAddInput(_ input: CameraCaptureInputReference) -> Bool {
+        order.append(input.id == "video-input" ? "can-add-video-input" : "can-add-audio-input")
+        return true
+    }
+    func addInput(_ input: CameraCaptureInputReference) {
+        order.append(input.id == "video-input" ? "add-video-input" : "add-audio-input")
+    }
+    func removeInput(_ input: CameraCaptureInputReference) {
+        order.append("remove-\(input.id)")
+        removedInputs.append(input.id)
+    }
+    func setVideoSettings(_ settings: [String: Any], on output: AVCaptureVideoDataOutput) {
+        order.append("video-settings")
+        videoSettings = settings
+    }
+    func canAddOutput(_ kind: CameraCaptureOutputKind) -> Bool {
+        order.append(kind == .video ? "can-add-video-output" : "can-add-audio-output")
+        return !(kind == .audio && failurePoint == .addAudioOutput)
+    }
+    func addOutput(_ kind: CameraCaptureOutputKind) {
+        order.append(kind == .video ? "add-video-output" : "add-audio-output")
+    }
+    func removeOutput(_ kind: CameraCaptureOutputKind) {
+        order.append(kind == .video ? "remove-video-output" : "remove-audio-output")
+        removedOutputs.append(kind)
+    }
+    func videoConnection(for output: AVCaptureVideoDataOutput) ->
+        (any CameraCaptureVideoConnectionEffecting)? {
+        order.append("video-connection")
+        return self
+    }
+    func setPreferredVideoStabilizationMode(_ mode: AVCaptureVideoStabilizationMode) {
+        order.append("stabilization")
+        videoStabilization = mode
+    }
+    func isVideoRotationAngleSupported(_ angle: CGFloat) -> Bool { true }
+    func setVideoRotationAngle(_ angle: CGFloat) {
+        order.append("rotation")
+        rotationAngle = angle
     }
 }
 

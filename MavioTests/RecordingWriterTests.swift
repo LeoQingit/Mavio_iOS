@@ -26,6 +26,77 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertEqual(video.appended, [2])
     }
 
+    func testPipelineAppendOperationsRecheckClosedAdmissionForVideoAndAudio() {
+        let video = WriterInputFake<Int>()
+        let audio = WriterInputFake<Int>()
+        let writer = makeWriter(video: video, audio: audio)
+
+        XCTAssertEqual(
+            writer.appendVideoRespectingAdmission(sample(1, source: 1, host: 9.9)),
+            .appended
+        )
+        XCTAssertEqual(
+            writer.appendAudioRespectingAdmission(sample(2, source: 1, host: 9.9)),
+            .appended
+        )
+        writer.closeAdmission(at: writerTime(10))
+
+        XCTAssertEqual(
+            writer.appendVideoRespectingAdmission(sample(3, source: 2, host: 10)),
+            .appended
+        )
+        XCTAssertEqual(
+            writer.appendAudioRespectingAdmission(sample(4, source: 2, host: 10)),
+            .appended
+        )
+        XCTAssertEqual(
+            writer.appendVideoRespectingAdmission(sample(5, source: 3, host: 10.001)),
+            .rejected
+        )
+        XCTAssertEqual(
+            writer.appendAudioRespectingAdmission(sample(6, source: 3, host: 10.001)),
+            .rejected
+        )
+        XCTAssertEqual(video.appended, [1, 3])
+        XCTAssertEqual(audio.appended, [2, 4])
+    }
+
+    func testClosingAdmissionDropsBufferedPostBoundaryAudioAndDrainsAcceptedAudio() async throws {
+        let video = WriterInputFake<Int>()
+        let audio = WriterInputFake<Int>(isReady: false)
+        let finalizer = RecordingAssetWriterFake()
+        let writer = RecordingWriter(
+            videoInput: video.adapter,
+            audioInput: audio.adapter,
+            assetWriter: finalizer.adapter
+        )
+        _ = writer.appendVideoRespectingAdmission(
+            sample(1, source: 1, host: 9, duration: 0.25)
+        )
+        XCTAssertEqual(
+            writer.appendAudioRespectingAdmission(
+                sample(2, source: 1, host: 9, duration: 0.1)
+            ),
+            .buffered
+        )
+        XCTAssertEqual(
+            writer.appendAudioRespectingAdmission(
+                sample(3, source: 1.1, host: 11, duration: 0.1)
+            ),
+            .buffered
+        )
+
+        writer.closeAdmission(at: writerTime(10))
+        let handle = writer.requestStop(boundary: writerTime(10))
+        writer.completeAcceptedVideoFlush()
+        audio.isReady = true
+        await finalizer.waitUntilStarted()
+
+        XCTAssertEqual(audio.appended, [2])
+        finalizer.completeSuccessfully()
+        _ = try await handle.value()
+    }
+
     func testVideoDropsWhenInputIsNotReady() {
         let video = WriterInputFake<Int>(isReady: false)
         let writer = makeWriter(video: video)
@@ -305,6 +376,31 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertEqual(outcome.boundary, writerTime(10))
         XCTAssertEqual(outcome.commonEndTime, writerTime(1.6))
         XCTAssertTrue(handle.isCompleted)
+    }
+
+    func testRequestStopClampsCommonEndAndEndSessionToMaximumSourceTime() async throws {
+        let video = WriterInputFake<Int>()
+        let audio = WriterInputFake<Int>()
+        let finalizer = RecordingAssetWriterFake()
+        let writer = RecordingWriter(
+            videoInput: video.adapter,
+            audioInput: audio.adapter,
+            assetWriter: finalizer.adapter
+        )
+        _ = writer.appendVideo(sample(1, source: 1, host: 1, duration: 4))
+        _ = writer.appendAudio(sample(2, source: 1, host: 1, duration: 4))
+
+        let handle = writer.requestStop(
+            boundary: writerTime(10),
+            maximumSourceTime: writerTime(2)
+        )
+        writer.completeAcceptedVideoFlush()
+        await finalizer.waitUntilStarted()
+
+        XCTAssertEqual(finalizer.endSessionTime, writerTime(2))
+        finalizer.completeSuccessfully()
+        let outcome = try await handle.value()
+        XCTAssertEqual(outcome.commonEndTime, writerTime(2))
     }
 
     func testConcurrentRequestStopCallsShareOneFinalization() async throws {
