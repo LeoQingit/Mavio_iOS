@@ -64,6 +64,8 @@ struct RecordedSourcePreparationService: Sendable {
         let outcome: RecordingFinalizationOutcome
         do {
             outcome = try await finalizationHandle.value()
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw RecordedSourcePreparationError.writerFinalizationFailed
         }

@@ -159,6 +159,49 @@ private final class RecordingFinalizationCompletion: @unchecked Sendable {
     }
 }
 
+private final class RecordingFinalizationWaiter: @unchecked Sendable {
+    private typealias WaitResult = Result<RecordingFinalizationOutcome, any Error>
+
+    private let lock = NSLock()
+    private var result: WaitResult?
+    private var continuation: CheckedContinuation<RecordingFinalizationOutcome, any Error>?
+
+    func value() async throws -> RecordingFinalizationOutcome {
+        try await withCheckedThrowingContinuation { continuation in
+            let completed = lock.withLock { () -> WaitResult? in
+                if let result { return result }
+                self.continuation = continuation
+                return nil
+            }
+            if let completed {
+                continuation.resume(with: completed)
+            }
+        }
+    }
+
+    func complete(
+        _ result: Result<RecordingFinalizationOutcome, RecordingWriterFinalizationError>
+    ) {
+        resolve(result.mapError { $0 as any Error })
+    }
+
+    func cancel() {
+        resolve(.failure(CancellationError()))
+    }
+
+    private func resolve(_ result: WaitResult) {
+        let continuation = lock.withLock {
+            () -> CheckedContinuation<RecordingFinalizationOutcome, any Error>? in
+            guard self.result == nil else { return nil }
+            self.result = result
+            let continuation = self.continuation
+            self.continuation = nil
+            return continuation
+        }
+        continuation?.resume(with: result)
+    }
+}
+
 struct RecordingFinalizationHandle: Sendable {
     private let task: Task<
         Result<RecordingFinalizationOutcome, RecordingWriterFinalizationError>,
@@ -179,7 +222,16 @@ struct RecordingFinalizationHandle: Sendable {
     }
 
     func value() async throws -> RecordingFinalizationOutcome {
-        try await task.value.get()
+        try Task.checkCancellation()
+        let waiter = RecordingFinalizationWaiter()
+        Task {
+            waiter.complete(await task.value)
+        }
+        return try await withTaskCancellationHandler {
+            try await waiter.value()
+        } onCancel: {
+            waiter.cancel()
+        }
     }
 }
 

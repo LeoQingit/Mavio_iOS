@@ -310,7 +310,8 @@ actor AnalysisSessionStore {
         _ input: URL,
         correctedSession: AnalysisSession,
         replacing expectedSession: AnalysisSession,
-        expectedIdentity: UserSessionIdentity
+        expectedIdentity: UserSessionIdentity,
+        removeRecordingDraft: Bool = true
     ) throws {
         guard correctedSession.ownerUserID == expectedIdentity.userID,
               expectedSession.ownerUserID == expectedIdentity.userID,
@@ -378,6 +379,41 @@ actor AnalysisSessionStore {
         }
 
         try write(correctedSession, to: paths.manifest)
+        if removeRecordingDraft {
+            try fileManager.removeItem(at: manifest)
+        }
+    }
+
+    func authorizeRecordedSourceAnalysis(
+        for session: AnalysisSession,
+        expectedIdentity: UserSessionIdentity
+    ) throws {
+        guard session.ownerUserID == expectedIdentity.userID,
+              session.sourceFileName == "source.mov" else {
+            throw AnalysisSessionStoreError.ownerMismatch
+        }
+        let persisted = try load(id: session.id, ownerUserID: expectedIdentity.userID)
+        guard persisted == session else {
+            throw AnalysisSessionStoreError.staleWrite
+        }
+        let paths = try makePaths(
+            id: session.id,
+            ownerUserID: expectedIdentity.userID,
+            sourceFileName: session.sourceFileName,
+            createDirectories: false
+        )
+        let manifest = paths.directory.appendingPathComponent(".recording-draft.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let draft = try? JSONDecoder().decode(RecordingDraft.self, from: data),
+              draft.isValid(sessionID: session.id, ownerUserID: expectedIdentity.userID),
+              draft.userSessionGeneration == expectedIdentity.generation,
+              draft.finalizationState == .sourceMovePrepared,
+              try fileType(at: paths.source) == .typeRegular,
+              try fileType(
+                at: paths.directory.appendingPathComponent(draft.outputFileName)
+              ) == nil else {
+            throw AnalysisSessionStoreError.invalidRecordingDraft
+        }
         try fileManager.removeItem(at: manifest)
     }
 

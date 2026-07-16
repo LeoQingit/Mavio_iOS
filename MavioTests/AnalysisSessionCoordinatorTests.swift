@@ -352,6 +352,73 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
     }
 
+    func testBackgroundFormalizationReconstructionRequiresManualRetry() async throws {
+        let registry = RecordingFinalizationRegistry()
+        let fixture = try await makeRecordedPreparationFixture(
+            finalizationRegistry: registry
+        )
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3)
+        )
+        fixture.coordinator.pauseForBackground()
+        let sessionID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+
+        await finalization.succeed()
+        let paths = try await fixture.store.paths(id: sessionID, ownerUserID: "user-a")
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: paths.source.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.source.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
+        await fixture.coordinator.pauseForLogout()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+
+        let runner = AnalysisStartProbe()
+        let replacement = AnalysisSessionCoordinator(
+            store: fixture.store,
+            userCore: fixture.userCore,
+            recordedSourcePreparationService: RecordedSourcePreparationService(
+                inspectSource: { _ in
+                    RecordedSourceInspection(
+                        videoTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(3))],
+                        audioTimeRanges: [CMTimeRange(start: .zero, duration: recordedTime(3))],
+                        byteCount: 3,
+                        modificationDate: Date()
+                    )
+                }
+            ),
+            recordingFinalizationRegistry: registry,
+            analysisRunner: { source, _, _, _ in try await runner.run(sourceURL: source) }
+        )
+        await replacement.reload()
+
+        let reloaded = try XCTUnwrap(replacement.session(id: sessionID))
+        XCTAssertEqual(reloaded.state, .failed)
+        XCTAssertEqual(reloaded.failureKind, .preparing)
+        replacement.enterSession(sessionID)
+        await replacement.waitForScheduling()
+        try await Task.sleep(for: .milliseconds(50))
+        let automaticInvocationCount = await runner.invocationCount
+        XCTAssertEqual(automaticInvocationCount, 0)
+        if automaticInvocationCount > 0 {
+            await runner.release()
+            await replacement.waitForAnalysisWorker(sessionID: sessionID)
+            return
+        }
+
+        replacement.retrySession(sessionID)
+        await runner.waitUntilStarted()
+        let retriedInvocationCount = await runner.invocationCount
+        XCTAssertEqual(retriedInvocationCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
+        await runner.release()
+        await replacement.waitForAnalysisWorker(sessionID: sessionID)
+    }
+
     func testJournalRemovalFailureStopsAnalysisAndRetryReconcilesAfterReload() async throws {
         let fileManager = CoordinatorRecordingJournalRemovalFailingFileManager()
         let runner = NonblockingAnalysisProbe()
@@ -649,6 +716,54 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.path))
     }
 
+    func testRecordedPromotionIdentityRaceRollsBackAllProvisionalVisibility() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gate = RecordedPromotionGate()
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            recordedPromotionPreparation: { await gate.wait() }
+        )
+        let identityValue = await userCore.currentIdentity()
+        let identity = try XCTUnwrap(identityValue)
+        let draft = try await coordinator.createRecordingDraft(startedAt: Date(), identity: identity)
+        try Data([1, 2, 3]).write(to: draft.output)
+        let reservationValue = await coordinator.beginCameraReservation()
+        let reservation = try XCTUnwrap(reservationValue)
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let preparation = CameraUploadPreparation(
+            draftPaths: draft,
+            finalizationHandle: finalization.handle,
+            reservation: reservation,
+            terminalEvent: RecordingTerminalEvent(reason: .userStop),
+            stopBoundary: recordedTime(3),
+            provisionalDuration: recordedTime(3)
+        )
+
+        let begin = Task { try await coordinator.beginRecordedSourcePreparation(preparation) }
+        await gate.waitUntilBlocked()
+        XCTAssertNotNil(coordinator.session(id: draft.draft.sessionID))
+        XCTAssertNotNil(coordinator.pathsBySessionID[draft.draft.sessionID])
+        await userCore.update(user: User(id: "user-b"))
+        await gate.release()
+
+        do {
+            _ = try await begin.value
+            XCTFail("Stale promotion must reject recorded preparation")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionCoordinatorError, .staleUser)
+        }
+        XCTAssertNil(coordinator.session(id: draft.draft.sessionID))
+        XCTAssertNil(coordinator.pathsBySessionID[draft.draft.sessionID])
+        XCTAssertNil(coordinator.analysisTaskToken(sessionID: draft.draft.sessionID))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.path))
+        await finalization.fail()
+    }
+
     func testDuplicateRecordedProvisionalCreationFailureDoesNotDeleteWinningSession() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -916,6 +1031,45 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: preparation.draftPaths.manifest.path))
     }
 
+    func testPendingWriterLogoutReleasesWorkerSlotBeforeFinalizationSettles() async throws {
+        let runner = NonblockingAnalysisProbe()
+        let fixture = try await makeRecordedPreparationFixture(
+            runner: { source, _, _, _ in await runner.run(sourceURL: source) }
+        )
+        let unrelated = makeSession(owner: "user-a")
+        let unrelatedSource = fixture.root.appendingPathComponent("unrelated.mov")
+        try FileManager.default.createDirectory(
+            at: fixture.root,
+            withIntermediateDirectories: true
+        )
+        try Data([7, 8, 9]).write(to: unrelatedSource)
+        _ = try await fixture.store.create(unrelated, sourceURL: unrelatedSource)
+        await fixture.coordinator.reload()
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let preparation = try await makeRecordedPreparation(
+            fixture: fixture,
+            finalization: finalization,
+            provisionalDuration: recordedTime(3)
+        )
+        let recordedID = try await fixture.coordinator.beginRecordedSourcePreparation(preparation)
+
+        await fixture.coordinator.pauseForLogout()
+        fixture.coordinator.enterSession(unrelated.id)
+        await fixture.coordinator.waitForScheduling()
+        for _ in 0..<200 {
+            if await runner.invocationCount > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let invocationCountBeforeSettlement = await runner.invocationCount
+        XCTAssertEqual(invocationCountBeforeSettlement, 1)
+        XCTAssertFalse(finalization.handle.isCompleted)
+
+        await finalization.succeed()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: recordedID)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: unrelated.id)
+    }
+
     func testCameraReservationCheckpointsThenCancellationResumesWithoutOverlap() async throws {
         let fixture = try await makePriorityFixture(count: 1)
         let session = fixture.sessions[0]
@@ -956,7 +1110,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.runner.resolve(prior.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: prior.id)
 
-        fixture.coordinator.promoteCameraReservation(reservation, to: recorded.id)
+        await fixture.coordinator.promoteCameraReservation(reservation, to: recorded.id)
         await fixture.runner.waitForInvocationCount(2)
         await fixture.runner.resolve(recorded.id, with: .completed(makeEmptyResult()))
         await fixture.runner.waitForInvocationCount(3)
@@ -981,7 +1135,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let reservationValue = await fixture.coordinator.beginCameraReservation()
         let reservation = try XCTUnwrap(reservationValue)
 
-        fixture.coordinator.promoteCameraReservation(reservation, to: UUID())
+        await fixture.coordinator.promoteCameraReservation(reservation, to: UUID())
         await fixture.coordinator.waitForScheduling()
         await fixture.runner.resolve(prior.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: prior.id)
@@ -1011,7 +1165,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let second = try XCTUnwrap(secondValue)
 
         fixture.coordinator.cancelCameraReservation(first)
-        fixture.coordinator.promoteCameraReservation(first, to: fixture.sessions[0].id)
+        await fixture.coordinator.promoteCameraReservation(first, to: fixture.sessions[0].id)
         await fixture.coordinator.waitForScheduling()
         let activeLease = await fixture.scheduler.activeLease
         let invocations = await fixture.runner.invocationIDs
@@ -1039,14 +1193,14 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let second = try XCTUnwrap(secondValue)
 
         fixture.coordinator.cancelCameraReservation(first)
-        fixture.coordinator.promoteCameraReservation(first, to: session.id)
+        await fixture.coordinator.promoteCameraReservation(first, to: session.id)
         await fixture.coordinator.waitForScheduling()
         let staleInvocations = await fixture.runner.invocationIDs
         XCTAssertEqual(duplicate, first)
         XCTAssertNotEqual(second.token, first.token)
         XCTAssertEqual(staleInvocations, [])
 
-        fixture.coordinator.promoteCameraReservation(second, to: session.id)
+        await fixture.coordinator.promoteCameraReservation(second, to: session.id)
         await fixture.runner.waitForInvocationCount(1)
         await fixture.coordinator.pauseForLogout()
         await fixture.runner.resolve(session.id, with: .failure)
@@ -1063,7 +1217,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.userCore.clearSession()
         await fixture.userCore.update(user: User(id: session.ownerUserID))
         await fixture.coordinator.reload()
-        fixture.coordinator.promoteCameraReservation(stale, to: session.id)
+        await fixture.coordinator.promoteCameraReservation(stale, to: session.id)
         await fixture.coordinator.waitForScheduling()
         let staleInvocations = await fixture.runner.invocationIDs
         XCTAssertEqual(staleInvocations, [])
@@ -1072,7 +1226,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let fresh = try XCTUnwrap(freshValue)
         XCTAssertNotEqual(fresh.token, stale.token)
         XCTAssertNotEqual(fresh.identity, stale.identity)
-        fixture.coordinator.promoteCameraReservation(fresh, to: session.id)
+        await fixture.coordinator.promoteCameraReservation(fresh, to: session.id)
         await fixture.runner.waitForInvocationCount(1)
         await fixture.coordinator.pauseForLogout()
         await fixture.runner.resolve(session.id, with: .failure)
@@ -1088,7 +1242,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let reservationValue = await fixture.coordinator.beginCameraReservation()
         let reservation = try XCTUnwrap(reservationValue)
 
-        fixture.coordinator.promoteCameraReservation(reservation, to: recorded.id)
+        await fixture.coordinator.promoteCameraReservation(reservation, to: recorded.id)
         await fixture.coordinator.waitForScheduling()
         let beforeStop = await fixture.runner.invocationIDs
         XCTAssertEqual(beforeStop, [prior.id])
@@ -3481,6 +3635,30 @@ private actor PersistenceGate {
         guard candidate.state == targetState else { return }
         invocationCount += 1
         guard blocksFirst, invocationCount == 1 else { return }
+        blocked = true
+        let waiters = blockedWaiters
+        blockedWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilBlocked() async {
+        if blocked { return }
+        await withCheckedContinuation { blockedWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
+private actor RecordedPromotionGate {
+    private var blocked = false
+    private var blockedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
         blocked = true
         let waiters = blockedWaiters
         blockedWaiters.removeAll()

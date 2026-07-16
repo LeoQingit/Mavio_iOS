@@ -34,6 +34,47 @@ final class RecordedSourcePreparationServiceTests: XCTestCase {
         XCTAssertEqual(prepared.sourceURL, output)
     }
 
+    func testCancelledPreparationWaitReleasesCallerWithoutCancellingFinalization() async throws {
+        let output = try makeOutput()
+        defer { try? FileManager.default.removeItem(at: output.deletingLastPathComponent()) }
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        let inspector = RecordedSourceInspectionProbe(
+            result: .success(inspection(videoEnd: 3, audioEnd: 3))
+        )
+        let completion = PreparationCancellationProbe()
+        let service = RecordedSourcePreparationService(
+            inspectSource: { url in try inspector.inspect(url) }
+        )
+        let preparation = Task {
+            do {
+                _ = try await service.prepare(
+                    outputURL: output,
+                    finalizationHandle: finalization.handle
+                )
+                XCTFail("Cancelled waiter must not prepare the pending file")
+            } catch is CancellationError {
+                await completion.complete()
+            } catch {
+                XCTFail("Expected cancellation, got \(error)")
+            }
+        }
+
+        preparation.cancel()
+        for _ in 0..<200 {
+            if await completion.isCompleted { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let cancelledBeforeSettlement = await completion.isCompleted
+        XCTAssertTrue(cancelledBeforeSettlement)
+        XCTAssertEqual(inspector.invocationCount, 0)
+        XCTAssertFalse(finalization.handle.isCompleted)
+
+        await finalization.succeed()
+        _ = try await finalization.handle.value()
+        await preparation.value
+    }
+
     func testPreparationUsesWriterAndTrackCommonEndWithoutCodecRevalidation() async throws {
         let output = try makeOutput(bytes: Data([1, 2, 3, 4]))
         defer { try? FileManager.default.removeItem(at: output.deletingLastPathComponent()) }
@@ -300,6 +341,14 @@ final class RecordedSourceInspectionProbe: @unchecked Sendable {
     func inspect(_ url: URL) throws -> RecordedSourceInspection {
         lock.withLock { storedInvocationCount += 1 }
         return try result.get()
+    }
+}
+
+private actor PreparationCancellationProbe {
+    private(set) var isCompleted = false
+
+    func complete() {
+        isCompleted = true
     }
 }
 
