@@ -68,6 +68,8 @@ final class CameraCaptureService {
     private var preparationCleanupTask: Task<Void, Never>?
     private var cameraReservationWasReleased = false
     private var rebuildAttempts = 0
+    private var isRebuilding = false
+    private var cameraUnavailableWasReported = false
     private var isPreparedForRecording = false
     private var startRequested = false
     private var hasStartedVideoTrack = false
@@ -109,6 +111,8 @@ final class CameraCaptureService {
         preparationCleanupTask = nil
         cameraReservationWasReleased = false
         rebuildAttempts = 0
+        isRebuilding = false
+        cameraUnavailableWasReported = false
         isPreparedForRecording = false
         let graphConfiguration = CameraCaptureGraphConfiguration(
             recording: configuration,
@@ -185,17 +189,21 @@ final class CameraCaptureService {
     }
 
     func rebuildOnce() async throws {
-        guard let activeConfiguration, isReady, !startRequested, !isRecording else {
+        guard !startRequested, !isRecording else {
             throw CameraCaptureError.cameraUnavailable
         }
 
-        guard rebuildAttempts == 0 else {
-            runtimeEventHandler?(.cameraUnavailable)
-            await cleanUpPreparation()
+        guard rebuildAttempts == 0, !isRebuilding else {
+            await becomeCameraUnavailable()
+            throw CameraCaptureError.cameraUnavailable
+        }
+
+        guard let activeConfiguration, isReady else {
             throw CameraCaptureError.cameraUnavailable
         }
 
         rebuildAttempts = 1
+        isRebuilding = true
         readiness = CameraCaptureReadiness()
         isPreparedForRecording = false
         runtimeEventHandler?(.rebuilding)
@@ -207,10 +215,10 @@ final class CameraCaptureService {
         self.activeConfiguration = rebuildConfiguration
         do {
             try await performReadinessOperation(.rebuild(rebuildConfiguration))
+            isRebuilding = false
             isPreparedForRecording = true
         } catch {
-            runtimeEventHandler?(.cameraUnavailable)
-            await cleanUpPreparation()
+            await becomeCameraUnavailable()
             throw CameraCaptureError.cameraUnavailable
         }
     }
@@ -276,9 +284,17 @@ final class CameraCaptureService {
                 runtimeEventHandler?(
                     .terminal(RecordingTerminalEvent(reason: .mediaServicesReset))
                 )
+            } else if isRebuilding || rebuildAttempts > 0 {
+                Task { @MainActor [weak self] in
+                    await self?.becomeCameraUnavailable()
+                }
             } else {
                 Task { @MainActor [weak self] in
-                    try? await self?.rebuildOnce()
+                    do {
+                        try await self?.rebuildOnce()
+                    } catch {
+                        // rebuildOnce owns the typed failure and cleanup transition.
+                    }
                 }
             }
         }
@@ -303,10 +319,16 @@ final class CameraCaptureService {
                 )
             }
         }
-        if event == .microphoneRouteLost, isRecording {
-            runtimeEventHandler?(
-                .terminal(RecordingTerminalEvent(reason: .microphoneLoss))
-            )
+        if event == .microphoneRouteLost {
+            if startRequested || isRecording {
+                runtimeEventHandler?(
+                    .terminal(RecordingTerminalEvent(reason: .microphoneLoss))
+                )
+            } else {
+                Task { @MainActor [weak self] in
+                    await self?.becomeCameraUnavailable()
+                }
+            }
         }
         if event == .captureFailed {
             if startRequested || isRecording {
@@ -382,6 +404,17 @@ final class CameraCaptureService {
         readiness = CameraCaptureReadiness()
         isPreparedForRecording = false
         activeConfiguration = nil
+        isRebuilding = false
+    }
+
+    private func becomeCameraUnavailable() async {
+        if !cameraUnavailableWasReported {
+            cameraUnavailableWasReported = true
+            runtimeEventHandler?(.cameraUnavailable)
+        }
+        isRebuilding = false
+        finishReadinessWait(throwing: CameraCaptureError.cameraUnavailable)
+        await cleanUpPreparation()
     }
 
     private func startPreparationCleanup() -> Task<Void, Never> {

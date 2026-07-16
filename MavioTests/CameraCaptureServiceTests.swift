@@ -120,6 +120,9 @@ final class CameraCaptureServiceTests: XCTestCase {
             XCTFail("Expected Camera preparation to time out")
             return
         }
+        for _ in 0..<100 where graph.activationCancellationCount == 0 {
+            await Task.yield()
+        }
         XCTAssertEqual(error as? CameraCaptureError, .cameraUnavailable)
         XCTAssertEqual(timingProbe.duration, .seconds(5))
         XCTAssertEqual(graph.activationCancellationCount, 1)
@@ -315,6 +318,143 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertTrue(videoQueue === audioQueue)
         XCTAssertFalse(videoQueue === DispatchQueue.main)
         XCTAssertTrue(graph.videoOutput.alwaysDiscardsLateVideoFrames)
+    }
+
+    func testProductionGraphAppliesExactHardwareEffectsAndReinstallsDelegatesOnRebuild() async throws {
+        let rear = CameraMicrophoneCandidate(
+            id: "rear",
+            isBuiltIn: true,
+            isDefaultBuiltIn: false,
+            orientation: .back
+        )
+        let fallback = CameraMicrophoneCandidate(
+            id: "default",
+            isBuiltIn: true,
+            isDefaultBuiltIn: true,
+            orientation: .front
+        )
+        let hardware = CameraCaptureHardwareProbe(microphones: [fallback, rear])
+        let graph = CameraCaptureGraph(
+            outputURLForDraft: { _ in URL(fileURLWithPath: "/tmp/camera-hardware.mov") },
+            encoderWarmup: successfulEncoderWarmup(),
+            hardware: hardware
+        )
+        let configuration = CameraCaptureGraphConfiguration(
+            recording: makeConfiguration(mode: .hevc1080p60CBR),
+            orientation: .landscapeLeft,
+            zoom: 2
+        )
+
+        try await graph.activate(configuration: configuration)
+        try await graph.rebuild(configuration: configuration)
+
+        XCTAssertEqual(hardware.audioConfigurations, [configuration.audio, configuration.audio])
+        XCTAssertEqual(hardware.selectedMicrophones, [rear, rear])
+        XCTAssertEqual(hardware.captureConfigurations.count, 2)
+        for request in hardware.captureConfigurations {
+            XCTAssertEqual(request.recording.captureFormat.width, 1_920)
+            XCTAssertEqual(request.recording.captureFormat.height, 1_080)
+            XCTAssertEqual(
+                request.recording.captureFormat.mediaSubtype,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            )
+            XCTAssertEqual(request.video.device, .rearBuiltInWideAngle)
+            XCTAssertEqual(request.video.minimumFrameDuration, CMTime(value: 1, timescale: 60))
+            XCTAssertEqual(request.video.maximumFrameDuration, CMTime(value: 1, timescale: 60))
+            XCTAssertFalse(request.video.allowsAutomaticFrameRateSwitching)
+            XCTAssertEqual(request.video.stabilization, .off)
+            XCTAssertEqual(request.video.color, .rec709SDR8Bit)
+            XCTAssertTrue(request.video.deliversPhysicallyUprightLandscapeFrames)
+            XCTAssertEqual(request.video.orientation, .landscapeLeft)
+            XCTAssertTrue(request.video.enablesDistortionCorrectionWhenSupported)
+            XCTAssertFalse(request.video.enablesLowLightBoost)
+            XCTAssertEqual(request.video.focusMode, .continuous)
+            XCTAssertEqual(request.video.exposureMode, .continuous)
+            XCTAssertEqual(request.video.whiteBalanceMode, .continuous)
+            XCTAssertEqual(request.video.pointOfInterest, CGPoint(x: 0.5, y: 0.5))
+            XCTAssertEqual(request.video.exposureBias, 0)
+            XCTAssertTrue(request.video.monitorsSubjectAreaChanges)
+            XCTAssertTrue(request.video.prefersFarFocusRangeWhenSupported)
+            XCTAssertTrue(request.video.enablesSmoothAutofocusWhenSupported)
+            XCTAssertFalse(request.video.enablesFaceDrivenAutofocus)
+            XCTAssertFalse(request.video.enablesFaceDrivenAutoexposure)
+            XCTAssertEqual(request.zoom, 2)
+        }
+        XCTAssertEqual(hardware.delegateInstallations, [true, true])
+        XCTAssertEqual(hardware.deactivationNotifications, [true])
+
+        await graph.cleanup()
+        XCTAssertEqual(hardware.deactivationNotifications, [true, true])
+        XCTAssertNil(graph.videoOutput.sampleBufferCallbackQueue)
+        XCTAssertNil(graph.audioOutput.sampleBufferCallbackQueue)
+    }
+
+    func testProductionGraphMicrophoneSelectionFallsBackOnlyToDefaultBuiltIn() async throws {
+        let external = CameraMicrophoneCandidate(
+            id: "external",
+            isBuiltIn: false,
+            isDefaultBuiltIn: false,
+            orientation: .unspecified
+        )
+        let fallback = CameraMicrophoneCandidate(
+            id: "default",
+            isBuiltIn: true,
+            isDefaultBuiltIn: true,
+            orientation: .front
+        )
+        let hardware = CameraCaptureHardwareProbe(microphones: [external, fallback])
+        let graph = CameraCaptureGraph(
+            outputURLForDraft: { _ in URL(fileURLWithPath: "/tmp/camera-mic.mov") },
+            encoderWarmup: successfulEncoderWarmup(),
+            hardware: hardware
+        )
+
+        try await graph.activate(
+            configuration: CameraCaptureGraphConfiguration(
+                recording: makeConfiguration(),
+                orientation: .landscapeRight,
+                zoom: 1
+            )
+        )
+
+        XCTAssertEqual(hardware.selectedMicrophones, [fallback])
+        await graph.cleanup()
+    }
+
+    func testProductionGraphCleansEveryPartialHardwareActivationFailure() async {
+        for failure in CameraCaptureHardwareProbe.FailurePoint.allCases {
+            let hardware = CameraCaptureHardwareProbe(
+                microphones: [
+                    CameraMicrophoneCandidate(
+                        id: "default",
+                        isBuiltIn: true,
+                        isDefaultBuiltIn: true,
+                        orientation: .front
+                    ),
+                ],
+                failurePoint: failure
+            )
+            let graph = CameraCaptureGraph(
+                outputURLForDraft: { _ in URL(fileURLWithPath: "/tmp/camera-failure.mov") },
+                encoderWarmup: successfulEncoderWarmup(),
+                hardware: hardware
+            )
+            let service = CameraCaptureService(graph: graph)
+
+            do {
+                try await service.prepare(
+                    configuration: makeConfiguration(),
+                    orientation: .landscapeRight
+                )
+                XCTFail("Expected \(failure) to fail")
+            } catch {
+                XCTAssertEqual(error as? CameraCaptureError, .cameraUnavailable)
+            }
+
+            XCTAssertEqual(hardware.deactivationNotifications, [true])
+            XCTAssertNil(graph.videoOutput.sampleBufferCallbackQueue)
+            XCTAssertNil(graph.audioOutput.sampleBufferCallbackQueue)
+        }
     }
 
     func testEncoderReadyRequiresPreparedTemporaryHEVCSessionWithExactProperties() throws {
@@ -562,6 +702,35 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertFalse(service.isReady)
     }
 
+    func testSecondResetDuringSuspendedRebuildCancelsAndBecomesUnavailableOnce() async throws {
+        let graph = FakeCameraCaptureGraph()
+        graph.waitForRebuildCancellation = true
+        let rebuildStarted = expectation(description: "rebuild started")
+        graph.onRebuildStarted = { rebuildStarted.fulfill() }
+        let reservationReleaseProbe = CounterProbe()
+        let service = try await makeReadyService(
+            graph: graph,
+            releaseCameraReservation: { reservationReleaseProbe.increment() }
+        )
+        var events: [CameraCaptureRuntimeEvent] = []
+        service.runtimeEventHandler = { events.append($0) }
+
+        graph.emit(.mediaServicesReset)
+        await fulfillment(of: [rebuildStarted], timeout: 1)
+        graph.emit(.mediaServicesReset)
+        for _ in 0..<100 where
+            graph.rebuildCancellationCount == 0 || graph.cleanupCount == 0 || service.isReady {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(graph.rebuiltConfigurations.count, 1)
+        XCTAssertEqual(graph.rebuildCancellationCount, 1)
+        XCTAssertEqual(graph.cleanupCount, 1)
+        XCTAssertEqual(reservationReleaseProbe.count, 0)
+        XCTAssertEqual(events, [.rebuilding, .cameraUnavailable])
+        XCTAssertFalse(service.isReady)
+    }
+
     func testRebuildClearsReadinessReportsRebuildingPreservesZoomAndAwaitsFreshSignals() async throws {
         let graph = FakeCameraCaptureGraph()
         let service = try await makeReadyService(graph: graph)
@@ -751,6 +920,39 @@ final class CameraCaptureServiceTests: XCTestCase {
             [.terminal(RecordingTerminalEvent(reason: .microphoneLoss))]
         )
         XCTAssertEqual(graph.rebuiltConfigurations.count, 0)
+    }
+
+    func testBuiltInMicrophoneRouteLossIsTerminalBeforeTrueStart() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = try await makeReadyService(graph: graph)
+        var events: [CameraCaptureRuntimeEvent] = []
+        service.runtimeEventHandler = { events.append($0) }
+        try service.startRecording(draft: makeDraft())
+        graph.emit(.videoTrackStarted)
+
+        graph.emit(.microphoneRouteLost)
+
+        XCTAssertEqual(
+            events,
+            [.terminal(RecordingTerminalEvent(reason: .microphoneLoss))]
+        )
+        XCTAssertFalse(service.isRecording)
+    }
+
+    func testBuiltInMicrophoneRouteLossInPreviewBecomesUnavailableAndCleansUp() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = try await makeReadyService(graph: graph)
+        var events: [CameraCaptureRuntimeEvent] = []
+        service.runtimeEventHandler = { events.append($0) }
+
+        graph.emit(.microphoneRouteLost)
+        for _ in 0..<100 where graph.cleanupCount == 0 || service.isReady {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(events, [.cameraUnavailable])
+        XCTAssertEqual(graph.cleanupCount, 1)
+        XCTAssertFalse(service.isReady)
     }
 
     func testCaptureFailureIsUnavailableInPreviewAndTerminalDuringRecording() async throws {
@@ -989,6 +1191,65 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertEqual(outcome.boundary, boundary)
     }
 
+    func testStopBoundaryRejectsVideoAndAudioAlreadyInFlightBeforeQueueDrain() async throws {
+        for blockedTrack in [RecordingMediaTrack.video, .audio] {
+            let admission = BlockingSampleAdmissionProbe()
+            let writer = CameraSampleWriterProbe(finishesImmediately: false)
+            let pipeline = CameraCaptureSamplePipeline(
+                hostTimeConverter: .identity,
+                writerFactory: { _, _ in writer.makeWriter() },
+                beforeAppendAdmissionCheck: { admission.pauseIfArmed() }
+            )
+            try pipeline.resetForActivation(masterClock: nil)
+            try pipeline.startRecording(
+                outputURL: URL(fileURLWithPath: "/tmp/camera-stop-race.mov"),
+                configuration: makeConfiguration(),
+                createdAt: Date()
+            )
+            _ = pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(1)),
+                track: .video
+            )
+            _ = pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(1)),
+                track: .audio
+            )
+            _ = pipeline.process(
+                try makeCameraSampleBuffer(presentationTime: time(1)),
+                track: .video
+            )
+            admission.arm()
+            let sample = CameraTestSampleBuffer(
+                value: try makeCameraSampleBuffer(presentationTime: time(3))
+            )
+            let processing = Task.detached {
+                pipeline.process(sample.value, track: blockedTrack)
+            }
+            for _ in 0..<100 where !admission.wasReached { await Task.yield() }
+            XCTAssertTrue(admission.wasReached)
+
+            let boundary = time(2)
+            let stopping = Task.detached {
+                pipeline.requestStop(boundary: boundary)
+            }
+            for _ in 0..<100 where pipeline.publishedStopBoundary != boundary {
+                await Task.yield()
+            }
+            XCTAssertEqual(pipeline.publishedStopBoundary, boundary)
+            admission.release()
+
+            let processed = await processing.value
+            let stoppedHandle = await stopping.value
+            XCTAssertNil(processed)
+            let handle = try XCTUnwrap(stoppedHandle)
+            XCTAssertEqual(writer.videoSamples.count, 1)
+            XCTAssertEqual(writer.audioSamples.count, 1)
+            for _ in 0..<100 where writer.finishWritingCallCount == 0 { await Task.yield() }
+            writer.completeSuccessfully()
+            _ = try await handle.value()
+        }
+    }
+
     func testSamplePipelineProtectsFinalizingOutputAndRequiresActivationBeforeRestart() async throws {
         let writer = CameraSampleWriterProbe(finishesImmediately: false)
         let outputURL = FileManager.default.temporaryDirectory
@@ -1075,6 +1336,35 @@ final class CameraCaptureServiceTests: XCTestCase {
         )
     }
 
+    func testDiscardDeletesOutputAfterPipelineDeallocatesDuringFinalization() async throws {
+        let writer = CameraSampleWriterProbe(finishesImmediately: false)
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camera-discard-deallocated-\(UUID().uuidString).mov")
+        var pipeline: CameraCaptureSamplePipeline? = CameraCaptureSamplePipeline(
+            hostTimeConverter: .identity,
+            writerFactory: { _, _ in writer.makeWriter() }
+        )
+        weak let weakPipeline = pipeline
+        try pipeline?.resetForActivation(masterClock: nil)
+        try pipeline?.startRecording(
+            outputURL: outputURL,
+            configuration: makeConfiguration(),
+            createdAt: Date()
+        )
+        try Data("discard".utf8).write(to: outputURL)
+
+        pipeline?.discard(boundary: time(5))
+        for _ in 0..<100 where writer.finishWritingCallCount == 0 { await Task.yield() }
+        pipeline = nil
+        XCTAssertNil(weakPipeline)
+        writer.completeSuccessfully()
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: outputURL.path) {
+            await Task.yield()
+        }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outputURL.path))
+    }
+
     func testGraphStopBeforeActiveWriterIsIgnored() {
         let graph = CameraCaptureGraph(outputURLForDraft: { _ in
             URL(fileURLWithPath: "/tmp/camera-no-writer.mov")
@@ -1111,6 +1401,12 @@ final class CameraCaptureServiceTests: XCTestCase {
                 frameRate: mode.frameRate
             )
         )
+    }
+
+    private func successfulEncoderWarmup() -> CameraCaptureEncoderWarmup {
+        CameraCaptureEncoderWarmup { _ in
+            (noErr, CameraEncoderWarmupSessionProbe())
+        }
     }
 
     private func makeReadyService(
@@ -1257,6 +1553,48 @@ private final class FakeCameraCaptureGraph: CameraCaptureGraphing {
     }
 }
 
+private struct CameraTestSampleBuffer: @unchecked Sendable {
+    let value: CMSampleBuffer
+}
+
+private final class BlockingSampleAdmissionProbe: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var armed = false
+    private var reached = false
+    private var released = false
+
+    var wasReached: Bool {
+        condition.withLock { reached }
+    }
+
+    func arm() {
+        condition.withLock {
+            armed = true
+            reached = false
+            released = false
+        }
+    }
+
+    func pauseIfArmed() {
+        condition.lock()
+        defer { condition.unlock() }
+        guard armed else { return }
+        reached = true
+        condition.broadcast()
+        while !released {
+            condition.wait()
+        }
+        armed = false
+    }
+
+    func release() {
+        condition.withLock {
+            released = true
+            condition.broadcast()
+        }
+    }
+}
+
 private final class CameraHostTimeConverterProbe: @unchecked Sendable {
     private let lock = NSLock()
     private let offset: CMTime
@@ -1384,6 +1722,67 @@ private final class CameraGraphEventProbe: @unchecked Sendable {
             allDeliveriesWereOnMainThread =
                 allDeliveriesWereOnMainThread && Thread.isMainThread
         }
+    }
+}
+
+@MainActor
+private final class CameraCaptureHardwareProbe: CameraCaptureHardwareConfiguring {
+    enum FailurePoint: CaseIterable {
+        case audioActivation
+        case microphoneSelection
+        case captureConfiguration
+    }
+
+    private let microphones: [CameraMicrophoneCandidate]
+    private let failurePoint: FailurePoint?
+    private(set) var audioConfigurations: [CameraCaptureAudioConfiguration] = []
+    private(set) var selectedMicrophones: [CameraMicrophoneCandidate] = []
+    private(set) var captureConfigurations: [CameraCaptureGraphConfiguration] = []
+    private(set) var delegateInstallations: [Bool] = []
+    private(set) var deactivationNotifications: [Bool] = []
+
+    init(
+        microphones: [CameraMicrophoneCandidate],
+        failurePoint: FailurePoint? = nil
+    ) {
+        self.microphones = microphones
+        self.failurePoint = failurePoint
+    }
+
+    func activateAudioSession(configuration: CameraCaptureAudioConfiguration) throws {
+        audioConfigurations.append(configuration)
+        if failurePoint == .audioActivation { throw TestFailure.activation }
+    }
+
+    func availableMicrophones() -> [CameraMicrophoneCandidate] {
+        microphones
+    }
+
+    func selectMicrophone(
+        _ microphone: CameraMicrophoneCandidate,
+        channelCount: Int
+    ) throws {
+        selectedMicrophones.append(microphone)
+        if failurePoint == .microphoneSelection { throw TestFailure.activation }
+    }
+
+    func configureCaptureSession(
+        _ captureSession: AVCaptureSession,
+        configuration: CameraCaptureGraphConfiguration,
+        videoOutput: AVCaptureVideoDataOutput,
+        audioOutput: AVCaptureAudioDataOutput
+    ) throws -> AVCaptureDevice? {
+        captureConfigurations.append(configuration)
+        delegateInstallations.append(
+            videoOutput.sampleBufferCallbackQueue != nil
+                && videoOutput.sampleBufferCallbackQueue === audioOutput.sampleBufferCallbackQueue
+        )
+        if failurePoint == .captureConfiguration { throw TestFailure.activation }
+        return nil
+    }
+
+    func deactivateAudioSession(notifyOthers: Bool) throws {
+        deactivationNotifications.append(notifyOthers)
     }
 }
 
