@@ -87,6 +87,7 @@ struct ForgotPasswordView: View {
                 .scaledToFit()
                 .frame(width: Metrics.backIconSize, height: Metrics.backIconSize)
                 .frame(width: Metrics.backButtonSize, height: Metrics.backButtonSize)
+                .background(MavioUI.Colors.inputFill, in: Circle())
         }
         .buttonStyle(.plain)
     }

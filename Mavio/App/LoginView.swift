@@ -2,7 +2,7 @@ import SwiftUI
 
 struct LoginView: View {
     enum Metrics {
-        static let backButtonTopPadding: CGFloat = 0
+        static let backButtonTopPadding: CGFloat = 24
         static let backButtonLeading: CGFloat = 32
         static let backButtonSize: CGFloat = 44
         static let backIconSize: CGFloat = 18
@@ -119,6 +119,7 @@ struct LoginView: View {
                 .scaledToFit()
                 .frame(width: Metrics.backIconSize, height: Metrics.backIconSize)
                 .frame(width: Metrics.backButtonSize, height: Metrics.backButtonSize)
+                .background(MavioUI.Colors.inputFill, in: Circle())
         }
         .buttonStyle(.plain)
     }

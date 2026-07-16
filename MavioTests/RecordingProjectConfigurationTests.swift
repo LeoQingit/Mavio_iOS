@@ -8,6 +8,7 @@ final class RecordingProjectConfigurationTests: XCTestCase {
     private let microphonePurpose = "Volosophy uses your microphone to detect ball hits and create clips from your tennis sessions."
 
     private let assets: [(name: String, logicalSize: CGSize)] = [
+        (MavioUI.Assets.iconNavBackNavigation, CGSize(width: 20, height: 20)),
         (MavioUI.Assets.recordingGuideClose, CGSize(width: 18, height: 18)),
         (MavioUI.Assets.recordingGuideNext, CGSize(width: 32, height: 32)),
         (MavioUI.Assets.recordingGuideBack, CGSize(width: 32, height: 32)),

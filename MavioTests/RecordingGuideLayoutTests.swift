@@ -45,6 +45,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
         XCTAssertEqual(RecordingGuideLayout.skipOpacity, 0.5)
         XCTAssertEqual(RecordingGuideLayout.skipPressedOpacity, 0.8)
         XCTAssertEqual(RecordingGuideLayout.navigationControlDiameter, 56)
+        XCTAssertEqual(RecordingGuideLayout.backIconSize, 20)
         XCTAssertEqual(RecordingGuideLayout.navigationIconSize, 32)
         XCTAssertEqual(RecordingGuideLayout.navigationCenterSafeEdge, 32)
         XCTAssertEqual(RecordingGuideLayout.finalActionDiameter, 80)

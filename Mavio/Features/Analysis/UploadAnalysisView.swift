@@ -97,7 +97,7 @@ struct UploadAnalysisView: View {
                 Button {
                     flow.showHome()
                 } label: {
-                    Image(MavioUI.Assets.iconNavBack)
+                    Image(MavioUI.Assets.iconNavBackNavigation)
                         .resizable()
                         .scaledToFit()
                         .frame(width: Metrics.backIconSize, height: Metrics.backIconSize)

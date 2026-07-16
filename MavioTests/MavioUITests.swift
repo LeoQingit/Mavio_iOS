@@ -8,6 +8,7 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.loginRegistrationBackground,
         MavioUI.Assets.logo,
         MavioUI.Assets.iconNavBack,
+        MavioUI.Assets.iconNavBackNavigation,
         MavioUI.Assets.iconInputUser,
         MavioUI.Assets.iconInputEmail,
         MavioUI.Assets.iconInputPassword,
@@ -115,6 +116,12 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioUI.Assets.loginRegistrationBackground, "login_registration_background")
         XCTAssertEqual(MavioUI.Assets.logo, "mavio_logo")
         XCTAssertEqual(MavioUI.Assets.iconNavBack, "icon_nav_back")
+        XCTAssertEqual(MavioUI.Assets.iconNavBackNavigation, "icon_nav_back_navigation")
+        XCTAssertNotEqual(MavioUI.Assets.iconNavBack, MavioUI.Assets.iconNavBackNavigation)
+        XCTAssertEqual(
+            UIImage(named: MavioUI.Assets.iconNavBackNavigation)?.size,
+            CGSize(width: 20, height: 20)
+        )
         XCTAssertEqual(MavioUI.Assets.iconInputUser, "icon_input_user")
         XCTAssertEqual(MavioUI.Assets.iconInputEmail, "icon_input_email")
         XCTAssertEqual(MavioUI.Assets.iconInputPassword, "icon_input_password")
@@ -194,6 +201,12 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(VideoPickerView.Metrics.actionHeight, 56)
         XCTAssertEqual(VideoPickerView.Metrics.actionBottomGap, 10)
         XCTAssertEqual(VideoPickerView.Metrics.actionCornerRadius, 30)
+    }
+
+    func testBackNavigationMetricsMatchDesignSpec() {
+        XCTAssertEqual(VideoPickerView.Metrics.backIconSize, 20)
+        XCTAssertEqual(UploadAnalysisView.Metrics.backIconSize, 20)
+        XCTAssertEqual(ClipsMetrics.backIconSize, 20)
     }
 
     @MainActor
@@ -385,7 +398,7 @@ final class MavioUITests: XCTestCase {
     }
 
     func testSignUpMetricsMatchDesignSpec() {
-        XCTAssertEqual(SignUpView.Metrics.backButtonTopPadding, 0)
+        XCTAssertEqual(SignUpView.Metrics.backButtonTopPadding, 24)
         XCTAssertEqual(SignUpView.Metrics.backButtonLeading, 32)
         XCTAssertEqual(SignUpView.Metrics.backButtonSize, 44)
         XCTAssertEqual(SignUpView.Metrics.backIconSize, 18)
@@ -436,7 +449,7 @@ final class MavioUITests: XCTestCase {
     }
 
     func testLoginMetricsMatchDesignSpec() {
-        XCTAssertEqual(LoginView.Metrics.backButtonTopPadding, 0)
+        XCTAssertEqual(LoginView.Metrics.backButtonTopPadding, 24)
         XCTAssertEqual(LoginView.Metrics.backButtonLeading, 32)
         XCTAssertEqual(LoginView.Metrics.backButtonSize, 44)
         XCTAssertEqual(LoginView.Metrics.backIconSize, 18)
@@ -473,7 +486,7 @@ final class MavioUITests: XCTestCase {
     }
 
     func testForgotPasswordMetricsMatchDesignSpec() {
-        XCTAssertEqual(ForgotPasswordView.Metrics.backButtonTopPadding, LoginView.Metrics.backButtonTopPadding)
+        XCTAssertEqual(ForgotPasswordView.Metrics.backButtonTopPadding, 24)
         XCTAssertEqual(ForgotPasswordView.Metrics.backButtonLeading, 32)
         XCTAssertEqual(ForgotPasswordView.Metrics.backButtonSize, 44)
         XCTAssertEqual(ForgotPasswordView.Metrics.backIconSize, 18)

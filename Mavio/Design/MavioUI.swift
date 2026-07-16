@@ -5,6 +5,7 @@ enum MavioUI {
         static let loginRegistrationBackground = "login_registration_background"
         static let logo = "mavio_logo"
         static let iconNavBack = "icon_nav_back"
+        static let iconNavBackNavigation = "icon_nav_back_navigation"
         static let iconInputUser = "icon_input_user"
         static let iconInputEmail = "icon_input_email"
         static let iconInputPassword = "icon_input_password"
