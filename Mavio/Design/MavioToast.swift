@@ -18,6 +18,44 @@ enum MavioToastStyle: Equatable, Sendable {
     }
 }
 
+struct MavioToastPresentation {
+    static let cardIdentifierPrefix = "mavio.toast.card"
+
+    let style: MavioToastStyle
+    let iconAssetName: String
+    let fillHex: UInt32
+    let fill: Color
+    let borderWidth: CGFloat
+    let borderOpacity: Double
+    let border: Color
+    let shadowOpacity: Double
+    let shadow: Color
+    let shadowOffset: CGSize
+    let shadowRadius: CGFloat
+    let textLineHeight: CGFloat
+    let textLineLimit: Int
+
+    init(style: MavioToastStyle) {
+        self.style = style
+        iconAssetName = style.assetName
+        fillHex = MavioUI.Colors.toastFillHex
+        fill = MavioUI.Colors.toastFill
+        borderWidth = 1
+        borderOpacity = MavioUI.Colors.toastBorderOpacity
+        border = MavioUI.Colors.textPrimary.opacity(borderOpacity)
+        shadowOpacity = MavioUI.Colors.toastShadowOpacity
+        shadow = .black.opacity(shadowOpacity)
+        shadowOffset = CGSize(width: 0, height: 8)
+        shadowRadius = 16
+        textLineHeight = MavioToastLayout.lineHeight
+        textLineLimit = 1
+    }
+
+    var cardIdentifier: String {
+        "\(Self.cardIdentifierPrefix).\(iconAssetName)"
+    }
+}
+
 enum MavioToastLayout {
     static let height: CGFloat = 36
     static let cornerRadius: CGFloat = 6
@@ -66,9 +104,15 @@ struct MavioToastView: View {
     let text: String
     let style: MavioToastStyle
 
+    var presentation: MavioToastPresentation {
+        MavioToastPresentation(style: style)
+    }
+
     var body: some View {
+        let presentation = presentation
+
         HStack(spacing: MavioToastLayout.iconTextSpacing) {
-            Image(style.assetName)
+            Image(presentation.iconAssetName)
                 .resizable()
                 .scaledToFit()
                 .frame(
@@ -79,28 +123,29 @@ struct MavioToastView: View {
             Text(text)
                 .font(MavioUI.Typography.inter(MavioToastLayout.fontSize))
                 .foregroundStyle(MavioUI.Colors.textPrimary)
-                .lineLimit(1)
+                .lineLimit(presentation.textLineLimit)
                 .fixedSize(horizontal: true, vertical: false)
-                .frame(height: MavioToastLayout.lineHeight)
+                .frame(height: presentation.textLineHeight)
         }
         .padding(.horizontal, MavioToastLayout.horizontalPadding)
         .frame(height: MavioToastLayout.height)
         .background {
             RoundedRectangle(cornerRadius: MavioToastLayout.cornerRadius)
-                .fill(MavioUI.Colors.toastFill)
+                .fill(presentation.fill)
                 .overlay {
                     RoundedRectangle(cornerRadius: MavioToastLayout.cornerRadius)
                         .strokeBorder(
-                            MavioUI.Colors.textPrimary.opacity(MavioUI.Colors.toastBorderOpacity),
-                            lineWidth: 1
+                            presentation.border,
+                            lineWidth: presentation.borderWidth
                         )
                 }
                 .shadow(
-                    color: .black.opacity(MavioUI.Colors.toastShadowOpacity),
-                    radius: 16,
-                    x: 0,
-                    y: 8
+                    color: presentation.shadow,
+                    radius: presentation.shadowRadius,
+                    x: presentation.shadowOffset.width,
+                    y: presentation.shadowOffset.height
                 )
         }
+        .accessibilityIdentifier(presentation.cardIdentifier)
     }
 }
