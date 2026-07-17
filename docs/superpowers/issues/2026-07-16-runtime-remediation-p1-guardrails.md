@@ -33,4 +33,3 @@ to protect:
 - No short negative timeout is used as a substitute for arrival proof.
 - Exact required identities and mirrors are updated in the same change.
 - Local required-test and validator gates pass.
-

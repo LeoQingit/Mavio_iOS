@@ -34,4 +34,3 @@ public failure category.
 - Existing close-before/after-commit and fatal-dominance controls stay green.
 - iOS and Android may implement independently but receive a final parity review.
 - No callback/decode hard deadline or auth state-machine expansion is added.
-

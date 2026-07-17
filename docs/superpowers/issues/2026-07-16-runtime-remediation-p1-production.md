@@ -37,4 +37,3 @@ state:
 - iOS and Android login tests cover cancellation before and after admission.
 - Focused suites and required-test registries pass.
 - Independent task review reports spec compliance and code quality clean.
-
