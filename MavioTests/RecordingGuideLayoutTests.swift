@@ -53,6 +53,99 @@ final class RecordingGuideLayoutTests: XCTestCase {
         XCTAssertFalse(RecordingGuideLayout.controlsEnabled(isTransitioning: true))
     }
 
+    func testGuideChromeOpacityChangesMatchPageSemantics() {
+        XCTAssertEqual(
+            RecordingGuideChromeState(page: .tripod),
+            .init(backOpacity: 0, skipOpacity: 1, nextOpacity: 1, finalActionOpacity: 0)
+        )
+        XCTAssertEqual(
+            RecordingGuideChromeState(page: .height),
+            .init(backOpacity: 1, skipOpacity: 1, nextOpacity: 1, finalActionOpacity: 0)
+        )
+        XCTAssertEqual(
+            RecordingGuideChromeState(page: .zoom),
+            .init(backOpacity: 1, skipOpacity: 1, nextOpacity: 1, finalActionOpacity: 0)
+        )
+        XCTAssertEqual(
+            RecordingGuideChromeState(page: .reminders),
+            .init(backOpacity: 1, skipOpacity: 0, nextOpacity: 0, finalActionOpacity: 1)
+        )
+    }
+
+    func testGuideTransitionPresentationKeepsContentFixedAndCrossfadesAtExactProgress() {
+        let transition = RecordingGuideTransition(
+            id: 1,
+            fromPage: .height,
+            toPage: .zoom,
+            direction: .forward
+        )
+        let expectations: [(Double, RecordingGuideTransitionOpacities)] = [
+            (0, .init(outgoing: 1, incoming: 0)),
+            (0.5, .init(outgoing: 0.5, incoming: 0.5)),
+            (1, .init(outgoing: 0, incoming: 1))
+        ]
+
+        for (progress, expectedOpacities) in expectations {
+            let presentation = transition.presentation(at: progress)
+
+            XCTAssertEqual(presentation.contentOpacities, expectedOpacities)
+            XCTAssertEqual(presentation.outgoingContentOffset, .zero)
+            XCTAssertEqual(presentation.incomingContentOffset, .zero)
+            XCTAssertEqual(presentation.chrome, RecordingGuideChromeState(page: .height))
+            XCTAssertFalse(presentation.controlsEnabled)
+        }
+    }
+
+    func testGuideTransitionPresentationInterpolatesOnlyChangingChrome() {
+        let tripodToHeight = RecordingGuideTransition(
+            id: 1,
+            fromPage: .tripod,
+            toPage: .height,
+            direction: .forward
+        )
+        let heightToTripod = RecordingGuideTransition(
+            id: 2,
+            fromPage: .height,
+            toPage: .tripod,
+            direction: .backward
+        )
+        let zoomToReminders = RecordingGuideTransition(
+            id: 3,
+            fromPage: .zoom,
+            toPage: .reminders,
+            direction: .forward
+        )
+        let remindersToZoom = RecordingGuideTransition(
+            id: 4,
+            fromPage: .reminders,
+            toPage: .zoom,
+            direction: .backward
+        )
+
+        XCTAssertEqual(
+            [0, 0.5, 1].map { tripodToHeight.presentation(at: $0).chrome.backOpacity },
+            [0, 0.5, 1]
+        )
+        XCTAssertEqual(
+            [0, 0.5, 1].map { heightToTripod.presentation(at: $0).chrome.backOpacity },
+            [1, 0.5, 0]
+        )
+        XCTAssertEqual(
+            zoomToReminders.presentation(at: 0.5).chrome,
+            .init(backOpacity: 1, skipOpacity: 0.5, nextOpacity: 0.5, finalActionOpacity: 0.5)
+        )
+        XCTAssertEqual(
+            remindersToZoom.presentation(at: 0.5).chrome,
+            .init(backOpacity: 1, skipOpacity: 0.5, nextOpacity: 0.5, finalActionOpacity: 0.5)
+        )
+
+        for transition in [tripodToHeight, heightToTripod, zoomToReminders, remindersToZoom] {
+            for progress in [0.0, 0.5, 1.0] {
+                XCTAssertFalse(transition.presentation(at: progress).controlsEnabled)
+            }
+        }
+    }
+
     func testPageVisibilityAssetsAndExactCopy() {
         XCTAssertEqual(RecordingGuidePage.allCases, [.tripod, .height, .zoom, .reminders])
         XCTAssertEqual(RecordingGuidePage.tripod.title, "Tripod Setup")
@@ -424,6 +517,62 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testHostedGuideTransitionUsesConsistentViewportAndKeepsChromeRegionsFixed() {
+        let viewport = regularViewport()
+        let transition = RecordingGuideTransition(
+            id: 1,
+            fromPage: .height,
+            toPage: .zoom,
+            direction: .forward
+        )
+        let images = [0.0, 0.5, 1.0].map {
+            snapshotGuideTransition(transition, progress: $0, viewport: viewport)
+        }
+        let chromeFrames = [
+            "close": RecordingGuideLayout.closeControlFrame(in: viewport),
+            "back": RecordingGuideLayout.backControlFrame(in: viewport),
+            "next": RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport),
+            "skip": RecordingGuideLayout.skipHitFrame(in: viewport)
+        ]
+
+        for image in images {
+            XCTAssertEqual(image.size, viewport.size)
+        }
+
+        for (name, frame) in chromeFrames {
+            XCTAssertLessThanOrEqual(
+                meanRGBComponentDifference(in: frame, lhs: images[0], rhs: images[1]),
+                1,
+                "\(name) chrome changed during the content crossfade"
+            )
+            XCTAssertLessThanOrEqual(
+                meanRGBComponentDifference(in: frame, lhs: images[1], rhs: images[2]),
+                1,
+                "\(name) chrome changed after the content crossfade"
+            )
+        }
+
+        let contentFrame = RecordingGuideLayout.guidelineImageFrames(in: viewport).reduce(CGRect.null) {
+            $0.union($1)
+        }
+        XCTAssertGreaterThan(
+            meanRGBComponentDifference(in: contentFrame, lhs: images[0], rhs: images[2]),
+            5,
+            "Height and Zoom content did not render distinct guide assets"
+        )
+        XCTAssertGreaterThan(
+            meanRGBComponentDifference(in: contentFrame, lhs: images[0], rhs: images[1]),
+            1,
+            "Midpoint did not include incoming Zoom content"
+        )
+        XCTAssertGreaterThan(
+            meanRGBComponentDifference(in: contentFrame, lhs: images[1], rhs: images[2]),
+            1,
+            "Midpoint did not retain outgoing Height content"
+        )
+    }
+
+    @MainActor
     func testHostedFlowUsesNativeLandscapeSafeAreaForControls() async {
         let flow = makeHostedFlow()
         await flow.start(source: .profile)
@@ -679,6 +828,91 @@ final class RecordingGuideLayoutTests: XCTestCase {
             return count + (maximum > 24 ? 1 : 0)
         }
         return CGFloat(brightPixelCount) / CGFloat(width * height)
+    }
+
+    @MainActor
+    private func meanRGBComponentDifference(
+        in frame: CGRect,
+        lhs: UIImage,
+        rhs: UIImage
+    ) -> CGFloat {
+        let lhsPixels = rgbaPixels(in: frame, image: lhs)
+        let rhsPixels = rgbaPixels(in: frame, image: rhs)
+        guard lhsPixels.count == rhsPixels.count, !lhsPixels.isEmpty else { return .infinity }
+
+        var total = 0
+        for index in stride(from: 0, to: lhsPixels.count, by: 4) {
+            total += abs(Int(lhsPixels[index]) - Int(rhsPixels[index]))
+            total += abs(Int(lhsPixels[index + 1]) - Int(rhsPixels[index + 1]))
+            total += abs(Int(lhsPixels[index + 2]) - Int(rhsPixels[index + 2]))
+        }
+        return CGFloat(total) / CGFloat(lhsPixels.count / 4 * 3)
+    }
+
+    @MainActor
+    private func rgbaPixels(in frame: CGRect, image: UIImage) -> [UInt8] {
+        guard
+            let cgImage = image.cgImage,
+            let cropped = cgImage.cropping(to: CGRect(
+                x: frame.minX * CGFloat(cgImage.width) / image.size.width,
+                y: frame.minY * CGFloat(cgImage.height) / image.size.height,
+                width: frame.width * CGFloat(cgImage.width) / image.size.width,
+                height: frame.height * CGFloat(cgImage.height) / image.size.height
+            ))
+        else {
+            return []
+        }
+
+        var pixels = [UInt8](repeating: 0, count: cropped.width * cropped.height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue
+            | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let context = CGContext(
+            data: &pixels,
+            width: cropped.width,
+            height: cropped.height,
+            bitsPerComponent: 8,
+            bytesPerRow: cropped.width * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return []
+        }
+        context.draw(cropped, in: CGRect(x: 0, y: 0, width: cropped.width, height: cropped.height))
+        return pixels
+    }
+
+    @MainActor
+    private func snapshotGuideTransition(
+        _ transition: RecordingGuideTransition,
+        progress: Double,
+        viewport: RecordingGuideViewport
+    ) -> UIImage {
+        let view = ZStack {
+            Color.recordingGuide(hex: RecordingGuideLayout.backgroundHex)
+            RecordingGuideCrossfadeTransition(
+                transition: transition,
+                progressOverride: progress,
+                onCompletion: {}
+            ) { page in
+                RecordingGuideContent(page: page, viewport: viewport)
+            } chrome: { presentation in
+                RecordingGuideChrome(
+                    page: transition.toPage,
+                    state: presentation.chrome,
+                    viewport: viewport,
+                    controlsEnabled: presentation.controlsEnabled,
+                    onAction: { _ in }
+                )
+            }
+        }
+        .frame(width: viewport.size.width, height: viewport.size.height)
+        .ignoresSafeArea()
+        .dynamicTypeSize(.medium)
+        .preferredColorScheme(.dark)
+        let hosted = host(view, size: viewport.size)
+        defer { hosted.window.isHidden = true }
+        return snapshot(host: hosted, size: viewport.size, scale: viewport.displayScale)
     }
 
     @MainActor

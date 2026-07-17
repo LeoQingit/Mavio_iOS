@@ -151,54 +151,17 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertFalse(durations.contains(.milliseconds(250)))
     }
 
-    func testGuideTransitionOffsetsRemainExactForwardAndBackward() async {
-        let harness = makeHarness(beginDecision: .showGuide)
-        await harness.flow.start(source: .home)
+    func testForwardGuideTransitionCrossfadesWithoutMovement() {
+        let transition = RecordingGuideTransition(
+            id: 1,
+            fromPage: .tripod,
+            toPage: .height,
+            direction: .forward
+        )
 
-        await harness.flow.advanceGuide()
-        let forward = try! XCTUnwrap(harness.flow.guideTransition)
-        XCTAssertEqual(
-            forward.horizontalOffsets(at: 0),
-            RecordingGuideTransitionOffsets(outgoing: 0, incoming: 1)
-        )
-        XCTAssertEqual(
-            forward.horizontalOffsets(at: 0.5),
-            RecordingGuideTransitionOffsets(outgoing: -0.5, incoming: 0.5)
-        )
-        XCTAssertEqual(
-            forward.horizontalOffsets(at: 1),
-            RecordingGuideTransitionOffsets(outgoing: -1, incoming: 0)
-        )
-        harness.flow.completeGuideTransition(id: forward.id)
-
-        await harness.flow.advanceGuide()
-        XCTAssertEqual(harness.flow.route, .guide(.zoom))
-        let secondForward = try! XCTUnwrap(harness.flow.guideTransition)
-        harness.flow.completeGuideTransition(id: secondForward.id)
-        await harness.flow.backGuide()
-
-        XCTAssertEqual(harness.flow.route, .guide(.height))
-        XCTAssertTrue(harness.flow.isTransitioning)
-        let backward = try! XCTUnwrap(harness.flow.guideTransition)
-        XCTAssertEqual(backward.fromPage, .zoom)
-        XCTAssertEqual(backward.toPage, .height)
-        XCTAssertEqual(backward.direction, .backward)
-        XCTAssertEqual(
-            backward.horizontalOffsets(at: 0),
-            RecordingGuideTransitionOffsets(outgoing: 0, incoming: -1)
-        )
-        XCTAssertEqual(
-            backward.horizontalOffsets(at: 0.5),
-            RecordingGuideTransitionOffsets(outgoing: 0.5, incoming: -0.5)
-        )
-        XCTAssertEqual(
-            backward.horizontalOffsets(at: 1),
-            RecordingGuideTransitionOffsets(outgoing: 1, incoming: 0)
-        )
-        harness.flow.completeGuideTransition(id: backward.id)
-
-        XCTAssertNil(harness.flow.guideTransition)
-        XCTAssertFalse(harness.flow.isTransitioning)
+        XCTAssertEqual(transition.opacities(at: 0), .init(outgoing: 1, incoming: 0))
+        XCTAssertEqual(transition.opacities(at: 0.5), .init(outgoing: 0.5, incoming: 0.5))
+        XCTAssertEqual(transition.opacities(at: 1), .init(outgoing: 0, incoming: 1))
     }
 
     func testStaleRenderedCompletionCannotMutateClearedOrNewAttempt() async {

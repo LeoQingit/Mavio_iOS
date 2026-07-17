@@ -51,7 +51,12 @@ struct RecordingFlowView: View {
                     .ignoresSafeArea()
 
                 if flow.isContentVisible {
-                    routeContent
+                    routeContent(in: RecordingGuideViewport(
+                        size: physicalSize,
+                        safeArea: safeArea,
+                        displayScale: displayScale,
+                        landscapeOrientation: flow.lockedLandscape
+                    ))
                         .id(contentIdentity)
                         .transition(.opacity)
                 }
@@ -69,18 +74,26 @@ struct RecordingFlowView: View {
     }
 
     @ViewBuilder
-    private var routeContent: some View {
+    private func routeContent(in viewport: RecordingGuideViewport) -> some View {
         switch flow.route {
         case let .guide(page):
             if let transition = flow.guideTransition {
-                RecordingDirectionalGuideTransition(
+                RecordingGuideCrossfadeTransition(
                     transition: transition,
                     progressOverride: guideTransitionProgressOverride,
                     onCompletion: {
                         flow.completeGuideTransition(id: transition.id)
                     }
                 ) { page in
-                    guideShell(page)
+                    RecordingGuideContent(page: page, viewport: viewport)
+                } chrome: { presentation in
+                    RecordingGuideChrome(
+                        page: transition.toPage,
+                        state: presentation.chrome,
+                        viewport: viewport,
+                        controlsEnabled: presentation.controlsEnabled,
+                        onAction: perform
+                    )
                 }
                 .id(transition.id)
             } else {
@@ -134,11 +147,12 @@ private enum RecordingFlowContentIdentity: Hashable {
     case other
 }
 
-struct RecordingDirectionalGuideTransition<Content: View>: View {
+struct RecordingGuideCrossfadeTransition<Content: View, Chrome: View>: View {
     let transition: RecordingGuideTransition
     let progressOverride: Double?
     let onCompletion: () -> Void
     let content: (RecordingGuidePage) -> Content
+    let chrome: (RecordingGuideTransitionPresentation) -> Chrome
 
     @State private var progress = 0.0
 
@@ -146,25 +160,28 @@ struct RecordingDirectionalGuideTransition<Content: View>: View {
         transition: RecordingGuideTransition,
         progressOverride: Double? = nil,
         onCompletion: @escaping () -> Void,
-        @ViewBuilder content: @escaping (RecordingGuidePage) -> Content
+        @ViewBuilder content: @escaping (RecordingGuidePage) -> Content,
+        @ViewBuilder chrome: @escaping (RecordingGuideTransitionPresentation) -> Chrome
     ) {
         self.transition = transition
         self.progressOverride = progressOverride
         self.onCompletion = onCompletion
         self.content = content
+        self.chrome = chrome
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let offsets = transition.horizontalOffsets(at: progressOverride ?? progress)
-            ZStack {
-                content(transition.fromPage)
-                    .offset(x: geometry.size.width * CGFloat(offsets.outgoing))
-                content(transition.toPage)
-                    .offset(x: geometry.size.width * CGFloat(offsets.incoming))
-            }
+        let currentProgress = progressOverride ?? progress
+        let presentation = transition.presentation(at: currentProgress)
+        ZStack {
+            content(transition.fromPage)
+                .offset(presentation.outgoingContentOffset)
+                .opacity(presentation.contentOpacities.outgoing)
+            content(transition.toPage)
+                .offset(presentation.incomingContentOffset)
+                .opacity(presentation.contentOpacities.incoming)
+            chrome(presentation)
         }
-        .clipped()
         .onAppear {
             guard progressOverride == nil else { return }
             withAnimation(.easeInOut(duration: transition.duration)) {

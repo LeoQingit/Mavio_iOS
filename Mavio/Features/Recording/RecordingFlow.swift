@@ -28,24 +28,16 @@ struct RecordingGuideTransition: Equatable, Sendable {
         RecordingDesign.Motion.guideTransitionDuration
     }
 
-    func horizontalOffsets(at progress: Double) -> RecordingGuideTransitionOffsets {
+    func opacities(at progress: Double) -> RecordingGuideTransitionOpacities {
         let progress = min(max(progress, 0), 1)
-        switch direction {
-        case .forward:
-            return RecordingGuideTransitionOffsets(
-                outgoing: -progress,
-                incoming: 1 - progress
-            )
-        case .backward:
-            return RecordingGuideTransitionOffsets(
-                outgoing: progress,
-                incoming: progress - 1
-            )
-        }
+        return RecordingGuideTransitionOpacities(
+            outgoing: 1 - progress,
+            incoming: progress
+        )
     }
 }
 
-struct RecordingGuideTransitionOffsets: Equatable, Sendable {
+struct RecordingGuideTransitionOpacities: Equatable, Sendable {
     let outgoing: Double
     let incoming: Double
 }
