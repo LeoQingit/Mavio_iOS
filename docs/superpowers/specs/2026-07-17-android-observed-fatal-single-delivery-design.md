@@ -17,16 +17,20 @@ Use the existing observation bit as the ownership boundary:
 
 1. `drainFailure` is produced by explicit cleanup work and always belongs to a
    drain. It has first priority regardless of `didObserveResult`.
-2. If no `drainFailure` exists and `didObserveResult` is true, a later normal
-   drain returns without replaying `taskFailure` or the result exception.
-3. If no waiter observed the result, a later drain may deliver `taskFailure` or
-   the completed result exception exactly as it does today.
+2. A normal drain snapshots `didObserveResult` under the flight mutex when it
+   enters `cancelAndDrain()`. If the result was already observed at admission,
+   the drain returns without replaying `taskFailure` or the result exception.
+3. If the result was not observed when the drain entered, that drain retains
+   its existing ownership of `taskFailure` or the completed result exception,
+   even if a waiter observes the result while the drain waits for cleanup.
 4. Reentrant skipped-flight failure selection is unchanged. Its existing
    contract intentionally permits the pending close and waiter to observe the
    current flight failure through different ownership paths.
 
-This changes no public API and adds no state. It only makes the existing
-`didObserveResult` flag authoritative in the normal later-drain selector.
+This changes no public API and adds no persistent state. It carries one lock-held
+observation snapshot from normal drain admission to the later failure selector.
+That admission boundary distinguishes the defective later drain from an already
+pending drain that existing contracts require to observe the flight failure.
 
 ## Alternatives rejected
 

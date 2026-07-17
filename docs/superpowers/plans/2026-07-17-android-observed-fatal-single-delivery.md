@@ -4,7 +4,7 @@
 
 **Goal:** Prevent a later Android auth drain from redelivering a fatal refresh result already consumed by a waiter while preserving unobserved and cleanup-failure delivery.
 
-**Architecture:** Keep lifecycle waiting unchanged and narrow only the normal drain failure selector. `drainFailure` remains first-priority; the existing `didObserveResult` bit suppresses only replay of the primary task/result failure.
+**Architecture:** Keep lifecycle waiting unchanged and narrow only normal drain failure ownership. `drainFailure` remains first-priority; a lock-held `didObserveResult` snapshot at drain admission suppresses replay only when the waiter already owned the primary result before that drain began.
 
 **Tech Stack:** Kotlin, coroutines, JUnit 5, Gradle, existing `TokenRefreshCoordinator` test hooks.
 
@@ -57,11 +57,13 @@ Expected: at least one test deterministically fails because
 
 - [ ] **Step 3: Apply the minimal selector fix**
 
-In `TokenRefreshFlight.rethrowDrainResultFailure`, snapshot explicit
-`drainFailure`, `didObserveResult`, and `taskFailure` under the flight mutex.
-Throw explicit `drainFailure` first. Return when the result was observed. Only
-otherwise fall back to `taskFailure` or the completed result failure. Do not
-change `takeSkippedTaskFailureForClose`.
+In `TokenRefreshFlight.cancelAndDrain`, snapshot `didObserveResult` together
+with cancellation admission under the flight mutex and pass that value to
+`rethrowDrainResultFailure`. In the selector, snapshot explicit `drainFailure`,
+current `didObserveResult`, and `taskFailure` under the same mutex. Throw
+explicit `drainFailure` first. Suppress the primary failure only when the result
+was already observed at drain admission; otherwise preserve the pending drain's
+existing ownership. Do not change `takeSkippedTaskFailureForClose`.
 
 - [ ] **Step 4: Verify focused GREEN and ownership controls**
 
