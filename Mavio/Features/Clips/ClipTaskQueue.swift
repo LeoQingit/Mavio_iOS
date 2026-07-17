@@ -1,0 +1,262 @@
+import Foundation
+import Observation
+
+enum ClipTaskOperation: String, Equatable, Sendable {
+    case download
+    case stitch
+    case delete
+}
+
+struct ClipTaskBatch: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let operation: ClipTaskOperation
+    let clipIDs: [UUID]
+    let originalBatchID: UUID
+
+    init(
+        id: UUID = UUID(),
+        operation: ClipTaskOperation,
+        clipIDs: [UUID],
+        originalBatchID: UUID? = nil
+    ) {
+        self.id = id
+        self.operation = operation
+        self.clipIDs = clipIDs
+        self.originalBatchID = originalBatchID ?? id
+    }
+
+    var deduplicationKey: String {
+        operation.rawValue + ":" + clipIDs.map(\.uuidString).joined(separator: ",")
+    }
+}
+
+struct ClipTaskItem: Equatable, Sendable {
+    let clipID: UUID
+    let displayOrder: Int
+    let title: String
+    let duration: TimeInterval
+    let thumbnailURL: URL?
+}
+
+struct ClipTaskQueueSnapshot: Equatable, Sendable {
+    let active: ClipTaskBatch?
+    let pending: [ClipTaskBatch]
+    let failed: ClipTaskBatch?
+}
+
+enum ClipTaskQueueEvent: Equatable, Sendable {
+    case batchStarted(ClipTaskBatch, ClipTaskItem)
+    case itemChanged(ClipTaskBatch, ClipTaskItem, Double)
+    case progress(ClipTaskBatch.ID, Double)
+    case batchSucceeded(ClipTaskBatch)
+    case batchFailed(ClipTaskBatch, failedIDs: [UUID])
+    case batchStopped(ClipTaskBatch.ID)
+    case idle
+}
+
+struct ClipTaskExecutionResult: Equatable, Sendable {
+    let succeededIDs: [UUID]
+    let failedIDs: [UUID]
+}
+
+@MainActor
+protocol ClipTaskExecuting: AnyObject {
+    func execute(
+        batch: ClipTaskBatch,
+        items: [ClipTaskItem],
+        progress: @escaping @Sendable (Double) async -> Void
+    ) async -> ClipTaskExecutionResult
+
+    func cancelCurrent() async
+}
+
+@MainActor
+@Observable
+final class ClipTaskQueue {
+    typealias ItemResolver = @MainActor ([UUID]) -> [ClipTaskItem]
+    typealias EventHandler = @MainActor (ClipTaskQueueEvent) -> Void
+
+    private let executor: any ClipTaskExecuting
+    private let resolveItems: ItemResolver
+    @ObservationIgnored private var executionTask: Task<Void, Never>?
+    @ObservationIgnored private var executionID: UUID?
+
+    private(set) var activeBatch: ClipTaskBatch?
+    private(set) var pendingBatches: [ClipTaskBatch] = []
+    private(set) var failedBatch: ClipTaskBatch?
+    var onEvent: EventHandler?
+
+    init(executor: some ClipTaskExecuting) {
+        self.executor = executor
+        resolveItems = Self.placeholderItems
+    }
+
+    init(executor: some ClipTaskExecuting, resolveItems: @escaping ItemResolver) {
+        self.executor = executor
+        self.resolveItems = resolveItems
+    }
+
+    var snapshot: ClipTaskQueueSnapshot {
+        .init(active: activeBatch, pending: pendingBatches, failed: failedBatch)
+    }
+
+    var hasWork: Bool {
+        activeBatch != nil || !pendingBatches.isEmpty || failedBatch != nil
+    }
+
+    @discardableResult
+    func enqueue(_ batch: ClipTaskBatch) -> Bool {
+        guard !containsDuplicate(of: batch) else { return false }
+        pendingBatches.append(batch)
+        startNextIfPossible()
+        return true
+    }
+
+    func retryFailed() {
+        guard let failedBatch else { return }
+        self.failedBatch = nil
+        pendingBatches.insert(failedBatch, at: 0)
+        startNextIfPossible()
+    }
+
+    func abandonFailed() {
+        guard failedBatch != nil else { return }
+        failedBatch = nil
+        startNextIfPossible()
+    }
+
+    func stopCurrent() async {
+        guard let activeBatch else {
+            startNextIfPossible()
+            return
+        }
+
+        invalidateActiveExecution()
+        emit(.batchStopped(activeBatch.id))
+        await executor.cancelCurrent()
+        startNextIfPossible()
+    }
+
+    func stopAll() async {
+        let stoppedBatch = activeBatch
+        invalidateActiveExecution()
+        pendingBatches.removeAll()
+        failedBatch = nil
+
+        if let stoppedBatch {
+            emit(.batchStopped(stoppedBatch.id))
+            await executor.cancelCurrent()
+        }
+        emit(.idle)
+    }
+
+    private func containsDuplicate(of batch: ClipTaskBatch) -> Bool {
+        let key = batch.deduplicationKey
+        return activeBatch?.deduplicationKey == key
+            || failedBatch?.deduplicationKey == key
+            || pendingBatches.contains { $0.deduplicationKey == key }
+    }
+
+    private func startNextIfPossible() {
+        guard activeBatch == nil, failedBatch == nil else { return }
+
+        while !pendingBatches.isEmpty {
+            let queuedBatch = pendingBatches.removeFirst()
+            let items = revalidatedItems(for: queuedBatch)
+            guard !items.isEmpty else { continue }
+            guard queuedBatch.operation != .stitch || items.count >= 2 else { continue }
+
+            let batch = ClipTaskBatch(
+                id: queuedBatch.id,
+                operation: queuedBatch.operation,
+                clipIDs: items.map(\.clipID),
+                originalBatchID: queuedBatch.originalBatchID
+            )
+            let executionID = UUID()
+            activeBatch = batch
+            self.executionID = executionID
+            emit(.batchStarted(batch, items[0]))
+
+            executionTask = Task { @MainActor [weak self, executor] in
+                let result = await executor.execute(
+                    batch: batch,
+                    items: items,
+                    progress: { [weak self] progress in
+                        await self?.report(progress: progress, for: batch, executionID: executionID)
+                    }
+                )
+                self?.finish(result, for: batch, executionID: executionID)
+            }
+            return
+        }
+
+        emit(.idle)
+    }
+
+    private func revalidatedItems(for batch: ClipTaskBatch) -> [ClipTaskItem] {
+        let resolvedItems = resolveItems(batch.clipIDs)
+        let itemsByID = Dictionary(uniqueKeysWithValues: resolvedItems.map { ($0.clipID, $0) })
+
+        return batch.clipIDs.compactMap { itemsByID[$0] }
+            .sorted { $0.displayOrder < $1.displayOrder }
+    }
+
+    private func report(progress: Double, for batch: ClipTaskBatch, executionID: UUID) {
+        guard activeBatch?.id == batch.id, self.executionID == executionID else { return }
+        emit(.progress(batch.id, min(max(progress, 0), 1)))
+    }
+
+    private func finish(
+        _ result: ClipTaskExecutionResult,
+        for batch: ClipTaskBatch,
+        executionID: UUID
+    ) {
+        guard activeBatch?.id == batch.id, self.executionID == executionID else { return }
+
+        activeBatch = nil
+        self.executionID = nil
+        executionTask = nil
+
+        let failedIDs = orderedFailedIDs(result.failedIDs, in: batch)
+        guard failedIDs.isEmpty else {
+            failedBatch = .init(
+                operation: batch.operation,
+                clipIDs: failedIDs,
+                originalBatchID: batch.originalBatchID
+            )
+            emit(.batchFailed(batch, failedIDs: failedIDs))
+            return
+        }
+
+        emit(.batchSucceeded(batch))
+        startNextIfPossible()
+    }
+
+    private func orderedFailedIDs(_ failedIDs: [UUID], in batch: ClipTaskBatch) -> [UUID] {
+        let failedIDSet = Set(failedIDs)
+        return batch.clipIDs.filter { failedIDSet.contains($0) }
+    }
+
+    private func invalidateActiveExecution() {
+        executionTask?.cancel()
+        executionTask = nil
+        executionID = nil
+        activeBatch = nil
+    }
+
+    private func emit(_ event: ClipTaskQueueEvent) {
+        onEvent?(event)
+    }
+
+    private static func placeholderItems(ids: [UUID]) -> [ClipTaskItem] {
+        ids.enumerated().map { index, id in
+            .init(
+                clipID: id,
+                displayOrder: index,
+                title: "",
+                duration: 0,
+                thumbnailURL: nil
+            )
+        }
+    }
+}
