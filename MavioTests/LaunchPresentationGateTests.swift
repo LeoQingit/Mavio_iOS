@@ -6,37 +6,77 @@ import XCTest
 
 @MainActor
 final class LaunchPresentationGateTests: XCTestCase {
-    func testConcurrentDismissalsWaitForOneNextTurnAndPublishOnce() async {
-        let firstScheduled = expectation(description: "first dismissal schedules the next turn")
-        let probe = SuspensionProbe(onSuspend: firstScheduled.fulfill)
-        let gate = LaunchPresentationGate(nextTurn: probe.suspend)
+    func testDismissalWaitsForMinimumDisplayAfterNextTurnAndPublishesOnce() async {
+        let nextTurnScheduled = expectation(description: "next turn scheduled")
+        let minimumWaitScheduled = expectation(description: "minimum wait scheduled")
+        let nextTurnProbe = SuspensionProbe(onSuspend: nextTurnScheduled.fulfill)
+        let minimumWaitProbe = SuspensionProbe(onSuspend: minimumWaitScheduled.fulfill)
+        let gate = LaunchPresentationGate(
+            nextTurn: nextTurnProbe.suspend,
+            minimumDisplayWait: minimumWaitProbe.suspend
+        )
         var publishedValues: [Bool] = []
         let observation = gate.$isPresented
             .dropFirst()
             .sink { publishedValues.append($0) }
 
         let firstDismissal = Task { await gate.dismissAfterFirstFrame() }
-        await fulfillment(of: [firstScheduled], timeout: 1)
+        await fulfillment(of: [nextTurnScheduled, minimumWaitScheduled], timeout: 1)
         XCTAssertTrue(gate.isPresented)
 
-        let secondStarted = expectation(description: "second dismissal starts")
-        let secondDismissal = Task {
-            secondStarted.fulfill()
-            await gate.dismissAfterFirstFrame()
-        }
-        await fulfillment(of: [secondStarted], timeout: 1)
+        nextTurnProbe.releaseAll()
         await Task.yield()
-
-        XCTAssertEqual(probe.callCount, 1)
         XCTAssertTrue(gate.isPresented)
 
-        probe.releaseAll()
+        await gate.dismissAfterFirstFrame()
+        XCTAssertEqual(nextTurnProbe.callCount, 1)
+        XCTAssertEqual(minimumWaitProbe.callCount, 1)
+
+        minimumWaitProbe.releaseAll()
         await firstDismissal.value
-        await secondDismissal.value
 
         XCTAssertFalse(gate.isPresented)
         XCTAssertEqual(publishedValues, [false])
-        XCTAssertEqual(probe.callCount, 1)
+        await gate.dismissAfterFirstFrame()
+        XCTAssertEqual(nextTurnProbe.callCount, 1)
+        XCTAssertEqual(minimumWaitProbe.callCount, 1)
+        withExtendedLifetime(observation) {}
+    }
+
+    func testDismissalWaitsForNextTurnAfterMinimumDisplayAndPublishesOnce() async {
+        let nextTurnScheduled = expectation(description: "next turn scheduled")
+        let minimumWaitScheduled = expectation(description: "minimum wait scheduled")
+        let nextTurnProbe = SuspensionProbe(onSuspend: nextTurnScheduled.fulfill)
+        let minimumWaitProbe = SuspensionProbe(onSuspend: minimumWaitScheduled.fulfill)
+        let gate = LaunchPresentationGate(
+            nextTurn: nextTurnProbe.suspend,
+            minimumDisplayWait: minimumWaitProbe.suspend
+        )
+        var publishedValues: [Bool] = []
+        let observation = gate.$isPresented
+            .dropFirst()
+            .sink { publishedValues.append($0) }
+
+        let firstDismissal = Task { await gate.dismissAfterFirstFrame() }
+        await fulfillment(of: [nextTurnScheduled, minimumWaitScheduled], timeout: 1)
+        XCTAssertTrue(gate.isPresented)
+
+        minimumWaitProbe.releaseAll()
+        await Task.yield()
+        XCTAssertTrue(gate.isPresented)
+
+        await gate.dismissAfterFirstFrame()
+        XCTAssertEqual(nextTurnProbe.callCount, 1)
+        XCTAssertEqual(minimumWaitProbe.callCount, 1)
+
+        nextTurnProbe.releaseAll()
+        await firstDismissal.value
+
+        XCTAssertFalse(gate.isPresented)
+        XCTAssertEqual(publishedValues, [false])
+        await gate.dismissAfterFirstFrame()
+        XCTAssertEqual(nextTurnProbe.callCount, 1)
+        XCTAssertEqual(minimumWaitProbe.callCount, 1)
         withExtendedLifetime(observation) {}
     }
 
@@ -44,7 +84,10 @@ final class LaunchPresentationGateTests: XCTestCase {
         let firstScheduled = expectation(description: "hosted root schedules dismissal")
         let dismissed = expectation(description: "gate publishes dismissal")
         let probe = SuspensionProbe(onSuspend: firstScheduled.fulfill)
-        let gate = LaunchPresentationGate(nextTurn: probe.suspend)
+        let gate = LaunchPresentationGate(
+            nextTurn: probe.suspend,
+            minimumDisplayWait: {}
+        )
         let observation = gate.$isPresented
             .dropFirst()
             .sink { isPresented in
@@ -81,7 +124,7 @@ final class LaunchPresentationGateTests: XCTestCase {
     }
 
     func testLaunchRootHostsExistingContentView() async throws {
-        let gate = LaunchPresentationGate()
+        let gate = LaunchPresentationGate(nextTurn: {}, minimumDisplayWait: {})
         await gate.dismissAfterFirstFrame()
 
         let root = host(
@@ -92,7 +135,7 @@ final class LaunchPresentationGateTests: XCTestCase {
         withExtendedLifetime(root.window) {}
     }
 
-    func testRootWiringContainsOnlyYieldAndNoDelayOrSceneReset() throws {
+    func testRootWiringContainsConcurrentMinimumDelayAndNoSceneReset() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -109,9 +152,11 @@ final class LaunchPresentationGateTests: XCTestCase {
         XCTAssertTrue(app.contains("LaunchRootView(launchGate: launchGate)"))
         XCTAssertTrue(app.contains("ContentView()"))
         XCTAssertTrue(gate.contains("await Task.yield()"))
+        XCTAssertTrue(gate.contains("Task.sleep(for: .milliseconds(600))"))
+        XCTAssertTrue(gate.contains("async let"))
         XCTAssertTrue(gate.contains("Transaction(animation: nil)"))
         XCTAssertTrue(gate.contains("transaction.disablesAnimations = true"))
-        for forbidden in ["sleep", "asyncAfter", "Timer", "DispatchQueue", "scenePhase", "URLSession"] {
+        for forbidden in ["asyncAfter", "Timer", "DispatchQueue", "scenePhase", "URLSession"] {
             XCTAssertFalse(app.contains(forbidden) || gate.contains(forbidden), forbidden)
         }
         XCTAssertFalse(app.contains(".transition("))
