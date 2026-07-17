@@ -146,6 +146,13 @@ final class RecordingGuideLayoutTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testPixelSamplingRejectsOutOfBoundsCrop() {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }
+
+        XCTAssertNil(rgbaPixels(in: CGRect(x: 9, y: 9, width: 2, height: 2), image: image))
+    }
+
     func testPageVisibilityAssetsAndExactCopy() {
         XCTAssertEqual(RecordingGuidePage.allCases, [.tripod, .height, .zoom, .reminders])
         XCTAssertEqual(RecordingGuidePage.tripod.title, "Tripod Setup")
@@ -552,13 +559,25 @@ final class RecordingGuideLayoutTests: XCTestCase {
         }
 
         for (name, frame) in chromeFrames {
-            XCTAssertLessThanOrEqual(
+            for snapshot in snapshots {
+                assertControlVisible(frame, in: snapshot.image, name: name)
+            }
+
+            let firstDifference = try XCTUnwrap(
                 meanRGBComponentDifference(in: frame, lhs: snapshots[0].image, rhs: snapshots[1].image),
+                "Invalid \(name) chrome sample during the content crossfade"
+            )
+            XCTAssertLessThanOrEqual(
+                firstDifference,
                 1,
                 "\(name) chrome changed during the content crossfade"
             )
-            XCTAssertLessThanOrEqual(
+            let secondDifference = try XCTUnwrap(
                 meanRGBComponentDifference(in: frame, lhs: snapshots[1].image, rhs: snapshots[2].image),
+                "Invalid \(name) chrome sample after the content crossfade"
+            )
+            XCTAssertLessThanOrEqual(
+                secondDifference,
                 1,
                 "\(name) chrome changed after the content crossfade"
             )
@@ -567,37 +586,49 @@ final class RecordingGuideLayoutTests: XCTestCase {
         let contentFrame = RecordingGuideLayout.guidelineImageFrames(in: viewport).reduce(CGRect.null) {
             $0.union($1)
         }
-        XCTAssertGreaterThan(
+        let outgoingToIncomingDifference = try XCTUnwrap(
             meanRGBComponentDifference(
                 in: contentFrame,
                 lhs: snapshots[0].image,
                 rhs: snapshots[2].image
             ),
+            "Invalid outgoing or incoming guide-content sample"
+        )
+        XCTAssertGreaterThan(
+            outgoingToIncomingDifference,
             5,
             "Height and Zoom content did not render distinct guide assets"
         )
-        XCTAssertGreaterThan(
+        let outgoingToMidpointDifference = try XCTUnwrap(
             meanRGBComponentDifference(
                 in: contentFrame,
                 lhs: snapshots[0].image,
                 rhs: snapshots[1].image
             ),
+            "Invalid outgoing or midpoint guide-content sample"
+        )
+        XCTAssertGreaterThan(
+            outgoingToMidpointDifference,
             1,
             "Midpoint did not include incoming Zoom content"
         )
-        XCTAssertGreaterThan(
+        let midpointToIncomingDifference = try XCTUnwrap(
             meanRGBComponentDifference(
                 in: contentFrame,
                 lhs: snapshots[1].image,
                 rhs: snapshots[2].image
             ),
+            "Invalid midpoint or incoming guide-content sample"
+        )
+        XCTAssertGreaterThan(
+            midpointToIncomingDifference,
             1,
             "Midpoint did not retain outgoing Height content"
         )
     }
 
     @MainActor
-    func testHostedFlowUsesNativeLandscapeSafeAreaForControls() async {
+    func testHostedFlowUsesNativeLandscapeSafeAreaForControls() async throws {
         let flow = makeHostedFlow()
         await flow.start(source: .profile)
         let hosted = host(
@@ -802,7 +833,10 @@ final class RecordingGuideLayoutTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        let coverage = brightPixelCoverage(in: frame, image: image)
+        guard let coverage = brightPixelCoverage(in: frame, image: image) else {
+            XCTFail("Invalid \(name) control sample", file: file, line: line)
+            return
+        }
         let minimumCoverage = name == "skip" ? 0.005 : 0.2
         XCTAssertGreaterThan(
             coverage,
@@ -814,44 +848,14 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func brightPixelCoverage(in frame: CGRect, image: UIImage) -> CGFloat {
-        let pointSize = image.size
-        guard
-            let cgImage = image.cgImage,
-            let cropped = cgImage.cropping(to: CGRect(
-                x: frame.minX * CGFloat(cgImage.width) / pointSize.width,
-                y: frame.minY * CGFloat(cgImage.height) / pointSize.height,
-                width: frame.width * CGFloat(cgImage.width) / pointSize.width,
-                height: frame.height * CGFloat(cgImage.height) / pointSize.height
-            ))
-        else {
-            return 0
-        }
-
-        let width = cropped.width
-        let height = cropped.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue
-            | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let context = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            return 0
-        }
-        context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+    private func brightPixelCoverage(in frame: CGRect, image: UIImage) -> CGFloat? {
+        guard let pixels = rgbaPixels(in: frame, image: image) else { return nil }
 
         let brightPixelCount = stride(from: 0, to: pixels.count, by: 4).reduce(0) { count, index in
             let maximum = max(pixels[index], pixels[index + 1], pixels[index + 2])
             return count + (maximum > 24 ? 1 : 0)
         }
-        return CGFloat(brightPixelCount) / CGFloat(width * height)
+        return CGFloat(brightPixelCount) / CGFloat(pixels.count / 4)
     }
 
     @MainActor
@@ -859,10 +863,15 @@ final class RecordingGuideLayoutTests: XCTestCase {
         in frame: CGRect,
         lhs: UIImage,
         rhs: UIImage
-    ) -> CGFloat {
-        let lhsPixels = rgbaPixels(in: frame, image: lhs)
-        let rhsPixels = rgbaPixels(in: frame, image: rhs)
-        guard lhsPixels.count == rhsPixels.count, !lhsPixels.isEmpty else { return .infinity }
+    ) -> CGFloat? {
+        guard
+            let lhsPixels = rgbaPixels(in: frame, image: lhs),
+            let rhsPixels = rgbaPixels(in: frame, image: rhs),
+            lhsPixels.count == rhsPixels.count,
+            !lhsPixels.isEmpty
+        else {
+            return nil
+        }
 
         var total = 0
         for index in stride(from: 0, to: lhsPixels.count, by: 4) {
@@ -874,9 +883,17 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func rgbaPixels(in frame: CGRect, image: UIImage) -> [UInt8] {
+    private func rgbaPixels(in frame: CGRect, image: UIImage) -> [UInt8]? {
         guard
+            !frame.isNull,
+            !frame.isEmpty,
+            frame.minX >= 0,
+            frame.minY >= 0,
+            frame.maxX <= image.size.width,
+            frame.maxY <= image.size.height,
             let cgImage = image.cgImage,
+            image.size.width > 0,
+            image.size.height > 0,
             let cropped = cgImage.cropping(to: CGRect(
                 x: frame.minX * CGFloat(cgImage.width) / image.size.width,
                 y: frame.minY * CGFloat(cgImage.height) / image.size.height,
@@ -884,7 +901,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
                 height: frame.height * CGFloat(cgImage.height) / image.size.height
             ))
         else {
-            return []
+            return nil
         }
 
         var pixels = [UInt8](repeating: 0, count: cropped.width * cropped.height * 4)
@@ -900,7 +917,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
             space: colorSpace,
             bitmapInfo: bitmapInfo
         ) else {
-            return []
+            return nil
         }
         context.draw(cropped, in: CGRect(x: 0, y: 0, width: cropped.width, height: cropped.height))
         return pixels
