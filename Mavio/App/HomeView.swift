@@ -33,6 +33,8 @@ struct HomeView: View {
         static let betaBadgeLeadingPadding: CGFloat = 6
         static let creditIconSize: CGFloat = 14
         static let creditIconTextSpacing: CGFloat = 4
+        static let creditHitHeight: CGFloat = 22
+        static let creditHitHorizontalExpansion: CGFloat = 10
         static let creditFontSize: CGFloat = 14
         static let heroAspectRatio: CGFloat = 168.0 / 375.0
         static let heroTitleTopPadding: CGFloat = 10
@@ -190,19 +192,34 @@ struct HomeView: View {
 
             Spacer()
 
-            Button(action: {}) {
+            Button(action: flow.showCredits) {
                 HStack(spacing: Metrics.creditIconTextSpacing) {
                     Image(MavioUI.Assets.iconSparkles)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: Metrics.creditIconSize, height: Metrics.creditIconSize)
+                        .frame(
+                            width: Metrics.creditIconSize,
+                            height: Metrics.creditIconSize
+                        )
 
                     Text(Copy.creditCount)
-                        .font(MavioUI.Typography.sansation(Metrics.creditFontSize))
+                        .font(MavioUI.Typography.sansation(
+                            Metrics.creditFontSize
+                        ))
                         .foregroundStyle(MavioUI.Colors.primary)
                 }
+                .frame(height: Metrics.creditHitHeight)
+                .padding(
+                    .horizontal,
+                    Metrics.creditHitHorizontalExpansion
+                )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .padding(
+                .horizontal,
+                -Metrics.creditHitHorizontalExpansion
+            )
         }
         .padding(.horizontal, Metrics.navHorizontalPadding)
         .frame(height: Metrics.navBarHeight)

@@ -5,6 +5,7 @@ enum HomeRoute: Hashable {
     case videoPicker
     case analysis(UUID)
     case clips(UUID)
+    case credits
 }
 
 enum HomeSessionRoute {
@@ -24,6 +25,10 @@ final class HomeAnalysisFlow {
 
     func showPicker() {
         path.append(.videoPicker)
+    }
+
+    func showCredits() {
+        path.append(.credits)
     }
 
     func showAnalysis(_ id: UUID) {

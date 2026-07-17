@@ -1,6 +1,10 @@
 import SwiftUI
 import UIKit
 
+enum ProfileRoute: Hashable {
+    case credits
+}
+
 struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
 
@@ -23,7 +27,7 @@ struct MainTabView: View {
         static let profile = "Profile"
     }
 
-    private enum Tab: Hashable {
+    enum Tab: Hashable {
         case home
         case profile
     }
@@ -34,6 +38,20 @@ struct MainTabView: View {
     @State private var recordingFlow = RecordingFlow()
     @State private var recordingTaskOwner = MainTabRecordingTaskOwner()
     @State private var analysisCompletionTask: Task<Void, Never>?
+    @State private var profilePath: [ProfileRoute] = []
+
+    static func shouldShowTabBar(
+        selectedTab: Tab,
+        homePathIsEmpty: Bool,
+        profilePathIsEmpty: Bool
+    ) -> Bool {
+        switch selectedTab {
+        case .home:
+            homePathIsEmpty
+        case .profile:
+            profilePathIsEmpty
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -66,13 +84,15 @@ struct MainTabView: View {
                                         coordinator: coordinator,
                                         flow: flow
                                     )
+                                case .credits:
+                                    CreditsView()
                                 }
                             }
                         }
                         .tag(Tab.home)
                         .toolbar(.hidden, for: .tabBar)
 
-                        NavigationStack {
+                        NavigationStack(path: $profilePath) {
                             ProfileRootView(
                                 coordinator: coordinator,
                                 onRecordingTips: {
@@ -81,11 +101,21 @@ struct MainTabView: View {
                                     }
                                 }
                             )
+                            .navigationDestination(for: ProfileRoute.self) { route in
+                                switch route {
+                                case .credits:
+                                    CreditsView()
+                                }
+                            }
                         }
                         .tag(Tab.profile)
                         .toolbar(.hidden, for: .tabBar)
                     }
-                    if flow.path.isEmpty {
+                    if Self.shouldShowTabBar(
+                        selectedTab: selectedTab,
+                        homePathIsEmpty: flow.path.isEmpty,
+                        profilePathIsEmpty: profilePath.isEmpty
+                    ) {
                         tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
                     }
                 }
@@ -472,6 +502,11 @@ struct ProfileView: View {
         static let creditsInfoIconSize: CGFloat = 14
         static let creditsSparklesIconSize: CGFloat = 16
         static let creditsValueIconSpacing: CGFloat = 4
+        static let creditsValueHeight: CGFloat = 27
+        static let creditsHitHeight: CGFloat = 44
+        static let creditsHitHorizontalExpansion: CGFloat = 10
+        static let creditsHitVerticalExpansion: CGFloat =
+            (creditsHitHeight - creditsValueHeight) / 2
         static let inviteCardTopPadding: CGFloat = 18
         static let inviteCardHeight: CGFloat = 68
         static let inviteCardCornerRadius: CGFloat = 12
@@ -665,7 +700,10 @@ struct ProfileView: View {
     private var creditsHeader: some View {
         HStack(spacing: 0) {
             Text(Copy.creditsTitle)
-                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption, weight: .medium))
+                .font(MavioUI.Typography.inter(
+                    MavioUI.Typography.Size.caption,
+                    weight: .medium
+                ))
                 .foregroundStyle(MavioUI.Colors.textSecondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -674,29 +712,69 @@ struct ProfileView: View {
             Image(MavioUI.Assets.iconInfoMuted)
                 .resizable()
                 .scaledToFit()
-                .frame(width: Metrics.creditsInfoIconSize, height: Metrics.creditsInfoIconSize)
-                .padding(.leading, Metrics.creditsHeaderIconSpacing)
+                .frame(
+                    width: Metrics.creditsInfoIconSize,
+                    height: Metrics.creditsInfoIconSize
+                )
+                .padding(
+                    .leading,
+                    Metrics.creditsHeaderIconSpacing
+                )
 
             Spacer(minLength: 0)
 
-            Image(MavioUI.Assets.iconCreditsSparkles)
-                .resizable()
-                .scaledToFit()
-                .frame(width: Metrics.creditsSparklesIconSize, height: Metrics.creditsSparklesIconSize)
+            NavigationLink(value: ProfileRoute.credits) {
+                HStack(spacing: 0) {
+                    Image(MavioUI.Assets.iconCreditsSparkles)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(
+                            width: Metrics.creditsSparklesIconSize,
+                            height: Metrics.creditsSparklesIconSize
+                        )
 
-            Text(Copy.creditsValue)
-                .font(MavioUI.Typography.sansation(24, weight: .bold))
-                .foregroundStyle(MavioUI.Colors.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(height: 27)
-                .padding(.leading, Metrics.creditsValueIconSpacing)
+                    Text(Copy.creditsValue)
+                        .font(MavioUI.Typography.sansation(
+                            24,
+                            weight: .bold
+                        ))
+                        .foregroundStyle(MavioUI.Colors.primary)
+                        .lineLimit(1)
+                        .frame(height: Metrics.creditsValueHeight)
+                        .padding(
+                            .leading,
+                            Metrics.creditsValueIconSpacing
+                        )
 
-            Image(MavioUI.Assets.iconRowDisclosure)
-                .resizable()
-                .scaledToFit()
-                .frame(width: Metrics.disclosureSize, height: Metrics.disclosureSize)
-                .padding(.leading, Metrics.creditsValueIconSpacing)
+                    Image(MavioUI.Assets.iconRowDisclosure)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(
+                            width: Metrics.disclosureSize,
+                            height: Metrics.disclosureSize
+                        )
+                        .padding(
+                            .leading,
+                            Metrics.creditsValueIconSpacing
+                        )
+                }
+                .frame(height: Metrics.creditsValueHeight)
+                .padding(
+                    .horizontal,
+                    Metrics.creditsHitHorizontalExpansion
+                )
+                .frame(height: Metrics.creditsHitHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(
+                .horizontal,
+                -Metrics.creditsHitHorizontalExpansion
+            )
+            .padding(
+                .vertical,
+                -Metrics.creditsHitVerticalExpansion
+            )
         }
         .frame(maxWidth: .infinity)
     }
