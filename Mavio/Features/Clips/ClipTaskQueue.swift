@@ -133,14 +133,8 @@ final class ClipTaskQueue {
     }
 
     func stopCurrent() async {
-        guard let activeBatch, !isCancellingActiveExecution else { return }
-
-        invalidateActiveCompletion()
-        isCancellingActiveExecution = true
-        emit(.batchStopped(activeBatch.id))
-        await executor.cancelCurrent()
-        completeActiveCancellation()
-        startNextIfPossible()
+        guard let activeBatch else { return }
+        await stop(activeBatch)
     }
 
     func stopAll() async {
@@ -151,14 +145,7 @@ final class ClipTaskQueue {
             startNextIfPossible()
             return
         }
-        guard !isCancellingActiveExecution else { return }
-
-        invalidateActiveCompletion()
-        isCancellingActiveExecution = true
-        emit(.batchStopped(activeBatch.id))
-        await executor.cancelCurrent()
-        completeActiveCancellation()
-        startNextIfPossible()
+        await stop(activeBatch)
     }
 
     private func containsDuplicate(of batch: ClipTaskBatch) -> Bool {
@@ -266,14 +253,30 @@ final class ClipTaskQueue {
         return batch.clipIDs.filter { failedIDSet.contains($0) }
     }
 
-    private func invalidateActiveCompletion() {
-        executionTask?.cancel()
-        executionTask = nil
-        executionID = nil
+    private func stop(_ batch: ClipTaskBatch) async {
+        guard activeBatch?.id == batch.id, !isCancellingActiveExecution else { return }
+
+        isCancellingActiveExecution = true
+        let stoppedExecutionTask = invalidateActiveCompletion()
+        emit(.batchStopped(batch.id))
+        await executor.cancelCurrent()
+        await stoppedExecutionTask?.value
+        completeActiveCancellation(for: batch)
+        startNextIfPossible()
     }
 
-    private func completeActiveCancellation() {
+    private func invalidateActiveCompletion() -> Task<Void, Never>? {
+        let stoppedExecutionTask = executionTask
+        stoppedExecutionTask?.cancel()
+        executionID = nil
+        return stoppedExecutionTask
+    }
+
+    private func completeActiveCancellation(for batch: ClipTaskBatch) {
+        guard activeBatch?.id == batch.id else { return }
+
         activeBatch = nil
+        executionTask = nil
         isCancellingActiveExecution = false
     }
 

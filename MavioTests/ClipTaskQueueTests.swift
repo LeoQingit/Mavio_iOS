@@ -132,20 +132,28 @@ final class ClipTaskQueueTests: XCTestCase {
         let firstBatch = ClipTaskBatch(operation: .download, clipIDs: [firstID])
         let secondBatch = ClipTaskBatch(operation: .delete, clipIDs: [secondID])
         let gate = PreExecutorGate()
+        let stopped = BatchStoppedGate()
         let executor = ControlledClipTaskExecutor()
         let queue = Self.makeQueue(executor: executor, beforeExecution: { batch in
             await gate.wait(for: batch.id)
         })
+        queue.onEvent = { event in
+            if case let .batchStopped(batchID) = event {
+                stopped.signal(batchID)
+            }
+        }
 
         XCTAssertTrue(queue.enqueue(firstBatch))
         XCTAssertTrue(queue.enqueue(secondBatch))
         await gate.waitUntilEntered(firstBatch.id)
 
-        await queue.stopCurrent()
-        await gate.waitUntilEntered(secondBatch.id)
+        let stopTask = Task { await queue.stopCurrent() }
+        await stopped.waitUntilStopped(firstBatch.id)
+        XCTAssertEqual(queue.activeBatch?.id, firstBatch.id)
 
         gate.release(firstBatch.id)
-        await Task.yield()
+        await stopTask.value
+        await gate.waitUntilEntered(secondBatch.id)
         XCTAssertTrue(executor.startedBatches.isEmpty)
 
         gate.release(secondBatch.id)
@@ -160,18 +168,26 @@ final class ClipTaskQueueTests: XCTestCase {
         let firstBatch = ClipTaskBatch(operation: .download, clipIDs: [firstID])
         let secondBatch = ClipTaskBatch(operation: .delete, clipIDs: [secondID])
         let gate = PreExecutorGate()
+        let stopped = BatchStoppedGate()
         let executor = ControlledClipTaskExecutor()
         let queue = Self.makeQueue(executor: executor, beforeExecution: { batch in
             await gate.wait(for: batch.id)
         })
+        queue.onEvent = { event in
+            if case let .batchStopped(batchID) = event {
+                stopped.signal(batchID)
+            }
+        }
 
         XCTAssertTrue(queue.enqueue(firstBatch))
         XCTAssertTrue(queue.enqueue(secondBatch))
         await gate.waitUntilEntered(firstBatch.id)
 
-        await queue.stopAll()
+        let stopTask = Task { await queue.stopAll() }
+        await stopped.waitUntilStopped(firstBatch.id)
+        XCTAssertEqual(queue.activeBatch?.id, firstBatch.id)
         gate.release(firstBatch.id)
-        await Task.yield()
+        await stopTask.value
 
         XCTAssertTrue(executor.startedBatches.isEmpty)
         XCTAssertFalse(queue.hasWork)
@@ -321,6 +337,7 @@ final class ClipTaskQueueTests: XCTestCase {
         try await waitUntil { executor.startedBatches.count == 1 }
         await executor.finishActive(succeeded: [], failed: [firstID, secondID])
         try await waitUntil { queue.failedBatch != nil }
+        XCTAssertEqual(queue.failedBatch?.clipIDs, [firstID, secondID])
 
         resolvableIDs.remove(secondID)
         queue.retryFailed()
@@ -455,6 +472,25 @@ private final class PreExecutorGate {
 
     func release(_ batchID: UUID) {
         releaseContinuations.removeValue(forKey: batchID)?.resume()
+    }
+}
+
+@MainActor
+private final class BatchStoppedGate {
+    private var stoppedBatchIDs: Set<UUID> = []
+    private var continuations: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    func signal(_ batchID: UUID) {
+        stoppedBatchIDs.insert(batchID)
+        continuations.removeValue(forKey: batchID)?.resume()
+    }
+
+    func waitUntilStopped(_ batchID: UUID) async {
+        guard !stoppedBatchIDs.contains(batchID) else { return }
+
+        await withCheckedContinuation { continuation in
+            continuations[batchID] = continuation
+        }
     }
 }
 
