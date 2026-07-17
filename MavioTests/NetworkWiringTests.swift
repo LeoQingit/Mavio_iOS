@@ -1374,6 +1374,35 @@ final class NetworkWiringTests: XCTestCase {
     func testAppNetworkEnvironmentProviderUsesStoredValidatedEnvironment() throws {
         let source = try appNetworkEnvironmentProviderSource()
 
+        let environment = try AppNetworkEnvironmentProvider.makeEnvironment(
+            baseURLString: "https://api.mavio.ai",
+            isDebug: false
+        )
+        XCTAssertEqual(environment.baseURL, URL(string: "https://api.mavio.ai"))
+        XCTAssertFalse(environment.isDebug)
+
+        XCTAssertThrowsError(
+            try AppNetworkEnvironmentProvider.makeEnvironment(
+                baseURLString: "http://[",
+                isDebug: false
+            )
+        ) { error in
+            XCTAssertEqual(String(describing: error), "Invalid Mavio API base URL: http://[")
+        }
+
+        XCTAssertThrowsError(
+            try AppNetworkEnvironmentProvider.makeEnvironment(
+                baseURLString: "http://api.mavio.ai",
+                isDebug: false
+            )
+        ) { error in
+            XCTAssertTrue(
+                String(describing: error).hasPrefix(
+                    "Invalid Mavio network environment for http://api.mavio.ai"
+                )
+            )
+        }
+
         XCTAssertTrue(source.matches(#"let\s+environment\s*:\s*MavioNetwork\.NetworkEnvironment"#))
         XCTAssertFalse(source.contains("try! MavioNetwork.NetworkEnvironment"))
         XCTAssertFalse(source.contains("URL(string: baseURLString)!"))
@@ -1459,31 +1488,40 @@ final class NetworkWiringTests: XCTestCase {
 
     func testAppNetworkLoggerConsumesObservationEvents() {
         let logger = AppNetworkLogger(subsystem: "com.mavio.green.tests", category: "network-observation")
-        let event = NetworkObservationEvent(
-            kind: .failure,
-            requestID: "request-1",
-            attempt: 1,
-            request: NetworkRequestObservation(
-                method: "GET",
-                url: URLObservation(
-                    scheme: "https",
-                    host: "api.mavio.test",
-                    port: nil,
-                    pathSegmentCount: 2,
-                    queryItemCount: 1,
-                    hasFragment: false
-                )
-            ),
-            response: NetworkResponseObservation(statusCode: HTTPStatusCode.internalServerError.rawValue),
-            failure: NetworkFailureObservation(
-                category: "request_failed:URLError",
-                diagnosticSummary: "category=requestFailed underlying=URLError urlErrorCode=timedOut"
-            ),
-            durationMilliseconds: 12.5,
-            message: "refresh_flight_id=test"
-        )
 
-        logger.log(event)
+        for kind in [
+            NetworkObservationEvent.Kind.failure,
+            .cancellation,
+            .refreshDiagnostic,
+            .request,
+            .response
+        ] {
+            logger.log(
+                NetworkObservationEvent(
+                    kind: kind,
+                    requestID: "request-1",
+                    attempt: 1,
+                    request: NetworkRequestObservation(
+                        method: "GET",
+                        url: URLObservation(
+                            scheme: "https",
+                            host: "api.mavio.test",
+                            port: nil,
+                            pathSegmentCount: 2,
+                            queryItemCount: 1,
+                            hasFragment: false
+                        )
+                    ),
+                    response: NetworkResponseObservation(statusCode: HTTPStatusCode.internalServerError.rawValue),
+                    failure: NetworkFailureObservation(
+                        category: "request_failed:URLError",
+                        diagnosticSummary: "category=requestFailed underlying=URLError urlErrorCode=timedOut"
+                    ),
+                    durationMilliseconds: 12.5,
+                    message: "refresh_flight_id=test"
+                )
+            )
+        }
     }
 
     func testAppNetworkLoggerUsesSanitizedObservationText() throws {
