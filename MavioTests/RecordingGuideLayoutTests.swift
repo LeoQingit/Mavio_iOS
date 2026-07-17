@@ -216,16 +216,16 @@ final class RecordingGuideLayoutTests: XCTestCase {
         XCTAssertEqual(
             frames[0],
             CGRect(
-                x: 111.5,
-                y: 136.83333333333334,
-                width: 131,
-                height: 101.33333333333333
+                x: 139.5,
+                y: 135.33333333333334,
+                width: 135,
+                height: 104.33333333333333
             )
         )
         XCTAssertEqual(frames[1].minX - frames[0].maxX, 7)
         XCTAssertEqual(frames[2].minX - frames[1].maxX, 7)
         XCTAssertEqual(frames[3].minX - frames[2].maxX, 7)
-        XCTAssertEqual(frames[3].maxX, 656.5)
+        XCTAssertEqual(frames[3].maxX, 700.5)
         XCTAssertEqual(labels.map(\.midX), frames.map(\.midX))
         XCTAssertTrue(zip(labels, frames).allSatisfy { label, image in
             label.minY - image.maxY == 12 && label.height == 16
@@ -262,13 +262,13 @@ final class RecordingGuideLayoutTests: XCTestCase {
         let heightDescription = RecordingGuideLayout.guidelineDescriptionFrame(for: .height, in: viewport)
         XCTAssertEqual(
             heightDescription,
-            CGRect(x: 217.5, y: 289.1666666666667, width: 377, height: 30)
+            CGRect(x: 217.5, y: 290.6666666666667, width: 377, height: 30)
         )
         XCTAssertEqual(heightDescription.minY - labels[0].maxY, 23)
         let zoomDescription = RecordingGuideLayout.guidelineDescriptionFrame(for: .zoom, in: viewport)
         XCTAssertEqual(
             zoomDescription,
-            CGRect(x: 217, y: 289.1666666666667, width: 378, height: 30)
+            CGRect(x: 217, y: 290.6666666666667, width: 378, height: 30)
         )
     }
 
@@ -280,8 +280,8 @@ final class RecordingGuideLayoutTests: XCTestCase {
         let rightNavigation = RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport)
 
         XCTAssertEqual(RecordingGuideLayout.guidelineOuterImageGap, 23)
-        XCTAssertEqual(frames.map(\.width), [106, 106, 106, 106])
-        XCTAssertEqual(frames.map(\.height), [82, 82, 82, 82])
+        XCTAssertEqual(frames.map(\.width), [110, 110, 110, 110])
+        XCTAssertEqual(frames.map(\.height), [85, 85, 85, 85])
         XCTAssertEqual(frames[0].minX - leftNavigation.maxX, 23)
         XCTAssertEqual(rightNavigation.minX - frames[3].maxX, 23)
         XCTAssertEqual(frames[1].minX - frames[0].maxX, 7)
