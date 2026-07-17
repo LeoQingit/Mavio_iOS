@@ -21,7 +21,7 @@ Approved for implementation. The product and visual decisions in this document w
 Use two visually identical launch layers:
 
 1. A native static iOS launch storyboard covers process cold start before SwiftUI exists.
-2. A SwiftUI launch overlay renders the same background and logo during the first SwiftUI frame, then is removed without animation as soon as the existing root route is ready.
+2. A SwiftUI launch overlay renders the same background and logo during the first SwiftUI frame, remains visible for at least 600 ms, then is removed without animation once the existing root route is ready.
 
 Native-only was rejected because it cannot guarantee visual continuity while SwiftUI constructs the root hierarchy. SwiftUI-only was rejected because it cannot cover the system launch interval. No custom launch framework or dependency is needed.
 
@@ -59,8 +59,9 @@ Both native and SwiftUI layers must render the same composition:
 - Use full-screen geometry rather than safe-area geometry to calculate the logo center.
 - The SwiftUI background, crop mode, logo asset, dimensions, and offsets must match the native layer exactly.
 - Present this view above the existing `ContentView`; construct the existing root hierarchy normally behind it.
-- Remove the overlay on the next available MainActor turn after the synchronous root route has been established.
-- Do not use `sleep`, `asyncAfter`, a timer, a fixed minimum duration, or a readiness network request.
+- Start the minimum-display clock when the mounted SwiftUI overlay begins its presentation task.
+- Remove the overlay only after both conditions have completed: the next available MainActor turn after the synchronous root route is established, and a 600 ms minimum display interval.
+- Use a non-blocking monotonic async clock for the 600 ms interval. Do not block the main thread, use `asyncAfter` or a timer, or add a readiness network request.
 - Disable transition and implicit animation when the overlay is removed.
 - The presentation state is process-scoped and consumed once. Returning from background to foreground must not present it again.
 - Do not reset the gate from `scenePhase`.
@@ -96,7 +97,8 @@ Automated regression coverage must prove:
 - Native background uses aspect fill, clipping, and full-root edge constraints.
 - Native logo constraints are 154×112, center X 0, and center Y -40.
 - SwiftUI uses the same asset names, background fill/crop behavior, logo dimensions, and full-screen center formula.
-- The SwiftUI gate presents once per process, contains no fixed delay, does not reset on foreground activation, and dismisses without animation.
+- The SwiftUI gate presents once per process, remains visible for at least 600 ms from the start of its mounted presentation task, does not reset on foreground activation, and dismisses without animation.
+- Gate timing tests use an injected clock/sleeper so the suite does not wait for wall-clock time.
 - Existing auth/main route selection remains unchanged.
 - Portrait 375×812 yields a logo center of (187.5, 366), while larger portrait and landscape sizes follow the same formula.
 - A generic iOS Simulator Debug build succeeds.
@@ -114,6 +116,7 @@ Visual verification must include:
 - Native LaunchScreen and SwiftUI launch overlay are visually continuous.
 - On 375×812, the logo is 154×112, horizontally centered, and centered 40 pt above the full-screen center.
 - Other portrait sizes and landscape use the same responsive formula without stretching the logo.
-- Startup is not artificially delayed, foreground resume does not replay the launch layer, and routing is unchanged.
+- On fast launches, the SwiftUI layer remains visible for at least 600 ms so the brand mark is perceptible instead of flashing; slower root preparation remains authoritative and is never shortened.
+- Foreground resume does not replay the launch layer, and routing is unchanged.
 - The implementation contains no remote Lanhu URL, duplicate background asset, network behavior, or unrelated platform work.
 - Automated checks and independent reviews pass before human visual acceptance is requested.
