@@ -191,6 +191,34 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(frame.maxY, taskCard.minY - 8)
     }
 
+    func testClipsTaskCardLayout() {
+        XCTAssertEqual(ClipsTaskFeedbackLayout.horizontalInset, 16)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.cardHeight, 78)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailSize, CGSize(width: 62, height: 46))
+        XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailLeading, 16)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailTop, 16)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.contentLeading, 94)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.progressTop, 58)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.progressHeight, 4)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.closeHitSize, 18)
+        XCTAssertEqual(MavioToastLayout.taskCardSpacing, 8)
+    }
+
+    func testClipsTaskCardUsesApprovedActionAssets() {
+        XCTAssertEqual(ClipsTaskFeedbackLayout.closeAssetName, MavioUI.Assets.iconClipCancel)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.retryAssetName, MavioUI.Assets.iconRetry)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.actionVisualSize, 16)
+    }
+
+    func testClipsTaskOutcomeCopyUsesSharedToastStyles() {
+        XCTAssertEqual(ClipsTaskCopy.success(for: .download), "Saved to Photos")
+        XCTAssertEqual(ClipsTaskCopy.success(for: .stitch), "Saved to Photos")
+        XCTAssertEqual(ClipsTaskCopy.success(for: .delete), "Deleted")
+        XCTAssertEqual(ClipsTaskCopy.failure(for: .stitch), "Create Video Failed")
+        XCTAssertEqual(ClipsToastState.success("Deleted").style, .success)
+        XCTAssertEqual(ClipsToastState.failure("Delete Failed").style, .warning)
+    }
+
     @MainActor
     func testHostedToastOverlayRendersCurrentHomeFailureCopiesAtProductionAnchors() throws {
         let screenSize = CGSize(width: 430, height: 932)
