@@ -37,6 +37,43 @@ final class ClipTaskQueueTests: XCTestCase {
         XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: ids)))
     }
 
+    func testOriginalBatchDuplicateIsSuppressedWhileRevalidatedBatchIsActive() async throws {
+        let first = UUID()
+        let missing = UUID()
+        let second = UUID()
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor) { _ in
+            [
+                Self.item(id: first, displayOrder: 20),
+                Self.item(id: second, displayOrder: 10)
+            ]
+        }
+        let originalBatch = ClipTaskBatch(
+            operation: .download,
+            clipIDs: [first, missing, second]
+        )
+
+        XCTAssertTrue(queue.enqueue(originalBatch))
+        try await waitUntil { executor.startedBatches.count == 1 }
+
+        XCTAssertEqual(executor.startedBatches[0].clipIDs, [second, first])
+        XCTAssertFalse(queue.enqueue(originalBatch))
+    }
+
+    func testOriginalBatchDuplicateIsSuppressedWhenOnlyASubsetFails() async throws {
+        let ids = [UUID(), UUID(), UUID()]
+        let originalBatch = ClipTaskBatch(operation: .download, clipIDs: ids)
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+
+        XCTAssertTrue(queue.enqueue(originalBatch))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        await executor.finishActive(failed: [ids[1]])
+        try await waitUntil { queue.failedBatch?.clipIDs == [ids[1]] }
+
+        XCTAssertFalse(queue.enqueue(originalBatch))
+    }
+
     func testSnapshotDoesNotChangeWhenSelectionChanges() {
         let ids = [UUID(), UUID()]
         let batch = ClipTaskBatch(operation: .download, clipIDs: ids)

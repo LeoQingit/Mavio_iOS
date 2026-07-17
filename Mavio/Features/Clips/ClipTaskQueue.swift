@@ -12,21 +12,25 @@ struct ClipTaskBatch: Identifiable, Equatable, Sendable {
     let operation: ClipTaskOperation
     let clipIDs: [UUID]
     let originalBatchID: UUID
+    let originalDeduplicationKey: String
 
     init(
         id: UUID = UUID(),
         operation: ClipTaskOperation,
         clipIDs: [UUID],
-        originalBatchID: UUID? = nil
+        originalBatchID: UUID? = nil,
+        originalDeduplicationKey: String? = nil
     ) {
         self.id = id
         self.operation = operation
         self.clipIDs = clipIDs
         self.originalBatchID = originalBatchID ?? id
+        self.originalDeduplicationKey = originalDeduplicationKey
+            ?? operation.rawValue + ":" + clipIDs.map(\.uuidString).joined(separator: ",")
     }
 
     var deduplicationKey: String {
-        operation.rawValue + ":" + clipIDs.map(\.uuidString).joined(separator: ",")
+        originalDeduplicationKey
     }
 }
 
@@ -170,7 +174,8 @@ final class ClipTaskQueue {
                 id: queuedBatch.id,
                 operation: queuedBatch.operation,
                 clipIDs: items.map(\.clipID),
-                originalBatchID: queuedBatch.originalBatchID
+                originalBatchID: queuedBatch.originalBatchID,
+                originalDeduplicationKey: queuedBatch.deduplicationKey
             )
             let executionID = UUID()
             activeBatch = batch
@@ -222,7 +227,8 @@ final class ClipTaskQueue {
             failedBatch = .init(
                 operation: batch.operation,
                 clipIDs: failedIDs,
-                originalBatchID: batch.originalBatchID
+                originalBatchID: batch.originalBatchID,
+                originalDeduplicationKey: batch.deduplicationKey
             )
             emit(.batchFailed(batch, failedIDs: failedIDs))
             return
