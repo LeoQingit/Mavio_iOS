@@ -685,6 +685,13 @@ thumbnail, and the batch's selected-count and aggregate-duration metadata.
 
 ## Clips Toasts
 
+> **Superseded Toast clauses:** For Toast renderer ownership, visual styles,
+> physical-bottom placement, task-card-relative placement, and parent Recording
+> Toast dismissal, use
+> `docs/superpowers/specs/2026-07-17-ios-toast-clips-reconciliation-design.md`.
+> The queue, presenter timing/drop behavior, keyboard suppression, page lifecycle,
+> task-card behavior, and layer order below remain authoritative.
+
 Use Lanhu index 75 for the shared success-toast appearance and index 33 for the
 failure-toast appearance. Outcome copy is:
 
@@ -699,8 +706,10 @@ failure-toast appearance. Outcome copy is:
 
 Behavior:
 
-- fixed bottom safe-area anchor at the approved Lanhu position;
-- when a failure card is visible, the toast is exactly 8pt above it;
+- without a visible task card, the Toast bottom is exactly 34pt above the
+  physical screen bottom and ignores safe areas;
+- when any task card is visible, success and warning Toasts are exactly 8pt
+  above it;
 - opacity only, `.easeInOut(duration: 0.20)`;
 - no translation or scale;
 - the 2-second display timer begins after fade-in completes;

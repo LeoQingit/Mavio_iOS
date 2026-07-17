@@ -4,14 +4,14 @@
 
 **Goal:** Replace Clips' blocking HUD/system-Alert operation flow with one process-local FIFO download/stitch/delete queue, approved task-card/toast feedback, precise stop/leave behavior, and the supplied shared pause asset.
 
-**Architecture:** Keep clip selection/playback in `ClipsFeatureModel`, but move immutable operation batches and serial execution into `ClipTaskQueue` with an injected executor. Keep task-card/toast timing in a separate `ClipsTaskFeedbackPresenter` so queue correctness and UI timing are independently deterministic. Compose feedback between Clips content and full-screen playback, with confirmation modals above all of them.
+**Architecture:** Keep clip selection/playback in `ClipsFeatureModel`, but move immutable operation batches and serial execution into `ClipTaskQueue` with an injected executor. Keep task-card/toast timing in a separate `ClipsTaskFeedbackPresenter` so queue correctness and UI timing are independently deterministic, while rendering through the existing shared `MavioToastView`/`MavioToastOverlay`. Compose feedback between Clips content and full-screen playback, with confirmation modals above all of them.
 
 **Tech Stack:** Swift 6, SwiftUI, Observation, AVFoundation, Photos, Swift concurrency, XCTest, existing `MavioVideoClipper`, iOS 17+.
 
 ## Global Constraints
 
 - Work only in `/Users/leoqin/Developer/Mavio/mavio_ios/.worktrees/ui-design-tokens` on `codex/ui-design-tokens`; preserve unrelated dirty changes.
-- Use `docs/superpowers/specs/2026-07-14-ios-photo-picker-analysis-scheduling-feedback-design.md` and existing approved Clips/Summary specs as authority.
+- Use `docs/superpowers/specs/2026-07-14-ios-photo-picker-analysis-scheduling-feedback-design.md`, `docs/superpowers/specs/2026-07-17-ios-toast-clips-reconciliation-design.md`, and existing approved Clips/Summary specs as authority. The reconciliation spec wins for every Toast visual, placement, and ownership conflict.
 - Do not change normal Clips, Summary, player, list, speed-menu, or delete-confirmation geometry except feedback layering and operation enablement.
 - Download, stitch, and delete share one process-local FIFO queue; only one batch executes.
 - All selection and operation controls stay enabled during work. Every click snapshots operation plus ordered IDs; exact duplicate operation/ID batches are suppressed.
@@ -20,6 +20,9 @@
 - Active/failed card uses approved Lanhu indices 37/33; stop confirmation index31; success toast index75.
 - Card opacity is 0.20s easeInOut; internal content/progress is 0.10s easeInOut; minimum visible time is 0.6s.
 - Toast opacity is 0.20s easeInOut, visible for 2s after fade-in, then has a 0.2s drop cooldown. Drop arrivals while visible, cooling down, or keyboard-visible.
+- Clips must reuse `MavioToastView`, `MavioToastOverlay`, `MavioToastStyle`, `MavioToastLayout`, and `MavioToastMotion`; do not create a Clips-specific Toast renderer or duplicate Toast layout constants.
+- Without a task card, Toast bottom is exactly 34pt above the physical screen bottom and ignores safe areas. With any visible task card, success and warning Toasts sit exactly 8pt above the card.
+- Entering Clips clears any parent Recording Toast. Leaving Clips clears Clips feedback and never restores that Recording Toast.
 - Leaving Clips clears feedback. Full-screen playback and delete confirmation do not count as leaving Clips.
 - Layering is `Clips content < task card/toast < full-screen player < confirmation modal`.
 - Stopping is silent. X stops current batch only; leaving Stop cancels current and all queued batches.
@@ -36,7 +39,6 @@
 - `Mavio/Features/Clips/ClipTaskExecutor.swift`: adapter over export/Photos/coordinator delete with truthful progress.
 - `Mavio/Features/Clips/ClipsTaskFeedbackPresenter.swift`: card/toast transitions, timing, event-drop windows, keyboard/page lifecycle.
 - `Mavio/Features/Clips/ClipsTaskCardView.swift`: active/failed card.
-- `Mavio/Features/Clips/ClipsToastView.swift`: shared success/failure toast.
 - `Mavio/Features/Clips/ClipStopConfirmationView.swift`: stop-current and leave-stop-all confirmation.
 - `MavioTests/ClipTaskQueueTests.swift`, `ClipTaskExecutorTests.swift`, `ClipsTaskFeedbackPresenterTests.swift`, `ClipStopConfirmationTests.swift`.
 
@@ -47,6 +49,7 @@
 - `Mavio/Features/Clips/ClipsPlayerViews.swift`: controls remain enabled and local pause asset.
 - `Mavio/Features/Clips/ClipExportService.swift`: Photos permission and progress-capable export adapter.
 - `Mavio/Features/Clips/ClipDeleteConfirmationView.swift`: retain existing delete semantics; share no state with stop confirmation.
+- `Mavio/App/MainTabView.swift`: clear the parent Recording Toast when a Clips route becomes active.
 - `Mavio/Design/MavioUI.swift`, `Mavio/Assets.xcassets/icon_clip_pause.imageset/`, `MavioTests/MavioUITests.swift`.
 
 ### Task 1: Define Immutable Batches and Queue Reduction
@@ -363,10 +366,17 @@ struct ClipsTaskCardState: Equatable, Identifiable {
 }
 
 struct ClipsToastState: Equatable, Identifiable {
-    enum Style: Equatable { case success, failure }
     let id: UUID
-    let style: Style
+    let style: MavioToastStyle
     let copy: String
+
+    static func success(_ copy: String, id: UUID = UUID()) -> Self {
+        Self(id: id, style: .success, copy: copy)
+    }
+
+    static func failure(_ copy: String, id: UUID = UUID()) -> Self {
+        Self(id: id, style: .warning, copy: copy)
+    }
 }
 
 protocol ClipsFeedbackClock: Sendable {
@@ -397,7 +407,7 @@ final class ClipsTaskFeedbackPresenter {
 }
 ```
 
-Card appearance/disappearance is 0.20s opacity; content/progress replacement 0.10s crossfade; keep first display at least 0.6s. If next batch exists, retain card and crossfade content while showing prior success toast above. If none, fade card out before toast. Failure event shows failed card and failure toast together. Toast fades 0.20s, waits 2s after fade-in, fades out, then drops arrivals for 0.2s. Visible/cooldown/keyboard arrivals are consumed and discarded.
+Card appearance/disappearance is 0.20s opacity; content/progress replacement 0.10s crossfade; keep first display at least 0.6s. If next batch exists, retain card and crossfade content while showing the prior success Toast exactly 8pt above it. If none, fade the card out before showing the Toast at the physical-bottom anchor. Failure event shows the failed card and warning Toast together. Use `MavioToastMotion.fadeDelay` for the 0.20s fade, wait 2s after fade-in, fade out, then drop arrivals for 0.2s. Visible/cooldown/keyboard arrivals are consumed and discarded.
 
 - [ ] **Step 4: Add minimum-hold, queued-handoff, failure, obscured-timer tests**
 
@@ -413,16 +423,15 @@ git add Mavio/Features/Clips/ClipsTaskFeedbackPresenter.swift MavioTests/ClipsTa
 git commit -m "feat(ios): model clips task feedback timing"
 ```
 
-### Task 5: Render the Approved Task Card and Toast
+### Task 5: Render the Approved Task Card with the Shared Toast
 
 **Files:**
 - Create: `Mavio/Features/Clips/ClipsTaskCardView.swift`
-- Create: `Mavio/Features/Clips/ClipsToastView.swift`
 - Test: `MavioTests/MavioUITests.swift`
 
 **Interfaces:**
-- Consumes: presenter card/toast state.
-- Produces: nonblocking feedback views anchored to bottom safe area.
+- Consumes: presenter card/toast state plus `MavioToastOverlay`, `MavioToastStyle`, and `MavioToastAnchor` from `Mavio/Design/MavioToast.swift`.
+- Produces: a nonblocking task-card view and the view-layer task-card frame used by the shared Toast anchor.
 
 - [ ] **Step 1: Add failing layout/copy tests**
 
@@ -434,7 +443,7 @@ func testClipsTaskCardLayout() {
     XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailLeading, 16)
     XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailTop, 16)
     XCTAssertEqual(ClipsTaskFeedbackLayout.closeHitSize, 18)
-    XCTAssertEqual(ClipsTaskFeedbackLayout.failureToastCardGap, 8)
+    XCTAssertEqual(MavioToastLayout.taskCardSpacing, 8)
 }
 
 func testOutcomeCopy() {
@@ -442,6 +451,8 @@ func testOutcomeCopy() {
     XCTAssertEqual(ClipsTaskCopy.success(for: .stitch), "Saved to Photos")
     XCTAssertEqual(ClipsTaskCopy.success(for: .delete), "Deleted")
     XCTAssertEqual(ClipsTaskCopy.failure(for: .stitch), "Create Video Failed")
+    XCTAssertEqual(ClipsToastState.success("Deleted").style, .success)
+    XCTAssertEqual(ClipsToastState.failure("Delete Failed").style, .warning)
 }
 ```
 
@@ -453,9 +464,9 @@ At 375pt reference width use horizontal inset16, responsive width `screenWidth -
 
 Expose exact actions `onCloseActive`, `onRetryFailed`, and `onCloseFailed`. Active X opens stop-current confirmation. Failed Retry calls `queue.retryFailed()`; failed X calls `queue.abandonFailed()`, discards that failed sub-batch, and starts the next queued batch. A failure card does not repeat failure copy; its simultaneously visible toast carries `Download Failed`, `Create Video Failed`, or `Delete Failed`.
 
-- [ ] **Step 4: Implement shared toast**
+- [ ] **Step 4: Compose the shared Toast without a feature-specific renderer**
 
-Use the approved index75 success and index33 failure appearance and fixed bottom-safe-area anchor. Toast is noninteractive. When failed card exists, its bottom anchor remains fixed and toast sits exactly 8pt above the card. Do not add movement, scale, or spring.
+Render `MavioToastOverlay(text: toast.copy, style: toast.style, anchor: anchor)`. Compute `anchor` in the same `GeometryReader` that renders the task card: use `.aboveTaskCard(taskCardFrame)` for every success or warning Toast while a card is visible, and `.screenBottom` otherwise. Do not store the card `CGRect` in `ClipsTaskFeedbackPresenter` or `ClipsFeatureModel`. The shared component supplies the approved success/warning appearance, noninteractive behavior, physical-bottom 34pt anchor, card gap 8pt, and opacity-only motion. Do not duplicate those values in `ClipsTaskFeedbackLayout`.
 
 - [ ] **Step 5: Run UI tests and commit**
 
@@ -463,8 +474,7 @@ Use the approved index75 success and index33 failure appearance and fixed bottom
 xcodebuild test -project Mavio.xcodeproj -scheme Mavio \
   -destination 'platform=iOS Simulator,name=iPhone 17' \
   -only-testing:MavioTests/MavioUITests CODE_SIGNING_ALLOWED=NO
-git add Mavio/Features/Clips/ClipsTaskCardView.swift Mavio/Features/Clips/ClipsToastView.swift \
-  MavioTests/MavioUITests.swift
+git add Mavio/Features/Clips/ClipsTaskCardView.swift MavioTests/MavioUITests.swift
 git commit -m "feat(ios): render clips task card and toast"
 ```
 
@@ -614,6 +624,7 @@ git commit -m "refactor(ios): enqueue nonblocking clips operations"
 ### Task 8: Compose Feedback, Player, and Confirmation Layers
 
 **Files:**
+- Modify: `Mavio/App/MainTabView.swift`
 - Modify: `Mavio/Features/Clips/ClipsView.swift`
 - Test: `MavioTests/MavioUITests.swift`
 - Test: `MavioTests/ClipStopConfirmationTests.swift`
@@ -629,6 +640,11 @@ func testFeedbackLayerOrder() {
     XCTAssertLessThan(ClipsLayer.content.rawValue, ClipsLayer.feedback.rawValue)
     XCTAssertLessThan(ClipsLayer.feedback.rawValue, ClipsLayer.fullScreenPlayer.rawValue)
     XCTAssertLessThan(ClipsLayer.fullScreenPlayer.rawValue, ClipsLayer.confirmation.rawValue)
+}
+
+func testEnteringClipsDismissesParentRecordingToast() {
+    XCTAssertTrue(MainTabToastRoutePolicy.shouldDismissRecordingToast(entering: [.clips(sessionID)]))
+    XCTAssertFalse(MainTabToastRoutePolicy.shouldDismissRecordingToast(entering: [.analysis(sessionID)]))
 }
 
 func testBackWithWorkRequestsStopAll() {
@@ -652,11 +668,32 @@ enum ClipsLayer: Double {
 }
 ```
 
-Remove `operationProgress(_:)`, its scrim/percentage/Cancel, and the invisible interaction blocker. Put card/toast at zIndex10, full-screen at20, and delete/stop confirmations at30. Feedback timers continue while covered. Feedback does not blur Clips.
+Remove `operationProgress(_:)`, its scrim/percentage/Cancel, and the invisible interaction blocker. Put card/shared-Toast at zIndex10, full-screen at20, and delete/stop confirmations at30. Feedback timers continue while covered. Feedback does not blur Clips. The card and Toast must be in the same local `GeometryReader` so every visible card supplies the shared `.aboveTaskCard` anchor.
 
 - [ ] **Step 4: Handle keyboard and departure**
 
 Observe keyboard notifications and call `presenter.setKeyboardVisible`; events arriving while visible are discarded. On actual departure call `presenter.clear()`. Do not clear for full-screen player or delete confirmation.
+
+Add a route-only policy beside `MainTabView` so the parent Toast ownership rule is independently testable:
+
+```swift
+enum MainTabToastRoutePolicy {
+    static func shouldDismissRecordingToast(entering path: [HomeRoute]) -> Bool {
+        guard case .clips? = path.last else { return false }
+        return true
+    }
+}
+```
+
+Call it at the start of `MainTabView.handleRouteTransition` before the existing session-ID early return, because a route transition may enter Clips for the same Session ID:
+
+```swift
+if MainTabToastRoutePolicy.shouldDismissRecordingToast(entering: current) {
+    recordingIntegration.dismissToast()
+}
+```
+
+The cleared Recording Toast is not restored when Clips later leaves.
 
 - [ ] **Step 5: Intercept all leave attempts**
 
@@ -669,7 +706,8 @@ xcodebuild test -project Mavio.xcodeproj -scheme Mavio \
   -destination 'platform=iOS Simulator,name=iPhone 17' \
   -only-testing:MavioTests/ClipStopConfirmationTests \
   -only-testing:MavioTests/MavioUITests CODE_SIGNING_ALLOWED=NO
-git add Mavio/Features/Clips/ClipsView.swift MavioTests/ClipStopConfirmationTests.swift MavioTests/MavioUITests.swift
+git add Mavio/App/MainTabView.swift Mavio/Features/Clips/ClipsView.swift \
+  MavioTests/ClipStopConfirmationTests.swift MavioTests/MavioUITests.swift
 git commit -m "feat(ios): layer clips task feedback"
 ```
 
