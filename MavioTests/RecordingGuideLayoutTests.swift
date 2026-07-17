@@ -517,17 +517,27 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testHostedGuideTransitionUsesConsistentViewportAndKeepsChromeRegionsFixed() {
-        let viewport = regularViewport()
-        let transition = RecordingGuideTransition(
-            id: 1,
-            fromPage: .height,
-            toPage: .zoom,
-            direction: .forward
-        )
-        let images = [0.0, 0.5, 1.0].map {
-            snapshotGuideTransition(transition, progress: $0, viewport: viewport)
+    func testHostedRecordingFlowViewKeepsChromeFixedDuringHeightToZoomCrossfade() async throws {
+        let flow = makeHostedFlow()
+        await flow.start(source: .profile)
+        await flow.advanceGuide()
+        let heightTransition = try XCTUnwrap(flow.guideTransition)
+        flow.completeGuideTransition(id: heightTransition.id)
+
+        XCTAssertEqual(flow.route, .guide(.height))
+        XCTAssertFalse(flow.isPageTransitioning)
+
+        await flow.advanceGuide()
+        let zoomTransition = try XCTUnwrap(flow.guideTransition)
+
+        XCTAssertEqual(zoomTransition.fromPage, .height)
+        XCTAssertEqual(zoomTransition.toPage, .zoom)
+        XCTAssertTrue(flow.isPageTransitioning)
+
+        let snapshots = [0.0, 0.5, 1.0].map { progress in
+            snapshotHostedFlowTransition(flow, progress: progress)
         }
+        let viewport = try XCTUnwrap(snapshots.first?.viewport)
         let chromeFrames = [
             "close": RecordingGuideLayout.closeControlFrame(in: viewport),
             "back": RecordingGuideLayout.backControlFrame(in: viewport),
@@ -535,18 +545,20 @@ final class RecordingGuideLayoutTests: XCTestCase {
             "skip": RecordingGuideLayout.skipHitFrame(in: viewport)
         ]
 
-        for image in images {
-            XCTAssertEqual(image.size, viewport.size)
+        for snapshot in snapshots {
+            XCTAssertEqual(snapshot.viewport, viewport)
+            XCTAssertEqual(snapshot.image.size, viewport.size)
+            XCTAssertTrue(flow.isPageTransitioning)
         }
 
         for (name, frame) in chromeFrames {
             XCTAssertLessThanOrEqual(
-                meanRGBComponentDifference(in: frame, lhs: images[0], rhs: images[1]),
+                meanRGBComponentDifference(in: frame, lhs: snapshots[0].image, rhs: snapshots[1].image),
                 1,
                 "\(name) chrome changed during the content crossfade"
             )
             XCTAssertLessThanOrEqual(
-                meanRGBComponentDifference(in: frame, lhs: images[1], rhs: images[2]),
+                meanRGBComponentDifference(in: frame, lhs: snapshots[1].image, rhs: snapshots[2].image),
                 1,
                 "\(name) chrome changed after the content crossfade"
             )
@@ -556,17 +568,29 @@ final class RecordingGuideLayoutTests: XCTestCase {
             $0.union($1)
         }
         XCTAssertGreaterThan(
-            meanRGBComponentDifference(in: contentFrame, lhs: images[0], rhs: images[2]),
+            meanRGBComponentDifference(
+                in: contentFrame,
+                lhs: snapshots[0].image,
+                rhs: snapshots[2].image
+            ),
             5,
             "Height and Zoom content did not render distinct guide assets"
         )
         XCTAssertGreaterThan(
-            meanRGBComponentDifference(in: contentFrame, lhs: images[0], rhs: images[1]),
+            meanRGBComponentDifference(
+                in: contentFrame,
+                lhs: snapshots[0].image,
+                rhs: snapshots[1].image
+            ),
             1,
             "Midpoint did not include incoming Zoom content"
         )
         XCTAssertGreaterThan(
-            meanRGBComponentDifference(in: contentFrame, lhs: images[1], rhs: images[2]),
+            meanRGBComponentDifference(
+                in: contentFrame,
+                lhs: snapshots[1].image,
+                rhs: snapshots[2].image
+            ),
             1,
             "Midpoint did not retain outgoing Height content"
         )
@@ -883,36 +907,36 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func snapshotGuideTransition(
-        _ transition: RecordingGuideTransition,
-        progress: Double,
-        viewport: RecordingGuideViewport
-    ) -> UIImage {
-        let view = ZStack {
-            Color.recordingGuide(hex: RecordingGuideLayout.backgroundHex)
-            RecordingGuideCrossfadeTransition(
-                transition: transition,
-                progressOverride: progress,
-                onCompletion: {}
-            ) { page in
-                RecordingGuideContent(page: page, viewport: viewport)
-            } chrome: { presentation in
-                RecordingGuideChrome(
-                    page: transition.toPage,
-                    state: presentation.chrome,
-                    viewport: viewport,
-                    controlsEnabled: presentation.controlsEnabled,
-                    onAction: { _ in }
-                )
-            }
-        }
-        .frame(width: viewport.size.width, height: viewport.size.height)
-        .ignoresSafeArea()
-        .dynamicTypeSize(.medium)
-        .preferredColorScheme(.dark)
-        let hosted = host(view, size: viewport.size)
+    private func snapshotHostedFlowTransition(
+        _ flow: RecordingFlow,
+        progress: Double
+    ) -> (image: UIImage, viewport: RecordingGuideViewport) {
+        let hosted = host(
+            RecordingFlowView(
+                flow: flow,
+                guideTransitionProgressOverride: progress,
+                onAction: { _ in }
+            ),
+            size: RecordingGuideLayout.referenceCanvas,
+            additionalSafeAreaInsets: UIEdgeInsets(top: 0, left: 44, bottom: 21, right: 44)
+        )
         defer { hosted.window.isHidden = true }
-        return snapshot(host: hosted, size: viewport.size, scale: viewport.displayScale)
+        let insets = hosted.controller.view.safeAreaInsets
+        let viewport = RecordingGuideViewport(
+            size: hosted.controller.view.bounds.size,
+            safeArea: RecordingGuideSafeArea(
+                top: insets.top,
+                leading: insets.left,
+                bottom: insets.bottom,
+                trailing: insets.right
+            ),
+            displayScale: hosted.window.screen.scale,
+            landscapeOrientation: flow.lockedLandscape
+        )
+        return (
+            snapshot(host: hosted, size: viewport.size, scale: viewport.displayScale),
+            viewport
+        )
     }
 
     @MainActor
