@@ -12,6 +12,21 @@ fail() {
 
 cd "$repo_root"
 
+tracked_url_scheme='https://'
+lanhu_app_pattern='lanhuapp[.]com'
+lanhu_asset_pattern='lanhu-oss'
+if tracked_url_matches="$(
+    git grep -n -I -E \
+        "${tracked_url_scheme}(${lanhu_app_pattern}|${lanhu_asset_pattern})" \
+        -- . ':(exclude).superpowers/**'
+)"; then
+    printf 'ERROR: tracked remote Lanhu URLs remain:\n%s\n' "$tracked_url_matches" >&2
+    exit 1
+else
+    grep_status=$?
+    [[ "$grep_status" -eq 1 ]] || fail "git grep failed with exit $grep_status"
+fi
+
 for configuration in Debug Release; do
     derived_data="$derived_data_root/$configuration"
     printf 'Building %s launch product...\n' "$configuration"

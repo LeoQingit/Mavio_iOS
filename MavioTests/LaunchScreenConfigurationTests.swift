@@ -6,14 +6,14 @@ import XCTest
 final class LaunchScreenConfigurationTests: XCTestCase {
     private let logoName = "launch_volosophy_logo"
 
-    func testRepositoryContainsNoRemoteLanhuURLs() throws {
+    func testSourceTreeContainsNoRemoteLanhuURLs() throws {
         let fileManager = FileManager.default
-        let resourceKeys: [URLResourceKey] = [.isRegularFileKey]
+        let resourceKeys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey]
         let enumerator = try XCTUnwrap(
             fileManager.enumerator(
                 at: repositoryRoot,
                 includingPropertiesForKeys: resourceKeys,
-                options: [.skipsHiddenFiles]
+                options: []
             )
         )
         let secureScheme = ["https", "://"].joined()
@@ -26,18 +26,36 @@ final class LaunchScreenConfigurationTests: XCTestCase {
 
         for case let fileURL as URL in enumerator {
             let values = try fileURL.resourceValues(forKeys: Set(resourceKeys))
+            let relativePath = fileURL.path.replacingOccurrences(of: rootPrefix, with: "")
+            if [".git", ".superpowers"].contains(relativePath.split(separator: "/").first.map(String.init)) {
+                if values.isDirectory == true { enumerator.skipDescendants() }
+                continue
+            }
             guard values.isRegularFile == true,
                   let source = try? String(contentsOf: fileURL, encoding: .utf8),
                   forbiddenPrefixes.contains(where: source.contains)
             else { continue }
 
-            matches.append(fileURL.path.replacingOccurrences(of: rootPrefix, with: ""))
+            matches.append(relativePath)
         }
 
         XCTAssertTrue(
             matches.isEmpty,
             "Remote Lanhu URLs remain in: \(matches.sorted().joined(separator: ", "))"
         )
+    }
+
+    func testProductVerifierUsesGitTrackedRemoteLanhuURLGuard() throws {
+        let script = try String(
+            contentsOf: repositoryRoot.appendingPathComponent("Scripts/verify-ios-launch-products.sh"),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(script.contains("git grep"))
+        XCTAssertTrue(script.contains("lanhuapp[.]com"))
+        XCTAssertTrue(script.contains("lanhu-oss"))
+        XCTAssertTrue(script.contains(":(exclude).superpowers/**"))
+        XCTAssertTrue(script.contains("tracked remote Lanhu URLs"))
     }
 
     func testLaunchLogoDeclaresExactIOSScalesAndPixelSizes() throws {

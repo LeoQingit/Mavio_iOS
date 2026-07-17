@@ -472,7 +472,7 @@ xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -configuration Deb
   -only-testing:MavioTests/MavioUITests
 ```
 
-Expected: all selected tests PASS and existing auth/main view construction remains green.
+Expected: all selected tests PASS. This suite covers launch-root and main-view construction, but it does not directly assert both `ContentView`'s auth branch and its debug-main environment branch.
 
 - [ ] **Step 6: Re-run `git diff --check`, self-review, and commit**
 
@@ -490,6 +490,7 @@ git commit -m "feat(ios): bridge launch screen to app root"
 - Modify: `Mavio/App/LaunchPresentationGate.swift`
 - Modify: `MavioTests/LaunchPresentationGateTests.swift`
 - Modify: `MavioTests/LaunchScreenConfigurationTests.swift`
+- Modify: `Scripts/verify-ios-launch-products.sh`
 - Modify: `docs/superpowers/specs/2026-07-13-clip-delete-confirmation-design.md`
 - Modify: `docs/superpowers/specs/2026-07-14-ios-photo-picker-analysis-scheduling-feedback-design.md`
 - Modify: `docs/superpowers/plans/2026-07-16-ios-launch-screen.md`
@@ -498,7 +499,7 @@ git commit -m "feat(ios): bridge launch screen to app root"
 
 **Interfaces:**
 - Consumes: the existing `LaunchRootView` call to `await launchGate.dismissAfterFirstFrame()` and the current process-scoped presentation state.
-- Produces: one gate-stored `Task<Void, Never>` that owns the existing concurrent next-turn and minimum-display waits, plus repository-source regression coverage that rejects committed remote Lanhu URLs.
+- Produces: one gate-stored `Task<Void, Never>` that owns the existing concurrent next-turn and minimum-display waits, a fast simulator-safe source-tree check, and an authoritative Git-tracked-file guard in the product verifier.
 
 - [ ] **Step 1: Add a failing caller-cancellation timing test**
 
@@ -558,9 +559,11 @@ xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -configuration Deb
 
 Expected: all gate tests PASS. The first caller remains suspended until the gate-owned task completes, while cancelling that caller does not cancel the gate-owned work.
 
-- [ ] **Step 5: Add the repository URL scan and verify RED**
+- [ ] **Step 5: Add the fast source-tree scan and verifier-wiring test**
 
-In `LaunchScreenConfigurationTests`, recursively scan UTF-8 repository files under `repositoryRoot` while skipping hidden files and directories. Construct the forbidden remote prefixes from string pieces so the test source does not contain the live URL it rejects. Match only literal Lanhu app/asset-host URL prefixes; do not reject command examples containing regex text such as `https://.*lanhu`.
+In `LaunchScreenConfigurationTests`, recursively scan UTF-8 source-tree files under `repositoryRoot`, including tracked dot-directories such as `.github` while explicitly excluding `.git` and ignored `.superpowers` artifacts. Construct the forbidden remote prefixes from string pieces so the test source does not contain the live URL it rejects. Match only literal Lanhu app/asset-host URL prefixes; do not reject command examples containing regex text such as `https://.*lanhu`.
+
+This XCTest is a fast simulator-safe check only: filesystem enumeration cannot distinguish committed files from untracked files. Also assert by source inspection that `Scripts/verify-ios-launch-products.sh` contains the authoritative Git-tracked guard; do not launch `Process` or `NSTask` from the iOS test target.
 
 ```bash
 xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -configuration Debug \
@@ -570,9 +573,17 @@ xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -configuration Deb
   -only-testing:MavioTests/LaunchScreenConfigurationTests
 ```
 
-Expected: FAIL and name both committed design specs listed in this task's file scope.
+Expected before URL cleanup: FAIL and name both committed design specs listed in this task's file scope. After cleanup but before the product-script guard, the verifier-wiring assertion remains RED.
 
-- [ ] **Step 6: Replace live URLs with durable provenance and verify GREEN**
+- [ ] **Step 6: Add and prove the authoritative Git-tracked guard**
+
+Create a temporary `.github` file containing a live forbidden URL, stage it so Git treats it as tracked, and run the current product verifier inside a wrapper that fails if the verifier exits 0. Expected RED: both products verify and the wrapper reports that the tracked hidden fixture was incorrectly accepted.
+
+At the start of `Scripts/verify-ios-launch-products.sh`, before either build, add one `git grep` guard over tracked working-tree files. Build the extended-regex pattern from separate scheme/app-host/asset-host variables so the command does not match its own source. Include tracked dot-directories, exclude `.superpowers/**`, ignore binary files, and print every matching path before exiting 1. Treat `git grep` exit 1 as the clean no-match result and any higher exit as an infrastructure failure.
+
+Re-run the verifier with the staged hidden fixture inside a wrapper that expects exit 1 and asserts the output names the fixture. Expected GREEN: the verifier rejects the fixture before building. Then fully unstage and remove the temporary fixture, and verify it is absent from both the index and worktree.
+
+- [ ] **Step 7: Replace live URLs with durable provenance and verify GREEN**
 
 Replace each remote URL in the two specs with its already-present opaque project/design identifiers and human-readable Lanhu design name. Preserve useful provenance and do not alter the approved launch product specification.
 
@@ -585,7 +596,7 @@ rg -n 'https://(lanhuapp\.com|lanhu-oss)' . --hidden \
 
 Expected: configuration tests PASS; `rg` exits 1 with no matches.
 
-- [ ] **Step 7: Run final verification, scope checks, and commit**
+- [ ] **Step 8: Run final verification, scope checks, and commit**
 
 Run the selected launch regression suite from the final verification section, then:
 
@@ -596,7 +607,7 @@ git diff --name-only c00b9b4
 git diff --exit-code c00b9b4 -- Mavio/App/MavioApp.swift Mavio/App/ContentView.swift
 ```
 
-Document the routing Minor as non-blocking: `MavioApp.swift` and `ContentView.swift` remain byte-identical to `c00b9b4`, source wiring and snapshot coverage remain present, and the existing UI suite exercises auth/main routing. Do not add a test-only production API or brittle auth/main pixel-equality assertion.
+Document the routing Minor as non-blocking: `MavioApp.swift` and `ContentView.swift` remain byte-identical to `c00b9b4`, and source wiring plus launch-root snapshots remain present. The current tests do not directly exercise both `ContentView` auth/debug route branches, so do not claim that they do. Do not add a test-only production API or brittle auth/main pixel-equality assertion.
 
 Commit only the gate and tests, the two URL-cleanup specs, and this corrected plan.
 
