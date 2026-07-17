@@ -1,6 +1,6 @@
 # Runtime Remediation Phase 4: Transport And Upload P2
 
-Status: ready-for-agent
+Status: completed
 
 Severity: P2
 
@@ -44,3 +44,23 @@ Spec: `docs/superpowers/specs/2026-07-16-runtime-remediation-batch-design.md`
 - Retry-disabled/non-replayable 421 test observes one wire request.
 - Owned and borrowed close tests prove resource boundaries.
 - Mirrored sign-out tests cover cancellation before and after the commit point.
+
+## Resolution
+
+- Android HTTP/2 containment and owned-close work completed through parent
+  `bb752fc`; upload preflight and its observed-fatal gate blocker completed
+  through parent `2d9ff4c`.
+- iOS retired sign-out package commits: `363ec07` and test-strengthening
+  `fe1f73e`; parent registry/gitlink commit: `0d64c84`.
+- Android retired sign-out nested commit: `7f60939`; parent gitlink commit:
+  `7d5580e`.
+- Both platforms cover accepted 204, accepted 401, rejected 503, and ordinary
+  transport failure before and after the checkpoint. Android additionally
+  proves JVM-fatal identity wins before cancellation arbitration.
+- Independent nested/package and parent reviews are clean. iOS mutation testing
+  proves the post-checkpoint test fails if the production hook is removed.
+- Final phase gate passed: iOS package 666/666; iOS app 210/210; Android network
+  737 with one existing non-required skip; Android required 113/113; Android app
+  250/250; all four cross-platform unit-gate phases passed.
+- API-26 runtime remains explicitly unavailable because no API-26 device or
+  image is installed; source, assembly, and packaged DEX controls passed.
