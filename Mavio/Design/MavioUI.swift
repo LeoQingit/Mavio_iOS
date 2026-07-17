@@ -22,6 +22,7 @@ enum MavioUI {
         static let iconAnalysisSpinner = "icon_analysis_spinner"
         static let iconRetry = "icon_retry"
         static let iconAnalysisWarning = "icon_analysis_warning"
+        static let iconToastSuccess = "icon_toast_success"
         static let iconAnalysisStepPreparing = "icon_analysis_step_preparing"
         static let iconAnalysisStepComplete = "icon_analysis_step_complete"
         static let iconAnalysisStepDetectingBallHits = "icon_analysis_step_detecting_ball_hits"
@@ -94,8 +95,11 @@ enum MavioUI {
         static let buttonTextHex: UInt32 = 0x1D1D1D
         static let cardBackgroundHex: UInt32 = 0x15171D
         static let dataHex: UInt32 = 0x627548
+        static let toastFillHex: UInt32 = 0x212126
 
         static let inputStrokeOpacity = 0.05
+        static let toastBorderOpacity = 0.05
+        static let toastShadowOpacity = 0.16
 
         static let primary = Color(hex: primaryHex)
         static let background = Color(hex: backgroundHex)
@@ -106,6 +110,7 @@ enum MavioUI {
         static let buttonText = Color(hex: buttonTextHex)
         static let cardBackground = Color(hex: cardBackgroundHex)
         static let data = Color(hex: dataHex)
+        static let toastFill = Color(hex: toastFillHex)
     }
 
     enum Typography {

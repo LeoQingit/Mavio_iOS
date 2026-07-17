@@ -24,6 +24,7 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.iconCamera,
         MavioUI.Assets.iconRetry,
         MavioUI.Assets.iconAnalysisWarning,
+        MavioUI.Assets.iconToastSuccess,
         MavioUI.Assets.iconTabHomeSelected,
         MavioUI.Assets.iconTabProfile,
         MavioUI.Assets.logoVolosophyWordmark,
@@ -131,6 +132,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioUI.Assets.iconCamera, "icon_camera")
         XCTAssertEqual(MavioUI.Assets.iconRetry, "icon_retry")
         XCTAssertEqual(MavioUI.Assets.iconAnalysisWarning, "icon_analysis_warning")
+        XCTAssertEqual(MavioUI.Assets.iconToastSuccess, "icon_toast_success")
         XCTAssertEqual(MavioUI.Assets.iconTabHomeSelected, "icon_tab_home_selected")
         XCTAssertEqual(MavioUI.Assets.iconTabProfile, "icon_tab_profile")
         XCTAssertEqual(MavioUI.Assets.logoVolosophyWordmark, "logo_volosophy_wordmark")
@@ -155,6 +157,52 @@ final class MavioUITests: XCTestCase {
         for assetName in designAssetNames {
             XCTAssertNotNil(UIImage(named: assetName), "\(assetName) should be available in Assets.xcassets")
         }
+    }
+
+    func testToastLayoutMatchesApprovedGeometry() {
+        XCTAssertEqual(MavioToastLayout.height, 36)
+        XCTAssertEqual(MavioToastLayout.cornerRadius, 6)
+        XCTAssertEqual(MavioToastLayout.iconSize, 16)
+        XCTAssertEqual(MavioToastLayout.horizontalPadding, 12)
+        XCTAssertEqual(MavioToastLayout.iconTextSpacing, 4)
+        XCTAssertEqual(MavioToastLayout.fontSize, 12)
+        XCTAssertEqual(MavioToastLayout.lineHeight, 16)
+        XCTAssertEqual(MavioToastLayout.width(for: 100), 144)
+    }
+
+    func testToastDefaultAnchorIgnoresSafeArea() {
+        let frame = MavioToastLayout.frame(
+            screenSize: CGSize(width: 430, height: 932),
+            textWidth: 100
+        )
+
+        XCTAssertEqual(frame.midX, 215)
+        XCTAssertEqual(frame.maxY, 898)
+    }
+
+    func testToastFailedTaskAnchorUsesEightPointGap() {
+        let taskCard = CGRect(x: 24, y: 700, width: 382, height: 80)
+        let frame = MavioToastLayout.frame(aboveTaskCard: taskCard, textWidth: 100)
+
+        XCTAssertEqual(frame.maxY, taskCard.minY - 8)
+    }
+
+    func testToastStylesUseSemanticAssets() {
+        XCTAssertEqual(MavioToastStyle.warning.assetName, MavioUI.Assets.iconAnalysisWarning)
+        XCTAssertEqual(MavioToastStyle.success.assetName, MavioUI.Assets.iconToastSuccess)
+    }
+
+    @MainActor
+    func testToastViewLoadsWithFixedHeightAndSemanticIcon() {
+        let host = UIHostingController(
+            rootView: MavioToastView(text: "Recording Failed", style: .warning)
+        )
+        host.view.frame = CGRect(x: 0, y: 0, width: 430, height: 100)
+        host.view.layoutIfNeeded()
+
+        XCTAssertNotNil(UIImage(named: MavioToastStyle.warning.assetName))
+        XCTAssertEqual(host.sizeThatFits(in: CGSize(width: 430, height: 100)).height, 36)
+        XCTAssertEqual(MavioToastLayout.height, 36)
     }
 
     func testLoginRegistrationMetricsMatchDesignSpec() {

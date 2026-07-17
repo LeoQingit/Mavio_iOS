@@ -147,19 +147,16 @@ struct MainTabView: View {
             }
 
             if let toast = recordingIntegration.presentedToast {
-                Text(toast)
-                    .font(MavioUI.Typography.inter(12, weight: .medium))
-                    .foregroundStyle(MavioUI.Colors.textPrimary)
-                    .padding(.horizontal, 16)
-                    .frame(height: 40)
-                    .background(Color.black.opacity(0.82))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .padding(.top, 16)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .onTapGesture { recordingIntegration.dismissToast() }
+                MavioToastView(text: toast, style: toastStyle(for: toast))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, MavioToastLayout.screenBottomSpacing)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                     .zIndex(2)
             }
         }
+        .animation(.easeInOut(duration: 0.20), value: recordingIntegration.presentedToast)
         .task {
             #if DEBUG
             if let user = DebugUserBootstrap.user() {
@@ -269,6 +266,10 @@ struct MainTabView: View {
         } message: { alert in
             Text(alert.message)
         }
+    }
+
+    private func toastStyle(for toast: String) -> MavioToastStyle {
+        toast == CameraToast.recordingStopped.rawValue ? .success : .warning
     }
 
     private func recordCurrentLandscapeOrientation() {
