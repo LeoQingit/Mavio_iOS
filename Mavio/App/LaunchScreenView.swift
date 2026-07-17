@@ -32,6 +32,7 @@ struct LaunchScreenView: View {
                     .position(Metrics.logoCenter(in: geometry.size))
             }
         }
+        .ignoresSafeArea()
         .preferredColorScheme(.dark)
     }
 }

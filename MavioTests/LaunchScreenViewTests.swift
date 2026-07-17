@@ -36,6 +36,10 @@ final class LaunchScreenViewTests: XCTestCase {
         XCTAssertTrue(source.contains("Metrics.logoSize.width"))
         XCTAssertTrue(source.contains("Metrics.logoSize.height"))
         XCTAssertTrue(source.contains(".position(Metrics.logoCenter(in: geometry.size))"))
+        XCTAssertTrue(
+            source.contains("        .ignoresSafeArea()\n        .preferredColorScheme(.dark)"),
+            "The outer launch view must use full-screen geometry so its logo aligns with LaunchScreen.storyboard"
+        )
         XCTAssertTrue(source.contains(".preferredColorScheme(.dark)"))
         XCTAssertFalse(source.contains("safeAreaInsets"))
     }
