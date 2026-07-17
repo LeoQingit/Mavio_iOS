@@ -1,6 +1,6 @@
 # Runtime Remediation Phase 5: Governance And Closeout
 
-Status: completed
+Status: ready-for-agent
 
 Severity: P2
 

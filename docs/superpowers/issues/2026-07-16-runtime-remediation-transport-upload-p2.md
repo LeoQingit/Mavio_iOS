@@ -1,6 +1,6 @@
 # Runtime Remediation Phase 4: Transport And Upload P2
 
-Status: completed
+Status: ready-for-agent
 
 Severity: P2
 
