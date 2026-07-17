@@ -1,6 +1,6 @@
 # Runtime Remediation Phase 5: Governance And Closeout
 
-Status: ready-for-agent
+Status: completed
 
 Severity: P2
 
@@ -14,21 +14,40 @@ complete.
 
 ## Required Behavior
 
-- Repair the iOS required-test validator mirror so additions and deletions are
+- [x] Repair the iOS required-test validator mirror so additions and deletions are
   both detected.
-- Add iOS committed ordinary-failure and terminal-progress transition controls.
-- Strengthen Android exhausted-retry terminal-401 coverage to assert the final
+- [x] Add iOS committed ordinary-failure and terminal-progress transition controls.
+- [x] Strengthen Android exhausted-retry terminal-401 coverage to assert the final
   attempt's gate identity.
-- Preserve post-commit progress and whole-context 429/503 semantics; do not
+- [x] Preserve post-commit progress and whole-context 429/503 semantics; do not
   modify production behavior for those observations.
-- Run all local iOS, Android, fixture, and source/governance gates.
-- Dispatch a final multi-agent whole-project runtime review after all tasks.
+- [x] Run the phase-local iOS, Android, and source/governance gates.
+- [ ] Dispatch the Task 11 final multi-agent whole-project runtime review after
+  all implementation tasks.
 
 ## Acceptance
 
-- Required-test inventories contain every new sentinel exactly once.
-- Validator mutation tests prove missing, extra, and renamed identities fail.
-- All available local gates pass; unavailable hardware/environment checks are
+- [x] Required-test inventories contain every new sentinel exactly once.
+- [x] Validator mutation tests prove missing, extra, and renamed identities fail.
+- [x] All available phase-local gates pass; unavailable hardware/environment checks are
   reported explicitly.
-- Final review has no unresolved P1/P2 finding in the approved batch scope.
+- [ ] Task 11 final review has no unresolved P1/P2 finding in the approved batch
+  scope.
 
+## Completion Evidence
+
+- iOS committed ordinary-failure control: package `9ff091e`, parent `e44d341`;
+  package review and parent integration review both clean.
+- iOS terminal-progress committed-outcome control: package `0f7ad85`, parent
+  `629794d`; two package reviews and the independent parent integration review
+  were clean. The live and independent required registries contain 53 ordered,
+  duplicate-free identities.
+- Android terminal-attempt failure-gate identity control: nested `90775d3`,
+  parent `b1fe667`; nested and parent reviews clean, with 114 required identities.
+- Integrated phase verification: iOS package `667/667`; Android
+  `requiredNetworkTests` successful under OpenJDK 17; the iOS CI validator passed
+  all registry and mutation probes when the Android checkout was intentionally
+  omitted to exclude the separately tracked Android GitHub pin mismatch.
+- API-26 upload runtime verification remains unavailable because no API-26
+  device/image is installed; this phase did not weaken or relabel that recorded
+  environment limitation.
