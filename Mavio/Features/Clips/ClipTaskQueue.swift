@@ -224,13 +224,14 @@ final class ClipTaskQueue {
 
         let failedIDs = orderedFailedIDs(result.failedIDs, in: batch)
         guard failedIDs.isEmpty else {
-            failedBatch = .init(
+            let failureBatch = ClipTaskBatch(
                 operation: batch.operation,
                 clipIDs: failedIDs,
                 originalBatchID: batch.originalBatchID,
                 originalDeduplicationKey: batch.deduplicationKey
             )
-            emit(.batchFailed(batch, failedIDs: failedIDs))
+            failedBatch = failureBatch
+            emit(.batchFailed(failureBatch, failedIDs: failedIDs))
             return
         }
 

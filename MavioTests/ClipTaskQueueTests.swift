@@ -174,6 +174,160 @@ final class ClipTaskQueueTests: XCTestCase {
         XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .delete])
     }
 
+    func testPartialFailurePausesLaterBatchAndRetryUsesOnlyFailedIDs() async throws {
+        let firstIDs = [UUID(), UUID(), UUID()]
+        let nextID = UUID()
+        let originalBatch = ClipTaskBatch(operation: .download, clipIDs: firstIDs)
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        var events: [ClipTaskQueueEvent] = []
+        queue.onEvent = { events.append($0) }
+
+        XCTAssertTrue(queue.enqueue(originalBatch))
+        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: [nextID])))
+        try await waitUntil { executor.startedBatches.count == 1 }
+
+        await executor.finishActive(succeeded: [firstIDs[0], firstIDs[2]], failed: [firstIDs[1]])
+        try await waitUntil { queue.failedBatch != nil }
+
+        let failedBatch = try XCTUnwrap(queue.failedBatch)
+        XCTAssertEqual(failedBatch.clipIDs, [firstIDs[1]])
+        XCTAssertEqual(failedBatch.originalBatchID, originalBatch.originalBatchID)
+        XCTAssertEqual(failedBatch.deduplicationKey, originalBatch.deduplicationKey)
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download])
+        XCTAssertTrue(events.contains(.batchFailed(failedBatch, failedIDs: [firstIDs[1]])))
+
+        queue.retryFailed()
+        try await waitUntil { executor.startedBatches.count == 2 }
+        XCTAssertEqual(executor.startedBatches[1].clipIDs, [firstIDs[1]])
+        XCTAssertFalse(queue.enqueue(originalBatch))
+
+        await executor.finishActive()
+        try await waitUntil { executor.startedBatches.count == 3 }
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .download, .delete])
+    }
+
+    func testAbandonFailedClearsFailureAndStartsNextPendingBatch() async throws {
+        let failedID = UUID()
+        let nextID = UUID()
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: [failedID])))
+        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: [nextID])))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        await executor.finishActive(failed: [failedID])
+        try await waitUntil { queue.failedBatch != nil }
+
+        queue.abandonFailed()
+        try await waitUntil { executor.startedBatches.count == 2 }
+
+        XCTAssertNil(queue.failedBatch)
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .delete])
+    }
+
+    func testRetryPrunesMissingFailedIDsAndResumesNextPendingBatch() async throws {
+        let failedID = UUID()
+        let nextID = UUID()
+        var resolvableIDs: Set<UUID> = [failedID, nextID]
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor) { requestedIDs in
+            requestedIDs.enumerated().compactMap { index, id in
+                guard resolvableIDs.contains(id) else { return nil }
+                return Self.item(id: id, displayOrder: index)
+            }
+        }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: [failedID])))
+        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: [nextID])))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        await executor.finishActive(failed: [failedID])
+        try await waitUntil { queue.failedBatch != nil }
+
+        resolvableIDs.remove(failedID)
+        queue.retryFailed()
+        try await waitUntil { executor.startedBatches.count == 2 }
+
+        XCTAssertNil(queue.failedBatch)
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .delete])
+    }
+
+    func testStitchRetryWithFewerThanTwoItemsSkipsAndResumesNextPendingBatch() async throws {
+        let firstID = UUID()
+        let secondID = UUID()
+        let nextID = UUID()
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .stitch, clipIDs: [firstID, secondID])))
+        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: [nextID])))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        await executor.finishActive(succeeded: [firstID], failed: [secondID])
+        try await waitUntil { queue.failedBatch != nil }
+
+        queue.retryFailed()
+        try await waitUntil { executor.startedBatches.count == 2 }
+
+        XCTAssertNil(queue.failedBatch)
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.stitch, .delete])
+    }
+
+    func testStopCurrentEmitsOnlyStoppedOutcomeAndStartsNextBatch() async throws {
+        let firstID = UUID()
+        let nextID = UUID()
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        var events: [ClipTaskQueueEvent] = []
+        queue.onEvent = { events.append($0) }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: [firstID])))
+        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: [nextID])))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        let stoppedBatchID = try XCTUnwrap(queue.activeBatch?.id)
+
+        let stopTask = Task { await queue.stopCurrent() }
+        try await waitUntil { executor.isCancelling }
+        await executor.finishCancellation()
+        await stopTask.value
+        try await waitUntil { executor.startedBatches.count == 2 }
+
+        XCTAssertTrue(events.contains(.batchStopped(stoppedBatchID)))
+        XCTAssertFalse(events.contains { event in
+            if case .batchSucceeded = event { return true }
+            if case .batchFailed = event { return true }
+            return false
+        })
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .delete])
+    }
+
+    func testStopAllCancelsActiveAndClearsPendingWithoutTerminalOutcome() async throws {
+        let firstID = UUID()
+        let nextID = UUID()
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        var events: [ClipTaskQueueEvent] = []
+        queue.onEvent = { events.append($0) }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: [firstID])))
+        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: [nextID])))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        let stoppedBatchID = try XCTUnwrap(queue.activeBatch?.id)
+
+        let stopTask = Task { await queue.stopAll() }
+        try await waitUntil { executor.isCancelling }
+        await executor.finishCancellation()
+        await stopTask.value
+        try await waitUntil { !queue.hasWork }
+
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download])
+        XCTAssertTrue(events.contains(.batchStopped(stoppedBatchID)))
+        XCTAssertFalse(events.contains { event in
+            if case .batchSucceeded = event { return true }
+            if case .batchFailed = event { return true }
+            return false
+        })
+    }
+
     private static func makeQueue(
         executor: ControlledClipTaskExecutor,
         resolveItems: @escaping ClipTaskQueue.ItemResolver = { ids in
