@@ -59,14 +59,19 @@ struct ClipExportService: Sendable {
         }
 
         let delivery = ExportProgressDelivery(progress: progress)
-        let result = try await TennisClipExporter().export(
-            sourceURL: sourceURL,
-            sourceRanges: ranges,
-            destinationURL: destinationURL,
-            progress: { delivery.append($0) }
-        )
-        await delivery.finish()
-        return result.outputURL
+        do {
+            let result = try await TennisClipExporter().export(
+                sourceURL: sourceURL,
+                sourceRanges: ranges,
+                destinationURL: destinationURL,
+                progress: { delivery.append($0) }
+            )
+            await delivery.finish()
+            return result.outputURL
+        } catch {
+            await delivery.finish()
+            throw error
+        }
     }
 
     func saveToPhotos(videoURL: URL) async throws {
@@ -87,29 +92,33 @@ struct ClipExportService: Sendable {
     }
 }
 
-private final class ExportProgressDelivery: @unchecked Sendable {
+final class ExportProgressDelivery: @unchecked Sendable {
     private let lock = NSLock()
     private let progress: @Sendable (Double) async -> Void
     private var tail: Task<Void, Never>?
+    private var isClosed = false
 
     init(progress: @escaping @Sendable (Double) async -> Void) {
         self.progress = progress
     }
 
     func append(_ value: Double) {
-        lock.lock()
-        let previous = tail
-        tail = Task { [progress] in
-            await previous?.value
-            await progress(value)
+        lock.withLock {
+            guard !isClosed else { return }
+            let previous = tail
+            tail = Task { [progress] in
+                await previous?.value
+                await progress(value)
+            }
         }
-        lock.unlock()
     }
 
     func finish() async {
-        lock.lock()
-        let task = tail
-        lock.unlock()
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            isClosed = true
+            defer { tail = nil }
+            return tail
+        }
         await task?.value
     }
 }

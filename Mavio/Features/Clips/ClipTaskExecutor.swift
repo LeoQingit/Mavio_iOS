@@ -73,6 +73,14 @@ final class ClipTaskExecutor: ClipTaskExecuting {
         items: [ClipTaskItem],
         progress: @escaping @Sendable (Double) async -> Void
     ) async -> ClipTaskExecutionResult {
+        while let activeExecution {
+            _ = await activeExecution.task.value
+            clearActiveExecution(id: activeExecution.id)
+        }
+        guard !Task.isCancelled else {
+            return ClipTaskExecutionResult(succeededIDs: [], failedIDs: [])
+        }
+
         let id = UUID()
         let task = Task { @MainActor [weak self] in
             guard let self else {
@@ -82,17 +90,15 @@ final class ClipTaskExecutor: ClipTaskExecuting {
         }
         activeExecution = .init(id: id, task: task)
         let result = await task.value
-        if activeExecution?.id == id {
-            activeExecution = nil
-        }
+        clearActiveExecution(id: id)
         return result
     }
 
     func cancelCurrent() async {
         guard let activeExecution else { return }
-        self.activeExecution = nil
         activeExecution.task.cancel()
         _ = await activeExecution.task.value
+        clearActiveExecution(id: activeExecution.id)
     }
 
     private func run(
@@ -137,10 +143,9 @@ final class ClipTaskExecutor: ClipTaskExecuting {
                 }
 
                 let destination = temporaryOutputURL(prefix: "download")
-                var outputURL = destination
-                defer { adapter.removeOutput(outputURL) }
+                defer { removeTemporaryOutputs(for: destination) }
 
-                outputURL = try await adapter.export([range], destination) { [weak self] fraction in
+                let outputURL = try await adapter.export([range], destination) { [weak self] fraction in
                     guard let self else { return }
                     let mapped = (Double(index) + 0.95 * Self.clamped(fraction)) / count
                     await self.report(mapped, executionID: executionID, progress: progress)
@@ -181,12 +186,11 @@ final class ClipTaskExecutor: ClipTaskExecuting {
                     throw CocoaError(.fileNoSuchFile)
                 }
                 return range
-            }
+            }.sorted { CMTimeCompare($0.start, $1.start) < 0 }
             let destination = temporaryOutputURL(prefix: "stitched")
-            var outputURL = destination
-            defer { adapter.removeOutput(outputURL) }
+            defer { removeTemporaryOutputs(for: destination) }
 
-            outputURL = try await adapter.export(ranges, destination) { [weak self] fraction in
+            let outputURL = try await adapter.export(ranges, destination) { [weak self] fraction in
                 guard let self else { return }
                 await self.report(0.95 * Self.clamped(fraction), executionID: executionID, progress: progress)
             }
@@ -236,6 +240,18 @@ final class ClipTaskExecutor: ClipTaskExecuting {
     private func temporaryOutputURL(prefix: String) -> URL {
         outputDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString).mov")
+    }
+
+    private func clearActiveExecution(id: UUID) {
+        guard activeExecution?.id == id else { return }
+        activeExecution = nil
+    }
+
+    private func removeTemporaryOutputs(for requestedURL: URL) {
+        let baseURL = requestedURL.deletingPathExtension()
+        for pathExtension in ["mov", "mp4", "m4v"] {
+            adapter.removeOutput(baseURL.appendingPathExtension(pathExtension))
+        }
     }
 
     private func report(
