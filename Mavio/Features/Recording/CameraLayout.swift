@@ -35,6 +35,17 @@ struct CameraSafeArea: Equatable, Sendable {
 struct CameraViewport: Equatable, Sendable {
     let size: CGSize
     let safeArea: CameraSafeArea
+    let landscapeOrientation: RecordingLandscapeOrientation
+
+    init(
+        size: CGSize,
+        safeArea: CameraSafeArea,
+        landscapeOrientation: RecordingLandscapeOrientation = .landscapeRight
+    ) {
+        self.size = size
+        self.safeArea = safeArea
+        self.landscapeOrientation = landscapeOrientation
+    }
 }
 
 struct CameraRenderModel: Equatable, Sendable {
@@ -95,7 +106,6 @@ enum CameraLayout {
     static let closeBackgroundOpacity = 0.1
 
     static let recordControlSize: CGFloat = 68
-    static let recordSafeTrailing: CGFloat = 24
     static let recordOuterStrokeWidth: CGFloat = 2
     static let recordOuterHex: UInt32 = 0xFFFFFF
     static let recordIdleDiameter: CGFloat = 40
@@ -165,7 +175,7 @@ enum CameraLayout {
 
     private static func closeControlFrame(in viewport: CameraViewport) -> CGRect {
         CGRect(
-            x: viewport.safeArea.leading + closeSafeLeading,
+            x: closeSafeLeading,
             y: viewport.safeArea.top + closeSafeTop,
             width: closeControlSize,
             height: closeControlSize
@@ -175,8 +185,12 @@ enum CameraLayout {
     private static func recordControlFrame(in viewport: CameraViewport) -> CGRect {
         CGRect(
             x: viewport.size.width
-                - viewport.safeArea.trailing
-                - recordSafeTrailing
+                - RecordingLandscapeEdgeLayout.controlInset(
+                    from: .trailing,
+                    orientation: viewport.landscapeOrientation,
+                    safeAreaLeading: viewport.safeArea.leading,
+                    safeAreaTrailing: viewport.safeArea.trailing
+                )
                 - recordControlSize,
             y: (viewport.size.height - recordControlSize) / 2,
             width: recordControlSize,

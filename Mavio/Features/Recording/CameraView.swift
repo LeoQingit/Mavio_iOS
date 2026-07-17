@@ -260,7 +260,8 @@ struct CameraView: View {
                     leading: viewportOverride.safeArea.leading,
                     bottom: viewportOverride.safeArea.bottom,
                     trailing: viewportOverride.safeArea.trailing
-                )
+                ),
+                landscapeOrientation: viewportOverride.landscapeOrientation
             )
         }
         return CameraViewport(
@@ -270,7 +271,8 @@ struct CameraView: View {
                 leading: geometry.safeAreaInsets.leading,
                 bottom: geometry.safeAreaInsets.bottom,
                 trailing: geometry.safeAreaInsets.trailing
-            )
+            ),
+            landscapeOrientation: .landscapeRight
         )
     }
 }

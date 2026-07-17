@@ -309,7 +309,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
         )
     }
 
-    func testControlFramesUsePhysicalScreenAndDefaultTrailingCameraSide() {
+    func testControlFramesUsePhysicalScreenAndDefaultLeadingCameraSide() {
         let viewport = regularViewport()
 
         XCTAssertEqual(
@@ -322,49 +322,79 @@ final class RecordingGuideLayoutTests: XCTestCase {
         )
         XCTAssertEqual(
             RecordingGuideLayout.skipHitFrame(in: viewport),
-            CGRect(x: 692, y: 56.5, width: 44, height: 44)
+            CGRect(x: 736, y: 56.5, width: 44, height: 44)
         )
         XCTAssertEqual(
             RecordingGuideLayout.backControlFrame(in: viewport),
-            CGRect(x: 32, y: 159.5, width: 56, height: 56)
+            CGRect(x: 60, y: 159.5, width: 56, height: 56)
         )
         XCTAssertEqual(
             RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport),
-            CGRect(x: 680, y: 159.5, width: 56, height: 56)
-        )
-        XCTAssertEqual(
-            RecordingGuideLayout.primaryControlFrame(for: .reminders, in: viewport),
-            CGRect(x: 656, y: 147.5, width: 80, height: 80)
-        )
-    }
-
-    func testLandscapeDirectionsPutOnlyCameraSideControlsInsideSafeArea() {
-        let left = regularViewport(orientation: .landscapeLeft)
-        XCTAssertEqual(
-            RecordingGuideLayout.backControlFrame(in: left),
-            CGRect(x: 76, y: 159.5, width: 56, height: 56)
-        )
-        XCTAssertEqual(
-            RecordingGuideLayout.primaryControlFrame(for: .height, in: left),
             CGRect(x: 724, y: 159.5, width: 56, height: 56)
         )
         XCTAssertEqual(
-            RecordingGuideLayout.primaryControlFrame(for: .reminders, in: left),
+            RecordingGuideLayout.primaryControlFrame(for: .reminders, in: viewport),
             CGRect(x: 700, y: 147.5, width: 80, height: 80)
         )
+    }
 
-        let right = regularViewport(orientation: .landscapeRight)
+    func testLandscapeRightUsesLeadingCameraSafeEdgeAndPhysicalTrailingEdge() {
+        let viewport = RecordingGuideViewport(
+            size: CGSize(width: 852, height: 393),
+            safeArea: .init(top: 0, leading: 59, bottom: 21, trailing: 0),
+            displayScale: 3,
+            landscapeOrientation: .landscapeRight
+        )
+
         XCTAssertEqual(
-            RecordingGuideLayout.backControlFrame(in: right),
-            CGRect(x: 32, y: 159.5, width: 56, height: 56)
+            RecordingGuideLayout.closeControlFrame(in: viewport),
+            CGRect(x: 24, y: 56, width: 44, height: 44)
         )
         XCTAssertEqual(
-            RecordingGuideLayout.primaryControlFrame(for: .height, in: right),
-            CGRect(x: 680, y: 159.5, width: 56, height: 56)
+            RecordingGuideLayout.skipHitFrame(in: viewport),
+            CGRect(x: 776, y: 56.5, width: 44, height: 44)
         )
         XCTAssertEqual(
-            RecordingGuideLayout.primaryControlFrame(for: .reminders, in: right),
-            CGRect(x: 656, y: 147.5, width: 80, height: 80)
+            RecordingGuideLayout.backControlFrame(in: viewport),
+            CGRect(x: 75, y: 168.5, width: 56, height: 56)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport),
+            CGRect(x: 764, y: 168.5, width: 56, height: 56)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.primaryControlFrame(for: .reminders, in: viewport),
+            CGRect(x: 740, y: 156.5, width: 80, height: 80)
+        )
+    }
+
+    func testLandscapeLeftUsesPhysicalLeadingEdgeAndTrailingCameraSafeEdge() {
+        let viewport = RecordingGuideViewport(
+            size: CGSize(width: 852, height: 393),
+            safeArea: .init(top: 0, leading: 0, bottom: 21, trailing: 59),
+            displayScale: 3,
+            landscapeOrientation: .landscapeLeft
+        )
+
+        XCTAssertEqual(
+            RecordingGuideLayout.closeControlFrame(in: viewport),
+            CGRect(x: 24, y: 56, width: 44, height: 44)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.skipHitFrame(in: viewport),
+            CGRect(x: 776, y: 56.5, width: 44, height: 44)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.backControlFrame(in: viewport),
+            CGRect(x: 32, y: 168.5, width: 56, height: 56)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport),
+            CGRect(x: 721, y: 168.5, width: 56, height: 56)
+        )
+        XCTAssertEqual(
+            RecordingGuideLayout.primaryControlFrame(for: .reminders, in: viewport),
+            CGRect(x: 697, y: 156.5, width: 80, height: 80)
         )
     }
 
@@ -650,47 +680,55 @@ final class RecordingGuideLayoutTests: XCTestCase {
             displayScale: 3
         )
         let image = snapshot(host: hosted, size: viewport.size, scale: viewport.displayScale)
-        let expectedCoverage = brightPixelCoverage(
-            in: RecordingGuideLayout.closeControlFrame(in: viewport),
-            image: image
+        let expectedCoverage = try XCTUnwrap(
+            brightPixelCoverage(
+                in: RecordingGuideLayout.closeControlFrame(in: viewport),
+                image: image
+            )
         )
-        let legacySafeAreaCoverage = brightPixelCoverage(
-            in: CGRect(
-                x: viewport.safeArea.leading + RecordingGuideLayout.closeSafeLeading,
-                y: viewport.safeArea.top + RecordingGuideLayout.closeSafeTop,
-                width: RecordingGuideLayout.closeControlSize,
-                height: RecordingGuideLayout.closeControlSize
-            ),
-            image: image
+        let legacySafeAreaCloseCoverage = try XCTUnwrap(
+            brightPixelCoverage(
+                in: CGRect(
+                    x: viewport.safeArea.leading + RecordingGuideLayout.closeSafeLeading,
+                    y: RecordingGuideLayout.closeSafeTop,
+                    width: RecordingGuideLayout.closeControlSize,
+                    height: RecordingGuideLayout.closeControlSize
+                ),
+                image: image
+            )
         )
         XCTAssertGreaterThan(
             expectedCoverage,
             0.2,
-            "root=\(hosted.controller.view.safeAreaInsets), expected=\(expectedCoverage), legacy=\(legacySafeAreaCoverage)"
+            "root=\(hosted.controller.view.safeAreaInsets), expected=\(expectedCoverage), legacy=\(legacySafeAreaCloseCoverage)"
         )
         XCTAssertLessThan(
-            legacySafeAreaCoverage,
+            legacySafeAreaCloseCoverage,
             0.1
         )
 
-        let expectedPrimaryCoverage = brightPixelCoverage(
-            in: RecordingGuideLayout.primaryControlFrame(for: .tripod, in: viewport),
-            image: image
+        let expectedPrimaryCoverage = try XCTUnwrap(
+            brightPixelCoverage(
+                in: RecordingGuideLayout.primaryControlFrame(for: .tripod, in: viewport),
+                image: image
+            )
         )
-        let unprotectedPrimaryCoverage = brightPixelCoverage(
-            in: RecordingGuideLayout.primaryControlFrame(
-                for: .tripod,
-                in: RecordingGuideViewport(
-                    size: viewport.size,
-                    safeArea: .zero,
-                    displayScale: viewport.displayScale,
-                    landscapeOrientation: .landscapeRight
-                )
-            ),
-            image: image
+        let legacySafeAreaPrimaryCoverage = try XCTUnwrap(
+            brightPixelCoverage(
+                in: CGRect(
+                    x: viewport.size.width
+                        - viewport.safeArea.trailing
+                        - RecordingGuideLayout.navigationOuterScreenEdge
+                        - RecordingGuideLayout.navigationControlDiameter,
+                    y: (viewport.size.height - RecordingGuideLayout.navigationControlDiameter) / 2,
+                    width: RecordingGuideLayout.navigationControlDiameter,
+                    height: RecordingGuideLayout.navigationControlDiameter
+                ),
+                image: image
+            )
         )
         XCTAssertGreaterThan(expectedPrimaryCoverage, 0.5)
-        XCTAssertLessThan(unprotectedPrimaryCoverage, 0.2)
+        XCTAssertLessThan(legacySafeAreaPrimaryCoverage, 0.2)
     }
 
     @MainActor

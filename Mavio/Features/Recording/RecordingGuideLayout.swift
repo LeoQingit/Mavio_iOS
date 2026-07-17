@@ -43,6 +43,32 @@ struct RecordingGuideViewport: Equatable, Sendable {
     }
 }
 
+enum RecordingLandscapePhysicalEdge {
+    case leading
+    case trailing
+}
+
+enum RecordingLandscapeEdgeLayout {
+    static let cameraSafeEdgeSpacing: CGFloat = 16
+    static let nonCameraScreenEdgeSpacing: CGFloat = 32
+
+    static func controlInset(
+        from edge: RecordingLandscapePhysicalEdge,
+        orientation: RecordingLandscapeOrientation,
+        safeAreaLeading: CGFloat,
+        safeAreaTrailing: CGFloat
+    ) -> CGFloat {
+        switch (orientation, edge) {
+        case (.landscapeRight, .leading):
+            safeAreaLeading + cameraSafeEdgeSpacing
+        case (.landscapeLeft, .trailing):
+            safeAreaTrailing + cameraSafeEdgeSpacing
+        case (.landscapeRight, .trailing), (.landscapeLeft, .leading):
+            nonCameraScreenEdgeSpacing
+        }
+    }
+}
+
 enum RecordingGuideLayout {
     static let referenceCanvas = CGSize(width: 812, height: 375)
     static let compactCanvas = CGSize(width: 667, height: 375)
@@ -151,7 +177,7 @@ enum RecordingGuideLayout {
 
     static func skipHitFrame(in viewport: RecordingGuideViewport) -> CGRect {
         CGRect(
-            x: viewport.size.width - viewport.safeArea.trailing - skipSafeTrailing - skipHitSize,
+            x: viewport.size.width - skipSafeTrailing - skipHitSize,
             y: viewport.safeArea.top + skipSafeTop - ((skipHitSize - skipLineHeight) / 2),
             width: skipHitSize,
             height: skipHitSize
@@ -159,11 +185,13 @@ enum RecordingGuideLayout {
     }
 
     static func backControlFrame(in viewport: RecordingGuideViewport) -> CGRect {
-        let cameraInset = viewport.landscapeOrientation == .landscapeLeft
-            ? viewport.safeArea.leading
-            : 0
-        return CGRect(
-            x: cameraInset + navigationOuterScreenEdge,
+        CGRect(
+            x: RecordingLandscapeEdgeLayout.controlInset(
+                from: .leading,
+                orientation: viewport.landscapeOrientation,
+                safeAreaLeading: viewport.safeArea.leading,
+                safeAreaTrailing: viewport.safeArea.trailing
+            ),
             y: (viewport.size.height - navigationControlDiameter) / 2,
             width: navigationControlDiameter,
             height: navigationControlDiameter
@@ -175,11 +203,15 @@ enum RecordingGuideLayout {
         in viewport: RecordingGuideViewport
     ) -> CGRect {
         let diameter = page.controls.primaryDiameter
-        let cameraInset = viewport.landscapeOrientation == .landscapeRight
-            ? viewport.safeArea.trailing
-            : 0
         return CGRect(
-            x: viewport.size.width - cameraInset - navigationOuterScreenEdge - diameter,
+            x: viewport.size.width
+                - RecordingLandscapeEdgeLayout.controlInset(
+                    from: .trailing,
+                    orientation: viewport.landscapeOrientation,
+                    safeAreaLeading: viewport.safeArea.leading,
+                    safeAreaTrailing: viewport.safeArea.trailing
+                )
+                - diameter,
             y: (viewport.size.height - diameter) / 2,
             width: diameter,
             height: diameter

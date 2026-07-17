@@ -182,6 +182,7 @@ struct RecordingGuideCrossfadeTransition<Content: View, Chrome: View>: View {
                 .opacity(presentation.contentOpacities.incoming)
             chrome(presentation)
         }
+        .ignoresSafeArea()
         .onAppear {
             guard progressOverride == nil else { return }
             withAnimation(.easeInOut(duration: transition.duration)) {

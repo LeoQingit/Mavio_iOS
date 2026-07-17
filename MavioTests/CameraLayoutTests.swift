@@ -8,66 +8,70 @@ import XCTest
 @MainActor
 final class CameraLayoutTests: XCTestCase {
     func testRenderModelIsTheViewSourceOfTruthForExactLandscapeFramesContentAndColors() {
-        let visualState = CameraVisualState(
-            previewOpacity: 1,
-            guidanceOpacity: 1,
-            showsInitializationSpinner: false,
-            showsClose: true,
-            recordControl: .idle
-        )
         let cases: [(RecordingLandscapeOrientation, CameraViewport, CGRect, CGRect)] = [
             (
                 .landscapeRight,
                 CameraViewport(
                     size: CGSize(width: 812, height: 375),
-                    safeArea: CameraSafeArea(top: 0, leading: 0, bottom: 21, trailing: 44)
+                    safeArea: CameraSafeArea(top: 0, leading: 44, bottom: 21, trailing: 0),
+                    landscapeOrientation: .landscapeRight
                 ),
                 CGRect(x: 24, y: 56, width: 44, height: 44),
-                CGRect(x: 676, y: 153.5, width: 68, height: 68)
+                CGRect(x: 712, y: 153.5, width: 68, height: 68)
             ),
             (
                 .landscapeLeft,
                 CameraViewport(
                     size: CGSize(width: 812, height: 375),
-                    safeArea: CameraSafeArea(top: 0, leading: 44, bottom: 21, trailing: 0)
+                    safeArea: CameraSafeArea(top: 0, leading: 0, bottom: 21, trailing: 44),
+                    landscapeOrientation: .landscapeLeft
                 ),
-                CGRect(x: 68, y: 56, width: 44, height: 44),
-                CGRect(x: 720, y: 153.5, width: 68, height: 68)
+                CGRect(x: 24, y: 56, width: 44, height: 44),
+                CGRect(x: 684, y: 153.5, width: 68, height: 68)
             ),
         ]
 
         for (orientation, viewport, closeFrame, recordFrame) in cases {
-            let render = CameraLayout.renderModel(in: viewport, visualState: visualState)
+            for recordControl in [CameraRecordControlVisual.idle, .active] {
+                let visualState = CameraVisualState(
+                    previewOpacity: 1,
+                    guidanceOpacity: 1,
+                    showsInitializationSpinner: false,
+                    showsClose: true,
+                    recordControl: recordControl
+                )
+                let render = CameraLayout.renderModel(in: viewport, visualState: visualState)
 
-            XCTAssertEqual(render.viewportFrame, CGRect(origin: .zero, size: viewport.size), "\(orientation)")
-            XCTAssertEqual(render.previewFrame, render.viewportFrame, "\(orientation)")
-            XCTAssertEqual(render.alignmentFrame, CGRect(x: 191, y: 179.5, width: 430, height: 16))
-            XCTAssertEqual(render.captionFrame, CGRect(x: 0, y: 229.5, width: 812, height: 17))
-            XCTAssertEqual(render.closeFrame, closeFrame, "\(orientation)")
-            XCTAssertEqual(render.recordFrame, recordFrame, "\(orientation)")
-            XCTAssertEqual(render.caption, "Align the near service line to sit just inside the box")
-            XCTAssertEqual(render.backgroundHex, 0x0C0C10)
-            XCTAssertEqual(render.entryMaskHex, 0x000000)
-            XCTAssertEqual(render.entryMaskOpacity, 0.8)
-            XCTAssertEqual(render.alignmentHex, 0x93E003)
-            XCTAssertEqual(render.alignmentStrokeWidth, 1)
-            XCTAssertEqual(render.alignmentFillOpacity, 0.1)
-            XCTAssertEqual(render.alignmentCornerRadius, 8)
-            XCTAssertEqual(render.captionFontSize, 14)
-            XCTAssertEqual(render.captionLineHeight, 17)
-            XCTAssertEqual(render.closeControlSize, 44)
-            XCTAssertEqual(render.closeIconSize, 18)
-            XCTAssertEqual(render.closeBackgroundHex, 0xD9D9D9)
-            XCTAssertEqual(render.closeBackgroundOpacity, 0.1)
-            XCTAssertEqual(render.recordControlSize, 68)
-            XCTAssertEqual(render.recordOuterStrokeWidth, 2)
-            XCTAssertEqual(render.recordIdleDiameter, 40)
-            XCTAssertEqual(render.recordActiveSize, 24)
-            XCTAssertEqual(render.recordActiveCornerRadius, 4)
-            XCTAssertEqual(render.recordActiveHex, 0xFF3B30)
-            XCTAssertEqual(render.spinnerSize, 32)
-            XCTAssertEqual(render.transitionDuration, 0.2)
-            XCTAssertEqual(render.visualState, visualState)
+                XCTAssertEqual(render.viewportFrame, CGRect(origin: .zero, size: viewport.size), "\(orientation) \(recordControl)")
+                XCTAssertEqual(render.previewFrame, render.viewportFrame, "\(orientation) \(recordControl)")
+                XCTAssertEqual(render.alignmentFrame, CGRect(x: 191, y: 179.5, width: 430, height: 16))
+                XCTAssertEqual(render.captionFrame, CGRect(x: 0, y: 229.5, width: 812, height: 17))
+                XCTAssertEqual(render.closeFrame, closeFrame, "\(orientation) \(recordControl)")
+                XCTAssertEqual(render.recordFrame, recordFrame, "\(orientation) \(recordControl)")
+                XCTAssertEqual(render.caption, "Align the near service line to sit just inside the box")
+                XCTAssertEqual(render.backgroundHex, 0x0C0C10)
+                XCTAssertEqual(render.entryMaskHex, 0x000000)
+                XCTAssertEqual(render.entryMaskOpacity, 0.8)
+                XCTAssertEqual(render.alignmentHex, 0x93E003)
+                XCTAssertEqual(render.alignmentStrokeWidth, 1)
+                XCTAssertEqual(render.alignmentFillOpacity, 0.1)
+                XCTAssertEqual(render.alignmentCornerRadius, 8)
+                XCTAssertEqual(render.captionFontSize, 14)
+                XCTAssertEqual(render.captionLineHeight, 17)
+                XCTAssertEqual(render.closeControlSize, 44)
+                XCTAssertEqual(render.closeIconSize, 18)
+                XCTAssertEqual(render.closeBackgroundHex, 0xD9D9D9)
+                XCTAssertEqual(render.closeBackgroundOpacity, 0.1)
+                XCTAssertEqual(render.recordControlSize, 68)
+                XCTAssertEqual(render.recordOuterStrokeWidth, 2)
+                XCTAssertEqual(render.recordIdleDiameter, 40)
+                XCTAssertEqual(render.recordActiveSize, 24)
+                XCTAssertEqual(render.recordActiveCornerRadius, 4)
+                XCTAssertEqual(render.recordActiveHex, 0xFF3B30)
+                XCTAssertEqual(render.spinnerSize, 32)
+                XCTAssertEqual(render.transitionDuration, 0.2)
+                XCTAssertEqual(render.visualState, visualState)
+            }
         }
     }
 
@@ -492,12 +496,14 @@ final class CameraLayoutTests: XCTestCase {
         case .landscapeLeft:
             CameraViewport(
                 size: viewportSize,
-                safeArea: CameraSafeArea(top: 0, leading: 44, bottom: 21, trailing: 0)
+                safeArea: CameraSafeArea(top: 0, leading: 0, bottom: 21, trailing: 44),
+                landscapeOrientation: .landscapeLeft
             )
         case .landscapeRight:
             CameraViewport(
                 size: viewportSize,
-                safeArea: CameraSafeArea(top: 0, leading: 0, bottom: 21, trailing: 44)
+                safeArea: CameraSafeArea(top: 0, leading: 44, bottom: 21, trailing: 0),
+                landscapeOrientation: .landscapeRight
             )
         }
     }
