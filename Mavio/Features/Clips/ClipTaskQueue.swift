@@ -80,16 +80,12 @@ final class ClipTaskQueue {
     private let resolveItems: ItemResolver
     @ObservationIgnored private var executionTask: Task<Void, Never>?
     @ObservationIgnored private var executionID: UUID?
+    @ObservationIgnored private var isCancellingActiveExecution = false
 
     private(set) var activeBatch: ClipTaskBatch?
     private(set) var pendingBatches: [ClipTaskBatch] = []
     private(set) var failedBatch: ClipTaskBatch?
     var onEvent: EventHandler?
-
-    init(executor: some ClipTaskExecuting) {
-        self.executor = executor
-        resolveItems = Self.placeholderItems
-    }
 
     init(executor: some ClipTaskExecuting, resolveItems: @escaping ItemResolver) {
         self.executor = executor
@@ -126,28 +122,32 @@ final class ClipTaskQueue {
     }
 
     func stopCurrent() async {
-        guard let activeBatch else {
-            startNextIfPossible()
-            return
-        }
+        guard let activeBatch, !isCancellingActiveExecution else { return }
 
-        invalidateActiveExecution()
+        invalidateActiveCompletion()
+        isCancellingActiveExecution = true
         emit(.batchStopped(activeBatch.id))
         await executor.cancelCurrent()
+        completeActiveCancellation()
         startNextIfPossible()
     }
 
     func stopAll() async {
-        let stoppedBatch = activeBatch
-        invalidateActiveExecution()
         pendingBatches.removeAll()
         failedBatch = nil
 
-        if let stoppedBatch {
-            emit(.batchStopped(stoppedBatch.id))
-            await executor.cancelCurrent()
+        guard let activeBatch else {
+            startNextIfPossible()
+            return
         }
-        emit(.idle)
+        guard !isCancellingActiveExecution else { return }
+
+        invalidateActiveCompletion()
+        isCancellingActiveExecution = true
+        emit(.batchStopped(activeBatch.id))
+        await executor.cancelCurrent()
+        completeActiveCancellation()
+        startNextIfPossible()
     }
 
     private func containsDuplicate(of batch: ClipTaskBatch) -> Bool {
@@ -158,7 +158,7 @@ final class ClipTaskQueue {
     }
 
     private func startNextIfPossible() {
-        guard activeBatch == nil, failedBatch == nil else { return }
+        guard activeBatch == nil, failedBatch == nil, !isCancellingActiveExecution else { return }
 
         while !pendingBatches.isEmpty {
             let queuedBatch = pendingBatches.removeFirst()
@@ -237,26 +237,18 @@ final class ClipTaskQueue {
         return batch.clipIDs.filter { failedIDSet.contains($0) }
     }
 
-    private func invalidateActiveExecution() {
+    private func invalidateActiveCompletion() {
         executionTask?.cancel()
         executionTask = nil
         executionID = nil
+    }
+
+    private func completeActiveCancellation() {
         activeBatch = nil
+        isCancellingActiveExecution = false
     }
 
     private func emit(_ event: ClipTaskQueueEvent) {
         onEvent?(event)
-    }
-
-    private static func placeholderItems(ids: [UUID]) -> [ClipTaskItem] {
-        ids.enumerated().map { index, id in
-            .init(
-                clipID: id,
-                displayOrder: index,
-                title: "",
-                duration: 0,
-                thumbnailURL: nil
-            )
-        }
     }
 }

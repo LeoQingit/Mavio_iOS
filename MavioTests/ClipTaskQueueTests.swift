@@ -6,7 +6,7 @@ import XCTest
 final class ClipTaskQueueTests: XCTestCase {
     func testFIFOAndExactDuplicateSuppression() async throws {
         let executor = ControlledClipTaskExecutor()
-        let queue = ClipTaskQueue(executor: executor)
+        let queue = Self.makeQueue(executor: executor)
         let ids = [UUID(), UUID()]
 
         XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: ids)))
@@ -25,7 +25,7 @@ final class ClipTaskQueueTests: XCTestCase {
 
     func testExactDuplicateSuppressionIncludesFailedBatch() async throws {
         let executor = ControlledClipTaskExecutor()
-        let queue = ClipTaskQueue(executor: executor)
+        let queue = Self.makeQueue(executor: executor)
         let ids = [UUID(), UUID()]
 
         XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: ids)))
@@ -52,7 +52,7 @@ final class ClipTaskQueueTests: XCTestCase {
         let missing = UUID()
         let second = UUID()
         let executor = ControlledClipTaskExecutor()
-        let queue = ClipTaskQueue(executor: executor) { _ in
+        let queue = Self.makeQueue(executor: executor) { _ in
             [
                 Self.item(id: first, displayOrder: 20),
                 Self.item(id: second, displayOrder: 10)
@@ -68,7 +68,7 @@ final class ClipTaskQueueTests: XCTestCase {
 
     func testEmptyRevalidatedBatchSkipsWithoutExecuting() async throws {
         let executor = ControlledClipTaskExecutor()
-        let queue = ClipTaskQueue(executor: executor, resolveItems: { _ in [] })
+        let queue = Self.makeQueue(executor: executor) { _ in [] }
 
         XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: [UUID()])))
         try await waitUntil { !queue.hasWork }
@@ -79,7 +79,7 @@ final class ClipTaskQueueTests: XCTestCase {
     func testStitchWithFewerThanTwoRevalidatedItemsSkipsWithoutExecuting() async throws {
         let survivingID = UUID()
         let executor = ControlledClipTaskExecutor()
-        let queue = ClipTaskQueue(executor: executor) { _ in
+        let queue = Self.makeQueue(executor: executor) { _ in
             [Self.item(id: survivingID, displayOrder: 1)]
         }
 
@@ -87,6 +87,65 @@ final class ClipTaskQueueTests: XCTestCase {
         try await waitUntil { !queue.hasWork }
 
         XCTAssertTrue(executor.startedBatches.isEmpty)
+    }
+
+    func testStopCurrentRetainsActiveReservationUntilCancellationCompletes() async throws {
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        let firstIDs = [UUID(), UUID()]
+        let secondIDs = [UUID(), UUID()]
+        let thirdIDs = [UUID(), UUID()]
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: firstIDs)))
+        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: secondIDs)))
+        try await waitUntil { executor.startedBatches.count == 1 }
+
+        let stopTask = Task { await queue.stopCurrent() }
+        try await waitUntil { executor.isCancelling }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .stitch, clipIDs: thirdIDs)))
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download])
+        XCTAssertEqual(queue.activeBatch?.operation, .download)
+
+        await executor.finishCancellation()
+        await stopTask.value
+        try await waitUntil { executor.startedBatches.count == 2 }
+
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .delete])
+    }
+
+    func testStopAllRetainsActiveReservationUntilCancellationCompletes() async throws {
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        let firstIDs = [UUID(), UUID()]
+        let nextIDs = [UUID(), UUID()]
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: firstIDs)))
+        try await waitUntil { executor.startedBatches.count == 1 }
+
+        let stopTask = Task { await queue.stopAll() }
+        try await waitUntil { executor.isCancelling }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: nextIDs)))
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download])
+        XCTAssertEqual(queue.activeBatch?.operation, .download)
+
+        await executor.finishCancellation()
+        await stopTask.value
+        try await waitUntil { executor.startedBatches.count == 2 }
+
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .delete])
+    }
+
+    private static func makeQueue(
+        executor: ControlledClipTaskExecutor,
+        resolveItems: @escaping ClipTaskQueue.ItemResolver = { ids in
+            ids.enumerated().map { index, id in
+                item(id: id, displayOrder: index)
+            }
+        }
+    ) -> ClipTaskQueue {
+        ClipTaskQueue(executor: executor, resolveItems: resolveItems)
     }
 
     private static func item(id: UUID, displayOrder: Int) -> ClipTaskItem {
@@ -124,9 +183,11 @@ private final class ControlledClipTaskExecutor: ClipTaskExecuting {
     }
 
     private var activeExecutions: [ActiveExecution] = []
+    private var cancellationContinuation: CheckedContinuation<Void, Never>?
 
     private(set) var startedBatches: [ClipTaskBatch] = []
     private(set) var startedItems: [[ClipTaskItem]] = []
+    private(set) var isCancelling = false
 
     func execute(
         batch: ClipTaskBatch,
@@ -143,10 +204,22 @@ private final class ControlledClipTaskExecutor: ClipTaskExecuting {
 
     func cancelCurrent() async {
         guard !activeExecutions.isEmpty else { return }
+        isCancelling = true
+        await withCheckedContinuation { continuation in
+            cancellationContinuation = continuation
+        }
+        isCancelling = false
+
         let active = activeExecutions.removeFirst()
         active.continuation.resume(
             returning: .init(succeededIDs: [], failedIDs: [])
         )
+    }
+
+    func finishCancellation() async {
+        let continuation = cancellationContinuation
+        cancellationContinuation = nil
+        continuation?.resume()
     }
 
     func finishActive(succeeded: [UUID]? = nil, failed: [UUID] = []) async {
