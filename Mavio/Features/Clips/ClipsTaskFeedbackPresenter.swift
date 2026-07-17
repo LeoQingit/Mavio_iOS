@@ -113,6 +113,7 @@ final class ClipsTaskFeedbackPresenter {
     @ObservationIgnored private var cardGeneration: UInt = 0
     @ObservationIgnored private var minimumCardHoldSatisfied = false
     @ObservationIgnored private var pendingTerminal: PendingCardTerminal?
+    @ObservationIgnored private var itemsByOriginalBatchID: [UUID: [UUID: ClipTaskItem]] = [:]
 
     private(set) var card: ClipsTaskCardState?
     private(set) var toast: ClipsToastState?
@@ -212,11 +213,18 @@ final class ClipsTaskFeedbackPresenter {
         isContentObscured = false
         minimumCardHoldSatisfied = false
         pendingTerminal = nil
+        itemsByOriginalBatchID.removeAll()
     }
 
     private func showActiveCard(for batch: ClipTaskBatch, item: ClipTaskItem) {
         cardRemovalTask?.cancel()
         cardRemovalTask = nil
+        if let currentCard = card,
+           currentCard.phase == .failed,
+           currentCard.batch.originalBatchID != batch.originalBatchID {
+            itemsByOriginalBatchID[currentCard.batch.originalBatchID] = nil
+        }
+        remember(item, for: batch)
 
         let nextCard = makeCard(batch: batch, item: item, progress: 0, phase: .active)
         if card == nil {
@@ -241,6 +249,7 @@ final class ClipsTaskFeedbackPresenter {
               currentCard.phase == .active
         else { return }
 
+        remember(item, for: batch)
         card = makeCard(batch: batch, item: item, progress: progress, phase: .active)
         beginCardContentCrossfade()
     }
@@ -270,6 +279,7 @@ final class ClipsTaskFeedbackPresenter {
 
     private func handleSuccess(for batch: ClipTaskBatch) {
         guard card?.batch.id == batch.id else { return }
+        itemsByOriginalBatchID[batch.originalBatchID] = nil
         pendingTerminal = .success(
             batchID: batch.id,
             toast: .success(ClipsTaskCopy.success(for: batch.operation))
@@ -285,19 +295,25 @@ final class ClipsTaskFeedbackPresenter {
         pendingTerminal = nil
         cardRemovalTask?.cancel()
         cardRemovalTask = nil
-        card = makeCard(batch: batch, item: currentCard.item, progress: currentCard.progress, phase: .failed)
+        let failedItem = batch.clipIDs.lazy.compactMap {
+            self.itemsByOriginalBatchID[batch.originalBatchID]?[$0]
+        }.first ?? currentCard.item
+        card = makeCard(batch: batch, item: failedItem, progress: currentCard.progress, phase: .failed)
         beginCardContentCrossfade()
         showToast(.failure(ClipsTaskCopy.failure(for: batch.operation)))
     }
 
     private func handleStop(for batchID: UUID) {
-        guard card?.batch.id == batchID else { return }
+        guard let card, card.batch.id == batchID else { return }
+        itemsByOriginalBatchID[card.batch.originalBatchID] = nil
         pendingTerminal = .silentRemoval(batchID: batchID)
         resolvePendingTerminalIfReady()
     }
 
     private func handleIdle() {
-        guard card?.phase == .failed, let batchID = card?.batch.id else { return }
+        guard let card, card.phase == .failed else { return }
+        let batchID = card.batch.id
+        itemsByOriginalBatchID[card.batch.originalBatchID] = nil
         pendingTerminal = .silentRemoval(batchID: batchID)
         resolvePendingTerminalIfReady()
     }
@@ -438,6 +454,10 @@ final class ClipsTaskFeedbackPresenter {
             progress: min(max(progress, 0), 1),
             phase: phase
         )
+    }
+
+    private func remember(_ item: ClipTaskItem, for batch: ClipTaskBatch) {
+        itemsByOriginalBatchID[batch.originalBatchID, default: [:]][item.clipID] = item
     }
 
     private func isCurrent(_ lifecycleGeneration: UInt) -> Bool {

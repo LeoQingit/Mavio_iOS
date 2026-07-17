@@ -156,6 +156,33 @@ final class ClipTaskQueueTests: XCTestCase {
         XCTAssertEqual(progressEvents, [0.32, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.9])
     }
 
+    func testMultiClipProgressJumpEmitsEveryCrossedItemAtItsBoundary() async throws {
+        let ids = [UUID(), UUID(), UUID()]
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        var events: [ClipTaskQueueEvent] = []
+        queue.onEvent = { events.append($0) }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: ids)))
+        try await waitUntil { executor.startedBatches.count == 1 }
+
+        await executor.reportProgress(0.2)
+        await executor.reportProgress(0.9)
+
+        let itemChanges = events.compactMap { event -> (UUID, Double)? in
+            guard case let .itemChanged(_, item, progress) = event else { return nil }
+            return (item.clipID, progress)
+        }
+        let progressEvents = events.compactMap { event -> Double? in
+            guard case let .progress(_, progress) = event else { return nil }
+            return progress
+        }
+
+        XCTAssertEqual(itemChanges.map(\.0), [ids[1], ids[2]])
+        XCTAssertEqual(itemChanges.map(\.1), [1.0 / 3.0, 2.0 / 3.0])
+        XCTAssertEqual(progressEvents, [0.2, 0.9])
+    }
+
     func testStopCurrentWhilePreExecutorGateIsBlockedSkipsStoppedBatchAndStartsNext() async throws {
         let firstID = UUID()
         let secondID = UUID()
@@ -302,6 +329,28 @@ final class ClipTaskQueueTests: XCTestCase {
         await executor.finishActive()
         try await waitUntil { executor.startedBatches.count == 3 }
         XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .download, .delete])
+    }
+
+    func testQueueFailurePresentsFirstFailedClipAfterLaterItemsWereProcessed() async throws {
+        let ids = [UUID(), UUID(), UUID()]
+        let items = ids.enumerated().map { index, id in
+            Self.item(id: id, displayOrder: index)
+        }
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor) { _ in items }
+        let presenter = ClipsTaskFeedbackPresenter()
+        queue.onEvent = { presenter.consume($0) }
+        defer { presenter.clear() }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: ids)))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        await executor.reportProgress(0.9)
+        await executor.finishActive(succeeded: [ids[1], ids[2]], failed: [ids[0]])
+        try await waitUntil { queue.failedBatch != nil }
+
+        XCTAssertEqual(presenter.card?.phase, .failed)
+        XCTAssertEqual(presenter.card?.item.clipID, ids[0])
+        XCTAssertEqual(presenter.card?.batch.clipIDs, [ids[0]])
     }
 
     func testStitchStartPublishesFirstItemAndAggregateSelectionPresentation() async throws {

@@ -239,8 +239,11 @@ final class ClipTaskQueue {
         if batch.operation != .stitch, items.count > 1 {
             let currentItemIndex = min(Int(normalizedProgress * Double(items.count)), items.count - 1)
             if currentItemIndex > activeItemIndex {
-                activeItemIndex = currentItemIndex
-                emit(.itemChanged(batch, items[currentItemIndex], normalizedProgress))
+                for itemIndex in (activeItemIndex + 1)...currentItemIndex {
+                    activeItemIndex = itemIndex
+                    let boundaryProgress = Double(itemIndex) / Double(items.count)
+                    emit(.itemChanged(batch, items[itemIndex], boundaryProgress))
+                }
             }
         }
         emit(.progress(batch.id, normalizedProgress))
