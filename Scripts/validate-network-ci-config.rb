@@ -137,6 +137,7 @@ IOS_APP_NETWORK_WIRING_REQUIRED_TESTS = [
   "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureDoesNotLoseInvalidationDuringGenerationCapture()",
   "testAppAuthSessionCoordinatorCloseThenRefreshFailurePreservesCurrentSessionState()",
   "testCloseBeforeSessionRetirementWriteBoundaryPreservesReplacementSession()",
+  "testCancelledBeginAuthSessionCommitRevokesPendingAuthorizationAfterRetirement()",
   "testPrecancelledAuthSessionCommitRejectsStoreAdmission()",
   "testAuthSessionCommitCancellationBeforeStoreAdmissionRevokesPendingCommit()",
   "testAuthSessionCommitCancellationAfterStoreAdmissionCompletesExactlyOnce()",

@@ -1073,6 +1073,7 @@ final class NetworkWiringTests: XCTestCase {
 
     func testBeginAuthSessionCommitFacadeRemainsNonthrowing() throws {
         let source = try appNetworkClientSource()
+        let body = try XCTUnwrap(source.staticFunctionBody(named: "beginAuthSessionCommit"))
 
         XCTAssertTrue(source.contains(
             "public static func beginAuthSessionCommit() async -> UInt64"
@@ -1080,6 +1081,8 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertFalse(source.contains(
             "public static func beginAuthSessionCommit() async throws -> UInt64"
         ))
+        XCTAssertTrue(body.matches(#"try\?\s+await"#))
+        XCTAssertTrue(body.matches(#"\?\?\s*0"#))
     }
 
     func testCommitAuthSessionRejectsReservedZeroGenerationAtCoordinatorBoundary() throws {
@@ -2477,6 +2480,80 @@ final class NetworkWiringTests: XCTestCase {
         let snapshot = await userCore.currentTokenSnapshot()
         XCTAssertEqual(snapshot.token?.token, "replacement-token")
         XCTAssertFalse(snapshot.loginRequired)
+        await userCore.clearSession()
+    }
+
+    func testCancelledBeginAuthSessionCommitRevokesPendingAuthorizationAfterRetirement() async throws {
+        let userCore = UserCore.shared
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "account-a-token"))
+        await userCore.update(user: User(id: "account-a-user"))
+        let generationBeforeRetirement = await userCore.sessionGeneration()
+        let retirementFinished = AsyncGate()
+        let releaseBegin = AsyncGate()
+        let coordinator = AppAuthSessionCoordinator(
+            userCore: userCore,
+            afterSessionRetirementForTesting: {
+                await retirementFinished.open()
+                await Task.detached { await releaseBegin.wait() }.value
+            }
+        ) {
+            jwtDetail(token: "unused-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+        }
+        let beginLogin = Task<UInt64, Error> {
+            try await coordinator.beginAuthSessionCommit()
+        }
+
+        guard await XCTAssertGateOpens(
+            retirementFinished,
+            "Timed out waiting for login begin to retire the current session."
+        ) else {
+            beginLogin.cancel()
+            await releaseBegin.open()
+            _ = await beginLogin.result
+            await userCore.clearSession()
+            return
+        }
+        beginLogin.cancel()
+        await releaseBegin.open()
+
+        await XCTAssertThrowsErrorAsync({
+            _ = try await beginLogin.value
+        }) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        let retiredGeneration = await userCore.sessionGeneration()
+        let retiredSnapshot = await userCore.currentTokenSnapshot()
+        let retiredUser = await userCore.currentUser()
+        let replacementLease = try coordinator.acquireNetworkRequestEpochLease()
+        replacementLease.finish()
+
+        XCTAssertEqual(retiredGeneration, generationBeforeRetirement + 1)
+        XCTAssertNil(retiredSnapshot.token)
+        XCTAssertNil(retiredUser)
+        XCTAssertTrue(retiredSnapshot.loginRequired)
+        XCTAssertEqual(replacementLease.epoch.rawValue, 1)
+
+        let leakedGenerationDidCommit = await Task.detached {
+            await coordinator.commitAuthSession(
+                jwtDetail(token: "must-not-commit", expiresAtUnixSeconds: 4_102_444_800),
+                expectedSessionGeneration: retiredGeneration
+            )
+        }.value
+        let snapshotAfterRejectedCommit = await userCore.currentTokenSnapshot()
+        XCTAssertFalse(leakedGenerationDidCommit)
+        XCTAssertNil(snapshotAfterRejectedCommit.token)
+        XCTAssertTrue(snapshotAfterRejectedCommit.loginRequired)
+
+        let freshGeneration = try await coordinator.beginAuthSessionCommit()
+        let freshDidCommit = await coordinator.commitAuthSession(
+            jwtDetail(token: "account-b-token", expiresAtUnixSeconds: 4_102_444_800),
+            expectedSessionGeneration: freshGeneration
+        )
+        let freshSnapshot = await userCore.currentTokenSnapshot()
+        XCTAssertTrue(freshDidCommit)
+        XCTAssertEqual(freshSnapshot.token?.token, "account-b-token")
+        XCTAssertFalse(freshSnapshot.loginRequired)
         await userCore.clearSession()
     }
 

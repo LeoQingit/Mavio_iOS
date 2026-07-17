@@ -721,6 +721,7 @@ assert_ios_app_coverage_xctest_executed() {
           "testAppAuthSessionCoordinatorOverlappingPublicRefreshFailureDoesNotLoseInvalidationDuringGenerationCapture()" => false,
           "testAppAuthSessionCoordinatorCloseThenRefreshFailurePreservesCurrentSessionState()" => false,
           "testCloseBeforeSessionRetirementWriteBoundaryPreservesReplacementSession()" => false,
+          "testCancelledBeginAuthSessionCommitRevokesPendingAuthorizationAfterRetirement()" => false,
           "testPrecancelledAuthSessionCommitRejectsStoreAdmission()" => false,
           "testAuthSessionCommitCancellationBeforeStoreAdmissionRevokesPendingCommit()" => false,
           "testAuthSessionCommitCancellationAfterStoreAdmissionCompletesExactlyOnce()" => false,

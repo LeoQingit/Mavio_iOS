@@ -734,6 +734,17 @@ actor AppAuthSessionCoordinator:
         ) else {
             throw CancellationError()
         }
+        if Task.isCancelled {
+            if let pendingAuthSessionCommit,
+               pendingAuthSessionCommit.generation == retiredSession.sessionGeneration {
+                revokePendingAuthSessionCommit(
+                    matchingGeneration: pendingAuthSessionCommit.generation,
+                    epoch: pendingAuthSessionCommit.epoch,
+                    authorization: pendingAuthSessionCommit.authorization
+                )
+            }
+            throw CancellationError()
+        }
         return retiredSession.sessionGeneration
     }
 
