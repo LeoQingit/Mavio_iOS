@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum MavioToastAnchor {
     case screenBottom
@@ -19,8 +20,6 @@ enum MavioToastStyle: Equatable, Sendable {
 }
 
 struct MavioToastPresentation {
-    static let cardIdentifierPrefix = "mavio.toast.card"
-
     let style: MavioToastStyle
     let iconAssetName: String
     let fillHex: UInt32
@@ -50,9 +49,26 @@ struct MavioToastPresentation {
         textLineHeight = MavioToastLayout.lineHeight
         textLineLimit = 1
     }
+}
 
-    var cardIdentifier: String {
-        "\(Self.cardIdentifierPrefix).\(iconAssetName)"
+private struct MavioToastIcon: UIViewRepresentable {
+    let assetName: String
+
+    func makeUIView(context: Context) -> UIImageView {
+        let imageView = UIImageView()
+        imageView.contentMode = .scaleAspectFit
+        imageView.isAccessibilityElement = false
+        update(imageView)
+        return imageView
+    }
+
+    func updateUIView(_ imageView: UIImageView, context: Context) {
+        update(imageView)
+    }
+
+    private func update(_ imageView: UIImageView) {
+        imageView.image = UIImage(named: assetName)
+        imageView.accessibilityIdentifier = "mavio.toast.icon.\(assetName)"
     }
 }
 
@@ -112,9 +128,7 @@ struct MavioToastView: View {
         let presentation = presentation
 
         HStack(spacing: MavioToastLayout.iconTextSpacing) {
-            Image(presentation.iconAssetName)
-                .resizable()
-                .scaledToFit()
+            MavioToastIcon(assetName: presentation.iconAssetName)
                 .frame(
                     width: MavioToastLayout.iconSize,
                     height: MavioToastLayout.iconSize
@@ -146,6 +160,5 @@ struct MavioToastView: View {
                     y: presentation.shadowOffset.height
                 )
         }
-        .accessibilityIdentifier(presentation.cardIdentifier)
     }
 }

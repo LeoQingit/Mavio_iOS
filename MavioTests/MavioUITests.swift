@@ -193,7 +193,7 @@ final class MavioUITests: XCTestCase {
     }
 
     @MainActor
-    func testHostedToastsExposeStyleSpecificSemanticIconAssets() {
+    func testHostedToastsExposeStyleSpecificSemanticIconAssets() throws {
         for style in [MavioToastStyle.warning, .success] {
             let toast = MavioToastView(text: "Recording Failed", style: style)
             let host = UIHostingController(rootView: toast)
@@ -203,14 +203,16 @@ final class MavioUITests: XCTestCase {
             defer { window.isHidden = true }
             host.view.layoutIfNeeded()
 
-            XCTAssertEqual(toast.presentation.iconAssetName, style.assetName)
-            XCTAssertTrue(
-                containsAccessibilityIdentifier(
-                    toast.presentation.cardIdentifier,
+            let icon = try XCTUnwrap(
+                imageView(
+                    withAccessibilityIdentifier: "mavio.toast.icon.\(style.assetName)",
                     in: host.view
-                ),
-                "Expected hosted accessibility tree to contain \(toast.presentation.cardIdentifier); elements: \(host.view.accessibilityElements ?? [])"
+                )
             )
+            let actualImage = try XCTUnwrap(icon.image)
+            let expectedImage = try XCTUnwrap(UIImage(named: style.assetName))
+
+            XCTAssertEqual(actualImage.pngData(), expectedImage.pngData())
         }
     }
 
@@ -218,10 +220,10 @@ final class MavioUITests: XCTestCase {
     func testToastPresentationEnforcesOneLineAndFixedStyleContract() {
         let presentation = MavioToastView(text: "Recording Failed", style: .warning).presentation
 
-        XCTAssertEqual(presentation.fillHex, MavioUI.Colors.toastFillHex)
+        XCTAssertEqual(presentation.fillHex, 0x212126)
         XCTAssertEqual(presentation.borderWidth, 1)
-        XCTAssertEqual(presentation.borderOpacity, MavioUI.Colors.toastBorderOpacity)
-        XCTAssertEqual(presentation.shadowOpacity, MavioUI.Colors.toastShadowOpacity)
+        XCTAssertEqual(presentation.borderOpacity, 0.05)
+        XCTAssertEqual(presentation.shadowOpacity, 0.16)
         XCTAssertEqual(presentation.shadowOffset, CGSize(width: 0, height: 8))
         XCTAssertEqual(presentation.shadowRadius, 16)
         XCTAssertEqual(presentation.textLineHeight, 16)
@@ -771,27 +773,18 @@ final class MavioUITests: XCTestCase {
         view is UIScrollView || view.subviews.contains(where: containsScrollView)
     }
 
-    private func containsAccessibilityIdentifier(_ identifier: String, in view: UIView) -> Bool {
-        if view.accessibilityIdentifier == identifier {
-            return true
+    private func imageView(
+        withAccessibilityIdentifier identifier: String,
+        in view: UIView
+    ) -> UIImageView? {
+        if let imageView = view as? UIImageView,
+           imageView.accessibilityIdentifier == identifier {
+            return imageView
         }
 
-        if let elements = view.accessibilityElements {
-            for element in elements {
-                if let element = element as? UIAccessibilityIdentification,
-                   element.accessibilityIdentifier == identifier {
-                    return true
-                }
-                if let element = element as? NSObject,
-                   element.value(forKey: "accessibilityIdentifier") as? String == identifier {
-                    return true
-                }
-            }
-        }
-
-        return view.subviews.contains {
-            self.containsAccessibilityIdentifier(identifier, in: $0)
-        }
+        return view.subviews.lazy.compactMap {
+            self.imageView(withAccessibilityIdentifier: identifier, in: $0)
+        }.first
     }
 
     func testAppFontsAreRegisteredInInfoPlist() throws {
