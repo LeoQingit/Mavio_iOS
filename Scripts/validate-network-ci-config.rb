@@ -162,6 +162,7 @@ IOS_PACKAGE_REQUIRED_SWIFT_TEST_FILTERS = [
   "NetworkPipelineTests/testEpochRetirementDuringRetrySleepPreventsNextAttempt",
   "NetworkPipelineTests/testEpochRetirementDuringNonCooperativeDecodeDiscardsResult",
   "NetworkPipelineTests/testEpochStaleTerminalFailureGateDoesNotClearReplacementSession",
+  "NetworkPipelineTests/testEpochRetirementFromTerminalProgressObserverDoesNotDiscardCommittedResult",
   "NetworkRequestEpochLeaseTests/testSendSuccessAcquiresAndFinishesLease",
   "NetworkRequestEpochLeaseTests/testPreCancelledSendDoesNotAdmitEpochOperationAuthOrTransport",
   "NetworkRequestEpochLeaseTests/testPreCancelledClosedClientSendThrowsCancellationBeforeAdmission",
