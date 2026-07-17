@@ -28,7 +28,7 @@ extension RecordingGuidePage {
                 showsClose: true,
                 showsSkip: true,
                 showsBack: false,
-                primaryAssetName: MavioUI.Assets.recordingTripodNext,
+                primaryAssetName: MavioUI.Assets.recordingGuideNext,
                 primaryDiameter: RecordingGuideLayout.navigationControlDiameter,
                 primaryIconSize: RecordingGuideLayout.navigationIconSize
             )

@@ -798,7 +798,7 @@ final class RecordingIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.directory.path))
     }
 
-    func testToastExpiresAtTwoSecondsAndNewRecordingRouteCancelsStaleToast() async {
+    func testToastDismissalIncludesFadeInPlusTwoVisibleSecondsAndRouteCancelsStaleToast() async {
         let toastSleeper = RecordingIntegrationToastSleeper()
         let harness = makeHarness(
             decision: .showGuide,
@@ -810,7 +810,7 @@ final class RecordingIntegrationTests: XCTestCase {
         await toastSleeper.waitUntilScheduled()
         XCTAssertEqual(harness.integration.presentedToast, CameraToast.recordingStopped.rawValue)
         let durations = await toastSleeper.scheduledDurations()
-        XCTAssertEqual(durations, [.seconds(2)])
+        XCTAssertEqual(durations, [.milliseconds(2_200)])
 
         await toastSleeper.expire()
         for _ in 0..<100 where harness.integration.presentedToast != nil { await Task.yield() }
@@ -842,9 +842,41 @@ final class RecordingIntegrationTests: XCTestCase {
             CameraToast.recordingFailed.rawValue
         )
         let durations = await toastSleeper.scheduledDurations()
-        XCTAssertEqual(durations, [.seconds(2)])
+        XCTAssertEqual(durations, [.milliseconds(2_200)])
 
         await toastSleeper.expire()
+        for _ in 0..<100 where harness.integration.presentedToast != nil {
+            await Task.yield()
+        }
+        XCTAssertNil(harness.integration.presentedToast)
+    }
+
+    func testReplacingToastCancelsFirstDismissalAndStartsTheFullLifetimeAgain() async {
+        let toastSleeper = RecordingIntegrationToastSleeper()
+        let harness = makeHarness(
+            decision: .showGuide,
+            configuration: integrationConfiguration(.hevc1080p30CBR),
+            toastSleep: { duration in try await toastSleeper.sleep(duration: duration) }
+        )
+
+        harness.integration.present(.recordingStopped)
+        await toastSleeper.waitUntilScheduled(count: 1)
+        harness.integration.present(CameraToast.recordingFailed)
+        await toastSleeper.waitUntilScheduled(count: 2)
+        for _ in 0..<100 where await toastSleeper.cancellationCount() == 0 {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(
+            harness.integration.presentedToast,
+            CameraToast.recordingFailed.rawValue
+        )
+        let durations = await toastSleeper.scheduledDurations()
+        let cancellationCount = await toastSleeper.cancellationCount()
+        XCTAssertEqual(durations, [.milliseconds(2_200), .milliseconds(2_200)])
+        XCTAssertEqual(cancellationCount, 1)
+
+        await toastSleeper.expireLatest()
         for _ in 0..<100 where harness.integration.presentedToast != nil {
             await Task.yield()
         }
@@ -1416,36 +1448,48 @@ private actor RecordingIntegrationAsyncGate {
 
 private actor RecordingIntegrationToastSleeper {
     private var durations: [Duration] = []
-    private var scheduledWaiters: [CheckedContinuation<Void, Never>] = []
-    private var continuation: CheckedContinuation<Void, any Error>?
+    private var scheduledWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var continuations: [Int: CheckedContinuation<Void, any Error>] = [:]
+    private var nextID = 0
+    private var cancellations = 0
 
     func sleep(duration: Duration) async throws {
+        let id = nextID
+        nextID += 1
         durations.append(duration)
-        let waiters = scheduledWaiters
-        scheduledWaiters.removeAll()
-        waiters.forEach { $0.resume() }
+        let readyWaiters = scheduledWaiters.filter { durations.count >= $0.count }
+        scheduledWaiters.removeAll { durations.count >= $0.count }
+        readyWaiters.forEach { $0.continuation.resume() }
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation = $0 }
+            try await withCheckedThrowingContinuation { continuations[id] = $0 }
         } onCancel: {
-            Task { await self.cancel() }
+            Task { await self.cancel(id: id) }
         }
     }
 
-    func waitUntilScheduled() async {
-        if continuation != nil { return }
-        await withCheckedContinuation { scheduledWaiters.append($0) }
+    func waitUntilScheduled(count: Int = 1) async {
+        if durations.count >= count { return }
+        await withCheckedContinuation { scheduledWaiters.append((count, $0)) }
     }
 
     func scheduledDurations() -> [Duration] { durations }
+    func cancellationCount() -> Int { cancellations }
 
     func expire() {
-        continuation?.resume()
-        continuation = nil
+        expireLatest()
     }
 
-    private func cancel() {
-        continuation?.resume(throwing: CancellationError())
-        continuation = nil
+    func expireLatest() {
+        guard let id = continuations.keys.max(), let continuation = continuations.removeValue(forKey: id) else {
+            return
+        }
+        continuation.resume()
+    }
+
+    private func cancel(id: Int) {
+        guard let continuation = continuations.removeValue(forKey: id) else { return }
+        cancellations += 1
+        continuation.resume(throwing: CancellationError())
     }
 }
 

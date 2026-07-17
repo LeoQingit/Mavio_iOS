@@ -674,7 +674,8 @@ final class RecordingIntegrationController {
     typealias LifecycleAction = @MainActor () -> Void
     typealias ToastSleep = @Sendable (Duration) async throws -> Void
 
-    static let toastDuration = Duration.seconds(2)
+    static let toastVisibleDuration = Duration.seconds(2)
+    static let toastDuration = MavioToastMotion.fadeDelay + toastVisibleDuration
 
     private let flow: RecordingFlow
     private let identityProvider: IdentityProvider

@@ -147,16 +147,15 @@ struct MainTabView: View {
             }
 
             if let toast = recordingIntegration.presentedToast {
-                MavioToastView(text: toast, style: toastStyle(for: toast))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, MavioToastLayout.screenBottomSpacing)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
+                MavioToastOverlay(text: toast, style: toastStyle(for: toast))
                     .transition(.opacity)
                     .zIndex(2)
             }
         }
-        .animation(.easeInOut(duration: 0.20), value: recordingIntegration.presentedToast)
+        .animation(
+            .easeInOut(duration: MavioToastMotion.fadeDuration),
+            value: recordingIntegration.presentedToast
+        )
         .task {
             #if DEBUG
             if let user = DebugUserBootstrap.user() {

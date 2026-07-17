@@ -3,6 +3,13 @@ import UIKit
 
 enum MavioToastAnchor {
     case screenBottom
+    case aboveTaskCard(CGRect)
+}
+
+enum MavioToastMotion {
+    static let fadeDurationMilliseconds: Int64 = 200
+    static let fadeDuration = TimeInterval(fadeDurationMilliseconds) / 1_000
+    static let fadeDelay = Duration.milliseconds(fadeDurationMilliseconds)
 }
 
 enum MavioToastStyle: Equatable, Sendable {
@@ -102,17 +109,45 @@ enum MavioToastLayout {
                 width: width,
                 height: height
             )
+        case let .aboveTaskCard(taskCardFrame):
+            return CGRect(
+                x: taskCardFrame.midX - width / 2,
+                y: taskCardFrame.minY - taskCardSpacing - height,
+                width: width,
+                height: height
+            )
         }
     }
 
-    static func frame(aboveTaskCard taskCardFrame: CGRect, textWidth: CGFloat) -> CGRect {
-        let width = width(for: textWidth)
-        return CGRect(
-            x: taskCardFrame.midX - width / 2,
-            y: taskCardFrame.minY - taskCardSpacing - height,
-            width: width,
-            height: height
-        )
+    static func center(screenSize: CGSize, anchor: MavioToastAnchor) -> CGPoint {
+        switch anchor {
+        case .screenBottom:
+            CGPoint(
+                x: screenSize.width / 2,
+                y: screenSize.height - screenBottomSpacing - height / 2
+            )
+        case let .aboveTaskCard(taskCardFrame):
+            CGPoint(
+                x: taskCardFrame.midX,
+                y: taskCardFrame.minY - taskCardSpacing - height / 2
+            )
+        }
+    }
+}
+
+struct MavioToastOverlay: View {
+    let text: String
+    let style: MavioToastStyle
+    var anchor: MavioToastAnchor = .screenBottom
+
+    var body: some View {
+        GeometryReader { geometry in
+            MavioToastView(text: text, style: style)
+                .fixedSize()
+                .position(MavioToastLayout.center(screenSize: geometry.size, anchor: anchor))
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 

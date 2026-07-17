@@ -482,46 +482,58 @@ final class CameraLayoutTests: XCTestCase {
         window.isHidden = true
     }
 
-    func testRecordingFlowForwardsLockedViewportToRenderedCameraControls() async throws {
-        let cases: [(RecordingLandscapeOrientation, CameraSafeArea, CGRect)] = [
-            (
-                .landscapeRight,
-                CameraSafeArea(top: 0, leading: 59, bottom: 21, trailing: 0),
-                CGRect(x: 752, y: 162.5, width: 68, height: 68)
-            ),
-            (
-                .landscapeLeft,
-                CameraSafeArea(top: 0, leading: 0, bottom: 21, trailing: 59),
-                CGRect(x: 709, y: 162.5, width: 68, height: 68)
-            )
+    func testRecordingFlowForwardsLockedOrientationToCameraWithoutViewportOverride() async throws {
+        let size = CGSize(width: 852, height: 393)
+        let cases: [(RecordingLandscapeOrientation, UIEdgeInsets)] = [
+            (.landscapeRight, UIEdgeInsets(top: 0, left: 59, bottom: 21, right: 0)),
+            (.landscapeLeft, UIEdgeInsets(top: 0, left: 0, bottom: 21, right: 59)),
         ]
 
-        for (orientation, safeArea, expectedRecordFrame) in cases {
+        for (orientation, additionalInsets) in cases {
             let flow = makeCameraFlow(orientation: orientation)
             let fixture = CameraLayoutFixture(orientation: orientation)
-            let viewport = CameraViewport(
-                size: CGSize(width: 852, height: 393),
-                safeArea: safeArea,
-                landscapeOrientation: orientation
-            )
             await flow.start(source: .home)
             XCTAssertEqual(flow.route, .camera(.initializing))
 
             let hosted = hostRecordingFlow(
                 flow: flow,
                 fixture: fixture,
-                viewport: viewport
+                size: size,
+                additionalSafeAreaInsets: additionalInsets
             )
             defer { hosted.window.isHidden = true }
             await fixture.waitForState(.preview)
             await settle(hosted)
+            let insets = hosted.host.view.safeAreaInsets
+            let viewport = CameraViewport(
+                size: hosted.host.view.bounds.size,
+                safeArea: CameraSafeArea(
+                    top: insets.top,
+                    leading: insets.left,
+                    bottom: insets.bottom,
+                    trailing: insets.right
+                ),
+                landscapeOrientation: flow.lockedLandscape
+            )
 
             let renderModel = CameraLayout.renderModel(
                 in: viewport,
                 visualState: fixture.model.visualState
             )
-            XCTAssertEqual(renderModel.closeFrame, CGRect(x: 24, y: 56, width: 44, height: 44))
-            XCTAssertEqual(renderModel.recordFrame, expectedRecordFrame)
+            let oppositeOrientation: RecordingLandscapeOrientation = orientation == .landscapeRight
+                ? .landscapeLeft
+                : .landscapeRight
+            let oppositeViewport = CameraViewport(
+                size: viewport.size,
+                safeArea: viewport.safeArea,
+                landscapeOrientation: oppositeOrientation
+            )
+            let oppositeRenderModel = CameraLayout.renderModel(
+                in: oppositeViewport,
+                visualState: fixture.model.visualState
+            )
+            XCTAssertEqual(viewport.landscapeOrientation, flow.lockedLandscape)
+            XCTAssertNotEqual(renderModel.recordFrame, oppositeRenderModel.recordFrame)
 
             let image = render(hosted.window)
             assertPixel(
@@ -539,6 +551,12 @@ final class CameraLayoutTests: XCTestCase {
             assertPixel(
                 image: image,
                 at: CGPoint(x: renderModel.recordFrame.midX, y: renderModel.recordFrame.minY - 2),
+                equals: RGB(2, 2, 3),
+                tolerance: 3
+            )
+            assertPixel(
+                image: image,
+                at: CGPoint(x: oppositeRenderModel.recordFrame.midX, y: oppositeRenderModel.recordFrame.minY),
                 equals: RGB(2, 2, 3),
                 tolerance: 3
             )
@@ -663,24 +681,14 @@ final class CameraLayoutTests: XCTestCase {
     private func hostRecordingFlow(
         flow: RecordingFlow,
         fixture: CameraLayoutFixture,
-        viewport: CameraViewport
+        size: CGSize,
+        additionalSafeAreaInsets: UIEdgeInsets
     ) -> (window: UIWindow, host: UIHostingController<AnyView>) {
         let root = AnyView(
             RecordingFlowView(
                 flow: flow,
                 cameraViewModel: fixture.model,
                 cameraHandlesScenePhase: false,
-                viewportOverride: RecordingGuideViewport(
-                    size: viewport.size,
-                    safeArea: RecordingGuideSafeArea(
-                        top: viewport.safeArea.top,
-                        leading: viewport.safeArea.leading,
-                        bottom: viewport.safeArea.bottom,
-                        trailing: viewport.safeArea.trailing
-                    ),
-                    displayScale: 1,
-                    landscapeOrientation: viewport.landscapeOrientation
-                ),
                 onAction: { _ in }
             )
             .transaction { transaction in
@@ -688,7 +696,8 @@ final class CameraLayoutTests: XCTestCase {
             }
         )
         let host = UIHostingController(rootView: root)
-        let window = UIWindow(frame: CGRect(origin: .zero, size: viewport.size))
+        host.additionalSafeAreaInsets = additionalSafeAreaInsets
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
         window.rootViewController = host
         window.makeKeyAndVisible()
         host.view.frame = window.bounds

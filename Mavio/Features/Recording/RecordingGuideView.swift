@@ -239,7 +239,7 @@ struct RecordingGuideChrome: View {
     }
 
     private var nextButton: some View {
-        let controls = page == .tripod ? RecordingGuidePage.tripod.controls : RecordingGuidePage.height.controls
+        let controls = RecordingGuidePage.height.controls
         let frame = RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport)
         return Button {
             onAction(.advanceGuide)

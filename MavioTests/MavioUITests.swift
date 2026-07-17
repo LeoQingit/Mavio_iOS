@@ -182,9 +182,65 @@ final class MavioUITests: XCTestCase {
 
     func testToastFailedTaskAnchorUsesEightPointGap() {
         let taskCard = CGRect(x: 24, y: 700, width: 382, height: 80)
-        let frame = MavioToastLayout.frame(aboveTaskCard: taskCard, textWidth: 100)
+        let frame = MavioToastLayout.frame(
+            screenSize: CGSize(width: 430, height: 932),
+            textWidth: 100,
+            anchor: .aboveTaskCard(taskCard)
+        )
 
         XCTAssertEqual(frame.maxY, taskCard.minY - 8)
+    }
+
+    @MainActor
+    func testHostedToastOverlayRendersBothProductionAnchorsWithIntrinsicWidth() throws {
+        let screenSize = CGSize(width: 430, height: 932)
+        let text = "Recording Failed"
+        let toast = MavioToastView(text: text, style: .warning)
+        let intrinsicHost = UIHostingController(rootView: toast)
+        let intrinsicSize = intrinsicHost.sizeThatFits(in: screenSize)
+        let textWidth = intrinsicSize.width
+            - MavioToastLayout.horizontalPadding * 2
+            - MavioToastLayout.iconSize
+            - MavioToastLayout.iconTextSpacing
+        let taskCard = CGRect(x: 24, y: 700, width: 382, height: 80)
+        let cases: [MavioToastAnchor] = [.screenBottom, .aboveTaskCard(taskCard)]
+
+        for anchor in cases {
+            let overlay = MavioToastOverlay(text: text, style: .warning, anchor: anchor)
+            let host = UIHostingController(rootView: overlay)
+            host.additionalSafeAreaInsets = UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
+            let window = UIWindow(frame: CGRect(origin: .zero, size: screenSize))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            host.view.frame = window.bounds
+            window.layoutIfNeeded()
+            host.view.layoutIfNeeded()
+
+            let icon = try XCTUnwrap(
+                imageView(
+                    withAccessibilityIdentifier: "mavio.toast.icon.\(MavioToastStyle.warning.assetName)",
+                    in: host.view
+                )
+            )
+            let iconFrame = icon.convert(icon.bounds, to: host.view)
+            let renderedToastFrame = CGRect(
+                x: iconFrame.minX - MavioToastLayout.horizontalPadding,
+                y: iconFrame.midY - MavioToastLayout.height / 2,
+                width: intrinsicSize.width,
+                height: MavioToastLayout.height
+            )
+            let expectedFrame = MavioToastLayout.frame(
+                screenSize: screenSize,
+                textWidth: textWidth,
+                anchor: anchor
+            )
+
+            XCTAssertEqual(renderedToastFrame.minX, expectedFrame.minX, accuracy: 1)
+            XCTAssertEqual(renderedToastFrame.maxY, expectedFrame.maxY, accuracy: 0.5)
+            XCTAssertEqual(renderedToastFrame.width, intrinsicSize.width, accuracy: 0.5)
+            XCTAssertGreaterThan(host.view.safeAreaInsets.bottom, 0)
+        }
     }
 
     func testToastStylesUseSemanticAssets() {

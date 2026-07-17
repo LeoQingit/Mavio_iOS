@@ -166,7 +166,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
             XCTAssertEqual(page.controls.showsBack, page != .tripod)
         }
 
-        XCTAssertEqual(RecordingGuidePage.tripod.controls.primaryAssetName, MavioUI.Assets.recordingTripodNext)
+        XCTAssertEqual(RecordingGuidePage.tripod.controls.primaryAssetName, MavioUI.Assets.recordingGuideNext)
         XCTAssertEqual(RecordingGuidePage.height.controls.primaryAssetName, MavioUI.Assets.recordingGuideNext)
         XCTAssertEqual(RecordingGuidePage.zoom.controls.primaryAssetName, MavioUI.Assets.recordingGuideNext)
         XCTAssertEqual(RecordingGuidePage.reminders.controls.primaryAssetName, MavioUI.Assets.recordingGuideCamera)
@@ -658,6 +658,89 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testHostedTripodHeightTransitionsKeepNextFixedAndDisableChromeHitTesting() async throws {
+        let flow = makeHostedFlow()
+        await flow.start(source: .profile)
+        let staticTripod = snapshotHostedFlowTransition(flow, progress: 0)
+
+        await flow.advanceGuide()
+        let forward = [0.0, 0.5, 1.0].map {
+            snapshotHostedFlowTransition(flow, progress: $0)
+        }
+        let viewport = staticTripod.viewport
+        let nextFrame = RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport)
+        let backFrame = RecordingGuideLayout.backControlFrame(in: viewport)
+
+        for snapshot in forward {
+            let difference = try XCTUnwrap(
+                meanRGBComponentDifference(
+                    in: nextFrame,
+                    lhs: staticTripod.image,
+                    rhs: snapshot.image
+                )
+            )
+            XCTAssertLessThanOrEqual(difference, 1, "Next changed during Tripod to Height")
+        }
+        let forwardStartBack = try XCTUnwrap(
+            brightPixelCoverage(in: backFrame, image: forward[0].image)
+        )
+        let forwardEndBack = try XCTUnwrap(
+            brightPixelCoverage(in: backFrame, image: forward[2].image)
+        )
+        XCTAssertLessThan(forwardStartBack, 0.05)
+        XCTAssertGreaterThan(forwardEndBack, 0.2)
+
+        let disabledHost = host(
+            RecordingFlowView(
+                flow: flow,
+                guideTransitionProgressOverride: 0.5,
+                viewportOverride: viewport,
+                onAction: { _ in }
+            ),
+            size: viewport.size
+        )
+        defer { disabledHost.window.isHidden = true }
+        let disabledNextHit = disabledHost.window.hitTest(
+            CGPoint(x: nextFrame.midX, y: nextFrame.midY),
+            with: nil
+        )
+        let disabledBackgroundHit = disabledHost.window.hitTest(
+            CGPoint(x: viewport.size.width / 2, y: viewport.size.height - 20),
+            with: nil
+        )
+        XCTAssertTrue(flow.isPageTransitioning)
+        XCTAssertNotNil(disabledBackgroundHit)
+        XCTAssertTrue(disabledNextHit === disabledBackgroundHit)
+
+        let forwardTransition = try XCTUnwrap(flow.guideTransition)
+        flow.completeGuideTransition(id: forwardTransition.id)
+        let staticHeight = snapshotHostedFlowTransition(flow, progress: 1)
+        await flow.backGuide()
+        let backward = [0.0, 0.5, 1.0].map {
+            snapshotHostedFlowTransition(flow, progress: $0)
+        }
+
+        for snapshot in backward {
+            let difference = try XCTUnwrap(
+                meanRGBComponentDifference(
+                    in: nextFrame,
+                    lhs: staticHeight.image,
+                    rhs: snapshot.image
+                )
+            )
+            XCTAssertLessThanOrEqual(difference, 1, "Next changed during Height to Tripod")
+        }
+        let backwardStartBack = try XCTUnwrap(
+            brightPixelCoverage(in: backFrame, image: backward[0].image)
+        )
+        let backwardEndBack = try XCTUnwrap(
+            brightPixelCoverage(in: backFrame, image: backward[2].image)
+        )
+        XCTAssertGreaterThan(backwardStartBack, 0.2)
+        XCTAssertLessThan(backwardEndBack, 0.05)
+    }
+
+    @MainActor
     func testHostedFlowUsesNativeLandscapeSafeAreaForControls() async throws {
         let flow = makeHostedFlow()
         await flow.start(source: .profile)
@@ -732,23 +815,14 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testRecordingFlowForwardsLockedViewportToRenderedGuideControls() async throws {
-        let cases: [(RecordingLandscapeOrientation, RecordingGuideSafeArea, CGRect, CGRect)] = [
-            (
-                .landscapeRight,
-                .init(top: 0, leading: 59, bottom: 21, trailing: 0),
-                CGRect(x: 75, y: 168.5, width: 56, height: 56),
-                CGRect(x: 764, y: 168.5, width: 56, height: 56)
-            ),
-            (
-                .landscapeLeft,
-                .init(top: 0, leading: 0, bottom: 21, trailing: 59),
-                CGRect(x: 32, y: 168.5, width: 56, height: 56),
-                CGRect(x: 721, y: 168.5, width: 56, height: 56)
-            )
+    func testRecordingFlowForwardsLockedOrientationWithoutViewportOverride() async throws {
+        let size = CGSize(width: 852, height: 393)
+        let cases: [(RecordingLandscapeOrientation, UIEdgeInsets)] = [
+            (.landscapeRight, UIEdgeInsets(top: 0, left: 59, bottom: 21, right: 0)),
+            (.landscapeLeft, UIEdgeInsets(top: 0, left: 0, bottom: 21, right: 59)),
         ]
 
-        for (orientation, safeArea, expectedBackFrame, expectedPrimaryFrame) in cases {
+        for (orientation, additionalInsets) in cases {
             let flow = makeHostedFlow(
                 orientation: RecordingGuideFixtureOrientation(lockedLandscape: orientation)
             )
@@ -758,30 +832,45 @@ final class RecordingGuideLayoutTests: XCTestCase {
             flow.completeGuideTransition(id: transition.id)
             XCTAssertEqual(flow.route, .guide(.height))
 
-            let viewport = RecordingGuideViewport(
-                size: CGSize(width: 852, height: 393),
-                safeArea: safeArea,
-                displayScale: 1,
-                landscapeOrientation: orientation
-            )
             let hosted = host(
-                RecordingFlowView(
-                    flow: flow,
-                    viewportOverride: viewport,
-                    onAction: { _ in }
-                ),
-                size: viewport.size
+                RecordingFlowView(flow: flow, onAction: { _ in }),
+                size: size,
+                additionalSafeAreaInsets: additionalInsets
             )
             defer { hosted.window.isHidden = true }
+            let insets = hosted.controller.view.safeAreaInsets
+            let viewport = RecordingGuideViewport(
+                size: hosted.controller.view.bounds.size,
+                safeArea: RecordingGuideSafeArea(
+                    top: insets.top,
+                    leading: insets.left,
+                    bottom: insets.bottom,
+                    trailing: insets.right
+                ),
+                displayScale: 1,
+                landscapeOrientation: flow.lockedLandscape
+            )
 
             let image = snapshot(host: hosted, size: viewport.size, scale: viewport.displayScale)
-            XCTAssertEqual(RecordingGuideLayout.backControlFrame(in: viewport), expectedBackFrame)
-            XCTAssertEqual(
-                RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport),
-                expectedPrimaryFrame
+            let oppositeOrientation: RecordingLandscapeOrientation = orientation == .landscapeRight
+                ? .landscapeLeft
+                : .landscapeRight
+            let oppositeViewport = RecordingGuideViewport(
+                size: viewport.size,
+                safeArea: viewport.safeArea,
+                displayScale: viewport.displayScale,
+                landscapeOrientation: oppositeOrientation
             )
-            assertControlVisible(expectedBackFrame, in: image, name: "back")
-            assertControlVisible(expectedPrimaryFrame, in: image, name: "next")
+            let backFrame = RecordingGuideLayout.backControlFrame(in: viewport)
+            let primaryFrame = RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport)
+            XCTAssertEqual(viewport.landscapeOrientation, flow.lockedLandscape)
+            XCTAssertNotEqual(backFrame, RecordingGuideLayout.backControlFrame(in: oppositeViewport))
+            XCTAssertNotEqual(
+                primaryFrame,
+                RecordingGuideLayout.primaryControlFrame(for: .height, in: oppositeViewport)
+            )
+            assertControlVisible(backFrame, in: image, name: "back")
+            assertControlVisible(primaryFrame, in: image, name: "next")
         }
     }
 
