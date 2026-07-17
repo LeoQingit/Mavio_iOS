@@ -1,6 +1,6 @@
 # Deliver Android refresh fatal outcomes once
 
-Status: ready-for-agent
+Status: completed
 Type: AFK
 Priority: P2
 
@@ -28,15 +28,26 @@ outcome.
 
 ## Acceptance criteria
 
-- [ ] After a waiter consumes a fatal refresh result, a later drain that
+- [x] After a waiter consumes a fatal refresh result, a later drain that
   snapshots the still-registered flight completes without rethrowing it.
-- [ ] The same rule covers a wrapped fatal raised during pre-commit discard.
-- [ ] An unobserved fatal result remains deliverable by a later drain.
-- [ ] Explicit `drainFailure` remains drain-visible regardless of result
+- [x] The same rule covers a wrapped fatal raised during pre-commit discard.
+- [x] An unobserved fatal result remains deliverable by a later drain.
+- [x] Explicit `drainFailure` remains drain-visible regardless of result
   observation.
-- [ ] Tests use lifecycle barriers, not timing or stress probability.
-- [ ] No public API or new auth state-machine state is added.
-- [ ] Focused, required, full-module, and isolated regression gates pass.
+- [x] Tests use lifecycle barriers, not timing or stress probability.
+- [x] No public API or new auth state-machine state is added.
+- [x] Focused, required, full-module, and isolated regression gates pass.
+
+## Resolution
+
+- Nested commit: `5e18e8533f4e0f147a9a6f5ce05033c0e3954951`.
+- Parent integration: `2d9ff4c6531c9c15ced8a01a56685ec386ae9aeb`.
+- Old behavior failed both deterministic barrier tests; final coordinator class
+  passed 110/110.
+- Required network, 735-test full module, ten isolated stress runs, and two
+  strict isolated dual-module coordinator gates passed.
+- Two nested reviewers and one parent reviewer returned CLEAN.
+- Upload Task 5 is PASS with API-26 runtime explicitly unavailable.
 
 ## Exclusions
 
