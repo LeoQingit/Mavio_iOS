@@ -6,6 +6,40 @@ import XCTest
 final class LaunchScreenConfigurationTests: XCTestCase {
     private let logoName = "launch_volosophy_logo"
 
+    func testRepositoryContainsNoRemoteLanhuURLs() throws {
+        let fileManager = FileManager.default
+        let resourceKeys: [URLResourceKey] = [.isRegularFileKey]
+        let enumerator = try XCTUnwrap(
+            fileManager.enumerator(
+                at: repositoryRoot,
+                includingPropertiesForKeys: resourceKeys,
+                options: [.skipsHiddenFiles]
+            )
+        )
+        let secureScheme = ["https", "://"].joined()
+        let forbiddenPrefixes = [
+            secureScheme + ["lanhuapp", ".com"].joined(),
+            secureScheme + "lanhu-oss"
+        ]
+        let rootPrefix = repositoryRoot.path + "/"
+        var matches: [String] = []
+
+        for case let fileURL as URL in enumerator {
+            let values = try fileURL.resourceValues(forKeys: Set(resourceKeys))
+            guard values.isRegularFile == true,
+                  let source = try? String(contentsOf: fileURL, encoding: .utf8),
+                  forbiddenPrefixes.contains(where: source.contains)
+            else { continue }
+
+            matches.append(fileURL.path.replacingOccurrences(of: rootPrefix, with: ""))
+        }
+
+        XCTAssertTrue(
+            matches.isEmpty,
+            "Remote Lanhu URLs remain in: \(matches.sorted().joined(separator: ", "))"
+        )
+    }
+
     func testLaunchLogoDeclaresExactIOSScalesAndPixelSizes() throws {
         let imageSet = repositoryRoot
             .appendingPathComponent("Mavio/Assets.xcassets")

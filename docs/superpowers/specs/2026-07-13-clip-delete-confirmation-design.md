@@ -5,7 +5,10 @@
 Require explicit confirmation before deleting one clip or a multi-selection of clips. The confirmation UI must match the Lanhu design named `删除视频提示` and must preserve the existing deletion, retry, partial-success, and row-removal behavior after confirmation.
 
 Lanhu source:
-`https://lanhuapp.com/web/#/item/project/detailDetach?pid=08b10451-dcea-49e4-8a02-60fec2c17ffc&image_id=e0744198-16dd-4627-810d-a1ff2ad28bf9&tid=695062fd-1bdd-421f-a8bb-2815691ed410&project_id=08b10451-dcea-49e4-8a02-60fec2c17ffc&fromEditor=true&type=image`
+
+- Project ID: `08b10451-dcea-49e4-8a02-60fec2c17ffc`
+- Design name: `删除视频提示`
+- Design ID: `e0744198-16dd-4627-810d-a1ff2ad28bf9`
 
 ## Scope
 

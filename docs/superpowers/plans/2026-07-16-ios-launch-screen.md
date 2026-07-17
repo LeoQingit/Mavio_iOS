@@ -4,7 +4,7 @@
 
 **Goal:** Add a pixel-consistent native iOS LaunchScreen and one-time SwiftUI launch overlay using the approved Lanhu background and complete logo, with a perceptible 600 ms minimum SwiftUI display interval.
 
-**Architecture:** A static storyboard owns the pre-SwiftUI cold-start frame. `LaunchScreenView` renders the same asset composition in SwiftUI, while a process-scoped `LaunchPresentationGate` concurrently awaits the next MainActor turn and an injected 600 ms monotonic async wait, then removes the overlay without animation and leaves `ContentView` routing untouched.
+**Architecture:** A static storyboard owns the pre-SwiftUI cold-start frame. `LaunchScreenView` renders the same asset composition in SwiftUI, while a process-scoped `LaunchPresentationGate` owns one unstructured task that concurrently awaits the next MainActor turn and an injected 600 ms monotonic async wait, then removes the overlay without animation and leaves `ContentView` routing untouched. The gate-owned task is independent of SwiftUI `.task` caller cancellation.
 
 **Tech Stack:** Swift 5, SwiftUI, UIKit launch storyboard, XCTest, Xcode asset catalogs, iOS 17+
 
@@ -484,46 +484,27 @@ git commit -m "feat(ios): bridge launch screen to app root"
 
 ---
 
-### Task 4: Enforce the approved 600 ms minimum display interval
+### Task 4: Final-review remediation for durable timing and source provenance
 
 **Files:**
 - Modify: `Mavio/App/LaunchPresentationGate.swift`
 - Modify: `MavioTests/LaunchPresentationGateTests.swift`
+- Modify: `MavioTests/LaunchScreenConfigurationTests.swift`
+- Modify: `docs/superpowers/specs/2026-07-13-clip-delete-confirmation-design.md`
+- Modify: `docs/superpowers/specs/2026-07-14-ios-photo-picker-analysis-scheduling-feedback-design.md`
+- Modify: `docs/superpowers/plans/2026-07-16-ios-launch-screen.md`
 - Do not modify: `Mavio/App/MavioApp.swift`
 - Do not modify: `Mavio/App/ContentView.swift`
 
 **Interfaces:**
 - Consumes: the existing `LaunchRootView` call to `await launchGate.dismissAfterFirstFrame()` and the current process-scoped presentation state.
-- Produces: `LaunchPresentationGate.MinimumDisplayWait`, an injectable `minimumDisplayWait` initializer dependency, and a production default that suspends asynchronously for exactly 600 ms.
+- Produces: one gate-stored `Task<Void, Never>` that owns the existing concurrent next-turn and minimum-display waits, plus repository-source regression coverage that rejects committed remote Lanhu URLs.
 
-- [ ] **Step 1: Replace the zero-delay assertion with failing two-condition timing tests**
+- [ ] **Step 1: Add a failing caller-cancellation timing test**
 
-Update `LaunchPresentationGateTests` so the gate is constructed with separate controllable probes:
+Add a deterministic test that constructs the gate with separate controllable next-turn and minimum-wait probes. Make the minimum-wait probe resume when its executing task is cancelled so it models the production sleep's cancellation behavior. Start dismissal in a caller task, wait until both probes have suspended, cancel the caller, and release only the next-turn probe.
 
-```swift
-let nextTurnScheduled = expectation(description: "next turn scheduled")
-let minimumWaitScheduled = expectation(description: "minimum wait scheduled")
-let nextTurnProbe = SuspensionProbe(onSuspend: nextTurnScheduled.fulfill)
-let minimumWaitProbe = SuspensionProbe(onSuspend: minimumWaitScheduled.fulfill)
-let gate = LaunchPresentationGate(
-    nextTurn: nextTurnProbe.suspend,
-    minimumDisplayWait: minimumWaitProbe.suspend
-)
-```
-
-Add one test that starts `dismissAfterFirstFrame()`, waits for both probes to suspend, releases only `nextTurnProbe`, and verifies `isPresented` remains `true` until `minimumWaitProbe` is released. Add a second test that releases only `minimumWaitProbe` first and verifies `isPresented` remains `true` until `nextTurnProbe` is released. In both tests, assert the gate publishes exactly one `false` value and repeated dismissal calls do not schedule either probe again.
-
-Update the source-wiring assertion to require:
-
-```swift
-XCTAssertTrue(gate.contains("Task.sleep(for: .milliseconds(600))"))
-XCTAssertTrue(gate.contains("async let"))
-for forbidden in ["asyncAfter", "Timer", "DispatchQueue", "scenePhase", "URLSession"] {
-    XCTAssertFalse(app.contains(forbidden) || gate.contains(forbidden), forbidden)
-}
-```
-
-Keep the existing real `LaunchRootView` snapshot tests and animation assertions.
+Assert that cancellation does not publish `false` and the gate remains presented. Then release the minimum-wait probe and assert exactly one `false` publication and exactly one invocation of each probe. Keep both existing wait-order tests, the real `LaunchRootView` snapshot tests, and the no-animation/source assertions.
 
 - [ ] **Step 2: Run the focused tests and verify RED**
 
@@ -531,77 +512,93 @@ Run:
 
 ```bash
 xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -configuration Debug \
-  -derivedDataPath /tmp/mavio-launch-600ms-red \
+  -derivedDataPath /tmp/mavio-launch-final-cancellation-red \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' \
   CODE_SIGNING_ALLOWED=NO \
   -only-testing:MavioTests/LaunchPresentationGateTests
 ```
 
-Expected: FAIL at compile time because `LaunchPresentationGate` has no `minimumDisplayWait` initializer parameter, proving the new timing requirement is not implemented yet.
+Expected: FAIL because cancelling the structured caller cancels its child minimum wait; after the next-turn probe is released, the current implementation publishes `false` before the test releases the minimum wait. The failure must be behavioral, not a compile error.
 
-- [ ] **Step 3: Implement the minimal injected async wait**
+- [ ] **Step 3: Move dismissal work into one gate-owned task**
 
-Extend `LaunchPresentationGate` with:
+Replace the Boolean scheduling flag with a stored unstructured task:
 
 ```swift
-typealias MinimumDisplayWait = @MainActor () async -> Void
+private var dismissalTask: Task<Void, Never>?
 
-private let minimumDisplayWait: MinimumDisplayWait
+func dismissAfterFirstFrame() async {
+    guard dismissalTask == nil else { return }
 
-init(
-    nextTurn: @escaping NextTurn = { await Task.yield() },
-    minimumDisplayWait: @escaping MinimumDisplayWait = {
-        try? await Task.sleep(for: .milliseconds(600))
+    let task = Task { @MainActor in
+        async let firstFrameReady: Void = nextTurn()
+        async let minimumDisplayElapsed: Void = minimumDisplayWait()
+        _ = await (firstFrameReady, minimumDisplayElapsed)
+
+        // Preserve the existing animation-disabled transaction here.
     }
-) {
-    self.nextTurn = nextTurn
-    self.minimumDisplayWait = minimumDisplayWait
+    dismissalTask = task
+    await task.value
 }
 ```
 
-After the existing once-only guard, start both waits together and require both to finish before the existing no-animation transaction:
+The unstructured task must be owned by the process-scoped gate so SwiftUI caller cancellation cannot cancel it. The first caller still awaits that task to preserve the method's completion semantics. Preserve the production `Task.sleep(for: .milliseconds(600))`, injected instant/probe waits, exactly one scheduled dismissal, concurrent waits, exactly one `false` publication, and the existing animation-disabled transaction. Do not add a clock framework, timer, dispatch queue, scene-phase reset, transition, network readiness, or routing change.
 
-```swift
-async let firstFrameReady: Void = nextTurn()
-async let minimumDisplayElapsed: Void = minimumDisplayWait()
-_ = await (firstFrameReady, minimumDisplayElapsed)
-```
-
-Do not add a timer, dispatch queue, scene-phase reset, transition, network readiness, or any change to app routing.
-
-- [ ] **Step 4: Run focused GREEN tests and the launch regression suite**
+- [ ] **Step 4: Run the complete gate suite and verify GREEN**
 
 Run:
 
 ```bash
 xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -configuration Debug \
-  -derivedDataPath /tmp/mavio-launch-600ms-green \
+  -derivedDataPath /tmp/mavio-launch-final-cancellation-green \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' \
   CODE_SIGNING_ALLOWED=NO \
-  -only-testing:MavioTests/LaunchPresentationGateTests \
-  -only-testing:MavioTests/LaunchScreenViewTests \
-  -only-testing:MavioTests/LaunchScreenConfigurationTests \
-  -only-testing:MavioTests/MavioUITests
+  -only-testing:MavioTests/LaunchPresentationGateTests
 ```
 
-Expected: all selected tests PASS. The injected probes make timing tests deterministic and add no 600 ms wall-clock wait to the test suite.
+Expected: all gate tests PASS. The first caller remains suspended until the gate-owned task completes, while cancelling that caller does not cancel the gate-owned work.
 
-- [ ] **Step 5: REFACTOR, verify the diff, and commit**
+- [ ] **Step 5: Add the repository URL scan and verify RED**
 
-Keep the two dependency aliases and initializer on the gate; do not introduce a separate clock abstraction or production configuration object. Run:
+In `LaunchScreenConfigurationTests`, recursively scan UTF-8 repository files under `repositoryRoot` while skipping hidden files and directories. Construct the forbidden remote prefixes from string pieces so the test source does not contain the live URL it rejects. Match only literal Lanhu app/asset-host URL prefixes; do not reject command examples containing regex text such as `https://.*lanhu`.
 
 ```bash
+xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -configuration Debug \
+  -derivedDataPath /tmp/mavio-launch-final-url-scan-red \
+  -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' \
+  CODE_SIGNING_ALLOWED=NO \
+  -only-testing:MavioTests/LaunchScreenConfigurationTests
+```
+
+Expected: FAIL and name both committed design specs listed in this task's file scope.
+
+- [ ] **Step 6: Replace live URLs with durable provenance and verify GREEN**
+
+Replace each remote URL in the two specs with its already-present opaque project/design identifiers and human-readable Lanhu design name. Preserve useful provenance and do not alter the approved launch product specification.
+
+Re-run `LaunchScreenConfigurationTests`, then confirm there are no real remote Lanhu prefixes:
+
+```bash
+rg -n 'https://(lanhuapp\.com|lanhu-oss)' . --hidden \
+  -g '!.git/**' -g '!.superpowers/**'
+```
+
+Expected: configuration tests PASS; `rg` exits 1 with no matches.
+
+- [ ] **Step 7: Run final verification, scope checks, and commit**
+
+Run the selected launch regression suite from the final verification section, then:
+
+```bash
+Scripts/verify-ios-launch-products.sh
 git diff --check
-git diff -- Mavio/App/LaunchPresentationGate.swift MavioTests/LaunchPresentationGateTests.swift
-git status --short
+git diff --name-only c00b9b4
+git diff --exit-code c00b9b4 -- Mavio/App/MavioApp.swift Mavio/App/ContentView.swift
 ```
 
-Then commit only the gate and its tests:
+Document the routing Minor as non-blocking: `MavioApp.swift` and `ContentView.swift` remain byte-identical to `c00b9b4`, source wiring and snapshot coverage remain present, and the existing UI suite exercises auth/main routing. Do not add a test-only production API or brittle auth/main pixel-equality assertion.
 
-```bash
-git add Mavio/App/LaunchPresentationGate.swift MavioTests/LaunchPresentationGateTests.swift
-git commit -m "fix(ios): keep launch screen visible briefly"
-```
+Commit only the gate and tests, the two URL-cleanup specs, and this corrected plan.
 
 ---
 
@@ -619,6 +616,8 @@ xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio -configuration Deb
 
 xcodebuild build -quiet -project Mavio.xcodeproj -scheme Mavio -configuration Debug \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+
+Scripts/verify-ios-launch-products.sh
 ```
 
 Then inspect the built app's effective Info.plist and compiled storyboard, re-check PNG dimensions and hashes against the approved non-committed responses, and confirm the repository contains no Lanhu URL or duplicate background.

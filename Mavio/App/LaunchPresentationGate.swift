@@ -9,7 +9,7 @@ final class LaunchPresentationGate: ObservableObject {
 
     private let nextTurn: NextTurn
     private let minimumDisplayWait: MinimumDisplayWait
-    private var hasScheduledDismissal = false
+    private var dismissalTask: Task<Void, Never>?
 
     init(
         nextTurn: @escaping NextTurn = { await Task.yield() },
@@ -22,17 +22,20 @@ final class LaunchPresentationGate: ObservableObject {
     }
 
     func dismissAfterFirstFrame() async {
-        guard !hasScheduledDismissal else { return }
-        hasScheduledDismissal = true
+        guard dismissalTask == nil else { return }
 
-        async let firstFrameReady: Void = nextTurn()
-        async let minimumDisplayElapsed: Void = minimumDisplayWait()
-        _ = await (firstFrameReady, minimumDisplayElapsed)
+        let task = Task { @MainActor in
+            async let firstFrameReady: Void = nextTurn()
+            async let minimumDisplayElapsed: Void = minimumDisplayWait()
+            _ = await (firstFrameReady, minimumDisplayElapsed)
 
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            isPresented = false
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                isPresented = false
+            }
         }
+        dismissalTask = task
+        await task.value
     }
 }

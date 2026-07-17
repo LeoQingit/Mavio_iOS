@@ -6,6 +6,53 @@ import XCTest
 
 @MainActor
 final class LaunchPresentationGateTests: XCTestCase {
+    func testCallerCancellationDoesNotShortenMinimumDisplayWait() async {
+        let nextTurnScheduled = expectation(description: "next turn scheduled")
+        let nextTurnCompleted = expectation(description: "next turn completed")
+        let minimumWaitScheduled = expectation(description: "minimum wait scheduled")
+        let dismissed = expectation(description: "gate publishes dismissal")
+        let nextTurnProbe = SuspensionProbe(onSuspend: nextTurnScheduled.fulfill)
+        let minimumWaitProbe = SuspensionProbe(
+            resumesOnCancellation: true,
+            onSuspend: minimumWaitScheduled.fulfill
+        )
+        let gate = LaunchPresentationGate(
+            nextTurn: {
+                await nextTurnProbe.suspend()
+                nextTurnCompleted.fulfill()
+            },
+            minimumDisplayWait: minimumWaitProbe.suspend
+        )
+        var publishedValues: [Bool] = []
+        let observation = gate.$isPresented
+            .dropFirst()
+            .sink { value in
+                publishedValues.append(value)
+                if !value { dismissed.fulfill() }
+            }
+
+        let caller = Task { await gate.dismissAfterFirstFrame() }
+        await fulfillment(of: [nextTurnScheduled, minimumWaitScheduled], timeout: 1)
+
+        caller.cancel()
+        nextTurnProbe.releaseAll()
+        await fulfillment(of: [nextTurnCompleted], timeout: 1)
+        await Task.yield()
+
+        XCTAssertTrue(gate.isPresented)
+        XCTAssertTrue(publishedValues.isEmpty)
+
+        minimumWaitProbe.releaseAll()
+        await fulfillment(of: [dismissed], timeout: 1)
+        await caller.value
+
+        XCTAssertFalse(gate.isPresented)
+        XCTAssertEqual(publishedValues, [false])
+        XCTAssertEqual(nextTurnProbe.callCount, 1)
+        XCTAssertEqual(minimumWaitProbe.callCount, 1)
+        withExtendedLifetime(observation) {}
+    }
+
     func testDismissalWaitsForMinimumDisplayAfterNextTurnAndPublishesOnce() async {
         let nextTurnScheduled = expectation(description: "next turn scheduled")
         let minimumWaitScheduled = expectation(description: "minimum wait scheduled")
@@ -186,16 +233,35 @@ final class LaunchPresentationGateTests: XCTestCase {
 @MainActor
 private final class SuspensionProbe {
     private let onSuspend: () -> Void
+    private let resumesOnCancellation: Bool
     private var continuations: [CheckedContinuation<Void, Never>] = []
     private(set) var callCount = 0
 
-    init(onSuspend: @escaping () -> Void) {
+    init(
+        resumesOnCancellation: Bool = false,
+        onSuspend: @escaping () -> Void
+    ) {
+        self.resumesOnCancellation = resumesOnCancellation
         self.onSuspend = onSuspend
     }
 
     func suspend() async {
         callCount += 1
         onSuspend()
+        if resumesOnCancellation {
+            await withTaskCancellationHandler {
+                await suspendUntilReleased()
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.releaseAll()
+                }
+            }
+        } else {
+            await suspendUntilReleased()
+        }
+    }
+
+    private func suspendUntilReleased() async {
         await withCheckedContinuation { continuation in
             continuations.append(continuation)
         }
