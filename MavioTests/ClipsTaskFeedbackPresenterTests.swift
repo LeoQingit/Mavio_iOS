@@ -1,79 +1,73 @@
 import Foundation
+import Observation
 import XCTest
 @testable import Mavio
 
 @MainActor
 final class ClipsTaskFeedbackPresenterTests: XCTestCase {
-    func testToastTimerStartsAfterFadeInAndDropsConcurrentEvents() async throws {
-        let clock = TestFeedbackClock()
+    func testToastLifecycleDropsArrivalsUntilCooldownEnds() async {
+        let clock = ManualFeedbackClock()
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)
         defer { presenter.clear() }
 
         presenter.showToast(.success("Saved to Photos"))
         presenter.showToast(.failure("Delete Failed"))
-
         XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
         XCTAssertEqual(presenter.toastVisibility, .appearing)
 
-        try await Self.advance(clock, by: MavioToastMotion.fadeDelay)
-        XCTAssertEqual(presenter.toastVisibility, .visible)
-
-        try await Self.advance(clock, by: .seconds(2))
-        XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
-        XCTAssertEqual(presenter.toastVisibility, .disappearing)
-
+        await advance(clock, by: MavioToastMotion.fadeDelay)
+        await waitUntil { presenter.toastVisibility == .visible }
         presenter.showToast(.failure("Delete Failed"))
         XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
 
-        try await Self.advance(clock, by: MavioToastMotion.fadeDelay)
-        XCTAssertNil(presenter.toast)
-        XCTAssertTrue(presenter.isToastCoolingDown)
+        await advance(clock, by: .seconds(2))
+        await waitUntil { presenter.toastVisibility == .disappearing }
+        await advance(clock, by: MavioToastMotion.fadeDelay)
+        await waitUntil { presenter.toast == nil && presenter.isToastCoolingDown }
 
         presenter.showToast(.failure("Delete Failed"))
         XCTAssertNil(presenter.toast)
 
-        try await Self.advance(clock, by: MavioToastMotion.fadeDelay)
-        XCTAssertFalse(presenter.isToastCoolingDown)
-
+        await advance(clock, by: MavioToastMotion.fadeDelay)
+        await waitUntil { !presenter.isToastCoolingDown }
         presenter.showToast(.failure("Delete Failed"))
         XCTAssertEqual(presenter.toast?.copy, "Delete Failed")
     }
 
     func testKeyboardVisibleDiscardsToastArrivals() {
-        let presenter = ClipsTaskFeedbackPresenter(clock: TestFeedbackClock())
-
+        let presenter = ClipsTaskFeedbackPresenter(clock: ManualFeedbackClock())
         presenter.setKeyboardVisible(true)
         presenter.showToast(.success("Deleted"))
-
         XCTAssertNil(presenter.toast)
         presenter.clear()
     }
 
-    func testSuccessWaitsForMinimumCardHoldThenFadesCardBeforeBottomToast() async throws {
-        let clock = TestFeedbackClock()
+    func testSuccessKeepsCardFullyVisibleForSixTenthsAfterAppearance() async {
+        let clock = ManualFeedbackClock()
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)
         let batch = Self.batch(operation: .download)
         defer { presenter.clear() }
 
         presenter.consume(.batchStarted(batch, Self.item()))
-        try await Self.advance(clock, by: MavioToastMotion.fadeDelay)
         presenter.consume(.batchSucceeded(batch))
 
-        XCTAssertNotNil(presenter.card)
+        await clock.waitUntilPendingSleepCount(1)
+        await advance(clock, by: .milliseconds(200))
+        await waitUntil { presenter.cardVisibility == .visible }
+        await advance(clock, by: .milliseconds(599))
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+
+        await advance(clock, by: .milliseconds(1))
+        await waitUntil { presenter.cardVisibility == .disappearing }
         XCTAssertNil(presenter.toast)
 
-        try await Self.advance(clock, by: .milliseconds(600))
-        XCTAssertEqual(presenter.cardVisibility, .disappearing)
-        XCTAssertNil(presenter.toast)
-
-        try await Self.advance(clock, by: MavioToastMotion.fadeDelay)
-        XCTAssertNil(presenter.card)
-        XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
+        await advance(clock, by: .milliseconds(200))
+        await waitUntil { presenter.card == nil && presenter.toast?.copy == "Saved to Photos" }
         XCTAssertEqual(presenter.toastVisibility, .appearing)
     }
 
-    func testQueuedBatchKeepsCardMountedAndPresentsPriorSuccessToast() async throws {
-        let clock = TestFeedbackClock()
+    func testQueuedBatchKeepsCardMountedAndShowsPriorSuccessToast() async {
+        let clock = ManualFeedbackClock()
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)
         let first = Self.batch(operation: .download)
         let second = Self.batch(operation: .delete)
@@ -83,195 +77,281 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         presenter.consume(.batchSucceeded(first))
         presenter.consume(.batchStarted(second, Self.item(title: "Clip 02")))
 
-        try await Self.advance(clock, by: .milliseconds(600))
-
+        await clock.waitUntilPendingSleepCount(2)
+        await advance(clock, by: .milliseconds(200))
+        await waitUntil { presenter.cardVisibility == .visible }
+        await advance(clock, by: .milliseconds(600))
+        await waitUntil { presenter.toast?.copy == "Saved to Photos" }
         XCTAssertEqual(presenter.card?.batch.id, second.id)
         XCTAssertEqual(presenter.card?.phase, .active)
-        XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
-        XCTAssertEqual(presenter.cardVisibility, .appearing)
+        XCTAssertNotEqual(presenter.cardVisibility, .disappearing)
     }
 
-    func testQueuedBatchAfterMinimumHoldStillPresentsPriorSuccessToast() async throws {
-        let clock = TestFeedbackClock()
+    func testQueuedBatchAfterMinimumHoldStillShowsPriorSuccessToast() async {
+        let clock = ManualFeedbackClock()
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)
         let first = Self.batch(operation: .download)
         let second = Self.batch(operation: .delete)
         defer { presenter.clear() }
 
         presenter.consume(.batchStarted(first, Self.item(title: "Clip 01")))
-        try await Self.advance(clock, by: .milliseconds(600))
+        await clock.waitUntilPendingSleepCount(1)
+        await advance(clock, by: .milliseconds(200))
+        await waitUntil { presenter.cardVisibility == .visible }
+        await advance(clock, by: .milliseconds(600))
         presenter.consume(.batchSucceeded(first))
         presenter.consume(.batchStarted(second, Self.item(title: "Clip 02")))
-        await Self.settle()
 
+        await waitUntil { presenter.toast?.copy == "Saved to Photos" }
         XCTAssertEqual(presenter.card?.batch.id, second.id)
-        XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
     }
 
-    func testFailureKeepsFailedCardAndWarningToastAndStartReplacesIt() {
-        let clock = TestFeedbackClock()
+    func testFailedSubBatchUsesOriginalIdentityAndBecomesRetryBatch() {
+        let presenter = ClipsTaskFeedbackPresenter(clock: ManualFeedbackClock())
+        let original = Self.batch(operation: .download)
+        let item = Self.item(title: "Clip 01")
+        let failed = ClipTaskBatch(
+            operation: .download,
+            clipIDs: [item.clipID],
+            originalBatchID: original.originalBatchID,
+            originalDeduplicationKey: original.deduplicationKey
+        )
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(original, item))
+        presenter.consume(.batchFailed(failed, failedIDs: failed.clipIDs))
+
+        XCTAssertEqual(presenter.card?.id, failed.id)
+        XCTAssertEqual(presenter.card?.batch, failed)
+        XCTAssertEqual(presenter.card?.phase, .failed)
+        XCTAssertEqual(presenter.toast?.copy, "Download Failed")
+    }
+
+    func testIdleSilentlyRemovesAbandonedFailedCard() async {
+        let clock = ManualFeedbackClock()
+        let presenter = ClipsTaskFeedbackPresenter(clock: clock)
+        let batch = Self.batch(operation: .delete)
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, Self.item()))
+        presenter.consume(.batchFailed(batch, failedIDs: batch.clipIDs))
+        presenter.consume(.idle)
+
+        await clock.waitUntilPendingSleepCount(3)
+        await advance(clock, by: .milliseconds(200))
+        await waitUntil { presenter.cardVisibility == .visible }
+        await advance(clock, by: .milliseconds(600))
+        await waitUntil { presenter.cardVisibility == .disappearing }
+        await advance(clock, by: .milliseconds(200))
+        await waitUntil { presenter.card == nil }
+        XCTAssertEqual(presenter.toast?.copy, "Delete Failed")
+    }
+
+    func testIdleDoesNotRemoveActiveSuccessor() {
+        let clock = ManualFeedbackClock()
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)
         let failed = Self.batch(operation: .delete)
-        let retry = Self.batch(operation: .delete)
+        let successor = Self.batch(operation: .download)
         defer { presenter.clear() }
 
         presenter.consume(.batchStarted(failed, Self.item(title: "Clip 01")))
         presenter.consume(.batchFailed(failed, failedIDs: failed.clipIDs))
+        presenter.consume(.batchStarted(successor, Self.item(title: "Clip 02")))
+        presenter.consume(.idle)
 
-        XCTAssertEqual(presenter.card?.phase, .failed)
-        XCTAssertEqual(presenter.toast?.copy, "Delete Failed")
-        XCTAssertEqual(presenter.toast?.style, .warning)
-
-        presenter.consume(.batchStarted(retry, Self.item(title: "Clip 02")))
-
-        XCTAssertEqual(presenter.card?.batch.id, retry.id)
+        XCTAssertEqual(presenter.card?.batch.id, successor.id)
         XCTAssertEqual(presenter.card?.phase, .active)
-        XCTAssertEqual(presenter.cardContentTransition, .crossfading)
     }
 
-    func testObscuredContentDoesNotPauseToastClock() async throws {
-        let clock = TestFeedbackClock()
+    func testItemChangeUpdatesClipAndOverallProgress() {
+        let presenter = ClipsTaskFeedbackPresenter(clock: ManualFeedbackClock())
+        let batch = ClipTaskBatch(operation: .download, clipIDs: [UUID(), UUID()])
+        let first = Self.item(title: "Clip 01")
+        let second = Self.item(title: "Clip 02")
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, first))
+        presenter.consume(.itemChanged(batch, second, 0.5))
+        XCTAssertEqual(presenter.card?.item, second)
+        XCTAssertEqual(presenter.card?.progress, 0.5)
+    }
+
+    func testStitchCardCarriesFirstThumbnailCountAndAggregateDuration() {
+        let presenter = ClipsTaskFeedbackPresenter(clock: ManualFeedbackClock())
+        let thumbnail = URL(fileURLWithPath: "/tmp/first-thumbnail.jpg")
+        let first = Self.item(duration: 12, thumbnailURL: thumbnail)
+        let batch = ClipTaskBatch(
+            operation: .stitch,
+            clipIDs: [first.clipID, UUID(), UUID()],
+            aggregateDuration: 42
+        )
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, first))
+        XCTAssertEqual(presenter.card?.item.thumbnailURL, thumbnail)
+        XCTAssertEqual(presenter.card?.selectedClipCount, 3)
+        XCTAssertEqual(presenter.card?.aggregateDuration, 42)
+        XCTAssertEqual(presenter.card?.title, "Creating video")
+    }
+
+    func testObscuredContentDoesNotPauseToastClock() async {
+        let clock = ManualFeedbackClock()
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)
         defer { presenter.clear() }
 
         presenter.showToast(.success("Deleted"))
         presenter.setContentObscured(true)
-        try await Self.advance(clock, by: MavioToastMotion.fadeDelay)
-        try await Self.advance(clock, by: .seconds(2))
-
+        await advance(clock, by: .milliseconds(200))
+        await advance(clock, by: .seconds(2))
+        await waitUntil { presenter.toastVisibility == .disappearing }
         XCTAssertTrue(presenter.isContentObscured)
-        XCTAssertEqual(presenter.toastVisibility, .disappearing)
     }
 
-    func testClearGenerationFencesStaleTimerCompletion() async throws {
-        let clock = StubbornFeedbackClock()
+    func testClearGenerationFencesExplicitStaleTimerCompletion() async {
+        let clock = ManualFeedbackClock(ignoresCancellation: true)
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)
 
         presenter.showToast(.success("Deleted"))
-        await clock.waitUntilSleepScheduled()
+        await clock.waitUntilPendingSleepCount(1)
         presenter.clear()
         presenter.showToast(.failure("Delete Failed"))
+        await clock.waitUntilPendingSleepCount(2)
 
-        await clock.resumeOldestIgnoringCancellation()
-        await Task.yield()
-
+        await clock.completeOldestIgnoringCancellation()
         XCTAssertEqual(presenter.toast?.copy, "Delete Failed")
         XCTAssertEqual(presenter.toastVisibility, .appearing)
         presenter.clear()
-        await clock.resumeAllIgnoringCancellation()
+        await clock.completeAllIgnoringCancellation()
     }
 
     private static func batch(operation: ClipTaskOperation) -> ClipTaskBatch {
         .init(operation: operation, clipIDs: [UUID()])
     }
 
-    private static func item(title: String = "Clip 01") -> ClipTaskItem {
+    private static func item(
+        title: String = "Clip 01",
+        duration: TimeInterval = 12,
+        thumbnailURL: URL? = nil
+    ) -> ClipTaskItem {
         .init(
             clipID: UUID(),
             displayOrder: 0,
             title: title,
-            duration: 12,
-            thumbnailURL: nil
+            duration: duration,
+            thumbnailURL: thumbnailURL
         )
     }
 
-    private static func advance(_ clock: TestFeedbackClock, by duration: Duration) async throws {
-        try await clock.advanceNext(expected: duration)
-        await settle()
+    private func advance(_ clock: ManualFeedbackClock, by duration: Duration) async {
+        await clock.waitUntilPendingSleep()
+        await clock.advance(by: duration)
     }
 
-    private static func settle() async {
-        for _ in 0..<4 {
-            await Task.yield()
+    private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
+        guard !condition() else { return }
+        let waiter = PresenterConditionWaiter(condition: condition)
+        await waiter.wait()
+    }
+}
+
+@MainActor
+private final class PresenterConditionWaiter {
+    private let condition: @MainActor () -> Bool
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(condition: @escaping @MainActor () -> Bool) {
+        self.condition = condition
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            start()
+        }
+    }
+
+    func start() {
+        guard !condition() else {
+            continuation?.resume()
+            continuation = nil
+            return
+        }
+
+        withObservationTracking {
+            _ = condition()
+        } onChange: { [self] in
+            Task { @MainActor in start() }
         }
     }
 }
 
-private actor TestFeedbackClock: ClipsFeedbackClock {
-    private struct Waiter {
+private actor ManualFeedbackClock: ClipsFeedbackClock {
+    private struct Sleep {
         let id: UUID
-        let duration: Duration
+        let deadline: Duration
         let continuation: CheckedContinuation<Void, Error>
     }
 
-    private struct AdvanceWaiter {
-        let duration: Duration
-        let continuation: CheckedContinuation<Void, Never>
-    }
+    private let ignoresCancellation: Bool
+    private var now: Duration = .zero
+    private var sleeps: [Sleep] = []
+    private var returnedSleepCount = 0
 
-    private var waiters: [Waiter] = []
-    private var cancelledIDs: Set<UUID> = []
-    private var advanceWaiters: [AdvanceWaiter] = []
+    init(ignoresCancellation: Bool = false) {
+        self.ignoresCancellation = ignoresCancellation
+    }
 
     func sleep(for duration: Duration) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                guard cancelledIDs.remove(id) == nil else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                waiters.append(.init(id: id, duration: duration, continuation: continuation))
-                resumeAdvanceWaiter(for: duration)
+            try await withCheckedThrowingContinuation { continuation in
+                sleeps.append(.init(id: id, deadline: now + duration, continuation: continuation))
             }
         } onCancel: {
             Task { await self.cancel(id) }
         }
+        returnedSleepCount += 1
     }
 
-    func advanceNext(expected duration: Duration) async throws {
-        while true {
-            if let index = waiters.firstIndex(where: { $0.duration == duration }) {
-                let waiter = waiters.remove(at: index)
-                waiter.continuation.resume()
-                return
-            }
-            await withCheckedContinuation { continuation in
-                advanceWaiters.append(.init(duration: duration, continuation: continuation))
-            }
-        }
+    func waitUntilPendingSleep() async {
+        while sleeps.isEmpty { await Task.yield() }
+    }
+
+    func waitUntilPendingSleepCount(_ count: Int) async {
+        while sleeps.count < count { await Task.yield() }
+    }
+
+    func advance(by duration: Duration) async {
+        now += duration
+        let due = sleeps.filter { $0.deadline <= now }
+        sleeps.removeAll { $0.deadline <= now }
+        let expectedReturns = returnedSleepCount + due.count
+        due.forEach { $0.continuation.resume() }
+        while returnedSleepCount < expectedReturns { await Task.yield() }
+        await MainActor.run {}
+    }
+
+    func completeOldestIgnoringCancellation() async {
+        guard !sleeps.isEmpty else { return }
+        let expectedReturns = returnedSleepCount + 1
+        sleeps.removeFirst().continuation.resume()
+        while returnedSleepCount < expectedReturns { await Task.yield() }
+        await MainActor.run {}
+    }
+
+    func completeAllIgnoringCancellation() async {
+        let pending = sleeps
+        sleeps.removeAll()
+        let expectedReturns = returnedSleepCount + pending.count
+        pending.forEach { $0.continuation.resume() }
+        while returnedSleepCount < expectedReturns { await Task.yield() }
+        await MainActor.run {}
     }
 
     private func cancel(_ id: UUID) {
-        guard let index = waiters.firstIndex(where: { $0.id == id }) else {
-            cancelledIDs.insert(id)
-            return
-        }
-        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
-    }
-
-    private func resumeAdvanceWaiter(for duration: Duration) {
-        guard let index = advanceWaiters.firstIndex(where: { $0.duration == duration }) else { return }
-        advanceWaiters.remove(at: index).continuation.resume()
-    }
-}
-
-private actor StubbornFeedbackClock: ClipsFeedbackClock {
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-    private var scheduleWaiters: [CheckedContinuation<Void, Never>] = []
-
-    func sleep(for duration: Duration) async throws {
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-            let schedules = scheduleWaiters
-            scheduleWaiters.removeAll()
-            schedules.forEach { $0.resume() }
-        }
-    }
-
-    func waitUntilSleepScheduled() async {
-        guard waiters.isEmpty else { return }
-        await withCheckedContinuation { scheduleWaiters.append($0) }
-    }
-
-    func resumeOldestIgnoringCancellation() {
-        guard !waiters.isEmpty else { return }
-        waiters.removeFirst().resume()
-    }
-
-    func resumeAllIgnoringCancellation() {
-        let continuations = waiters
-        waiters.removeAll()
-        continuations.forEach { $0.resume() }
+        guard !ignoresCancellation,
+              let index = sleeps.firstIndex(where: { $0.id == id })
+        else { return }
+        sleeps.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 }

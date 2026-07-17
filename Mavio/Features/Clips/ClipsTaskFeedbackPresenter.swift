@@ -24,6 +24,8 @@ struct ClipsTaskCardState: Equatable, Identifiable, Sendable {
     let item: ClipTaskItem
     let title: String
     let metadata: String
+    let selectedClipCount: Int?
+    let aggregateDuration: TimeInterval?
     let progress: Double
     let phase: Phase
 }
@@ -67,7 +69,10 @@ enum ClipsTaskCopy {
         batch.operation == .stitch ? "Creating video" : item.title
     }
 
-    static func metadata(for item: ClipTaskItem) -> String {
+    static func metadata(for batch: ClipTaskBatch, item: ClipTaskItem) -> String {
+        if batch.operation == .stitch, let aggregateDuration = batch.aggregateDuration {
+            return "\(batch.clipIDs.count) clips, \(ClipsFormatting.timestamp(seconds: aggregateDuration))"
+        }
         let roundedDuration = Int(item.duration.rounded())
         let minutes = roundedDuration / 60
         let seconds = roundedDuration % 60
@@ -100,7 +105,6 @@ final class ClipsTaskFeedbackPresenter {
 
     private let clock: any ClipsFeedbackClock
     @ObservationIgnored private var toastTask: Task<Void, Never>?
-    @ObservationIgnored private var cardAppearanceTask: Task<Void, Never>?
     @ObservationIgnored private var cardContentTask: Task<Void, Never>?
     @ObservationIgnored private var cardHoldTask: Task<Void, Never>?
     @ObservationIgnored private var cardRemovalTask: Task<Void, Never>?
@@ -138,7 +142,7 @@ final class ClipsTaskFeedbackPresenter {
         case let .batchStopped(batchID):
             handleStop(for: batchID)
         case .idle:
-            break
+            handleIdle()
         }
     }
 
@@ -189,13 +193,11 @@ final class ClipsTaskFeedbackPresenter {
     func clear() {
         generation &+= 1
         toastTask?.cancel()
-        cardAppearanceTask?.cancel()
         cardContentTask?.cancel()
         cardHoldTask?.cancel()
         cardRemovalTask?.cancel()
         terminalResolutionTask?.cancel()
         toastTask = nil
-        cardAppearanceTask = nil
         cardContentTask = nil
         cardHoldTask = nil
         cardRemovalTask = nil
@@ -249,13 +251,18 @@ final class ClipsTaskFeedbackPresenter {
               currentCard.phase == .active
         else { return }
 
+        let normalizedProgress = min(max(progress, 0), 1)
+        guard currentCard.progress != normalizedProgress else { return }
+
         card = ClipsTaskCardState(
             id: currentCard.id,
             batch: currentCard.batch,
             item: currentCard.item,
             title: currentCard.title,
             metadata: currentCard.metadata,
-            progress: min(max(progress, 0), 1),
+            selectedClipCount: currentCard.selectedClipCount,
+            aggregateDuration: currentCard.aggregateDuration,
+            progress: normalizedProgress,
             phase: currentCard.phase
         )
         beginCardContentCrossfade()
@@ -271,26 +278,26 @@ final class ClipsTaskFeedbackPresenter {
     }
 
     private func handleFailure(for batch: ClipTaskBatch) {
-        guard let currentCard = card, currentCard.batch.id == batch.id else { return }
+        guard let currentCard = card,
+              currentCard.batch.originalBatchID == batch.originalBatchID
+        else { return }
 
         pendingTerminal = nil
         cardRemovalTask?.cancel()
         cardRemovalTask = nil
-        card = ClipsTaskCardState(
-            id: currentCard.id,
-            batch: currentCard.batch,
-            item: currentCard.item,
-            title: currentCard.title,
-            metadata: currentCard.metadata,
-            progress: currentCard.progress,
-            phase: .failed
-        )
+        card = makeCard(batch: batch, item: currentCard.item, progress: currentCard.progress, phase: .failed)
         beginCardContentCrossfade()
         showToast(.failure(ClipsTaskCopy.failure(for: batch.operation)))
     }
 
     private func handleStop(for batchID: UUID) {
         guard card?.batch.id == batchID else { return }
+        pendingTerminal = .silentRemoval(batchID: batchID)
+        resolvePendingTerminalIfReady()
+    }
+
+    private func handleIdle() {
+        guard card?.phase == .failed, let batchID = card?.batch.id else { return }
         pendingTerminal = .silentRemoval(batchID: batchID)
         resolvePendingTerminalIfReady()
     }
@@ -304,8 +311,8 @@ final class ClipsTaskFeedbackPresenter {
         let lifecycleGeneration = generation
         let displayedCardGeneration = cardGeneration
 
-        cardAppearanceTask?.cancel()
-        cardAppearanceTask = Task { @MainActor [weak self, clock] in
+        cardHoldTask?.cancel()
+        cardHoldTask = Task { @MainActor [weak self, clock] in
             do {
                 try await clock.sleep(for: Self.cardFadeDelay)
                 guard let self,
@@ -314,18 +321,9 @@ final class ClipsTaskFeedbackPresenter {
                       self.card != nil
                 else { return }
                 self.cardVisibility = .visible
-                self.cardAppearanceTask = nil
-            } catch {
-                return
-            }
-        }
 
-        cardHoldTask?.cancel()
-        cardHoldTask = Task { @MainActor [weak self, clock] in
-            do {
                 try await clock.sleep(for: Self.cardMinimumVisibleDelay)
-                guard let self,
-                      self.isCurrent(lifecycleGeneration),
+                guard self.isCurrent(lifecycleGeneration),
                       self.cardGeneration == displayedCardGeneration,
                       self.card != nil
                 else { return }
@@ -434,7 +432,9 @@ final class ClipsTaskFeedbackPresenter {
             batch: batch,
             item: item,
             title: ClipsTaskCopy.title(for: batch, item: item),
-            metadata: ClipsTaskCopy.metadata(for: item),
+            metadata: ClipsTaskCopy.metadata(for: batch, item: item),
+            selectedClipCount: batch.operation == .stitch ? batch.clipIDs.count : nil,
+            aggregateDuration: batch.operation == .stitch ? batch.aggregateDuration : nil,
             progress: min(max(progress, 0), 1),
             phase: phase
         )

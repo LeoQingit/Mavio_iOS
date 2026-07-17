@@ -126,6 +126,36 @@ final class ClipTaskQueueTests: XCTestCase {
         XCTAssertTrue(executor.startedBatches.isEmpty)
     }
 
+    func testMultiClipNonStitchProgressChangesCurrentItemAtEqualShareBoundariesWithoutDroppingProgress() async throws {
+        let ids = [UUID(), UUID(), UUID()]
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        var events: [ClipTaskQueueEvent] = []
+        queue.onEvent = { events.append($0) }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: ids)))
+        try await waitUntil { executor.startedBatches.count == 1 }
+
+        await executor.reportProgress(0.32)
+        await executor.reportProgress(1.0 / 3.0)
+        await executor.reportProgress(0.5)
+        await executor.reportProgress(2.0 / 3.0)
+        await executor.reportProgress(0.9)
+
+        let itemChanges = events.compactMap { event -> (UUID, Double)? in
+            guard case let .itemChanged(_, item, progress) = event else { return nil }
+            return (item.clipID, progress)
+        }
+        let progressEvents = events.compactMap { event -> Double? in
+            guard case let .progress(_, progress) = event else { return nil }
+            return progress
+        }
+
+        XCTAssertEqual(itemChanges.map(\.0), [ids[1], ids[2]])
+        XCTAssertEqual(itemChanges.map(\.1), [1.0 / 3.0, 2.0 / 3.0])
+        XCTAssertEqual(progressEvents, [0.32, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.9])
+    }
+
     func testStopCurrentWhilePreExecutorGateIsBlockedSkipsStoppedBatchAndStartsNext() async throws {
         let firstID = UUID()
         let secondID = UUID()
@@ -274,6 +304,31 @@ final class ClipTaskQueueTests: XCTestCase {
         XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .download, .delete])
     }
 
+    func testStitchStartPublishesFirstItemAndAggregateSelectionPresentation() async throws {
+        let ids = [UUID(), UUID(), UUID()]
+        let items = [
+            Self.item(id: ids[0], displayOrder: 0, duration: 11),
+            Self.item(id: ids[1], displayOrder: 1, duration: 12),
+            Self.item(id: ids[2], displayOrder: 2, duration: 13)
+        ]
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor) { _ in items }
+        var started: (ClipTaskBatch, ClipTaskItem)?
+        queue.onEvent = { event in
+            if case let .batchStarted(batch, item) = event {
+                started = (batch, item)
+            }
+        }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .stitch, clipIDs: ids)))
+        try await waitUntil { started != nil }
+
+        XCTAssertEqual(started?.1, items[0])
+        XCTAssertEqual(started?.0.aggregateDuration, 36)
+        XCTAssertEqual(started?.0.clipIDs.count, 3)
+        await executor.finishActive()
+    }
+
     func testAbandonFailedClearsFailureAndStartsNextPendingBatch() async throws {
         let failedID = UUID()
         let nextID = UUID()
@@ -419,12 +474,12 @@ final class ClipTaskQueueTests: XCTestCase {
         )
     }
 
-    private static func item(id: UUID, displayOrder: Int) -> ClipTaskItem {
+    private static func item(id: UUID, displayOrder: Int, duration: TimeInterval = 1) -> ClipTaskItem {
         ClipTaskItem(
             clipID: id,
             displayOrder: displayOrder,
             title: "Clip \(displayOrder)",
-            duration: 1,
+            duration: duration,
             thumbnailURL: nil
         )
     }
@@ -498,12 +553,12 @@ private final class BatchStoppedGate {
 private final class ControlledClipTaskExecutor: ClipTaskExecuting {
     private struct ActiveExecution {
         let batch: ClipTaskBatch
+        let progress: @Sendable (Double) async -> Void
         let continuation: CheckedContinuation<ClipTaskExecutionResult, Never>
     }
 
     private var activeExecutions: [ActiveExecution] = []
     private var cancellationContinuation: CheckedContinuation<Void, Never>?
-
     private(set) var startedBatches: [ClipTaskBatch] = []
     private(set) var startedItems: [[ClipTaskItem]] = []
     private(set) var isCancelling = false
@@ -517,8 +572,13 @@ private final class ControlledClipTaskExecutor: ClipTaskExecuting {
         startedItems.append(items)
 
         return await withCheckedContinuation { continuation in
-            activeExecutions.append(.init(batch: batch, continuation: continuation))
+            activeExecutions.append(.init(batch: batch, progress: progress, continuation: continuation))
         }
+    }
+
+    func reportProgress(_ progress: Double) async {
+        guard let active = activeExecutions.first else { return }
+        await active.progress(progress)
     }
 
     func cancelCurrent() async {

@@ -13,13 +13,15 @@ struct ClipTaskBatch: Identifiable, Equatable, Sendable {
     let clipIDs: [UUID]
     let originalBatchID: UUID
     let originalDeduplicationKey: String
+    let aggregateDuration: TimeInterval?
 
     init(
         id: UUID = UUID(),
         operation: ClipTaskOperation,
         clipIDs: [UUID],
         originalBatchID: UUID? = nil,
-        originalDeduplicationKey: String? = nil
+        originalDeduplicationKey: String? = nil,
+        aggregateDuration: TimeInterval? = nil
     ) {
         self.id = id
         self.operation = operation
@@ -27,6 +29,7 @@ struct ClipTaskBatch: Identifiable, Equatable, Sendable {
         self.originalBatchID = originalBatchID ?? id
         self.originalDeduplicationKey = originalDeduplicationKey
             ?? operation.rawValue + ":" + clipIDs.map(\.uuidString).joined(separator: ",")
+        self.aggregateDuration = aggregateDuration
     }
 
     var deduplicationKey: String {
@@ -87,6 +90,7 @@ final class ClipTaskQueue {
     @ObservationIgnored private var executionTask: Task<Void, Never>?
     @ObservationIgnored private var executionID: UUID?
     @ObservationIgnored private var isCancellingActiveExecution = false
+    @ObservationIgnored private var activeItemIndex = 0
 
     private(set) var activeBatch: ClipTaskBatch?
     private(set) var pendingBatches: [ClipTaskBatch] = []
@@ -169,11 +173,15 @@ final class ClipTaskQueue {
                 operation: queuedBatch.operation,
                 clipIDs: items.map(\.clipID),
                 originalBatchID: queuedBatch.originalBatchID,
-                originalDeduplicationKey: queuedBatch.deduplicationKey
+                originalDeduplicationKey: queuedBatch.deduplicationKey,
+                aggregateDuration: queuedBatch.operation == .stitch
+                    ? items.reduce(0) { $0 + $1.duration }
+                    : nil
             )
             let executionID = UUID()
             activeBatch = batch
             self.executionID = executionID
+            activeItemIndex = 0
             emit(.batchStarted(batch, items[0]))
 
             executionTask = Task { @MainActor [weak self, executor] in
@@ -192,7 +200,12 @@ final class ClipTaskQueue {
                     batch: batch,
                     items: items,
                     progress: { [weak self] progress in
-                        await self?.report(progress: progress, for: batch, executionID: executionID)
+                        await self?.report(
+                            progress: progress,
+                            for: batch,
+                            items: items,
+                            executionID: executionID
+                        )
                     }
                 )
                 self.finish(result, for: batch, executionID: executionID)
@@ -215,9 +228,22 @@ final class ClipTaskQueue {
             .sorted { $0.displayOrder < $1.displayOrder }
     }
 
-    private func report(progress: Double, for batch: ClipTaskBatch, executionID: UUID) {
+    private func report(
+        progress: Double,
+        for batch: ClipTaskBatch,
+        items: [ClipTaskItem],
+        executionID: UUID
+    ) {
         guard activeBatch?.id == batch.id, self.executionID == executionID else { return }
-        emit(.progress(batch.id, min(max(progress, 0), 1)))
+        let normalizedProgress = min(max(progress, 0), 1)
+        if batch.operation != .stitch, items.count > 1 {
+            let currentItemIndex = min(Int(normalizedProgress * Double(items.count)), items.count - 1)
+            if currentItemIndex > activeItemIndex {
+                activeItemIndex = currentItemIndex
+                emit(.itemChanged(batch, items[currentItemIndex], normalizedProgress))
+            }
+        }
+        emit(.progress(batch.id, normalizedProgress))
     }
 
     private func finish(
@@ -229,6 +255,7 @@ final class ClipTaskQueue {
 
         activeBatch = nil
         self.executionID = nil
+        activeItemIndex = 0
         executionTask = nil
 
         let failedIDs = orderedFailedIDs(result.failedIDs, in: batch)
@@ -237,7 +264,8 @@ final class ClipTaskQueue {
                 operation: batch.operation,
                 clipIDs: failedIDs,
                 originalBatchID: batch.originalBatchID,
-                originalDeduplicationKey: batch.deduplicationKey
+                originalDeduplicationKey: batch.deduplicationKey,
+                aggregateDuration: batch.aggregateDuration
             )
             failedBatch = failureBatch
             emit(.batchFailed(failureBatch, failedIDs: failedIDs))
@@ -269,6 +297,7 @@ final class ClipTaskQueue {
         let stoppedExecutionTask = executionTask
         stoppedExecutionTask?.cancel()
         executionID = nil
+        activeItemIndex = 0
         return stoppedExecutionTask
     }
 
