@@ -79,9 +79,11 @@ protocol ClipTaskExecuting: AnyObject {
 final class ClipTaskQueue {
     typealias ItemResolver = @MainActor ([UUID]) -> [ClipTaskItem]
     typealias EventHandler = @MainActor (ClipTaskQueueEvent) -> Void
+    typealias ExecutionGate = @MainActor (ClipTaskBatch) async -> Void
 
     private let executor: any ClipTaskExecuting
     private let resolveItems: ItemResolver
+    private let beforeExecution: ExecutionGate
     @ObservationIgnored private var executionTask: Task<Void, Never>?
     @ObservationIgnored private var executionID: UUID?
     @ObservationIgnored private var isCancellingActiveExecution = false
@@ -91,9 +93,14 @@ final class ClipTaskQueue {
     private(set) var failedBatch: ClipTaskBatch?
     var onEvent: EventHandler?
 
-    init(executor: some ClipTaskExecuting, resolveItems: @escaping ItemResolver) {
+    init(
+        executor: some ClipTaskExecuting,
+        resolveItems: @escaping ItemResolver,
+        beforeExecution: @escaping ExecutionGate = { _ in }
+    ) {
         self.executor = executor
         self.resolveItems = resolveItems
+        self.beforeExecution = beforeExecution
     }
 
     var snapshot: ClipTaskQueueSnapshot {
@@ -183,6 +190,17 @@ final class ClipTaskQueue {
             emit(.batchStarted(batch, items[0]))
 
             executionTask = Task { @MainActor [weak self, executor] in
+                guard let self,
+                      !Task.isCancelled,
+                      self.isCurrentExecution(batch, executionID: executionID)
+                else { return }
+
+                await self.beforeExecution(batch)
+
+                guard !Task.isCancelled,
+                      self.isCurrentExecution(batch, executionID: executionID)
+                else { return }
+
                 let result = await executor.execute(
                     batch: batch,
                     items: items,
@@ -190,12 +208,16 @@ final class ClipTaskQueue {
                         await self?.report(progress: progress, for: batch, executionID: executionID)
                     }
                 )
-                self?.finish(result, for: batch, executionID: executionID)
+                self.finish(result, for: batch, executionID: executionID)
             }
             return
         }
 
         emit(.idle)
+    }
+
+    private func isCurrentExecution(_ batch: ClipTaskBatch, executionID: UUID) -> Bool {
+        activeBatch?.id == batch.id && self.executionID == executionID
     }
 
     private func revalidatedItems(for batch: ClipTaskBatch) -> [ClipTaskItem] {
