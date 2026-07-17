@@ -18,7 +18,7 @@ lanhu_asset_pattern='lanhu-oss'
 if tracked_url_matches="$(
     git grep -n -I -E \
         "${tracked_url_scheme}(${lanhu_app_pattern}|${lanhu_asset_pattern})" \
-        -- . ':(exclude).superpowers/**'
+        -- .
 )"; then
     printf 'ERROR: tracked remote Lanhu URLs remain:\n%s\n' "$tracked_url_matches" >&2
     exit 1

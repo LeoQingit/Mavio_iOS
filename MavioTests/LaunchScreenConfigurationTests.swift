@@ -54,7 +54,7 @@ final class LaunchScreenConfigurationTests: XCTestCase {
         XCTAssertTrue(script.contains("git grep"))
         XCTAssertTrue(script.contains("lanhuapp[.]com"))
         XCTAssertTrue(script.contains("lanhu-oss"))
-        XCTAssertTrue(script.contains(":(exclude).superpowers/**"))
+        XCTAssertFalse(script.contains(":(exclude).superpowers/**"))
         XCTAssertTrue(script.contains("tracked remote Lanhu URLs"))
     }
 

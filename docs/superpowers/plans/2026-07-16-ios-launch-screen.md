@@ -579,7 +579,7 @@ Expected before URL cleanup: FAIL and name both committed design specs listed in
 
 Create a temporary `.github` file containing a live forbidden URL, stage it so Git treats it as tracked, and run the current product verifier inside a wrapper that fails if the verifier exits 0. Expected RED: both products verify and the wrapper reports that the tracked hidden fixture was incorrectly accepted.
 
-At the start of `Scripts/verify-ios-launch-products.sh`, before either build, add one `git grep` guard over tracked working-tree files. Build the extended-regex pattern from separate scheme/app-host/asset-host variables so the command does not match its own source. Include tracked dot-directories, exclude `.superpowers/**`, ignore binary files, and print every matching path before exiting 1. Treat `git grep` exit 1 as the clean no-match result and any higher exit as an infrastructure failure.
+At the start of `Scripts/verify-ios-launch-products.sh`, before either build, add one `git grep` guard over tracked working-tree files. Build the extended-regex pattern from separate scheme/app-host/asset-host variables so the command does not match its own source. Include every tracked path with no pathspec exclusions, including force-added content under otherwise ignored directories; ignore binary files and print every matching path before exiting 1. Treat `git grep` exit 1 as the clean no-match result and any higher exit as an infrastructure failure.
 
 Re-run the verifier with the staged hidden fixture inside a wrapper that expects exit 1 and asserts the output names the fixture. Expected GREEN: the verifier rejects the fixture before building. Then fully unstage and remove the temporary fixture, and verify it is absent from both the index and worktree.
 
