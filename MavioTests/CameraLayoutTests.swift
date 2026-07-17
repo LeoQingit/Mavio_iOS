@@ -32,7 +32,17 @@ final class CameraLayoutTests: XCTestCase {
         ]
 
         for (orientation, viewport, closeFrame, recordFrame) in cases {
-            for recordControl in [CameraRecordControlVisual.idle, .active] {
+            let idleRecordFrame = CameraLayout.renderModel(
+                in: viewport,
+                visualState: CameraVisualState(
+                    previewOpacity: 1,
+                    guidanceOpacity: 1,
+                    showsInitializationSpinner: false,
+                    showsClose: true,
+                    recordControl: .idle
+                )
+            ).recordFrame
+            for recordControl in [CameraRecordControlVisual.idle, .active, .stoppingSpinner] {
                 let visualState = CameraVisualState(
                     previewOpacity: 1,
                     guidanceOpacity: 1,
@@ -48,6 +58,8 @@ final class CameraLayoutTests: XCTestCase {
                 XCTAssertEqual(render.captionFrame, CGRect(x: 0, y: 229.5, width: 812, height: 17))
                 XCTAssertEqual(render.closeFrame, closeFrame, "\(orientation) \(recordControl)")
                 XCTAssertEqual(render.recordFrame, recordFrame, "\(orientation) \(recordControl)")
+                XCTAssertEqual(render.recordFrame, idleRecordFrame, "\(orientation) \(recordControl)")
+                XCTAssertEqual(render.recordFrame.size, CGSize(width: 68, height: 68))
                 XCTAssertEqual(render.caption, "Align the near service line to sit just inside the box")
                 XCTAssertEqual(render.backgroundHex, 0x0C0C10)
                 XCTAssertEqual(render.entryMaskHex, 0x000000)
@@ -470,6 +482,69 @@ final class CameraLayoutTests: XCTestCase {
         window.isHidden = true
     }
 
+    func testRecordingFlowForwardsLockedViewportToRenderedCameraControls() async throws {
+        let cases: [(RecordingLandscapeOrientation, CameraSafeArea, CGRect)] = [
+            (
+                .landscapeRight,
+                CameraSafeArea(top: 0, leading: 59, bottom: 21, trailing: 0),
+                CGRect(x: 752, y: 162.5, width: 68, height: 68)
+            ),
+            (
+                .landscapeLeft,
+                CameraSafeArea(top: 0, leading: 0, bottom: 21, trailing: 59),
+                CGRect(x: 709, y: 162.5, width: 68, height: 68)
+            )
+        ]
+
+        for (orientation, safeArea, expectedRecordFrame) in cases {
+            let flow = makeCameraFlow(orientation: orientation)
+            let fixture = CameraLayoutFixture(orientation: orientation)
+            let viewport = CameraViewport(
+                size: CGSize(width: 852, height: 393),
+                safeArea: safeArea,
+                landscapeOrientation: orientation
+            )
+            await flow.start(source: .home)
+            XCTAssertEqual(flow.route, .camera(.initializing))
+
+            let hosted = hostRecordingFlow(
+                flow: flow,
+                fixture: fixture,
+                viewport: viewport
+            )
+            defer { hosted.window.isHidden = true }
+            await fixture.waitForState(.preview)
+            await settle(hosted)
+
+            let renderModel = CameraLayout.renderModel(
+                in: viewport,
+                visualState: fixture.model.visualState
+            )
+            XCTAssertEqual(renderModel.closeFrame, CGRect(x: 24, y: 56, width: 44, height: 44))
+            XCTAssertEqual(renderModel.recordFrame, expectedRecordFrame)
+
+            let image = render(hosted.window)
+            assertPixel(
+                image: image,
+                at: CGPoint(x: renderModel.closeFrame.minX, y: renderModel.closeFrame.midY),
+                equals: RGB(23, 23, 24),
+                tolerance: 3
+            )
+            assertPixel(
+                image: image,
+                at: CGPoint(x: renderModel.recordFrame.midX, y: renderModel.recordFrame.minY),
+                equals: RGB(255, 255, 255),
+                tolerance: 3
+            )
+            assertPixel(
+                image: image,
+                at: CGPoint(x: renderModel.recordFrame.midX, y: renderModel.recordFrame.minY - 2),
+                equals: RGB(2, 2, 3),
+                tolerance: 3
+            )
+        }
+    }
+
     func testTerminalRemountDeliversOutputExactlyOnceAcrossCameraViews() async {
         let fixture = CameraLayoutFixture(immediateExit: true)
         await fixture.enterPreview()
@@ -573,14 +648,51 @@ final class CameraLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(actual.distance(to: expected), tolerance, file: file, line: line)
     }
 
-    private func makeCameraFlow() -> RecordingFlow {
+    private func makeCameraFlow(
+        orientation: RecordingLandscapeOrientation = .landscapeRight
+    ) -> RecordingFlow {
         RecordingFlow(
             userIDProvider: { "render-user" },
             gateFactory: { _ in CameraLayoutEntryGate() },
             guideMarker: CameraLayoutGuideMarker(),
-            orientationController: CameraLayoutOrientationController(),
+            orientationController: CameraLayoutOrientationController(lockedLandscape: orientation),
             sleeper: CameraLayoutFlowSleeper()
         )
+    }
+
+    private func hostRecordingFlow(
+        flow: RecordingFlow,
+        fixture: CameraLayoutFixture,
+        viewport: CameraViewport
+    ) -> (window: UIWindow, host: UIHostingController<AnyView>) {
+        let root = AnyView(
+            RecordingFlowView(
+                flow: flow,
+                cameraViewModel: fixture.model,
+                cameraHandlesScenePhase: false,
+                viewportOverride: RecordingGuideViewport(
+                    size: viewport.size,
+                    safeArea: RecordingGuideSafeArea(
+                        top: viewport.safeArea.top,
+                        leading: viewport.safeArea.leading,
+                        bottom: viewport.safeArea.bottom,
+                        trailing: viewport.safeArea.trailing
+                    ),
+                    displayScale: 1,
+                    landscapeOrientation: viewport.landscapeOrientation
+                ),
+                onAction: { _ in }
+            )
+            .transaction { transaction in
+                transaction.disablesAnimations = true
+            }
+        )
+        let host = UIHostingController(rootView: root)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: viewport.size))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        return (window, host)
     }
 }
 
@@ -841,7 +953,11 @@ private struct CameraLayoutGuideMarker: RecordingGuideMarking {
 
 @MainActor
 private final class CameraLayoutOrientationController: RecordingOrientationControlling {
-    private(set) var lockedLandscape: RecordingLandscapeOrientation? = .landscapeRight
+    private(set) var lockedLandscape: RecordingLandscapeOrientation?
+
+    init(lockedLandscape: RecordingLandscapeOrientation? = .landscapeRight) {
+        self.lockedLandscape = lockedLandscape
+    }
     func prepareForPortraitEntry() async throws {}
     func enterLandscape() async throws {}
     func leaveForPortrait() async {}

@@ -732,6 +732,60 @@ final class RecordingGuideLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testRecordingFlowForwardsLockedViewportToRenderedGuideControls() async throws {
+        let cases: [(RecordingLandscapeOrientation, RecordingGuideSafeArea, CGRect, CGRect)] = [
+            (
+                .landscapeRight,
+                .init(top: 0, leading: 59, bottom: 21, trailing: 0),
+                CGRect(x: 75, y: 168.5, width: 56, height: 56),
+                CGRect(x: 764, y: 168.5, width: 56, height: 56)
+            ),
+            (
+                .landscapeLeft,
+                .init(top: 0, leading: 0, bottom: 21, trailing: 59),
+                CGRect(x: 32, y: 168.5, width: 56, height: 56),
+                CGRect(x: 721, y: 168.5, width: 56, height: 56)
+            )
+        ]
+
+        for (orientation, safeArea, expectedBackFrame, expectedPrimaryFrame) in cases {
+            let flow = makeHostedFlow(
+                orientation: RecordingGuideFixtureOrientation(lockedLandscape: orientation)
+            )
+            await flow.start(source: .profile)
+            await flow.advanceGuide()
+            let transition = try XCTUnwrap(flow.guideTransition)
+            flow.completeGuideTransition(id: transition.id)
+            XCTAssertEqual(flow.route, .guide(.height))
+
+            let viewport = RecordingGuideViewport(
+                size: CGSize(width: 852, height: 393),
+                safeArea: safeArea,
+                displayScale: 1,
+                landscapeOrientation: orientation
+            )
+            let hosted = host(
+                RecordingFlowView(
+                    flow: flow,
+                    viewportOverride: viewport,
+                    onAction: { _ in }
+                ),
+                size: viewport.size
+            )
+            defer { hosted.window.isHidden = true }
+
+            let image = snapshot(host: hosted, size: viewport.size, scale: viewport.displayScale)
+            XCTAssertEqual(RecordingGuideLayout.backControlFrame(in: viewport), expectedBackFrame)
+            XCTAssertEqual(
+                RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport),
+                expectedPrimaryFrame
+            )
+            assertControlVisible(expectedBackFrame, in: image, name: "back")
+            assertControlVisible(expectedPrimaryFrame, in: image, name: "next")
+        }
+    }
+
+    @MainActor
     func testFlowProvidesLockedLandscapeDirectionToProductionShell() async {
         let orientation = RecordingGuideFixtureOrientation(lockedLandscape: .landscapeLeft)
         let flow = makeHostedFlow(orientation: orientation)

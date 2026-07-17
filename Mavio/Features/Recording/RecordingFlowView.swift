@@ -12,6 +12,7 @@ struct RecordingFlowView: View {
     let cameraViewModel: CameraViewModel?
     let cameraHandlesScenePhase: Bool
     let guideTransitionProgressOverride: Double?
+    let viewportOverride: RecordingGuideViewport?
     let onAction: (RecordingFlowViewAction) -> Void
     let onCameraOutput: (CameraNavigationOutput) -> Void
 
@@ -22,6 +23,7 @@ struct RecordingFlowView: View {
         cameraViewModel: CameraViewModel? = nil,
         cameraHandlesScenePhase: Bool = true,
         guideTransitionProgressOverride: Double? = nil,
+        viewportOverride: RecordingGuideViewport? = nil,
         onAction: @escaping (RecordingFlowViewAction) -> Void,
         onCameraOutput: @escaping (CameraNavigationOutput) -> Void = { _ in }
     ) {
@@ -29,6 +31,7 @@ struct RecordingFlowView: View {
         self.cameraViewModel = cameraViewModel
         self.cameraHandlesScenePhase = cameraHandlesScenePhase
         self.guideTransitionProgressOverride = guideTransitionProgressOverride
+        self.viewportOverride = viewportOverride
         self.onAction = onAction
         self.onCameraOutput = onCameraOutput
     }
@@ -45,28 +48,25 @@ struct RecordingFlowView: View {
                 width: geometry.size.width + safeArea.leading + safeArea.trailing,
                 height: geometry.size.height + safeArea.top + safeArea.bottom
             )
+            let computedViewport = RecordingGuideViewport(
+                size: physicalSize,
+                safeArea: safeArea,
+                displayScale: displayScale,
+                landscapeOrientation: flow.lockedLandscape
+            )
+            let viewport = viewportOverride ?? computedViewport
 
             ZStack {
                 Color(red: 12 / 255, green: 12 / 255, blue: 16 / 255)
                     .ignoresSafeArea()
 
                 if flow.isContentVisible {
-                    routeContent(in: RecordingGuideViewport(
-                        size: physicalSize,
-                        safeArea: safeArea,
-                        displayScale: displayScale,
-                        landscapeOrientation: flow.lockedLandscape
-                    ))
+                    routeContent(in: viewport)
                         .id(contentIdentity)
                         .transition(.opacity)
                 }
             }
-            .environment(\.recordingGuideViewportOverride, RecordingGuideViewport(
-                size: physicalSize,
-                safeArea: safeArea,
-                displayScale: displayScale,
-                landscapeOrientation: flow.lockedLandscape
-            ))
+            .environment(\.recordingGuideViewportOverride, viewport)
         }
         .preferredColorScheme(.dark)
         .animation(.easeInOut(duration: 0.2), value: flow.isContentVisible)
