@@ -124,6 +124,14 @@ enum CameraMicrophoneSelection {
     }
 }
 
+enum CameraAudioRoutePolicy {
+    static func hasLostBuiltInMicrophone(
+        currentInputPortTypes: [AVAudioSession.Port]
+    ) -> Bool {
+        !currentInputPortTypes.contains(.builtInMic)
+    }
+}
+
 struct CameraCaptureGraphConfiguration: Sendable {
     let recording: RecordingConfiguration
     let video: CameraCaptureVideoConfiguration
@@ -1636,11 +1644,6 @@ final class CameraCaptureSystemHardware: CameraCaptureHardwareConfiguring {
         if device.isLowLightBoostSupported {
             device.setLowLightBoostAutomaticallyEnabled(false)
         }
-        guard device.supportsFocusMode(.continuousAutoFocus),
-              device.supportsExposureMode(.continuousAutoExposure),
-              device.supportsWhiteBalanceMode(.continuousAutoWhiteBalance) else {
-            throw CameraCaptureGraphError.exactVideoFormatUnavailable
-        }
         if device.isFocusPointOfInterestSupported {
             device.setFocusPoint(CGPoint(x: 0.5, y: 0.5))
         }
@@ -1651,14 +1654,20 @@ final class CameraCaptureSystemHardware: CameraCaptureHardwareConfiguring {
         if device.isSmoothAutoFocusSupported {
             device.setSmoothAutoFocusEnabled(true)
         }
-        device.setFocusMode(.continuousAutoFocus)
+        if device.supportsFocusMode(.continuousAutoFocus) {
+            device.setFocusMode(.continuousAutoFocus)
+        }
         if device.isExposurePointOfInterestSupported {
             device.setExposurePoint(CGPoint(x: 0.5, y: 0.5))
         }
         device.setFaceDrivenAutoExposure(automaticallyAdjusts: false, enabled: false)
         device.setExposureTargetBias(0)
-        device.setExposureMode(.continuousAutoExposure)
-        device.setWhiteBalanceMode(.continuousAutoWhiteBalance)
+        if device.supportsExposureMode(.continuousAutoExposure) {
+            device.setExposureMode(.continuousAutoExposure)
+        }
+        if device.supportsWhiteBalanceMode(.continuousAutoWhiteBalance) {
+            device.setWhiteBalanceMode(.continuousAutoWhiteBalance)
+        }
         device.setSubjectAreaChangeMonitoringEnabled(true)
 
         let zoom = min(max(configuration.zoom, 1), 3)
@@ -1945,11 +1954,11 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
     }
 
     private func handleAudioRouteChange() {
-        guard let configuration,
-              let microphone = CameraMicrophoneSelection.select(
-                from: hardware.availableMicrophones()
-              ) else {
-            eventHandler?(.microphoneRouteLost)
+        guard let configuration else { return }
+        guard let microphone = CameraMicrophoneSelection.select(
+            from: hardware.availableMicrophones()
+        ) else {
+            reportMicrophoneRouteLossIfRequired()
             return
         }
         do {
@@ -1958,8 +1967,15 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
                 channelCount: configuration.audio.channelCount
             )
         } catch {
-            eventHandler?(.microphoneRouteLost)
+            reportMicrophoneRouteLossIfRequired()
         }
+    }
+
+    private func reportMicrophoneRouteLossIfRequired() {
+        guard CameraAudioRoutePolicy.hasLostBuiltInMicrophone(
+            currentInputPortTypes: audioSession.currentRoute.inputs.map(\.portType)
+        ) else { return }
+        eventHandler?(.microphoneRouteLost)
     }
 
     private func handleThermalStateChange() {

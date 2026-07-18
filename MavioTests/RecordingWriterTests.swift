@@ -312,11 +312,21 @@ final class RecordingWriterTests: XCTestCase {
         XCTAssertTrue(settings.audioInputExpectsMediaDataInRealTime)
         XCTAssertEqual(settings.videoTransform, .identity)
         XCTAssertEqual(settings.videoTimeScale, 600)
-        XCTAssertEqual(settings.audioTimeScale, 48_000)
         XCTAssertEqual(settings.videoOutputSettings[AVVideoCodecKey] as? AVVideoCodecType, .hevc)
         XCTAssertEqual(compression[AVVideoAllowFrameReorderingKey] as? Bool, true)
         XCTAssertEqual(compression[AVVideoMaxKeyFrameIntervalDurationKey] as? Int, 1)
         XCTAssertEqual(settings.audioOutputSettings[AVSampleRateKey] as? Double, 48_000)
+    }
+
+    func testAVFoundationWriterDoesNotSetMediaTimeScaleOnAudioInput() throws {
+        let testFile = URL(fileURLWithPath: #filePath)
+        let sourceURL = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Mavio/Features/Recording/RecordingWriter.swift")
+        let source = try String(contentsOf: sourceURL, encoding: .utf8)
+
+        XCTAssertFalse(source.contains("audioInput.mediaTimeScale"))
     }
 
     func testWriterMarksOnlyFirstSuccessfullyAdmittedVideoSampleForIDR() {

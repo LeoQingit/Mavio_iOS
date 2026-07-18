@@ -478,7 +478,7 @@ final class RecordingCapabilityServiceTests: XCTestCase {
             XCTAssertEqual(settings[AVVideoCodecKey] as? AVVideoCodecType, .hevc)
             XCTAssertEqual(settings[AVVideoWidthKey] as? Int, 1_920)
             XCTAssertEqual(settings[AVVideoHeightKey] as? Int, 1_080)
-            XCTAssertEqual(settings[AVVideoAllowWideColorKey] as? Bool, false)
+            XCTAssertNil(settings[AVVideoAllowWideColorKey])
             XCTAssertEqual(
                 compression[AVVideoProfileLevelKey] as? String,
                 kVTProfileLevel_HEVC_Main_AutoLevel as String

@@ -358,7 +358,7 @@ final class CameraCaptureService {
                 runtimeEventHandler?(
                     .terminal(RecordingTerminalEvent(reason: .microphoneLoss))
                 )
-            } else {
+            } else if isPreparedForRecording {
                 Task { @MainActor [weak self] in
                     await self?.becomeCameraUnavailable()
                 }

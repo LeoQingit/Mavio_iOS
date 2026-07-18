@@ -132,7 +132,6 @@ struct RecordingConfiguration: Sendable {
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: Int(captureFormat.width),
             AVVideoHeightKey: Int(captureFormat.height),
-            AVVideoAllowWideColorKey: false,
             AVVideoColorPropertiesKey: [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
                 AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,

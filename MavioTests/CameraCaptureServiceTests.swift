@@ -55,6 +55,32 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertTrue(service.isReady)
     }
 
+    func testTransientMicrophoneRouteLossDuringPreparationDoesNotCancelReadiness() async throws {
+        let graph = FakeCameraCaptureGraph()
+        let service = CameraCaptureService(
+            graph: graph,
+            timing: .init(sleep: { _ in
+                try await Task.sleep(for: .seconds(60))
+            })
+        )
+        let preparation = Task {
+            try await service.prepare(
+                configuration: makeConfiguration(),
+                orientation: .landscapeRight
+            )
+        }
+
+        await Task.yield()
+        graph.emit(.microphoneRouteLost)
+        graph.emit(.previewFrame)
+        graph.emit(.microphoneWarm)
+        graph.emit(.encoderReady)
+
+        try await preparation.value
+        XCTAssertTrue(service.isReady)
+        XCTAssertEqual(graph.cleanupCount, 0)
+    }
+
     func testPreparationTimesOutAsCameraUnavailableAfterExactlyFiveSeconds() async {
         let graph = FakeCameraCaptureGraph()
         let timingProbe = TimingProbe()
@@ -511,6 +537,44 @@ final class CameraCaptureServiceTests: XCTestCase {
         }
     }
 
+    func testSystemHardwareTreatsContinuousCameraControlsAsBestEffort() throws {
+        let videoDevice = CameraCaptureVideoDeviceEffectsProbe(
+            formats: [
+                CameraCaptureFormatDescriptor(
+                    id: "exact",
+                    width: 1_920,
+                    height: 1_080,
+                    mediaSubtype: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                    frameRateRanges: [30...60],
+                    colorSpaces: [.sRGB]
+                ),
+            ],
+            supportsContinuousFocus: false,
+            supportsContinuousExposure: false,
+            supportsContinuousWhiteBalance: false
+        )
+        let hardware = CameraCaptureSystemHardware(
+            audioEffects: CameraCaptureAudioSessionEffectsProbe(inputs: []),
+            captureEffects: CameraCaptureSessionEffectsProbe(videoDevice: videoDevice)
+        )
+
+        XCTAssertNoThrow(
+            try hardware.configureCaptureSession(
+                AVCaptureSession(),
+                configuration: CameraCaptureGraphConfiguration(
+                    recording: makeConfiguration(mode: .hevc1080p60CBR),
+                    orientation: .landscapeRight,
+                    zoom: 1
+                ),
+                videoOutput: AVCaptureVideoDataOutput(),
+                audioOutput: AVCaptureAudioDataOutput()
+            )
+        )
+        XCTAssertNil(videoDevice.focusMode)
+        XCTAssertNil(videoDevice.exposureMode)
+        XCTAssertNil(videoDevice.whiteBalanceMode)
+    }
+
     func testSystemHardwareRollsBackAppliedCaptureResourcesOnPartialFailure() {
         let videoDevice = CameraCaptureVideoDeviceEffectsProbe(
             formats: [
@@ -727,6 +791,22 @@ final class CameraCaptureServiceTests: XCTestCase {
 
         XCTAssertEqual(Array(events.suffix(1)), [.microphoneRouteLost])
         await graph.cleanup()
+    }
+
+    func testAudioRoutePolicyReportsLossOnlyWhenCurrentRouteHasNoBuiltInMicrophone() {
+        XCTAssertFalse(
+            CameraAudioRoutePolicy.hasLostBuiltInMicrophone(
+                currentInputPortTypes: [.builtInMic]
+            )
+        )
+        XCTAssertTrue(
+            CameraAudioRoutePolicy.hasLostBuiltInMicrophone(
+                currentInputPortTypes: [.headsetMic]
+            )
+        )
+        XCTAssertTrue(
+            CameraAudioRoutePolicy.hasLostBuiltInMicrophone(currentInputPortTypes: [])
+        )
     }
 
     func testProductionGraphCleansEveryPartialHardwareActivationFailure() async {
@@ -2927,6 +3007,9 @@ private final class CameraCaptureVideoDeviceEffectsProbe: CameraCaptureVideoDevi
     let isExposurePointOfInterestSupported = true
     let isAutoFocusRangeRestrictionSupported = true
     let isSmoothAutoFocusSupported = true
+    private let supportsContinuousFocus: Bool
+    private let supportsContinuousExposure: Bool
+    private let supportsContinuousWhiteBalance: Bool
     private(set) var selectedFormatID: String?
     private(set) var frameDurations: (CMTime, CMTime)?
     private(set) var autoFrameRateEnabled: Bool?
@@ -2950,8 +3033,16 @@ private final class CameraCaptureVideoDeviceEffectsProbe: CameraCaptureVideoDevi
     private(set) var unlockCount = 0
     private(set) var order: [String] = []
 
-    init(formats: [CameraCaptureFormatDescriptor]) {
+    init(
+        formats: [CameraCaptureFormatDescriptor],
+        supportsContinuousFocus: Bool = true,
+        supportsContinuousExposure: Bool = true,
+        supportsContinuousWhiteBalance: Bool = true
+    ) {
         self.formats = formats
+        self.supportsContinuousFocus = supportsContinuousFocus
+        self.supportsContinuousExposure = supportsContinuousExposure
+        self.supportsContinuousWhiteBalance = supportsContinuousWhiteBalance
     }
 
     func lockForConfiguration() throws { lockCount += 1; order.append("lock") }
@@ -2981,9 +3072,15 @@ private final class CameraCaptureVideoDeviceEffectsProbe: CameraCaptureVideoDevi
         order.append("low-light")
         lowLightBoostEnabled = enabled
     }
-    func supportsFocusMode(_ mode: AVCaptureDevice.FocusMode) -> Bool { true }
-    func supportsExposureMode(_ mode: AVCaptureDevice.ExposureMode) -> Bool { true }
-    func supportsWhiteBalanceMode(_ mode: AVCaptureDevice.WhiteBalanceMode) -> Bool { true }
+    func supportsFocusMode(_ mode: AVCaptureDevice.FocusMode) -> Bool {
+        supportsContinuousFocus
+    }
+    func supportsExposureMode(_ mode: AVCaptureDevice.ExposureMode) -> Bool {
+        supportsContinuousExposure
+    }
+    func supportsWhiteBalanceMode(_ mode: AVCaptureDevice.WhiteBalanceMode) -> Bool {
+        supportsContinuousWhiteBalance
+    }
     func setFocusPoint(_ point: CGPoint) { order.append("focus-point"); focusPoint = point }
     func setFaceDrivenAutoFocus(automaticallyAdjusts: Bool, enabled: Bool) {
         order.append("face-focus")

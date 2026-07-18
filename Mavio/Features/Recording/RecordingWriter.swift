@@ -10,7 +10,6 @@ struct RecordingWriterSettings {
     let audioInputExpectsMediaDataInRealTime: Bool
     let videoTransform: CGAffineTransform
     let videoTimeScale: CMTimeScale
-    let audioTimeScale: CMTimeScale
     let videoOutputSettings: [String: Any]
     let audioOutputSettings: [String: Any]
 
@@ -24,7 +23,6 @@ struct RecordingWriterSettings {
             configuration.audioInputExpectsMediaDataInRealTime
         videoTransform = configuration.videoTransform
         videoTimeScale = configuration.videoTimeScale
-        audioTimeScale = configuration.audioTimeScale
         videoOutputSettings = configuration.videoOutputSettings
         audioOutputSettings = configuration.audioOutputSettings
     }
@@ -717,7 +715,6 @@ extension RecordingWriter where Sample == CMSampleBuffer {
             outputSettings: settings.audioOutputSettings
         )
         audioInput.expectsMediaDataInRealTime = settings.audioInputExpectsMediaDataInRealTime
-        audioInput.mediaTimeScale = settings.audioTimeScale
 
         guard writer.canAdd(videoInput) else {
             throw RecordingWriterCreationError.cannotAddVideoInput
