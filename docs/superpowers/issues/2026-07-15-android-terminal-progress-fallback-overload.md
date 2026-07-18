@@ -1,6 +1,6 @@
 # Bound Android terminal progress fallback overload
 
-Status: ready-for-agent
+Status: in-progress
 Type: AFK
 Priority: P2
 
@@ -16,13 +16,21 @@ Move saturated successful terminal progress off transport execution onto a two-w
 
 ## Acceptance criteria
 
-- [ ] A real same-host `Dispatchers.Unconfined` upload cannot run terminal observer code inside OkHttp `onResponse`.
-- [ ] The fallback lane has exactly two daemon workers and exactly eight queued tasks with no caller-runs or overflow queue.
-- [ ] The eleventh concurrent fallback is dropped while the decoded business response still succeeds.
-- [ ] Accepted fallback callbacks retain fatal identity and cancellation/failure paths emit no terminal value.
-- [ ] Both regressions are mandatory exact identities in `requiredNetworkTests` and its independent mirror.
-- [ ] The Android contract records terminal progress as best effort only after bounded fallback overload.
-- [ ] Focused, required, and full Android network gates pass, followed by independent review.
+- [x] A real same-host `Dispatchers.Unconfined` upload cannot run terminal observer code inside OkHttp `onResponse`.
+- [x] The fallback lane has exactly two daemon workers and exactly eight queued tasks with no caller-runs or overflow queue.
+- [x] The eleventh concurrent fallback is dropped while the decoded business response still succeeds.
+- [x] Accepted fallback callbacks retain fatal identity and cancellation/failure paths emit no terminal value.
+- [x] Both regressions are mandatory exact identities in `requiredNetworkTests` and its independent mirror.
+- [x] The Android contract records terminal progress as best effort only after bounded fallback overload.
+- [x] Focused, required, and full Android network gates pass, followed by independent review.
+
+## Evidence
+
+- Runtime commit: `fdbf4a4`; Android contract: `d00b7c3`; historical decision: `d6a0420`.
+- TDD: both intended REDs reproduced; focused `2/2`, adjacent `36/36`, smoke `4/4`, required `73/73`.
+- Full network gate: `./gradlew check --rerun-tasks` passed with XML totals `746/0/0/1`.
+- Runtime and contract reviews approved with zero Critical, Important, or Minor findings after full-gate re-review.
+- Status remains `in-progress` until Task 5 records parent-gitlink integration and final multi-agent verification.
 
 ## Blocked by
 

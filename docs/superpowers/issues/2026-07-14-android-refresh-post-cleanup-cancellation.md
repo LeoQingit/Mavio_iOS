@@ -1,6 +1,6 @@
 # Fence Android refresh success after waiter cleanup
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -15,13 +15,20 @@ Recheck caller cancellation after non-cancellable refresh waiter and map cleanup
 
 ## Acceptance criteria
 
-- [ ] Cancellation while successful waiter cleanup is blocked returns native cancellation.
-- [ ] Code immediately following the public refresh call is not reached by the canceled caller.
-- [ ] The completed refresh commit remains exactly once and is not discarded.
-- [ ] Existing cancellation-before-commit and cancellation-after-commit semantics remain unchanged.
-- [ ] Focused coordinator tests pass.
+- [x] Cancellation while successful waiter cleanup is blocked returns native cancellation.
+- [x] Code immediately following the public refresh call is not reached by the canceled caller.
+- [x] The completed refresh commit remains exactly once and is not discarded.
+- [x] Existing cancellation-before-commit and cancellation-after-commit semantics remain unchanged.
+- [x] Focused coordinator tests pass.
 
 ## Blocked by
 
-- `docs/superpowers/issues/2026-07-14-android-scoped-auth-close-ownership.md`
+Resolved dependency: `docs/superpowers/issues/2026-07-14-android-scoped-auth-close-ownership.md`.
 
+## Resolution
+
+Successful refresh now performs a final ambient-cancellation fence after waiter cleanup without rolling back an already completed commit (`d8a64f1..00a9b27`).
+
+## Verification
+
+The blocked-cleanup cancellation RED/GREEN regression and neighboring commit/cancellation controls passed; the coordinator class passed `81/81`. Independent review was clean.

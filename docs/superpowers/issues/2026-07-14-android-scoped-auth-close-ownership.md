@@ -1,6 +1,6 @@
 # Preserve sibling scopes when closing Android auth sessions
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -15,13 +15,20 @@ Give every Android coordinated auth session explicit coordinator ownership. A bo
 
 ## Acceptance criteria
 
-- [ ] Closing one borrowed session through `close()` leaves a sibling scope able to refresh.
-- [ ] Closing one borrowed session through `closeAndDrain()` waits for only that scope and leaves siblings usable.
-- [ ] Public-constructor sessions continue to close their owned coordinator globally.
-- [ ] Scope and coordinator close paths remain idempotent and preserve fatal cleanup reporting.
-- [ ] Focused coordinator tests pass.
+- [x] Closing one borrowed session through `close()` leaves a sibling scope able to refresh.
+- [x] Closing one borrowed session through `closeAndDrain()` waits for only that scope and leaves siblings usable.
+- [x] Public-constructor sessions continue to close their owned coordinator globally.
+- [x] Scope and coordinator close paths remain idempotent and preserve fatal cleanup reporting.
+- [x] Focused coordinator tests pass.
 
 ## Blocked by
 
-None - can start immediately.
+None.
 
+## Resolution
+
+Borrowed auth sessions close and drain only their owned scope, while public-constructor sessions retain global coordinator ownership (`e248a3b..d8a64f1`).
+
+## Verification
+
+Focused sibling-scope, global-owner, idempotence, and fatal-reporting regressions passed; the coordinator class passed `80/80`. Independent review was clean.

@@ -1,6 +1,6 @@
 # Integrate and gate the 2026-07-14 runtime audit fixes
 
-Status: ready-for-agent
+Status: in-progress
 Type: AFK
 Priority: P2
 

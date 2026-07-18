@@ -1,6 +1,6 @@
 # Define the Android coroutine dispatcher support boundary
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -19,13 +19,21 @@ transport, upload-progress, required-gate, and contract regressions.
 
 ## Acceptance criteria
 
-- [ ] Transport success and failure publication invoke the caller dispatcher once; no Mavio same-token retry remains.
-- [ ] Upload-progress state waiters use one stable resume operation and no internal token retry.
-- [ ] Closed standard executor tests prove success cancellation, failure preservation, and terminal-progress cleanup.
-- [ ] Source-policy sentinels and all behavioral regressions are mandatory in `requiredNetworkTests`.
-- [ ] The Android network contract documents arbitrary throwing custom dispatchers as unsupported.
-- [ ] Focused and full Android gates pass, followed by independent review.
+- [x] Transport success and failure publication invoke the caller dispatcher once; no Mavio same-token retry remains.
+- [x] Upload-progress state waiters use one stable resume operation and no internal token retry.
+- [x] Closed standard executor tests prove success cancellation, failure preservation, and terminal-progress cleanup.
+- [x] Source-policy sentinels and all behavioral regressions are mandatory in `requiredNetworkTests`.
+- [x] The Android network contract documents arbitrary throwing custom dispatchers as unsupported.
+- [x] Focused and full Android gates pass, followed by independent review.
 
 ## Blocked by
 
-None - can start immediately.
+None.
+
+## Resolution
+
+Transport publication and upload-progress waiters now use one stable resume operation, with standard closed-executor behavior covered and arbitrary throwing custom dispatchers explicitly outside the supported boundary (`491b86b..5983e13..1215a53`, governance `1215a53..af97bce`).
+
+## Verification
+
+Focused RED/GREEN tests, source-policy sentinels, required gates, and the full Android network suite passed; all task reviews were clean after test-isolation corrections.

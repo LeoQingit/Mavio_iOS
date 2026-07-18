@@ -1,6 +1,6 @@
 # Retry Android replay-safe reads after mid-body disconnect
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -15,13 +15,20 @@ Classify OkHttp's fixed-length HTTP/1 unexpected-end-of-stream failure as transi
 
 ## Acceptance criteria
 
-- [ ] A replay-safe GET retries one truncated fixed-length response and returns the complete second response.
-- [ ] A non-replayable request remains single-attempt for the same failure.
-- [ ] Unrelated protocol errors remain terminal.
-- [ ] Attempt and timeout budgets remain shared and bounded.
-- [ ] Focused real-transport tests pass.
+- [x] A replay-safe GET retries one truncated fixed-length response and returns the complete second response.
+- [x] A non-replayable request remains single-attempt for the same failure.
+- [x] Unrelated protocol errors remain terminal.
+- [x] Attempt and timeout budgets remain shared and bounded.
+- [x] Focused real-transport tests pass.
 
 ## Blocked by
 
-None - can start immediately.
+None.
 
+## Resolution
+
+Truncated fixed-length body reads are classified as retryable transport failures only when endpoint replay rules permit retry (`0abfd17..bf512ab`).
+
+## Verification
+
+Real HTTP replay-safe and non-replayable controls passed; `NetworkPipelineTest` passed `237/237`. Independent review was clean.

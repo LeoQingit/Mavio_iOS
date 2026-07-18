@@ -1,6 +1,6 @@
 # Preserve accepted HTTP response bodies on Android
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -15,13 +15,20 @@ Treat every endpoint-accepted Android HTTP status as successful output for respo
 
 ## Acceptance criteria
 
-- [ ] An accepted 503 carrying 300 KiB returns all bytes under the endpoint's normal limit.
-- [ ] JSON whose closing syntax lies after 256 KiB decodes successfully when 503 is accepted.
-- [ ] The accepted response performs one transport attempt and triggers no auth refresh or terminal invalidation.
-- [ ] Unacceptable 401, 429, and 503 responses preserve existing diagnostic and retry behavior.
-- [ ] Focused real-transport tests pass.
+- [x] An accepted 503 carrying 300 KiB returns all bytes under the endpoint's normal limit.
+- [x] JSON whose closing syntax lies after 256 KiB decodes successfully when 503 is accepted.
+- [x] The accepted response performs one transport attempt and triggers no auth refresh or terminal invalidation.
+- [x] Unacceptable 401, 429, and 503 responses preserve existing diagnostic and retry behavior.
+- [x] Focused real-transport tests pass.
 
 ## Blocked by
 
-- `docs/superpowers/issues/2026-07-14-android-mid-body-disconnect-retry.md`
+Resolved dependency: `docs/superpowers/issues/2026-07-14-android-mid-body-disconnect-retry.md`.
 
+## Resolution
+
+Accepted Android responses now collect under the endpoint's normal response-body limit while rejected statuses retain bounded diagnostics (`bf512ab..ef7770d`).
+
+## Verification
+
+The 300 KiB and late-closing JSON regressions plus rejected-status retry/auth controls passed with the full `NetworkPipelineTest`. Independent review was clean.
