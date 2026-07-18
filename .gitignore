@@ -110,5 +110,8 @@ build.log
 .network-test-logs/
 .real-backend-test-logs/
 
+# Local visual verification artifacts
+/tmp/
+
 # Mac file system files
 .DS_Store

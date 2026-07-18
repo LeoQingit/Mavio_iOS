@@ -1,10 +1,65 @@
 import SwiftUI
+import UIKit
+
+final class MavioAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        RecordingSupportedOrientationLock.mask ?? .allButUpsideDown
+    }
+}
+
+struct LaunchRootView<Content: View>: View {
+    @ObservedObject var launchGate: LaunchPresentationGate
+    private let content: Content
+
+    init(
+        launchGate: LaunchPresentationGate,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.launchGate = launchGate
+        self.content = content()
+    }
+
+    var body: some View {
+        ZStack {
+            content
+
+            if launchGate.isPresented {
+                LaunchScreenView()
+            }
+        }
+        .task {
+            await launchGate.dismissAfterFirstFrame()
+        }
+    }
+}
 
 @main
 struct MavioApp: App {
+    @UIApplicationDelegateAdaptor(MavioAppDelegate.self) private var appDelegate
+    @StateObject private var launchGate = LaunchPresentationGate()
+
+    #if DEBUG
+    private let recordingGuideFixture = RecordingGuideDebugFixtureConfiguration(
+        arguments: ProcessInfo.processInfo.arguments
+    )
+    #endif
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            LaunchRootView(launchGate: launchGate) {
+                #if DEBUG
+                if let recordingGuideFixture {
+                    RecordingGuideDebugFixtureView(configuration: recordingGuideFixture)
+                } else {
+                    ContentView()
+                }
+                #else
+                ContentView()
+                #endif
+            }
         }
     }
 }

@@ -8,6 +8,11 @@ public struct User: Codable, Equatable, Sendable {
     }
 }
 
+struct UserSessionIdentity: Equatable, Sendable {
+    let userID: String
+    let generation: UInt64
+}
+
 public struct Token: Codable, Equatable, Sendable {
     public let token: String
     public let expiresAt: Date?
@@ -54,8 +59,9 @@ actor UserCore {
     private var user: User?
     private var sessionGenerationValue: UInt64 = 0
     private var loginRequiredValue = false
+    private var userSessionGenerationValue: UInt64 = 0
 
-    private init() {}
+    init() {}
 
     public func currentToken() -> Token? {
         token
@@ -69,6 +75,11 @@ actor UserCore {
         CurrentTokenSnapshot(token: token, sessionGeneration: sessionGenerationValue, loginRequired: loginRequiredValue)
     }
 
+    func currentIdentity() -> UserSessionIdentity? {
+        guard let user else { return nil }
+        return UserSessionIdentity(userID: user.id, generation: userSessionGenerationValue)
+    }
+
     public func isTokenNearlyExpired() -> Bool {
         token?.nearlyExpired() ?? false
     }
@@ -80,11 +91,15 @@ actor UserCore {
     }
 
     public func update(user: User?) {
+        if self.user?.id != user?.id {
+            userSessionGenerationValue &+= 1
+        }
         self.user = user
     }
 
     public func clearSession() {
         sessionGenerationValue &+= 1
+        userSessionGenerationValue &+= 1
         token = nil
         user = nil
         setLoginRequired(false)
@@ -92,6 +107,7 @@ actor UserCore {
 
     public func clearSessionAndRequireLogin() {
         sessionGenerationValue &+= 1
+        userSessionGenerationValue &+= 1
         token = nil
         user = nil
         setLoginRequired(true)
@@ -100,6 +116,7 @@ actor UserCore {
     func retireSession() -> RetiredUserSession {
         let retiredToken = token
         sessionGenerationValue &+= 1
+        userSessionGenerationValue &+= 1
         token = nil
         user = nil
         setLoginRequired(true)
@@ -125,6 +142,7 @@ actor UserCore {
         }
 
         sessionGenerationValue &+= 1
+        userSessionGenerationValue &+= 1
         token = nil
         user = nil
         setLoginRequired(false)
@@ -140,6 +158,7 @@ actor UserCore {
         }
 
         sessionGenerationValue &+= 1
+        userSessionGenerationValue &+= 1
         token = nil
         user = nil
         setLoginRequired(true)
@@ -204,6 +223,7 @@ actor UserCore {
 
     public func setLoginVC() {
         sessionGenerationValue &+= 1
+        userSessionGenerationValue &+= 1
         token = nil
         user = nil
         setLoginRequired(true)
@@ -214,6 +234,7 @@ actor UserCore {
             return false
         }
         sessionGenerationValue &+= 1
+        userSessionGenerationValue &+= 1
         token = nil
         user = nil
         setLoginRequired(true)

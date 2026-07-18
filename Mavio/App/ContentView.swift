@@ -13,55 +13,79 @@ struct ContentView: View {
         let subtitle: String?
     }
 
+    private enum AppPhase {
+        case auth
+        case main
+    }
+
     @StateObject private var sessionState: AppSessionViewState
+    @State private var appPhase: AppPhase
     private let onRenderedBranchChange: ((Branch) -> Void)?
 
     init(onRenderedBranchChange: ((Branch) -> Void)? = nil) {
         _sessionState = StateObject(wrappedValue: AppSessionViewState())
+        _appPhase = State(initialValue: Self.initialAppPhase())
         self.onRenderedBranchChange = onRenderedBranchChange
     }
 
     init(sessionState: AppSessionViewState, onRenderedBranchChange: ((Branch) -> Void)? = nil) {
         _sessionState = StateObject(wrappedValue: sessionState)
+        _appPhase = State(initialValue: Self.initialAppPhase())
         self.onRenderedBranchChange = onRenderedBranchChange
     }
 
     var body: some View {
         let branch = Self.branch(for: sessionState.displayState)
         let content = Self.content(for: branch)
+
         Group {
             switch branch {
             case .loading:
                 ProgressView()
-                    .accessibilityIdentifier(content.accessibilityIdentifier)
             case .loginRequired:
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(content.title ?? "")
-                        .font(.largeTitle.weight(.semibold))
-                    Text(content.subtitle ?? "")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                }
-                .padding()
-                .accessibilityIdentifier(content.accessibilityIdentifier)
+                authenticationView
             case .networkWiring:
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(content.title ?? "")
-                        .font(.largeTitle.weight(.semibold))
-                    Text(content.subtitle ?? "")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
+                switch appPhase {
+                case .auth:
+                    authenticationView
+                case .main:
+                    MainTabView(onLogout: showAuthentication)
                 }
-                .padding()
-                .accessibilityIdentifier(content.accessibilityIdentifier)
             }
         }
+        .accessibilityIdentifier(content.accessibilityIdentifier)
         .onAppear {
             onRenderedBranchChange?(branch)
         }
         .onChange(of: branch) { _, newBranch in
+            if newBranch == .loginRequired {
+                showAuthentication()
+            }
             onRenderedBranchChange?(newBranch)
         }
+    }
+
+    private var authenticationView: some View {
+        NavigationStack {
+            LoginRegistrationView(onGetStarted: showMainApp)
+                .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+
+    private func showMainApp() {
+        appPhase = .main
+    }
+
+    private func showAuthentication() {
+        appPhase = .auth
+    }
+
+    private static func initialAppPhase() -> AppPhase {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["MAVIO_DEBUG_SHOW_MAIN"] == "1" ? .main : .auth
+        #else
+        .auth
+        #endif
     }
 
     static func branch(for displayState: AppSessionViewState.DisplayState) -> Branch {

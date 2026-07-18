@@ -1,0 +1,1481 @@
+import XCTest
+import UIKit
+import SwiftUI
+@testable import Mavio
+
+final class MavioUITests: XCTestCase {
+    private let designAssetNames = [
+        MavioUI.Assets.loginRegistrationBackground,
+        MavioUI.Assets.logo,
+        MavioUI.Assets.iconNavBack,
+        MavioUI.Assets.iconNavBackNavigation,
+        MavioUI.Assets.iconInputUser,
+        MavioUI.Assets.iconInputEmail,
+        MavioUI.Assets.iconInputPassword,
+        MavioUI.Assets.iconPasswordHidden,
+        MavioUI.Assets.iconPasswordVisible,
+        MavioUI.Assets.logoApple,
+        MavioUI.Assets.iconGift,
+        MavioUI.Assets.iconGiftMuted,
+        MavioUI.Assets.iconClose,
+        MavioUI.Assets.iconFullScreenClose,
+        MavioUI.Assets.iconCheck,
+        MavioUI.Assets.iconSuccessCheck,
+        MavioUI.Assets.homeDefaultHeroPreview,
+        MavioUI.Assets.iconUploadMuted,
+        MavioUI.Assets.iconCamera,
+        MavioUI.Assets.iconRetry,
+        MavioUI.Assets.iconAnalysisWarning,
+        MavioUI.Assets.iconToastSuccess,
+        MavioUI.Assets.iconTabHomeSelected,
+        MavioUI.Assets.iconTabProfile,
+        MavioUI.Assets.logoVolosophyWordmark,
+        MavioUI.Assets.iconSparkles,
+        MavioUI.Assets.iconBetaMember,
+        MavioUI.Assets.iconInfoMuted,
+        MavioUI.Assets.iconCreditsSparkles,
+        MavioUI.Assets.iconInviteCodeGiftMuted,
+        MavioUI.Assets.iconRecordingTips,
+        MavioUI.Assets.iconAboutInfo,
+        MavioUI.Assets.iconTabHome,
+        MavioUI.Assets.iconTabProfileSelected,
+        MavioUI.Assets.signupSuccessBackground,
+        MavioUI.Assets.iconRowDisclosure,
+        MavioUI.Assets.iconCopy,
+        MavioUI.Assets.iconLogout,
+        MavioUI.Assets.iconClipPlay,
+        MavioUI.Assets.iconClipPause,
+        MavioUI.Assets.iconWatchOriginal,
+        MavioUI.Assets.iconClipEmptyVideo,
+        MavioUI.Assets.iconClipDownload,
+        MavioUI.Assets.iconClipDownloadDisabled,
+        MavioUI.Assets.iconClipStitch,
+        MavioUI.Assets.iconClipStitchDisabled,
+        MavioUI.Assets.iconClipDelete,
+        MavioUI.Assets.iconClipDeleteDisabled,
+        MavioUI.Assets.iconClipSelect,
+        MavioUI.Assets.iconClipSelected,
+        MavioUI.Assets.iconAlbumSelected,
+        MavioUI.Assets.iconAlbumCloud,
+        MavioUI.Assets.iconClipCancel,
+        MavioUI.Assets.iconPlaybackSpeedSelected
+    ]
+
+    private let sansationFontFiles = [
+        "Sansation-Regular.ttf",
+        "Sansation-Bold.ttf",
+        "Sansation-Italic.ttf",
+        "Sansation-BoldItalic.ttf",
+        "Sansation-Light.ttf",
+        "Sansation-LightItalic.ttf"
+    ]
+
+    private let interFontFiles = [
+        "Inter-VariableFont_opsz,wght.ttf",
+        "Inter-Italic-VariableFont_opsz,wght.ttf"
+    ]
+
+    private var appFontFiles: [String] {
+        sansationFontFiles + interFontFiles
+    }
+
+    func testClipsFeedbackLayerOrder() {
+        XCTAssertLessThan(ClipsLayer.content.rawValue, ClipsLayer.feedback.rawValue)
+        XCTAssertLessThan(ClipsLayer.feedback.rawValue, ClipsLayer.fullScreenPlayer.rawValue)
+        XCTAssertLessThan(ClipsLayer.fullScreenPlayer.rawValue, ClipsLayer.confirmation.rawValue)
+    }
+
+    func testEnteringClipsDismissesParentRecordingToast() {
+        let sessionID = UUID()
+
+        XCTAssertTrue(
+            MainTabToastRoutePolicy.shouldDismissRecordingToast(
+                entering: [.clips(sessionID)]
+            )
+        )
+        XCTAssertFalse(
+            MainTabToastRoutePolicy.shouldDismissRecordingToast(
+                entering: [.analysis(sessionID)]
+            )
+        )
+        XCTAssertFalse(
+            MainTabToastRoutePolicy.shouldDismissRecordingToast(entering: [])
+        )
+    }
+
+    func testColorTokensMatchDesignSpec() {
+        XCTAssertEqual(MavioUI.Colors.primaryHex, 0xCBFF3D)
+        XCTAssertEqual(MavioUI.Colors.backgroundHex, 0x0C0C10)
+        XCTAssertEqual(MavioUI.Colors.inputFillHex, 0x14141A)
+        XCTAssertEqual(MavioUI.Colors.inputStrokeOpacity, 0.05)
+        XCTAssertEqual(MavioUI.Colors.textPrimaryHex, 0xFFFFFF)
+        XCTAssertEqual(MavioUI.Colors.textSecondaryHex, 0x727285)
+        XCTAssertEqual(MavioUI.Colors.buttonTextHex, 0x1D1D1D)
+        XCTAssertEqual(MavioUI.Colors.cardBackgroundHex, 0x15171D)
+        XCTAssertEqual(MavioUI.Colors.dataHex, 0x627548)
+    }
+
+    func testTypographyTokensMatchDesignSpec() {
+        XCTAssertEqual(MavioUI.Typography.FontName.inter, "Inter")
+        XCTAssertEqual(MavioUI.Typography.FontName.interRegular, "Inter-Regular")
+        XCTAssertEqual(MavioUI.Typography.FontName.interMedium, "Inter-Regular_Medium")
+        XCTAssertEqual(MavioUI.Typography.FontName.interSemiBold, "Inter-Regular_SemiBold")
+        XCTAssertEqual(MavioUI.Typography.FontName.interBold, "Inter-Regular_Bold")
+        XCTAssertEqual(MavioUI.Typography.FontName.sansation, "Sansation")
+        XCTAssertEqual(MavioUI.Typography.Size.display, 26)
+        XCTAssertEqual(MavioUI.Typography.Size.title, 24)
+        XCTAssertEqual(MavioUI.Typography.Size.body, 16)
+        XCTAssertEqual(MavioUI.Typography.Size.callout, 15)
+        XCTAssertEqual(MavioUI.Typography.Size.subheadline, 14)
+        XCTAssertEqual(MavioUI.Typography.Size.footnote, 13)
+        XCTAssertEqual(MavioUI.Typography.Size.caption, 12)
+        XCTAssertEqual(MavioUI.Typography.Size.captionSmall, 11)
+    }
+
+    func testInterTypographyUsesPostScriptFontNames() {
+        XCTAssertEqual(MavioUI.Typography.interFontName(), "Inter-Regular")
+        XCTAssertEqual(MavioUI.Typography.interFontName(for: .regular), "Inter-Regular")
+        XCTAssertEqual(MavioUI.Typography.interFontName(for: .medium), "Inter-Regular_Medium")
+        XCTAssertEqual(MavioUI.Typography.interFontName(for: .semibold), "Inter-Regular_SemiBold")
+        XCTAssertEqual(MavioUI.Typography.interFontName(for: .bold), "Inter-Regular_Bold")
+    }
+
+    func testDesignAssetsAreNamedForReuse() {
+        XCTAssertEqual(MavioUI.Assets.loginRegistrationBackground, "login_registration_background")
+        XCTAssertEqual(MavioUI.Assets.logo, "mavio_logo")
+        XCTAssertEqual(MavioUI.Assets.iconNavBack, "icon_nav_back")
+        XCTAssertEqual(MavioUI.Assets.iconNavBackNavigation, "icon_nav_back_navigation")
+        XCTAssertNotEqual(MavioUI.Assets.iconNavBack, MavioUI.Assets.iconNavBackNavigation)
+        XCTAssertEqual(
+            UIImage(named: MavioUI.Assets.iconNavBackNavigation)?.size,
+            CGSize(width: 20, height: 20)
+        )
+        XCTAssertEqual(MavioUI.Assets.iconInputUser, "icon_input_user")
+        XCTAssertEqual(MavioUI.Assets.iconInputEmail, "icon_input_email")
+        XCTAssertEqual(MavioUI.Assets.iconInputPassword, "icon_input_password")
+        XCTAssertEqual(MavioUI.Assets.iconPasswordHidden, "icon_password_hidden")
+        XCTAssertEqual(MavioUI.Assets.iconPasswordVisible, "icon_password_visible")
+        XCTAssertEqual(MavioUI.Assets.logoApple, "logo_apple")
+        XCTAssertEqual(MavioUI.Assets.iconGift, "icon_gift")
+        XCTAssertEqual(MavioUI.Assets.iconGiftMuted, "icon_gift_muted")
+        XCTAssertEqual(MavioUI.Assets.iconClose, "icon_close")
+        XCTAssertEqual(MavioUI.Assets.iconFullScreenClose, "icon_full_screen_close")
+        XCTAssertEqual(MavioUI.Assets.iconCheck, "icon_check")
+        XCTAssertEqual(MavioUI.Assets.iconSuccessCheck, "icon_success_check")
+        XCTAssertEqual(MavioUI.Assets.homeDefaultHeroPreview, "home_default_hero_preview")
+        XCTAssertEqual(MavioUI.Assets.iconUploadMuted, "icon_upload_muted")
+        XCTAssertEqual(MavioUI.Assets.iconCamera, "icon_camera")
+        XCTAssertEqual(MavioUI.Assets.iconRetry, "icon_retry")
+        XCTAssertEqual(MavioUI.Assets.iconAnalysisWarning, "icon_analysis_warning")
+        XCTAssertEqual(MavioUI.Assets.iconToastSuccess, "icon_toast_success")
+        XCTAssertEqual(MavioUI.Assets.iconTabHomeSelected, "icon_tab_home_selected")
+        XCTAssertEqual(MavioUI.Assets.iconTabProfile, "icon_tab_profile")
+        XCTAssertEqual(MavioUI.Assets.logoVolosophyWordmark, "logo_volosophy_wordmark")
+        XCTAssertEqual(MavioUI.Assets.iconSparkles, "icon_sparkles")
+        XCTAssertEqual(MavioUI.Assets.iconBetaMember, "icon_beta_member")
+        XCTAssertEqual(MavioUI.Assets.iconInfoMuted, "icon_info_muted")
+        XCTAssertEqual(MavioUI.Assets.iconCreditsSparkles, "icon_credits_sparkles")
+        XCTAssertEqual(MavioUI.Assets.iconInviteCodeGiftMuted, "icon_invite_code_gift_muted")
+        XCTAssertEqual(MavioUI.Assets.iconRecordingTips, "icon_recording_tips")
+        XCTAssertEqual(MavioUI.Assets.iconAboutInfo, "icon_about_info")
+        XCTAssertEqual(MavioUI.Assets.iconTabHome, "icon_tab_home")
+        XCTAssertEqual(MavioUI.Assets.iconTabProfileSelected, "icon_tab_profile_selected")
+        XCTAssertEqual(MavioUI.Assets.signupSuccessBackground, "signup_success_background")
+        XCTAssertEqual(MavioUI.Assets.iconRowDisclosure, "icon_row_disclosure")
+        XCTAssertEqual(MavioUI.Assets.iconCopy, "icon_copy")
+        XCTAssertEqual(MavioUI.Assets.iconLogout, "icon_logout")
+        XCTAssertEqual(MavioUI.Assets.iconClipPause, "icon_clip_pause")
+        XCTAssertEqual(MavioUI.Assets.iconAlbumSelected, "icon_album_selected")
+        XCTAssertEqual(MavioUI.Assets.iconAlbumCloud, "icon_album_cloud")
+        XCTAssertEqual(MavioUI.Assets.iconClipCancel, "icon_clip_cancel")
+    }
+
+    func testClipPauseAssetContract() {
+        XCTAssertNotNil(UIImage(named: MavioUI.Assets.iconClipPause))
+        XCTAssertEqual(ClipVideoControlMetrics.iconSize, 14)
+        XCTAssertEqual(ClipVideoControlMetrics.hitSize, 22)
+    }
+
+    func testDesignAssetsAreBundled() {
+        for assetName in designAssetNames {
+            XCTAssertNotNil(UIImage(named: assetName), "\(assetName) should be available in Assets.xcassets")
+        }
+    }
+
+    func testToastLayoutMatchesApprovedGeometry() {
+        XCTAssertEqual(MavioToastLayout.height, 36)
+        XCTAssertEqual(MavioToastLayout.cornerRadius, 6)
+        XCTAssertEqual(MavioToastLayout.iconSize, 16)
+        XCTAssertEqual(MavioToastLayout.horizontalPadding, 12)
+        XCTAssertEqual(MavioToastLayout.iconTextSpacing, 4)
+        XCTAssertEqual(MavioToastLayout.fontSize, 12)
+        XCTAssertEqual(MavioToastLayout.lineHeight, 16)
+        XCTAssertEqual(MavioToastLayout.width(for: 100), 144)
+    }
+
+    func testToastDefaultAnchorIgnoresSafeArea() {
+        let frame = MavioToastLayout.frame(
+            screenSize: CGSize(width: 430, height: 932),
+            textWidth: 100
+        )
+
+        XCTAssertEqual(frame.midX, 215)
+        XCTAssertEqual(frame.maxY, 898)
+    }
+
+    func testToastFailedTaskAnchorUsesEightPointGap() {
+        let taskCard = CGRect(x: 24, y: 700, width: 382, height: 80)
+        let frame = MavioToastLayout.frame(
+            screenSize: CGSize(width: 430, height: 932),
+            textWidth: 100,
+            anchor: .aboveTaskCard(taskCard)
+        )
+
+        XCTAssertEqual(frame.maxY, taskCard.minY - 8)
+    }
+
+    func testClipsTaskCardLayout() {
+        XCTAssertEqual(ClipsTaskFeedbackLayout.horizontalInset, 16)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.screenBottomInset, 32)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.cardHeight, 78)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailSize, CGSize(width: 62, height: 46))
+        XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailLeading, 16)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailTop, 16)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.contentLeading, 94)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.progressTop, 58)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.progressHeight, 4)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.closeHitSize, 18)
+        XCTAssertEqual(MavioToastLayout.taskCardSpacing, 8)
+    }
+
+    func testClipsTaskCardUsesPhysicalScreenAnchorFromLanhu() {
+        let frame = ClipsTaskFeedbackLayout.cardFrame(
+            in: CGSize(width: 375, height: 812)
+        )
+
+        XCTAssertEqual(frame, CGRect(x: 16, y: 702, width: 343, height: 78))
+    }
+
+    func testClipsFeedbackOpacityMapsLifecycleEndpoints() {
+        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .hidden), 0)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .appearing), 1)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .visible), 1)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .disappearing), 0)
+    }
+
+    func testClipsTaskCardUsesApprovedActionAssets() {
+        XCTAssertEqual(ClipsTaskFeedbackLayout.closeAssetName, MavioUI.Assets.iconClipCancel)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.retryAssetName, MavioUI.Assets.iconRetry)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.actionVisualSize, 16)
+    }
+
+    func testClipsTaskOutcomeCopyUsesSharedToastStyles() {
+        XCTAssertEqual(ClipsTaskCopy.success(for: .download), "Saved to Photos")
+        XCTAssertEqual(ClipsTaskCopy.success(for: .stitch), "Saved to Photos")
+        XCTAssertEqual(ClipsTaskCopy.success(for: .delete), "Deleted")
+        XCTAssertEqual(ClipsTaskCopy.failure(for: .stitch), "Create Video Failed")
+        XCTAssertEqual(ClipsToastState.success("Deleted").style, .success)
+        XCTAssertEqual(ClipsToastState.failure("Delete Failed").style, .warning)
+    }
+
+    @MainActor
+    func testHostedToastOverlayRendersCurrentHomeFailureCopiesAtProductionAnchors() throws {
+        let screenSize = CGSize(width: 430, height: 932)
+        let taskCard = CGRect(x: 24, y: 700, width: 382, height: 80)
+        let anchors: [MavioToastAnchor] = [.screenBottom, .aboveTaskCard(taskCard)]
+
+        for text in [
+            "Recording Failed",
+            "Not Enough Storage",
+            "Camera Unavailable",
+            "Microphone Unavailable"
+        ] {
+            let intrinsicHost = UIHostingController(rootView: MavioToastView(text: text, style: .warning))
+            let intrinsicSize = intrinsicHost.sizeThatFits(in: screenSize)
+            let textWidth = intrinsicSize.width
+                - MavioToastLayout.horizontalPadding * 2
+                - MavioToastLayout.iconSize
+                - MavioToastLayout.iconTextSpacing
+
+            XCTAssertEqual(intrinsicSize.height, MavioToastLayout.height, "\(text) should remain one line")
+            XCTAssertEqual(
+                intrinsicSize.width,
+                MavioToastLayout.width(for: textWidth),
+                accuracy: 0.5,
+                "\(text) should use Toast content geometry"
+            )
+
+            for anchor in anchors {
+                let overlay = MavioToastOverlay(text: text, style: .warning, anchor: anchor)
+                let host = UIHostingController(rootView: overlay)
+                host.additionalSafeAreaInsets = UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
+                let window = UIWindow(frame: CGRect(origin: .zero, size: screenSize))
+                window.rootViewController = host
+                window.makeKeyAndVisible()
+                defer { window.isHidden = true }
+                host.view.frame = window.bounds
+                window.layoutIfNeeded()
+                host.view.layoutIfNeeded()
+
+                let icon = try XCTUnwrap(
+                    imageView(
+                        withAccessibilityIdentifier: "mavio.toast.icon.\(MavioToastStyle.warning.assetName)",
+                        in: host.view
+                    )
+                )
+                let iconFrame = icon.convert(icon.bounds, to: host.view)
+                let renderedToastFrame = CGRect(
+                    x: iconFrame.minX - MavioToastLayout.horizontalPadding,
+                    y: iconFrame.midY - MavioToastLayout.height / 2,
+                    width: intrinsicSize.width,
+                    height: MavioToastLayout.height
+                )
+                let expectedFrame = MavioToastLayout.frame(
+                    screenSize: screenSize,
+                    textWidth: textWidth,
+                    anchor: anchor
+                )
+
+                XCTAssertEqual(
+                    renderedToastFrame.minX,
+                    expectedFrame.minX,
+                    accuracy: 1.001,
+                    "\(text) should render at the approved horizontal anchor"
+                )
+                XCTAssertEqual(renderedToastFrame.maxY, expectedFrame.maxY, accuracy: 0.5)
+                XCTAssertEqual(
+                    renderedToastFrame.width,
+                    expectedFrame.width,
+                    accuracy: 0.5,
+                    "\(text) should use Toast content geometry"
+                )
+                XCTAssertGreaterThan(host.view.safeAreaInsets.bottom, 0)
+            }
+        }
+    }
+
+    func testToastStylesUseSemanticAssets() {
+        XCTAssertEqual(MavioToastStyle.warning.assetName, MavioUI.Assets.iconAnalysisWarning)
+        XCTAssertEqual(MavioToastStyle.success.assetName, MavioUI.Assets.iconToastSuccess)
+    }
+
+    @MainActor
+    func testHostedToastsExposeStyleSpecificSemanticIconAssets() throws {
+        for style in [MavioToastStyle.warning, .success] {
+            let toast = MavioToastView(text: "Recording Failed", style: style)
+            let host = UIHostingController(rootView: toast)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 430, height: 100))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            host.view.layoutIfNeeded()
+
+            let icon = try XCTUnwrap(
+                imageView(
+                    withAccessibilityIdentifier: "mavio.toast.icon.\(style.assetName)",
+                    in: host.view
+                )
+            )
+            let actualImage = try XCTUnwrap(icon.image)
+            let expectedImage = try XCTUnwrap(UIImage(named: style.assetName))
+
+            XCTAssertEqual(actualImage.pngData(), expectedImage.pngData())
+        }
+    }
+
+    @MainActor
+    func testToastPresentationEnforcesOneLineAndFixedStyleContract() {
+        let presentation = MavioToastView(text: "Recording Failed", style: .warning).presentation
+
+        XCTAssertEqual(presentation.fillHex, 0x212126)
+        XCTAssertEqual(presentation.borderWidth, 1)
+        XCTAssertEqual(presentation.borderOpacity, 0.05)
+        XCTAssertEqual(presentation.shadowOpacity, 0.16)
+        XCTAssertEqual(presentation.shadowOffset, CGSize(width: 0, height: 8))
+        XCTAssertEqual(presentation.shadowRadius, 16)
+        XCTAssertEqual(presentation.textLineHeight, 16)
+        XCTAssertEqual(presentation.textLineLimit, 1)
+    }
+
+    func testAlbumSelectedIconUsesTheLanhuSolidBlackCheckmark() throws {
+        let image = try XCTUnwrap(UIImage(named: MavioUI.Assets.iconAlbumSelected))
+
+        XCTAssertEqual(image.size, CGSize(width: 24, height: 24))
+        XCTAssertGreaterThan(try opaqueBlackPixelCount(in: image), 0)
+    }
+
+    func testLoginRegistrationMetricsMatchDesignSpec() {
+        XCTAssertEqual(LoginRegistrationView.Metrics.buttonHorizontalPadding, 24)
+        XCTAssertEqual(LoginRegistrationView.Metrics.buttonHeight, 56)
+        XCTAssertEqual(LoginRegistrationView.Metrics.buttonCornerRadius, 30)
+        XCTAssertEqual(LoginRegistrationView.Metrics.loginButtonBottomPadding, 26)
+        XCTAssertEqual(LoginRegistrationView.Metrics.signupButtonBottomPadding, 16)
+        XCTAssertEqual(LoginRegistrationView.Metrics.textHorizontalPadding, 32)
+        XCTAssertEqual(LoginRegistrationView.Metrics.subtitleLineSpacing, 4)
+        XCTAssertEqual(LoginRegistrationView.Metrics.subtitleBottomPadding, 32)
+        XCTAssertEqual(LoginRegistrationView.Metrics.titleBottomPadding, 14)
+        XCTAssertEqual(LoginRegistrationView.Metrics.logoBottomPadding, 36)
+        XCTAssertEqual(LoginRegistrationView.Metrics.logoSize, 84)
+        XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowOpacity, 0.14)
+        XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowYOffset, 10)
+        XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowRadius, 32)
+        XCTAssertEqual(LoginRegistrationView.Metrics.buttonWidth(in: 375), 327)
+    }
+
+    func testAlbumMetrics() {
+        XCTAssertEqual(VideoPickerView.Metrics.navigationHeight, 54)
+        XCTAssertEqual(VideoPickerView.Metrics.columnCount, 3)
+        XCTAssertEqual(VideoPickerView.Metrics.selectionSize, 24)
+        XCTAssertEqual(VideoPickerView.Metrics.selectionInset, 6)
+        XCTAssertEqual(VideoPickerView.Metrics.cloudSize, 24)
+        XCTAssertEqual(VideoPickerView.Metrics.cloudInset, 4)
+        XCTAssertEqual(VideoPickerView.Metrics.durationInset, 6)
+        XCTAssertEqual(VideoPickerView.Metrics.actionHorizontalMargin, 32)
+        XCTAssertEqual(VideoPickerView.Metrics.actionHeight, 56)
+        XCTAssertEqual(VideoPickerView.Metrics.actionBottomGap, 10)
+        XCTAssertEqual(VideoPickerView.Metrics.actionCornerRadius, 30)
+    }
+
+    func testBackNavigationMetricsMatchDesignSpec() {
+        XCTAssertEqual(VideoPickerView.Metrics.backIconSize, 20)
+        XCTAssertEqual(UploadAnalysisView.Metrics.backIconSize, 20)
+        XCTAssertEqual(ClipsMetrics.backIconSize, 20)
+    }
+
+    func testAuthenticationBackButtonsKeepAuthAssetSpacingSizingAndCircularFill() throws {
+        for path in [
+            "Mavio/App/SignUpView.swift",
+            "Mavio/App/LoginView.swift",
+            "Mavio/App/ForgotPasswordView.swift"
+        ] {
+            let source = try source(at: path)
+
+            XCTAssertTrue(
+                source.contains(".padding(.top, geometry.safeAreaInsets.top + Metrics.backButtonTopPadding)"),
+                "\(path) must keep its safe-area-aware top padding"
+            )
+            XCTAssertTrue(
+                source.contains(".background(MavioUI.Colors.inputFill, in: Circle())"),
+                "\(path) must keep the circular back-button fill"
+            )
+            XCTAssertTrue(
+                source.contains("Image(MavioUI.Assets.iconNavBack)"),
+                "\(path) must keep the authentication back asset"
+            )
+            XCTAssertFalse(
+                source.contains("Image(MavioUI.Assets.iconNavBackNavigation)"),
+                "\(path) must not use the non-authentication back asset"
+            )
+            XCTAssertTrue(
+                source.contains(".frame(width: Metrics.backIconSize, height: Metrics.backIconSize)"),
+                "\(path) must wire its 18-point icon metric to the image frame"
+            )
+            XCTAssertTrue(
+                source.contains(".frame(width: Metrics.backButtonSize, height: Metrics.backButtonSize)"),
+                "\(path) must wire its 44-point button metric to the label frame"
+            )
+        }
+    }
+
+    func testNonAuthenticationBackButtonsUseNavigationAssetAndBackIconSize() throws {
+        let fixtures: [(path: String, frameFragments: [String])] = [
+            (
+                "Mavio/Features/Analysis/VideoPickerView.swift",
+                [".frame(width: Metrics.backIconSize, height: Metrics.backIconSize)"]
+            ),
+            (
+                "Mavio/Features/Analysis/UploadAnalysisView.swift",
+                [".frame(width: Metrics.backIconSize, height: Metrics.backIconSize)"]
+            ),
+            (
+                "Mavio/Features/Clips/ClipsView.swift",
+                [".frame(width: ClipsMetrics.backIconSize, height: ClipsMetrics.backIconSize)"]
+            ),
+            (
+                "Mavio/Features/Recording/RecordingGuideView.swift",
+                [
+                    "width: RecordingGuideLayout.backIconSize",
+                    "height: RecordingGuideLayout.backIconSize"
+                ]
+            )
+        ]
+
+        for (path, frameFragments) in fixtures {
+            let source = try source(at: path)
+
+            XCTAssertTrue(
+                source.contains("Image(MavioUI.Assets.iconNavBackNavigation)"),
+                "\(path) must use the non-authentication back asset"
+            )
+            for fragment in frameFragments {
+                XCTAssertTrue(
+                    source.contains(fragment),
+                    "\(path) must wire its 20-point back-icon metric to the image frame"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    func testAlbumDependenciesAreLazyAndStableAcrossViewReconstruction() async throws {
+        let counter = MavioUIFactoryCounter()
+        let service = MavioUILifecycleService()
+        let loader = MavioUIImmediateLoader()
+        let coordinator = AnalysisSessionCoordinator()
+        let flow = HomeAnalysisFlow()
+        let views = (0..<20).map { _ in
+            VideoPickerView(
+                coordinator: coordinator,
+                flow: flow,
+                modelFactory: {
+                    counter.increment()
+                    return AlbumPickerModel(
+                        service: service,
+                        thumbnailLoader: loader
+                    )
+                }
+            )
+        }
+
+        XCTAssertEqual(counter.count, 0)
+        let controller = UIHostingController(rootView: views[0])
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        defer { window.isHidden = true }
+        window.rootViewController = controller
+        window.isHidden = false
+        controller.loadViewIfNeeded()
+        controller.view.layoutIfNeeded()
+        try await waitUntil { counter.count == 1 }
+
+        controller.rootView = views[1]
+        controller.view.layoutIfNeeded()
+        await Task.yield()
+        XCTAssertEqual(counter.count, 1)
+    }
+
+    func testAlbumGridBottomClearanceIsSelectionIndependent() {
+        XCTAssertEqual(VideoPickerView.Metrics.actionBottomPadding(safeAreaInset: 0), 10)
+        XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 0), 76)
+        XCTAssertEqual(VideoPickerView.Metrics.actionBottomPadding(safeAreaInset: 34), 10)
+        XCTAssertEqual(VideoPickerView.Metrics.gridBottomClearance(safeAreaInset: 34), 76)
+    }
+
+    @MainActor
+    func testAlbumReloadWaitsForDisappearanceTeardown() async throws {
+        let service = MavioUILifecycleService()
+        let loader = MavioUISuspendingResetLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+        XCTAssertEqual(model.videos.map(\.id), ["album-video"])
+
+        let endingCompletion = MavioUITaskCompletion()
+        let ending = Task {
+            await model.endAlbum()
+            await endingCompletion.finish()
+        }
+        addTeardownBlock {
+            ending.cancel()
+            await loader.completeReset()
+        }
+        try await waitUntil { await loader.isResetStarted }
+        let reloadingCompletion = MavioUITaskCompletion()
+        let reloading = Task {
+            await model.loadForAlbumPresentation()
+            await reloadingCompletion.finish()
+        }
+        addTeardownBlock { reloading.cancel() }
+        await Task.yield()
+
+        let callsDuringTeardown = await service.videoCallCount
+        XCTAssertEqual(callsDuringTeardown, 1)
+        XCTAssertTrue(model.videos.isEmpty)
+
+        await loader.completeReset()
+        try await waitUntil {
+            guard await endingCompletion.isFinished else { return false }
+            return await reloadingCompletion.isFinished
+        }
+
+        let finalCallCount = await service.videoCallCount
+        XCTAssertEqual(finalCallCount, 2)
+        XCTAssertEqual(model.videos.map(\.id), ["album-video"])
+    }
+
+    @MainActor
+    func testAlbumLoadRetriesWhenTeardownStartsDuringItsFetch() async throws {
+        let service = MavioUILifecycleService()
+        await service.suspendNextVideoRequest()
+        let loader = MavioUISuspendingResetLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        let loadingCompletion = MavioUITaskCompletion()
+        let loading = Task {
+            await model.loadForAlbumPresentation()
+            await loadingCompletion.finish()
+        }
+        addTeardownBlock {
+            loading.cancel()
+            await service.completeVideoRequest()
+            await loader.completeReset()
+        }
+        try await waitUntil { await service.videoCallCount == 1 }
+        let endingCompletion = MavioUITaskCompletion()
+        let ending = Task {
+            await model.endAlbum()
+            await endingCompletion.finish()
+        }
+        addTeardownBlock { ending.cancel() }
+
+        try await waitUntil { await loader.isResetStarted }
+        await service.completeVideoRequest()
+        await loader.completeReset()
+
+        try await waitUntil {
+            guard await loadingCompletion.isFinished else { return false }
+            return await endingCompletion.isFinished
+        }
+        let videoCallCount = await service.videoCallCount
+        XCTAssertEqual(videoCallCount, 2)
+        XCTAssertEqual(model.videos.map(\.id), ["album-video"])
+    }
+
+    @MainActor
+    func testCancelledAlbumReloadStopsWaitingForTeardown() async throws {
+        let service = MavioUILifecycleService()
+        let loader = MavioUISuspendingResetLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        let ending = Task { await model.endAlbum() }
+        addTeardownBlock {
+            ending.cancel()
+            await loader.completeReset()
+        }
+        try await waitUntil { await loader.isResetStarted }
+        let loadingCompletion = MavioUITaskCompletion()
+        let loading = Task {
+            await model.loadForAlbumPresentation()
+            await loadingCompletion.finish()
+        }
+        addTeardownBlock { loading.cancel() }
+
+        await Task.yield()
+        loading.cancel()
+
+        try await waitUntil { await loadingCompletion.isFinished }
+        let videoCallCount = await service.videoCallCount
+        XCTAssertEqual(videoCallCount, 0)
+        await loader.completeReset()
+    }
+
+    @MainActor
+    func testRepeatedAlbumDisappearFinishesOneTeardown() async throws {
+        let service = MavioUILifecycleService()
+        let loader = MavioUISuspendingResetLoader()
+        let model = AlbumPickerModel(service: service, thumbnailLoader: loader)
+        await model.load()
+
+        let first = model.beginAlbumTeardown()
+        let second = model.beginAlbumTeardown()
+        XCTAssertNotNil(first)
+        XCTAssertNil(second)
+        let completion = MavioUITaskCompletion()
+        let finishing = Task {
+            await model.finishAlbumTeardown(first)
+            await completion.finish()
+        }
+        addTeardownBlock {
+            finishing.cancel()
+            await loader.completeReset()
+        }
+
+        try await waitUntil { await loader.isResetStarted }
+        await model.finishAlbumTeardown(second)
+        await loader.completeReset()
+        try await waitUntil { await completion.isFinished }
+
+        let resetCallCount = await loader.resetCallCount
+        XCTAssertEqual(resetCallCount, 1)
+        XCTAssertTrue(model.videos.isEmpty)
+    }
+
+    func testLoginRegistrationCopyMatchesDesignSpec() {
+        XCTAssertEqual(LoginRegistrationView.Copy.title, "Skip the dead time.\nReview every clip faster.")
+        XCTAssertEqual(
+            LoginRegistrationView.Copy.subtitle,
+            "Turn long tennis videos into easy-to-review clips, automatically."
+        )
+    }
+
+    func testSignUpMetricsMatchDesignSpec() {
+        XCTAssertEqual(SignUpView.Metrics.backButtonTopPadding, 24)
+        XCTAssertEqual(SignUpView.Metrics.backButtonLeading, 32)
+        XCTAssertEqual(SignUpView.Metrics.backButtonSize, 44)
+        XCTAssertEqual(SignUpView.Metrics.backIconSize, 18)
+        XCTAssertEqual(SignUpView.Metrics.titleTopPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.titleHorizontalPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.titleHeight, 27)
+        XCTAssertEqual(SignUpView.Metrics.titleBottomPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.fieldHorizontalPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.fieldHeight, 56)
+        XCTAssertEqual(SignUpView.Metrics.fieldCornerRadius, 32)
+        XCTAssertEqual(SignUpView.Metrics.fieldSpacing, 16)
+        XCTAssertEqual(SignUpView.Metrics.fieldIconSize, 18)
+        XCTAssertEqual(SignUpView.Metrics.fieldLeadingPadding, 24)
+        XCTAssertEqual(SignUpView.Metrics.fieldIconTextSpacing, 12)
+        XCTAssertEqual(SignUpView.Metrics.passwordToggleSize, 16)
+        XCTAssertEqual(SignUpView.Metrics.passwordToggleTrailingPadding, 24)
+        XCTAssertEqual(SignUpView.Metrics.privacyTopPadding, 19)
+        XCTAssertEqual(SignUpView.Metrics.privacyHeight, 32)
+        XCTAssertEqual(SignUpView.Metrics.privacyLineSpacing, 4)
+        XCTAssertEqual(SignUpView.Metrics.createButtonTopPadding, 26)
+        XCTAssertEqual(SignUpView.Metrics.createButtonHorizontalPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.createButtonHeight, 56)
+        XCTAssertEqual(SignUpView.Metrics.createButtonCornerRadius, 30)
+        XCTAssertEqual(SignUpView.Metrics.orTopPadding, 16)
+        XCTAssertEqual(SignUpView.Metrics.orHeight, 16)
+        XCTAssertEqual(SignUpView.Metrics.appleButtonTopPadding, 16)
+        XCTAssertEqual(SignUpView.Metrics.appleButtonHorizontalPadding, 32)
+        XCTAssertEqual(SignUpView.Metrics.appleButtonHeight, 56)
+        XCTAssertEqual(SignUpView.Metrics.appleButtonCornerRadius, 32)
+        XCTAssertEqual(SignUpView.Metrics.appleIconSize, 16)
+        XCTAssertEqual(SignUpView.Metrics.appleIconTextSpacing, 12)
+    }
+
+    func testSignUpCopyMatchesDesignSpec() {
+        XCTAssertEqual(SignUpView.Copy.title, "Sign up to Volosophy")
+        XCTAssertEqual(SignUpView.Copy.usernamePlaceholder, "Username")
+        XCTAssertEqual(SignUpView.Copy.emailPlaceholder, "Email")
+        XCTAssertEqual(SignUpView.Copy.passwordPlaceholder, "Password")
+        XCTAssertEqual(
+            SignUpView.Copy.privacy,
+            "By continuing you agree to our Terms & Conditions and Privacy Policy."
+        )
+        XCTAssertEqual(SignUpView.Copy.terms, "Terms & Conditions")
+        XCTAssertEqual(SignUpView.Copy.privacyPolicy, "Privacy Policy")
+        XCTAssertEqual(SignUpView.Copy.createAccount, "Create account")
+        XCTAssertEqual(SignUpView.Copy.or, "or")
+        XCTAssertEqual(SignUpView.Copy.signUpWithApple, "Sign up with Apple")
+    }
+
+    func testLoginMetricsMatchDesignSpec() {
+        XCTAssertEqual(LoginView.Metrics.backButtonTopPadding, 24)
+        XCTAssertEqual(LoginView.Metrics.backButtonLeading, 32)
+        XCTAssertEqual(LoginView.Metrics.backButtonSize, 44)
+        XCTAssertEqual(LoginView.Metrics.backIconSize, 18)
+        XCTAssertEqual(LoginView.Metrics.titleTopPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.titleHorizontalPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.titleHeight, 27)
+        XCTAssertEqual(LoginView.Metrics.subtitleTopPadding, 8)
+        XCTAssertEqual(LoginView.Metrics.subtitleHeight, 16)
+        XCTAssertEqual(LoginView.Metrics.subtitleBottomPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.fieldHorizontalPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.fieldHeight, 56)
+        XCTAssertEqual(LoginView.Metrics.fieldCornerRadius, 32)
+        XCTAssertEqual(LoginView.Metrics.fieldSpacing, 16)
+        XCTAssertEqual(LoginView.Metrics.fieldIconSize, 18)
+        XCTAssertEqual(LoginView.Metrics.fieldLeadingPadding, 24)
+        XCTAssertEqual(LoginView.Metrics.fieldIconTextSpacing, 12)
+        XCTAssertEqual(LoginView.Metrics.passwordToggleSize, 16)
+        XCTAssertEqual(LoginView.Metrics.passwordToggleTrailingPadding, 24)
+        XCTAssertEqual(LoginView.Metrics.loginButtonTopPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.loginButtonHorizontalPadding, 32)
+        XCTAssertEqual(LoginView.Metrics.loginButtonHeight, 56)
+        XCTAssertEqual(LoginView.Metrics.loginButtonCornerRadius, 30)
+        XCTAssertEqual(LoginView.Metrics.forgotPasswordTopPadding, 34)
+        XCTAssertEqual(LoginView.Metrics.forgotPasswordHeight, 20)
+    }
+
+    func testLoginCopyMatchesDesignSpec() {
+        XCTAssertEqual(LoginView.Copy.title, "Welcome back")
+        XCTAssertEqual(LoginView.Copy.subtitle, "Sign in to review your clipped sessions.")
+        XCTAssertEqual(LoginView.Copy.emailPlaceholder, "Email")
+        XCTAssertEqual(LoginView.Copy.passwordPlaceholder, "Password")
+        XCTAssertEqual(LoginView.Copy.login, "Log In")
+        XCTAssertEqual(LoginView.Copy.forgotPassword, "Forgot password?")
+    }
+
+    func testForgotPasswordMetricsMatchDesignSpec() {
+        XCTAssertEqual(ForgotPasswordView.Metrics.backButtonTopPadding, 24)
+        XCTAssertEqual(ForgotPasswordView.Metrics.backButtonLeading, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.backButtonSize, 44)
+        XCTAssertEqual(ForgotPasswordView.Metrics.backIconSize, 18)
+        XCTAssertEqual(ForgotPasswordView.Metrics.titleTopPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.titleHorizontalPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.titleHeight, 27)
+        XCTAssertEqual(ForgotPasswordView.Metrics.subtitleTopPadding, 8)
+        XCTAssertEqual(ForgotPasswordView.Metrics.subtitleHeight, 16)
+        XCTAssertEqual(ForgotPasswordView.Metrics.subtitleBottomPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.fieldHorizontalPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.resetButtonTopPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.resetButtonHorizontalPadding, 32)
+        XCTAssertEqual(ForgotPasswordView.Metrics.resetButtonHeight, 56)
+        XCTAssertEqual(ForgotPasswordView.Metrics.resetButtonCornerRadius, 30)
+    }
+
+    func testForgotPasswordCopyMatchesDesignSpec() {
+        XCTAssertEqual(ForgotPasswordView.Copy.title, "Reset your password")
+        XCTAssertEqual(ForgotPasswordView.Copy.subtitle, "Enter your email and we'll send a reset link. ")
+        XCTAssertEqual(ForgotPasswordView.Copy.emailPlaceholder, "Email")
+        XCTAssertEqual(ForgotPasswordView.Copy.sendResetLink, "Send Reset Link")
+    }
+
+    func testSignUpSuccessMetricsMatchDesignSpec() {
+        XCTAssertEqual(SignUpSuccessView.Metrics.horizontalPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.successIconTopPadding, 120)
+        XCTAssertEqual(SignUpSuccessView.Metrics.successIconSize, 64)
+        XCTAssertEqual(SignUpSuccessView.Metrics.titleTopPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.titleFontSize, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.titleLineSpacing, 6)
+        XCTAssertEqual(SignUpSuccessView.Metrics.subtitleTopPadding, 16)
+        XCTAssertEqual(SignUpSuccessView.Metrics.subtitleLineSpacing, 4)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonBottomPadding, 18)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonTopPadding, 12)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonHeight, 56)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonCornerRadius, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonIconSize, 16)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralButtonIconTextSpacing, 12)
+        XCTAssertEqual(SignUpSuccessView.Metrics.getStartedHeight, 56)
+        XCTAssertEqual(SignUpSuccessView.Metrics.getStartedCornerRadius, 30)
+        XCTAssertEqual(SignUpSuccessView.Metrics.emailOptInBottomPadding, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.checkboxSize, 20)
+        XCTAssertEqual(SignUpSuccessView.Metrics.checkboxCornerRadius, 6)
+        XCTAssertEqual(SignUpSuccessView.Metrics.checkboxIconSize, 18)
+        XCTAssertEqual(SignUpSuccessView.Metrics.checkboxTextSpacing, 12)
+        XCTAssertEqual(SignUpSuccessView.Metrics.emailOptInLineSpacing, 4)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalCornerRadius, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalBorderWidth, 1)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalHorizontalPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalTopPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalTitleHeight, 27)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalCloseSize, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalSubtitleTopPadding, 14)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalSubtitleHeight, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalSubtitleLineSpacing, 4)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputTopPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputHeight, 56)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputCornerRadius, 32)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputIconSize, 18)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputLeadingPadding, 24)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalInputIconTextSpacing, 12)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyTopPadding, 16)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyHeight, 56)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalVerifyBottomPadding, 10)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralBackdropBlurRadius, 8)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralBackdropScrimOpacity, 0.45)
+        XCTAssertEqual(SignUpSuccessView.Metrics.referralModalAnimationDuration, 0.2)
+        XCTAssertEqual(SignUpSuccessView.Metrics.backgroundImageAspectRatio, 330.0 / 375.0)
+    }
+
+    func testSignUpSuccessCopyMatchesDesignSpec() {
+        XCTAssertEqual(SignUpSuccessView.Copy.title, "Welcome to the club,\nVolosophy.")
+        XCTAssertEqual(
+            SignUpSuccessView.Copy.subtitle,
+            "Clip your sessions, skip the dead time, and review every rally in a fraction of the time."
+        )
+        XCTAssertEqual(
+            SignUpSuccessView.Copy.emailOptIn,
+            "Join our email list for tips, product updates and early features."
+        )
+        XCTAssertEqual(SignUpSuccessView.Copy.getStarted, "Get started")
+        XCTAssertEqual(SignUpSuccessView.Copy.enterReferralCode, "Enter referral code")
+        XCTAssertEqual(SignUpSuccessView.Copy.referralModalTitle, "Enter your code")
+        XCTAssertEqual(
+            SignUpSuccessView.Copy.referralModalSubtitle,
+            "Enter a valid referral code to unlock free weeks of Volosophy."
+        )
+        XCTAssertEqual(SignUpSuccessView.Copy.referralCodePlaceholder, "REFERRAL CODE")
+        XCTAssertEqual(SignUpSuccessView.Copy.verify, "Verify")
+    }
+
+    func testMainTabMetricsMatchDesignSpec() {
+        XCTAssertEqual(MainTabView.Metrics.tabBarHeight, 56)
+        XCTAssertEqual(MainTabView.Metrics.tabIconSize, 18)
+        XCTAssertEqual(MainTabView.Metrics.tabLabelTopPadding, 5)
+        XCTAssertEqual(MainTabView.Metrics.tabLabelHeight, 12)
+        XCTAssertEqual(MainTabView.Metrics.tabBorderOpacity, 0.05)
+        XCTAssertEqual(MainTabView.Metrics.tabFillOpacity, 0.9)
+        XCTAssertEqual(MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: 34), 90)
+        XCTAssertEqual(MainTabView.Metrics.analysisCompletionHold, .milliseconds(600))
+    }
+
+    func testAnalysisProgressRingMetricsMatchDesignSpec() {
+        XCTAssertEqual(AnalysisProgressRing.size, 210)
+        XCTAssertEqual(AnalysisProgressRing.lineWidth, 12)
+        XCTAssertEqual(AnalysisProgressRing.progressDotSize, 10)
+        XCTAssertEqual(AnalysisProgressRing.progressDotOrbitRadius, 99)
+        XCTAssertEqual(AnalysisProgressRing.progressCenterlineRadius(for: 180), 84)
+        XCTAssertEqual(AnalysisProgressRing.gradientStopLocations, [0, 0.5, 1])
+    }
+
+    func testAnalysisProgressRingEndpointDotVisibility() {
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: -1))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0.5))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 0.999))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 1))
+        XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 2))
+    }
+
+    func testAnalysisStatusVisualMetricsMatchDesignSpec() {
+        XCTAssertEqual(AnalysisSessionCard.Metrics.spinnerSize, 16)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.retryVisualSize, 16)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.retryHitSize, 22)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.retryOpacity, 0.5)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.completionSize, 18)
+        XCTAssertEqual(AnalysisSessionCard.Metrics.transitionDuration, 0.2)
+        XCTAssertEqual(AnalysisSessionSpinner.cycleDuration, 1)
+        XCTAssertEqual(AnalysisStageList.warningSize, 18)
+    }
+
+    func testMiniAnalysisSpinnerTrimBoundsFillThenEraseClockwise() {
+        assertMiniSpinnerBounds(phase: 0, from: 0, to: 0)
+        assertMiniSpinnerBounds(phase: 0.25, from: 0, to: 0.5)
+        assertMiniSpinnerBounds(phase: 0.5, from: 0, to: 1)
+        assertMiniSpinnerBounds(phase: 0.75, from: 0.5, to: 1)
+        assertMiniSpinnerBounds(phase: 1, from: 1, to: 1)
+    }
+
+    private func assertMiniSpinnerBounds(
+        phase: Double,
+        from expectedFrom: CGFloat,
+        to expectedTo: CGFloat,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let bounds = MiniAnalysisSpinner.trimBounds(for: phase)
+        XCTAssertEqual(bounds.from, expectedFrom, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(bounds.to, expectedTo, accuracy: 0.0001, file: file, line: line)
+    }
+
+    func testMainTabCopyMatchesDesignSpec() {
+        XCTAssertEqual(MainTabView.Copy.home, "Home")
+        XCTAssertEqual(MainTabView.Copy.profile, "Profile")
+    }
+
+    func testProfileMetricsMatchDesignSpec() {
+        XCTAssertEqual(ProfileView.Metrics.horizontalPadding, 24)
+        XCTAssertEqual(ProfileView.Metrics.headerTopPadding, 24)
+        XCTAssertEqual(ProfileView.Metrics.avatarOuterSize, 48)
+        XCTAssertEqual(ProfileView.Metrics.avatarInnerSize, 40)
+        XCTAssertEqual(ProfileView.Metrics.avatarStrokeWidth, 1)
+        XCTAssertEqual(ProfileView.Metrics.headerTextLeadingPadding, 12)
+        XCTAssertEqual(ProfileView.Metrics.betaIconSize, 12)
+        XCTAssertEqual(ProfileView.Metrics.betaIconTextSpacing, 4)
+        XCTAssertEqual(ProfileView.Metrics.statsTopPadding, 24)
+        XCTAssertEqual(ProfileView.Metrics.cardCornerRadius, 12)
+        XCTAssertEqual(ProfileView.Metrics.statsCardHeight, 84)
+        XCTAssertEqual(ProfileView.Metrics.cardSpacing, 12)
+        XCTAssertEqual(ProfileView.Metrics.statsDividerHeight, 30)
+        XCTAssertEqual(ProfileView.Metrics.creditsTopContentPadding, 18)
+        XCTAssertEqual(ProfileView.Metrics.creditsHorizontalContentPadding, 16)
+        XCTAssertEqual(ProfileView.Metrics.creditsInfoIconSize, 14)
+        XCTAssertEqual(ProfileView.Metrics.creditsSparklesIconSize, 16)
+        XCTAssertEqual(ProfileView.Metrics.creditsValueHeight, 27)
+        XCTAssertEqual(ProfileView.Metrics.creditsHitHeight, 44)
+        XCTAssertEqual(
+            ProfileView.Metrics.creditsHitHorizontalExpansion,
+            10
+        )
+        XCTAssertEqual(ProfileView.Metrics.creditsHitVerticalExpansion, 8.5)
+        XCTAssertEqual(ProfileView.Metrics.inviteCardHeight, 68)
+        XCTAssertEqual(ProfileView.Metrics.inviteCardCornerRadius, 12)
+        XCTAssertEqual(ProfileView.Metrics.inviteIconSize, 16)
+        XCTAssertEqual(ProfileView.Metrics.inviteIconTextSpacing, 6)
+        XCTAssertEqual(ProfileView.Metrics.inviteTopPadding, 13)
+        XCTAssertEqual(ProfileView.Metrics.inviteCodeTopPadding, 8)
+        XCTAssertEqual(ProfileView.Metrics.inviteButtonWidth, 72)
+        XCTAssertEqual(ProfileView.Metrics.inviteButtonHeight, 32)
+        XCTAssertEqual(ProfileView.Metrics.inviteButtonIconSize, 12)
+        XCTAssertEqual(ProfileView.Metrics.inviteButtonIconTextSpacing, 6)
+        XCTAssertEqual(ProfileView.Metrics.creditsDescriptionTopPadding, 12)
+        XCTAssertEqual(ProfileView.Metrics.creditsBottomPadding, 16)
+        XCTAssertEqual(ProfileView.Metrics.settingsCardHeight, 116)
+        XCTAssertEqual(ProfileView.Metrics.settingsRowHeight, 58)
+        XCTAssertEqual(ProfileView.Metrics.settingsIconContainerSize, 30)
+        XCTAssertEqual(ProfileView.Metrics.settingsIconContainerCornerRadius, 8)
+        XCTAssertEqual(ProfileView.Metrics.settingsIconSize, 18)
+        XCTAssertEqual(ProfileView.Metrics.settingsIconTitleSpacing, 12)
+        XCTAssertEqual(ProfileView.Metrics.disclosureSize, 14)
+        XCTAssertEqual(ProfileView.Metrics.logoutButtonHeight, 48)
+        XCTAssertEqual(ProfileView.Metrics.logoutButtonCornerRadius, 12)
+        XCTAssertEqual(ProfileView.Metrics.logoutIconSize, 16)
+        XCTAssertEqual(ProfileView.Metrics.logoutIconTextSpacing, 6)
+        XCTAssertEqual(ProfileView.Metrics.tabBarBottomPadding, 56)
+    }
+
+    func testProfileCopyMatchesDesignSpec() {
+        XCTAssertEqual(ProfileView.Copy.avatarInitial, "V")
+        XCTAssertEqual(ProfileView.Copy.username, "@Volosophy")
+        XCTAssertEqual(ProfileView.Copy.betaMember, "Beta Member")
+        XCTAssertEqual(ProfileView.Copy.sessionsValue, "18")
+        XCTAssertEqual(ProfileView.Copy.sessionsLabel, "Sessions")
+        XCTAssertEqual(ProfileView.Copy.clipsValue, "642")
+        XCTAssertEqual(ProfileView.Copy.clipsLabel, "Clips made")
+        XCTAssertEqual(ProfileView.Copy.reviewValue, "11.6h")
+        XCTAssertEqual(ProfileView.Copy.reviewLabel, "Review saved")
+        XCTAssertEqual(ProfileView.Copy.creditsTitle, "Your Credits")
+        XCTAssertEqual(ProfileView.Copy.creditsValue, "8512")
+        XCTAssertEqual(ProfileView.Copy.inviteLabel, "INVITE CODE")
+        XCTAssertEqual(ProfileView.Copy.inviteCode, "K27P2M")
+        XCTAssertEqual(ProfileView.Copy.copy, "Copy")
+        XCTAssertEqual(ProfileView.Copy.creditsDescription, "Earn 100 credits for every friend who joins with your code.")
+        XCTAssertEqual(ProfileView.Copy.highlightedCreditsText, "100 credits")
+        XCTAssertEqual(ProfileView.Copy.recordingTips, "Recording tips")
+        XCTAssertEqual(ProfileView.Copy.about, "About Volosophy")
+        XCTAssertEqual(ProfileView.Copy.version, "v0.1")
+        XCTAssertEqual(ProfileView.Copy.logout, "Log out")
+    }
+
+    func testHomeMetricsMatchDesignSpec() {
+        XCTAssertEqual(HomeView.Metrics.navBarHeight, 50)
+        XCTAssertEqual(HomeView.Metrics.navHorizontalPadding, 24)
+        XCTAssertEqual(HomeView.Metrics.logoWidth, 118)
+        XCTAssertEqual(HomeView.Metrics.logoHeight, 18)
+        XCTAssertEqual(HomeView.Metrics.betaBadgeWidth, 58)
+        XCTAssertEqual(HomeView.Metrics.betaBadgeHeight, 16)
+        XCTAssertEqual(HomeView.Metrics.betaBadgeCornerRadius, 9)
+        XCTAssertEqual(HomeView.Metrics.creditIconSize, 14)
+        XCTAssertEqual(HomeView.Metrics.creditIconTextSpacing, 4)
+        XCTAssertEqual(HomeView.Metrics.creditHitHeight, 22)
+        XCTAssertEqual(HomeView.Metrics.creditHitHorizontalExpansion, 10)
+        XCTAssertEqual(HomeView.Metrics.creditFontSize, 14)
+        XCTAssertEqual(HomeView.Metrics.heroAspectRatio, 168.0 / 375.0)
+        XCTAssertEqual(HomeView.Metrics.titleFontSize, 26)
+        XCTAssertEqual(HomeView.Metrics.heroTitleTopPadding, 10)
+        XCTAssertEqual(HomeView.Metrics.taglineTopPadding, 14)
+        XCTAssertEqual(HomeView.Metrics.subtitleTopPadding, 14)
+        XCTAssertEqual(HomeView.Metrics.buttonTopPadding, 44)
+        XCTAssertEqual(HomeView.Metrics.buttonSpacing, 16)
+        XCTAssertEqual(HomeView.Metrics.horizontalPadding, 24)
+        XCTAssertEqual(HomeView.Metrics.buttonHeight, 56)
+        XCTAssertEqual(HomeView.Metrics.primaryButtonCornerRadius, 30)
+        XCTAssertEqual(HomeView.Metrics.secondaryButtonCornerRadius, 32)
+        XCTAssertEqual(HomeView.Metrics.sessionsTopPadding, 24)
+        XCTAssertEqual(HomeView.Metrics.sessionRowHeight, 70)
+        XCTAssertEqual(HomeView.Metrics.sessionThumbnailWidth, 80)
+        XCTAssertEqual(HomeView.Metrics.sessionThumbnailHeight, 58)
+        XCTAssertEqual(HomeView.Metrics.sessionDisclosureSize, 14)
+        XCTAssertEqual(HomeView.Metrics.footerTopPaddingWithSessions, 16)
+        XCTAssertEqual(HomeView.Metrics.footerTopPaddingWithoutSessions, 32)
+        XCTAssertEqual(HomeView.Metrics.footerTopPadding(hasSessions: true), 16)
+        XCTAssertEqual(HomeView.Metrics.footerTopPadding(hasSessions: false), 32)
+        XCTAssertEqual(HomeView.Metrics.footerBottomPadding, 24)
+        XCTAssertEqual(HomeView.Metrics.tabBarBottomPadding, 56)
+    }
+
+    func testHomeCopyMatchesDesignSpec() {
+        XCTAssertEqual(HomeView.Copy.beta, "Beta v1.0")
+        XCTAssertEqual(HomeView.Copy.creditCount, "82")
+        XCTAssertEqual(HomeView.Copy.title, "Skip the dead time\nReview every clip faster")
+        XCTAssertEqual(HomeView.Copy.taglinePrefix, "Volosophy Rally Clipping")
+        XCTAssertEqual(HomeView.Copy.taglineHighlight, "Free Forever")
+        XCTAssertEqual(
+            HomeView.Copy.subtitle,
+            "Upload a tennis video.\nWe will remove the empty space between each point."
+        )
+        XCTAssertEqual(HomeView.Copy.upload, "Upload a video")
+        XCTAssertEqual(HomeView.Copy.record, "Record now")
+        XCTAssertEqual(HomeView.Copy.sessionsTitle, "Your Sessions")
+        XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.contactUs))
+        XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.joinCommunity))
+    }
+
+    func testHomeSessionStatusCopyMatchesStateTable() {
+        XCTAssertEqual(
+            HomeSessionStatus.copy(state: .active, phase: .downloadingSource, failure: nil),
+            "downloading"
+        )
+        XCTAssertEqual(
+            HomeSessionStatus.copy(state: .paused, phase: .downloadingSource, failure: nil),
+            "download paused"
+        )
+
+        let localPhases = AnalysisPhase.allCases.filter { $0 != .downloadingSource }
+        for phase in localPhases {
+            XCTAssertEqual(
+                HomeSessionStatus.copy(state: .active, phase: phase, failure: nil),
+                "analyzing"
+            )
+            XCTAssertEqual(
+                HomeSessionStatus.copy(state: .paused, phase: phase, failure: nil),
+                "analysis paused"
+            )
+        }
+
+        XCTAssertEqual(
+            HomeSessionStatus.copy(
+                state: .failed,
+                phase: .downloadingSource,
+                failure: .download
+            ),
+            "download failed"
+        )
+        XCTAssertEqual(
+            HomeSessionStatus.copy(
+                state: .failed,
+                phase: .preparingVideo,
+                failure: .preparing
+            ),
+            "preparing failed"
+        )
+        XCTAssertEqual(
+            HomeSessionStatus.copy(
+                state: .failed,
+                phase: .detectingBallHits,
+                failure: .analysis
+            ),
+            "analysis failed"
+        )
+        XCTAssertNil(
+            HomeSessionStatus.copy(state: .completed, phase: .finalizingResults, failure: nil)
+        )
+    }
+
+    func testHomeSessionRouteDecision() {
+        let sessionID = UUID()
+
+        for state in [
+            AnalysisSessionState.active,
+            .paused,
+            .failed
+        ] {
+            XCTAssertEqual(
+                HomeSessionRoute.route(
+                    sessionID: sessionID,
+                    state: state,
+                    hasClips: true
+                ),
+                .analysis(sessionID)
+            )
+        }
+        XCTAssertEqual(
+            HomeSessionRoute.route(
+                sessionID: sessionID,
+                state: .completed,
+                hasClips: false
+            ),
+            .analysis(sessionID)
+        )
+        XCTAssertEqual(
+            HomeSessionRoute.route(
+                sessionID: sessionID,
+                state: .completed,
+                hasClips: true
+            ),
+            .clips(sessionID)
+        )
+    }
+
+    @MainActor
+    func testHomeCreditsRouteAppendsDestination() {
+        let flow = HomeAnalysisFlow()
+
+        flow.showCredits()
+
+        XCTAssertEqual(flow.path, [.credits])
+    }
+
+    func testTabBarVisibilityUsesOnlyTheSelectedPath() {
+        XCTAssertTrue(MainTabView.shouldShowTabBar(
+            selectedTab: .home,
+            homePathIsEmpty: true,
+            profilePathIsEmpty: false
+        ))
+        XCTAssertFalse(MainTabView.shouldShowTabBar(
+            selectedTab: .home,
+            homePathIsEmpty: false,
+            profilePathIsEmpty: true
+        ))
+        XCTAssertTrue(MainTabView.shouldShowTabBar(
+            selectedTab: .profile,
+            homePathIsEmpty: false,
+            profilePathIsEmpty: true
+        ))
+        XCTAssertFalse(MainTabView.shouldShowTabBar(
+            selectedTab: .profile,
+            homePathIsEmpty: true,
+            profilePathIsEmpty: false
+        ))
+    }
+
+    @MainActor
+    func testCompletionNavigationRequiresExactVisibleUploadRoute() {
+        let completedSessionID = UUID()
+        let otherSessionID = UUID()
+        let flow = HomeAnalysisFlow()
+
+        flow.path = [.analysis(otherSessionID)]
+        XCTAssertFalse(flow.showClipsAfterCompletion(completedSessionID))
+        XCTAssertEqual(flow.path, [.analysis(otherSessionID)])
+
+        flow.showHome()
+        XCTAssertFalse(flow.showClipsAfterCompletion(completedSessionID))
+        XCTAssertTrue(flow.path.isEmpty)
+
+        flow.path = [.credits]
+        XCTAssertFalse(flow.showClipsAfterCompletion(completedSessionID))
+        XCTAssertEqual(flow.path, [.credits])
+
+        flow.path = [.analysis(completedSessionID)]
+        XCTAssertTrue(flow.showClipsAfterCompletion(completedSessionID))
+        XCTAssertEqual(flow.path, [.clips(completedSessionID)])
+    }
+
+    @MainActor
+    func testMainViewsLoadInHostingController() {
+        XCTAssertNotNil(UIHostingController(rootView: MainTabView()).view)
+        XCTAssertNotNil(UIHostingController(
+            rootView: NavigationStack {
+                HomeView(
+                    coordinator: AnalysisSessionCoordinator(),
+                    flow: HomeAnalysisFlow()
+                )
+            }
+        ).view)
+        XCTAssertNotNil(UIHostingController(
+            rootView: NavigationStack(
+                path: .constant([ProfileRoute.credits])
+            ) {
+                ProfileView()
+                    .navigationDestination(
+                        for: ProfileRoute.self
+                    ) { route in
+                        switch route {
+                        case .credits:
+                            CreditsView()
+                        }
+                    }
+            }
+        ).view)
+        XCTAssertNotNil(UIHostingController(
+            rootView: NavigationStack {
+                CreditsView()
+            }
+        ).view)
+    }
+
+    @MainActor
+    func testRecordingGuidePagesLoadInHostingController() {
+        for page in RecordingGuidePage.allCases {
+            let controller = UIHostingController(
+                rootView: RecordingGuideView(
+                    page: page,
+                    isTransitioning: false,
+                    onAction: { _ in }
+                )
+            )
+            controller.loadViewIfNeeded()
+            XCTAssertNotNil(controller.view)
+            XCTAssertFalse(containsScrollView(controller.view))
+        }
+    }
+
+    private func containsScrollView(_ view: UIView) -> Bool {
+        view is UIScrollView || view.subviews.contains(where: containsScrollView)
+    }
+
+    private func imageView(
+        withAccessibilityIdentifier identifier: String,
+        in view: UIView
+    ) -> UIImageView? {
+        if let imageView = view as? UIImageView,
+           imageView.accessibilityIdentifier == identifier {
+            return imageView
+        }
+
+        return view.subviews.lazy.compactMap {
+            self.imageView(withAccessibilityIdentifier: identifier, in: $0)
+        }.first
+    }
+
+    private func source(at relativePath: String) throws -> String {
+        let repositoryRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return try String(
+            contentsOf: repositoryRoot.appendingPathComponent(relativePath),
+            encoding: .utf8
+        )
+    }
+
+    @MainActor
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        condition: @escaping @MainActor () async -> Bool
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw MavioUITestTimeout()
+    }
+
+    func testAppFontsAreRegisteredInInfoPlist() throws {
+        let plistURL = try XCTUnwrap(Bundle.main.url(forResource: "Info", withExtension: "plist"))
+        let data = try Data(contentsOf: plistURL)
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+
+        XCTAssertEqual(plist["UIAppFonts"] as? [String], appFontFiles)
+    }
+
+    func testAppFontFilesAreBundled() {
+        for fontFile in appFontFiles {
+            XCTAssertNotNil(
+                Bundle.main.url(forResource: fontFile, withExtension: nil),
+                "\(fontFile) should be copied into the app bundle"
+            )
+        }
+    }
+}
+
+private struct MavioUITestTimeout: Error {}
+
+@MainActor
+private final class MavioUIFactoryCounter {
+    private(set) var count = 0
+
+    func increment() {
+        count += 1
+    }
+}
+
+private actor MavioUITaskCompletion {
+    private(set) var isFinished = false
+
+    func finish() {
+        isFinished = true
+    }
+}
+
+private actor MavioUILifecycleService: PhotoLibraryVideoServing {
+    private(set) var videoCallCount = 0
+    private var suspendsNextVideoRequest = false
+    private var videoContinuation: CheckedContinuation<Void, Never>?
+
+    func authorization() async -> PhotoLibraryAuthorization { .authorized }
+
+    func requestAuthorization() async -> PhotoLibraryAuthorization { .authorized }
+
+    func videos() async throws -> [PhotoLibraryVideo] {
+        videoCallCount += 1
+        if suspendsNextVideoRequest {
+            suspendsNextVideoRequest = false
+            await withCheckedContinuation { continuation in
+                videoContinuation = continuation
+            }
+        }
+        return [PhotoLibraryVideo(
+            id: "album-video",
+            creationDate: nil,
+            duration: 1
+        )]
+    }
+
+    func availability(identifier: String) async -> PhotoLibraryAvailability {
+        .local
+    }
+
+    nonisolated func changes() -> AsyncStream<Void> {
+        AsyncStream { $0.finish() }
+    }
+
+    func writeAssetData(
+        identifier: String,
+        destinationURL: URL,
+        networkAccessAllowed: Bool,
+        progress: @escaping @Sendable (Double?) async -> Void
+    ) async throws {}
+
+    func suspendNextVideoRequest() {
+        suspendsNextVideoRequest = true
+    }
+
+    func completeVideoRequest() {
+        videoContinuation?.resume()
+        videoContinuation = nil
+    }
+}
+
+private actor MavioUISuspendingResetLoader: AlbumThumbnailLoading {
+    private(set) var isResetStarted = false
+    private(set) var resetCallCount = 0
+    private var resetContinuation: CheckedContinuation<Void, Never>?
+
+    func updates(
+        for identifier: String,
+        targetPixelSize: CGSize
+    ) async -> AsyncStream<AlbumThumbnailUpdate> {
+        AsyncStream { $0.finish() }
+    }
+
+    func updatePreheat(_ viewport: AlbumThumbnailViewport?) async {}
+
+    func bestAvailableData(
+        for identifier: String,
+        targetPixelSize: CGSize
+    ) async -> Data? { nil }
+
+    func invalidate(_ identifiers: Set<String>) async {}
+
+    func handleMemoryWarning() async {}
+
+    func reset() async {
+        resetCallCount += 1
+        isResetStarted = true
+        await withCheckedContinuation { continuation in
+            resetContinuation = continuation
+        }
+    }
+
+    func completeReset() {
+        resetContinuation?.resume()
+        resetContinuation = nil
+    }
+}
+
+private actor MavioUIImmediateLoader: AlbumThumbnailLoading {
+    func updates(
+        for identifier: String,
+        targetPixelSize: CGSize
+    ) async -> AsyncStream<AlbumThumbnailUpdate> {
+        AsyncStream { $0.finish() }
+    }
+
+    func updatePreheat(_ viewport: AlbumThumbnailViewport?) async {}
+
+    func bestAvailableData(
+        for identifier: String,
+        targetPixelSize: CGSize
+    ) async -> Data? { nil }
+
+    func invalidate(_ identifiers: Set<String>) async {}
+    func handleMemoryWarning() async {}
+    func reset() async {}
+}
+
+private func opaqueBlackPixelCount(in image: UIImage) throws -> Int {
+    let cgImage = try XCTUnwrap(image.cgImage)
+    let width = cgImage.width
+    let height = cgImage.height
+    var pixels = [UInt8](repeating: 0, count: width * height * 4)
+    let context = try XCTUnwrap(CGContext(
+        data: &pixels,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+    return stride(from: 0, to: pixels.count, by: 4).reduce(into: 0) { count, offset in
+        let red = pixels[offset]
+        let green = pixels[offset + 1]
+        let blue = pixels[offset + 2]
+        let alpha = pixels[offset + 3]
+        if alpha >= 240, red <= 32, green <= 32, blue <= 32 {
+            count += 1
+        }
+    }
+}

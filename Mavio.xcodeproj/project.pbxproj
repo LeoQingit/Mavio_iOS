@@ -9,6 +9,8 @@
 /* Begin PBXBuildFile section */
 		A10000000000000000000015 /* MavioNetwork in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000014 /* MavioNetwork */; };
 		A20000000000000000000015 /* MavioNetwork in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000014 /* MavioNetwork */; };
+		A30000000000000000000015 /* MavioVideoClipper in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000014 /* MavioVideoClipper */; };
+		A30000000000000000000016 /* MavioVideoClipper in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000014 /* MavioVideoClipper */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -58,6 +60,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000015 /* MavioNetwork in Frameworks */,
+				A30000000000000000000015 /* MavioVideoClipper in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -66,6 +69,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A20000000000000000000015 /* MavioNetwork in Frameworks */,
+				A30000000000000000000016 /* MavioVideoClipper in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -111,6 +115,7 @@
 			name = Mavio;
 			packageProductDependencies = (
 				A10000000000000000000014 /* MavioNetwork */,
+				A30000000000000000000014 /* MavioVideoClipper */,
 			);
 			productName = Mavio;
 			productReference = A10000000000000000000003 /* Mavio.app */;
@@ -135,6 +140,7 @@
 			name = MavioTests;
 			packageProductDependencies = (
 				A10000000000000000000014 /* MavioNetwork */,
+				A30000000000000000000014 /* MavioVideoClipper */,
 			);
 			productName = MavioTests;
 			productReference = A20000000000000000000003 /* MavioTests.xctest */;
@@ -170,6 +176,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A10000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioNetwork" */,
+				A30000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioTennisAnalysis" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A10000000000000000000007 /* Products */;
@@ -355,9 +362,11 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Mavio/Info-Debug.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Mavio;
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Mavio saves the clips you export to your photo library.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Mavio needs access to select tennis videos for on-device analysis.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -387,9 +396,15 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Mavio;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Volosophy uses your camera to record tennis sessions for analysis.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Volosophy uses your microphone to detect ball hits and create clips from your tennis sessions.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Mavio saves the clips you export to your photo library.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Mavio needs access to select tennis videos for on-device analysis.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
+				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
+				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleLightContent;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -492,6 +507,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/MavioNetwork;
 		};
+		A30000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioTennisAnalysis" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/MavioTennisAnalysis;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -499,6 +518,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A10000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioNetwork" */;
 			productName = MavioNetwork;
+		};
+		A30000000000000000000014 /* MavioVideoClipper */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A30000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioTennisAnalysis" */;
+			productName = MavioVideoClipper;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
