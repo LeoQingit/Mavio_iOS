@@ -66,6 +66,7 @@ enum MavioUI {
         static let iconClipSelected = "icon_clip_selected"
         static let iconAlbumSelected = "icon_album_selected"
         static let iconAlbumCloud = "icon_album_cloud"
+        static let iconClipCancel = "icon_clip_cancel"
         static let iconPlaybackSpeedSelected = "icon_playback_speed_selected"
         static let recordingGuideClose = "recording_guide_close"
         static let recordingGuideNext = "recording_guide_next"
@@ -224,4 +225,3 @@ private extension Color {
         )
     }
 }
-        static let iconClipCancel = "icon_clip_cancel"

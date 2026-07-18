@@ -54,6 +54,7 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.iconClipSelected,
         MavioUI.Assets.iconAlbumSelected,
         MavioUI.Assets.iconAlbumCloud,
+        MavioUI.Assets.iconClipCancel,
         MavioUI.Assets.iconPlaybackSpeedSelected
     ]
 
@@ -151,6 +152,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioUI.Assets.iconLogout, "icon_logout")
         XCTAssertEqual(MavioUI.Assets.iconAlbumSelected, "icon_album_selected")
         XCTAssertEqual(MavioUI.Assets.iconAlbumCloud, "icon_album_cloud")
+        XCTAssertEqual(MavioUI.Assets.iconClipCancel, "icon_clip_cancel")
     }
 
     func testDesignAssetsAreBundled() {
@@ -928,5 +930,3 @@ final class MavioUITests: XCTestCase {
         }
     }
 }
-        MavioUI.Assets.iconClipCancel,
-        XCTAssertEqual(MavioUI.Assets.iconClipCancel, "icon_clip_cancel")
