@@ -3268,9 +3268,9 @@ end
 
 def assert_real_backend_runner_defaults_to_https(path)
   body = script(path)
-  assert(body.include?('DEFAULT_BASE_URL="https://testing.api.mavio.ai:9000"'),
-         "#{path} must default real-backend tests to HTTPS")
-  assert(!body.include?('DEFAULT_BASE_URL="http://testing.api.mavio.ai:9000"'),
+  assert(body.include?('DEFAULT_BASE_URL="https://testing.api.volosophy.ai"'),
+         "#{path} must default real-backend tests to the Volosophy testing HTTPS origin without a port")
+  assert(!body.include?('DEFAULT_BASE_URL="http://testing.api.volosophy.ai"'),
          "#{path} must not default real-backend tests to cleartext HTTP")
 end
 
@@ -3562,9 +3562,9 @@ def assert_real_backend_secret_file_handoff
   assert(ios_tool.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
          ios_tool.include?("MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE"),
          "MavioBackendSmoke must support verification-code file env aliases")
-  assert(ios_tool.include?('"https://testing.api.mavio.ai:9000"') &&
-         !ios_tool.include?('"http://testing.api.mavio.ai:9000"'),
-         "MavioBackendSmoke must default to HTTPS real-backend base URL")
+  assert(ios_tool.include?('"https://testing.api.volosophy.ai"') &&
+         !ios_tool.include?('"http://testing.api.volosophy.ai"'),
+         "MavioBackendSmoke must default to the Volosophy testing HTTPS origin without a port")
   assert(ios_tool.include?("MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND") &&
          ios_tool.include?("Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1"),
          "MavioBackendSmoke must require explicit opt-in for cleartext real-backend base URLs")
@@ -4174,6 +4174,354 @@ def assert_real_backend_docs_do_not_inline_verification_code
          "network-real-backend-testing.md must not show inline verification-code command examples")
   assert(body.include?("read -rsp"),
          "network-real-backend-testing.md must prefer prompt/export examples for verification codes")
+end
+
+def assert_backend_plan_credentials_are_runtime_only
+  interactive_plan = script("docs/superpowers/plans/2026-06-26-cross-platform-single-inflight-testing.md")
+  expected_interactive_lines = [
+    'read -rp "Test username: " MAVIO_TEST_USERNAME',
+    'read -rsp "Test password: " MAVIO_TEST_PASSWORD; printf "\\n"',
+    "export MAVIO_TEST_USERNAME MAVIO_TEST_PASSWORD"
+  ]
+  assert(expected_interactive_lines.all? { |line| interactive_plan.lines.map(&:chomp).include?(line) },
+         "cross-platform testing plan must obtain backend credentials interactively at runtime")
+  assert(!interactive_plan.match?(/^\s*(?:export\s+)?MAVIO_(?:TEST|REAL_BACKEND)_(?:USERNAME|PASSWORD)\s*(?:\+=|=)/),
+         "cross-platform testing plan must not assign backend credential literals")
+
+  contract_plan = script("docs/superpowers/plans/2026-07-01-mavio-backend-0-4-2-contract-sync.md")
+  basic_auth_lines = contract_plan.lines.select { |line| line.start_with?("curl ") && line.include?(" -u ") }
+  runtime_basic_auth = '-u "${MAVIO_TEST_USERNAME}:${MAVIO_TEST_PASSWORD}"'
+  assert(basic_auth_lines.length == 3 && basic_auth_lines.all? { |line| line.include?(runtime_basic_auth) },
+         "backend contract probe examples must read Basic Auth credentials from runtime variables")
+end
+
+def assert_debug_info_plist_has_no_insecure_transport_exception
+  body = script("Mavio/Info-Debug.plist")
+  assert(!body.include?("NSExceptionDomains") && !body.include?("NSExceptionAllowsInsecureHTTPLoads"),
+         "Info-Debug.plist must not retain insecure App Transport Security exceptions for HTTPS testing")
+end
+
+APP_NETWORK_VOLOSOPHY_BASE_URL_EXPRESSION =
+  'isDebugBuild ? "https://testing.api.volosophy.ai" : "https://api.volosophy.ai"'.freeze
+APP_NETWORK_IS_DEBUG_BUILD_CONDITION = "#if DEBUG\ntrue\n#else\nfalse\n#endif".freeze
+
+VOLOSOPHY_OPENAPI_OPERATION_MATRIX = [
+  ["POST", "/sessions"],
+  ["GET", "/sessions"],
+  ["DELETE", "/sessions/current"],
+  ["POST", "/sessions/current/refresh"],
+  ["DELETE", "/sessions/{id}"],
+  ["GET", "/users/me"],
+  ["PATCH", "/users/me"],
+  ["DELETE", "/users/me"],
+  ["PUT", "/users/me/avatar"],
+  ["GET", "/users/me/credits"],
+  ["GET", "/users/me/credits/notices"],
+  ["POST", "/users/me/credits/notices/read"],
+  ["POST", "/users/me/invite/redeem"],
+  ["PUT", "/users/me/email"],
+  ["POST", "/users/me/email/bind"],
+  ["PUT", "/users/me/password"],
+  ["POST", "/users/password/reset"],
+  ["POST", "/verifications"]
+].freeze
+
+def swift_source_without_comments(source)
+  result = +""
+  index = 0
+  state = :code
+  block_depth = 0
+
+  while index < source.length
+    character = source[index]
+    pair = source[index, 2]
+    triple = source[index, 3]
+
+    case state
+    when :code
+      if triple == '"""'
+        result << triple
+        index += 2
+        state = :multiline_string
+      elsif character == '"'
+        result << character
+        state = :string
+      elsif pair == "//"
+        result << "  "
+        index += 1
+        state = :line_comment
+      elsif pair == "/*"
+        result << "  "
+        index += 1
+        block_depth = 1
+        state = :block_comment
+      else
+        result << character
+      end
+    when :string
+      result << character
+      if character == "\\" && index + 1 < source.length
+        result << source[index + 1]
+        index += 1
+      elsif character == '"'
+        state = :code
+      end
+    when :multiline_string
+      if triple == '"""'
+        result << triple
+        index += 2
+        state = :code
+      else
+        result << (character == "\n" ? "\n" : " ")
+      end
+    when :line_comment
+      if character == "\n"
+        result << character
+        state = :code
+      else
+        result << " "
+      end
+    when :block_comment
+      if pair == "/*"
+        result << "  "
+        index += 1
+        block_depth += 1
+      elsif pair == "*/"
+        result << "  "
+        index += 1
+        block_depth -= 1
+        state = :code if block_depth.zero?
+      else
+        result << (character == "\n" ? "\n" : " ")
+      end
+    end
+
+    index += 1
+  end
+
+  result
+end
+
+def assert_app_network_environment_uses_volosophy_origins(source)
+  uncommented_source = swift_source_without_comments(source)
+  base_url_property = uncommented_source.match(/private static var baseURLString: String \{\n(?<expression>[^\n]+)\n    \}/)
+  assert(base_url_property, "AppNetworkEnvironmentProvider must declare baseURLString as a one-expression build configuration")
+  assert(base_url_property[:expression].strip == APP_NETWORK_VOLOSOPHY_BASE_URL_EXPRESSION,
+         "AppNetworkEnvironmentProvider must map DEBUG/testing to https://testing.api.volosophy.ai and Release/production to https://api.volosophy.ai without ports")
+  debug_property = uncommented_source.match(/private static var isDebugBuild: Bool \{\n(?<condition>.*?)^    \}/m)
+  assert(debug_property, "AppNetworkEnvironmentProvider must declare isDebugBuild as a compile-time build configuration")
+  normalized_condition = debug_property[:condition].lines.map(&:strip).reject(&:empty?).join("\n")
+  assert(normalized_condition == APP_NETWORK_IS_DEBUG_BUILD_CONDITION,
+         "AppNetworkEnvironmentProvider must map #if DEBUG to true and #else to false")
+end
+
+def assert_app_network_environment_validator_mutations
+  source = script("Mavio/Networking/AppNetworkEnvironmentProvider.swift")
+  mutations = {
+    "swapped Volosophy origins" => source.sub(
+      APP_NETWORK_VOLOSOPHY_BASE_URL_EXPRESSION,
+      'isDebugBuild ? "https://api.volosophy.ai" : "https://testing.api.volosophy.ai"'
+    ),
+    "testing origin port" => source.sub(
+      "https://testing.api.volosophy.ai",
+      "https://testing.api.volosophy.ai:9000"
+    ),
+    "production origin port" => source.sub(
+      "https://api.volosophy.ai\"",
+      "https://api.volosophy.ai:443\""
+    ),
+    "Release condition true" => source.sub(
+      "#else\n        false",
+      "#else\n        true"
+    ),
+    "block-comment decoy with broken Release condition" => source.sub(
+      "#else\n        false",
+      "#else\n        true"
+    ).prepend(<<~SWIFT)
+      /* canonical decoy https://example.invalid//not-a-comment
+      private static var baseURLString: String {
+          #{APP_NETWORK_VOLOSOPHY_BASE_URL_EXPRESSION}
+      }
+      /* nested comment */
+      private static var isDebugBuild: Bool {
+          #if DEBUG
+          true
+          #else
+          false
+          #endif
+      }
+      */
+    SWIFT,
+    "multiline-string decoy with broken Release condition" => source.sub(
+      "#else\n        false",
+      "#else\n        true"
+    ).prepend(<<~SWIFT)
+      #"""
+      private static var baseURLString: String {
+          #{APP_NETWORK_VOLOSOPHY_BASE_URL_EXPRESSION}
+          }
+      private static var isDebugBuild: Bool {
+          #if DEBUG
+          true
+          #else
+          false
+          #endif
+          }
+      """#
+    SWIFT
+  }
+
+  mutations.each do |label, mutated_source|
+    assert(mutated_source != source, "#{label} mutation must change AppNetworkEnvironmentProvider source")
+    assert_g2a_failure(:volosophy_environment, label) do
+      with_g2a_failure_stage(:volosophy_environment) do
+        assert_app_network_environment_uses_volosophy_origins(mutated_source)
+      end
+    end
+  end
+
+  assert_app_network_environment_uses_volosophy_origins(source)
+end
+
+def markdown_fence_close?(line, fence)
+  line.match?(Regexp.new("\\A {0,3}#{Regexp.escape(fence.fetch(:character))}{#{fence.fetch(:length)},}[ \\t]*(?:\\n)?\\z"))
+end
+
+def visible_markdown_lines(body)
+  in_fence = nil
+  in_html_comment = false
+
+  body.lines.map do |line|
+    if in_fence
+      in_fence = nil if markdown_fence_close?(line, in_fence)
+      next "\n"
+    end
+
+    visible_line = +""
+    index = 0
+    while index < line.length
+      if in_html_comment
+        comment_end = line.index("-->", index)
+        if comment_end
+          index = comment_end + 3
+          in_html_comment = false
+        else
+          index = line.length
+        end
+      else
+        comment_start = line.index("<!--", index)
+        if comment_start
+          visible_line << line[index...comment_start]
+          index = comment_start + 4
+          in_html_comment = true
+        else
+          visible_line << line[index..]
+          break
+        end
+      end
+    end
+    visible_line << "\n" if line.end_with?("\n") && !visible_line.end_with?("\n")
+
+    fence = visible_line.match(/\A {0,3}(?<marker>`{3,}|~{3,})[^\n]*(?:\n)?\z/)
+    if fence
+      in_fence = { character: fence[:marker][0], length: fence[:marker].length }
+      "\n"
+    else
+      visible_line
+    end
+  end
+end
+
+def exact_markdown_line?(line, expected)
+  line == expected || line == "#{expected}\n"
+end
+
+def documented_volosophy_openapi_operation_matrix(body)
+  lines = visible_markdown_lines(body)
+  headings = lines.each_index.select { |index| exact_markdown_line?(lines[index], "The 15-path surface is:") }
+  assert(headings.length == 1,
+         "network-real-backend-testing.md must contain exactly one The 15-path surface is: section")
+  table_start = headings.first + 1
+  assert(exact_markdown_line?(lines.fetch(table_start, ""), ""),
+         "The 15-path surface is: heading must be followed by a blank line")
+  assert(exact_markdown_line?(lines.fetch(table_start + 1, ""), "| Path | Methods |"),
+         "The 15-path surface is: section must use the exact table header")
+  assert(exact_markdown_line?(lines.fetch(table_start + 2, ""), "| --- | --- |"),
+         "The 15-path surface is: section must use the exact table divider")
+
+  visible_rows = []
+  cursor = table_start + 3
+  while cursor < lines.length && !exact_markdown_line?(lines[cursor], "")
+    visible_rows << lines[cursor]
+    cursor += 1
+  end
+  assert(!visible_rows.empty?, "The 15-path surface is: section must contain a visible Markdown table block")
+
+  visible_rows.flat_map do |line|
+    match = line.match(/\A\| `(?<path>\/[^`]+)` \| (?<methods>`[A-Z]+`(?:, `[A-Z]+`)*) \|\n?\z/)
+    assert(match, "The 15-path surface is: table contains a malformed operation row: #{line.strip.inspect}")
+    match[:methods].scan(/[A-Z]+/).map { |method| [method, match[:path]] }
+  end
+end
+
+def assert_volosophy_openapi_contract_documentation(body)
+  expected_fragments = [
+    "https://testing.api.volosophy.ai",
+    "https://api.volosophy.ai",
+    "OpenAPI `0.5.1`",
+    "89ff6097296bcd9b548871e669d09f9be599781b21bb6c313df1cf25c47505d7",
+    "/users/me/avatar",
+    "/users/me/credits/notices",
+    "/users/me/credits/notices/read",
+    "Scalar credentials are runtime-only secrets"
+  ]
+  assert(expected_fragments.all? { |fragment| body.include?(fragment) },
+         "network-real-backend-testing.md must record the Volosophy OpenAPI 0.5.1 contract")
+  operation_matrix = documented_volosophy_openapi_operation_matrix(body)
+  assert(operation_matrix.length == 18,
+         "network-real-backend-testing.md must document exactly 18 Volosophy OpenAPI operations")
+  assert(operation_matrix == VOLOSOPHY_OPENAPI_OPERATION_MATRIX,
+         "network-real-backend-testing.md must document the exact OpenAPI 0.5.1 method+path operation matrix")
+  assert(operation_matrix.map(&:last).uniq.length == 15,
+         "network-real-backend-testing.md must document exactly 15 Volosophy OpenAPI paths")
+  assert(!body.include?("/users/me/credits/today"),
+         "network-real-backend-testing.md must not document the retired today-credits endpoint")
+end
+
+def assert_volosophy_openapi_documentation_validator_mutation
+  body = script("docs/network-real-backend-testing.md")
+  matrix_block = body[/The 15-path surface is:\n\n\| Path \| Methods \|\n\| --- \| --- \|\n(?:\|.*\n)+/]
+  assert(matrix_block, "OpenAPI matrix decoy mutation must find the canonical visible table block")
+  broken_visible_matrix = body.sub(
+    "The 15-path surface is:",
+    "Broken 15-path surface:"
+  ).sub(
+    "| `/sessions` | `POST`, `GET` |",
+    "| `/sessions` | `POST` |"
+  )
+  mutations = {
+    "missing GET /sessions operation" => body.sub("| `/sessions` | `POST`, `GET` |", "| `/sessions` | `POST` |"),
+    "malformed OpenAPI operation row" => body.sub("| `/sessions` | `POST`, `GET` |", "| /sessions | `POST`, `GET` |"),
+    "extra unknown OpenAPI operation row" => body.sub(
+      "| `/verifications` | `POST` |",
+      "| `/verifications` | `POST` |\n| `/unknown` | `GET` |"
+    ),
+    "canonical OpenAPI matrix decoy elsewhere" => "#{body}\n#{matrix_block}",
+    "fenced canonical matrix masking broken visible matrix" => "#{broken_visible_matrix}\n```markdown\n#{matrix_block}\n```\n",
+    "tilde-fenced canonical matrix masking broken visible matrix" => "#{broken_visible_matrix}\n~~~markdown\n#{matrix_block}\n~~~\n",
+    "HTML-comment canonical matrix masking broken visible matrix" => "#{broken_visible_matrix}\n<!--\n#{matrix_block}\n-->\n"
+  }
+
+  mutations.each do |label, mutated_body|
+    assert(mutated_body != body, "#{label} mutation must change network-real-backend-testing.md")
+    assert_g2a_failure(:volosophy_openapi_documentation, label) do
+      with_g2a_failure_stage(:volosophy_openapi_documentation) do
+        assert_volosophy_openapi_contract_documentation(mutated_body)
+      end
+    end
+  end
+
+  assert_volosophy_openapi_contract_documentation(body)
 end
 
 def assert_current_review_docs_do_not_use_mutable_pin_vars
@@ -5185,6 +5533,9 @@ assert_release_gate_runner_requires_explicit_base_url("Scripts/run-cross-platfor
 assert_release_gate_runner_requires_explicit_base_url("Scripts/run-real-backend-tests.sh")
 assert_release_gate_runner_rejects_default_verification_code("Scripts/run-cross-platform-network-tests.sh")
 assert_release_gate_runner_rejects_default_verification_code("Scripts/run-real-backend-tests.sh")
+assert_debug_info_plist_has_no_insecure_transport_exception
+assert_app_network_environment_validator_mutations
+assert_volosophy_openapi_documentation_validator_mutation
 assert_real_backend_runner_defaults_to_https("Scripts/run-cross-platform-network-tests.sh")
 assert_real_backend_runner_defaults_to_https("Scripts/run-real-backend-tests.sh")
 assert_real_backend_runner_rejects_cleartext_without_opt_in("Scripts/run-cross-platform-network-tests.sh")
@@ -5211,6 +5562,7 @@ assert_cross_platform_emulator_cleanup_is_bounded
 assert_android_real_backend_infra
 assert_real_backend_runner_has_execution_guards
 assert_real_backend_docs_do_not_inline_verification_code
+assert_backend_plan_credentials_are_runtime_only
 assert_no_dirty_git_files(
   ROOT,
   "iOS root",

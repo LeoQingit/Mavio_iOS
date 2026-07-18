@@ -346,7 +346,7 @@ struct SmokeConfiguration: Sendable {
         if environment["MAVIO_RELEASE_GATE"] == "1" {
             throw SmokeError.missingReleaseGateBaseURL
         }
-        return "https://testing.api.mavio.ai:9000"
+        return "https://testing.api.volosophy.ai"
     }
 
     private static func verificationCode(environment: [String: String]) throws -> String {

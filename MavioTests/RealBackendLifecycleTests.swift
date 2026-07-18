@@ -47,7 +47,6 @@ final class RealBackendLifecycleTests: XCTestCase {
 
             step = "listing credits"
             _ = try await context.client.send(MavioUserAPI.listCredits())
-            _ = try await context.client.send(MavioUserAPI.listCreditsToday())
 
             step = "refreshing session"
             let refreshedSession = try await context.client.send(MavioAuthAPI.refreshSession())
@@ -138,7 +137,7 @@ final class RealBackendConfigurationTests: XCTestCase {
             "MAVIO_TEST_VERIFICATION_CODE": "123456"
         ])
 
-        XCTAssertEqual(configuration.baseURL.absoluteString, "https://testing.api.mavio.ai:9000")
+        XCTAssertEqual(configuration.baseURL.absoluteString, "https://testing.api.volosophy.ai")
     }
 
     func testLoadRejectsCleartextBaseURLWithoutExplicitOptIn() {
@@ -365,7 +364,7 @@ private struct RealBackendConfiguration: Sendable {
         if environment["MAVIO_RELEASE_GATE"] == "1" {
             throw RealBackendLifecycleError.missingReleaseGateBaseURL
         }
-        return "https://testing.api.mavio.ai:9000"
+        return "https://testing.api.volosophy.ai"
     }
 
     private static func validateCleartextOptIn(baseURL: URL, environment: [String: String]) throws {
@@ -618,12 +617,10 @@ private func assertConcurrentProtectedReadsSucceed(
     async let profile = client.send(MavioUserAPI.me())
     async let sessions = client.send(MavioAuthAPI.listSessions())
     async let credits = client.send(MavioUserAPI.listCredits())
-    async let todayCredits = client.send(MavioUserAPI.listCreditsToday())
 
     let loadedProfile = try await profile
     let loadedSessions = try await sessions
     _ = try await credits
-    _ = try await todayCredits
 
     try verifyDisposableAccountIdentity(loadedProfile, matches: account)
     guard loadedSessions.contains(where: \.current) else {

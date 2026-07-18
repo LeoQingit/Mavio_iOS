@@ -1,6 +1,32 @@
 # Cross-Platform Real Backend Testing
 
-The cross-platform runner exercises the iOS and Android network stacks against the testing backend. It targets `https://testing.api.mavio.ai:9000` by default and now fails closed unless a verification code is provided. Use `MAVIO_TEST_VERIFICATION_CODE` or `MAVIO_REAL_BACKEND_VERIFICATION_CODE`; set `MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1` only for local manual fallback to `037941`. Explicit `http://` real-backend URLs require `MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1` for isolated local testing.
+The cross-platform runner exercises the iOS and Android network stacks against the testing backend at `https://testing.api.volosophy.ai` by default. Release builds use `https://api.volosophy.ai`. Both origins are HTTPS and have no explicit port. The runner fails closed unless a verification code is provided. Use `MAVIO_TEST_VERIFICATION_CODE` or `MAVIO_REAL_BACKEND_VERIFICATION_CODE`; `MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1` is only for a local manual fallback. Explicit `http://` real-backend URLs require `MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1` for isolated local testing.
+
+## API Contract
+
+The approved source is Volosophy OpenAPI `0.5.1`. The canonical JSON SHA-256 for both production and testing is `89ff6097296bcd9b548871e669d09f9be599781b21bb6c313df1cf25c47505d7`.
+
+The 15-path surface is:
+
+| Path | Methods |
+| --- | --- |
+| `/sessions` | `POST`, `GET` |
+| `/sessions/current` | `DELETE` |
+| `/sessions/current/refresh` | `POST` |
+| `/sessions/{id}` | `DELETE` |
+| `/users/me` | `GET`, `PATCH`, `DELETE` |
+| `/users/me/avatar` | `PUT` |
+| `/users/me/credits` | `GET` |
+| `/users/me/credits/notices` | `GET` |
+| `/users/me/credits/notices/read` | `POST` |
+| `/users/me/invite/redeem` | `POST` |
+| `/users/me/email` | `PUT` |
+| `/users/me/email/bind` | `POST` |
+| `/users/me/password` | `PUT` |
+| `/users/password/reset` | `POST` |
+| `/verifications` | `POST` |
+
+Avatar upload is authenticated raw-byte `PUT` with `application/octet-stream`; credit notices can decode JSON `null`; mark-read posts `{"id": String}` and receives an empty success response. Scalar credentials are runtime-only secrets: never commit, log, or copy them into tests or documentation.
 
 ```bash
 read -rsp "Mavio test verification code: " MAVIO_TEST_VERIFICATION_CODE

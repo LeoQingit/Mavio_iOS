@@ -786,8 +786,9 @@ export MAVIO_ANDROID_REPO_PATH="/Users/leoqin/Developer/Mavio/mavio_android"
 export MAVIO_ANDROID_AVD_NAME="Mavio_API_35"
 export MAVIO_RUN_REAL_BACKEND_TESTS=1
 export MAVIO_TEST_BASE_URL="http://testing.api.mavio.ai:9000"
-export MAVIO_TEST_USERNAME="teets"
-export MAVIO_TEST_PASSWORD="kasdkjkdj938jbd-qwd"
+read -rp "Test username: " MAVIO_TEST_USERNAME
+read -rsp "Test password: " MAVIO_TEST_PASSWORD; printf "\n"
+export MAVIO_TEST_USERNAME MAVIO_TEST_PASSWORD
 export MAVIO_TEST_VERIFICATION_CODE="037941"
 Scripts/run-cross-platform-network-tests.sh
 ```

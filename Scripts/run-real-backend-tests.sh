@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCHEME="Mavio"
-DEFAULT_BASE_URL="https://testing.api.mavio.ai:9000"
+DEFAULT_BASE_URL="https://testing.api.volosophy.ai"
 MAX_VERIFICATION_CODE_FILE_BYTES=64
 SIMULATOR_NAME="${MAVIO_REAL_BACKEND_SIM_NAME:-Mavio Real Backend iPhone}"
 DISCOVERY_TIMEOUT="${MAVIO_REAL_BACKEND_DISCOVERY_TIMEOUT:-45}"

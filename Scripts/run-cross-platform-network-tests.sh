@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DEFAULT_BASE_URL="https://testing.api.mavio.ai:9000"
+DEFAULT_BASE_URL="https://testing.api.volosophy.ai"
 MAX_VERIFICATION_CODE_FILE_BYTES=64
 ANDROID_REPO="${MAVIO_ANDROID_REPO:-/Users/leoqin/Developer/Mavio/mavio_android}"
 ANDROID_AVD_NAME="${MAVIO_ANDROID_AVD_NAME:-MavioNetworkApiTest}"

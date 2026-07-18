@@ -31,7 +31,7 @@ flowchart LR
         direction TB
         AppClient["<b>MavioAPIClient</b><br/>方法: send(endpoint, progressHandler)<br/>方法: refreshTokenIfNeeded<br/>方法: createCustomSession<br/>属性: sharedDependencies, shared<br/>职责: App 层网络门面"]:::component
         Dependencies["<b>MavioAPIClient.Dependencies</b><br/>属性: environmentProvider, environment<br/>属性: deviceInfoProvider, authSession<br/>属性: logger, managedSession<br/>设计: 集中装配 App 运行态依赖"]:::data
-        EnvProvider["<b>AppNetworkEnvironmentProvider</b><br/>协议: NetworkEnvironmentProviding<br/>属性: environment<br/>方法: makeEnvironment<br/>设计: DEBUG 使用 testing.api.mavio.ai:9000, Release 使用 api.mavio.ai"]:::component
+        EnvProvider["<b>AppNetworkEnvironmentProvider</b><br/>协议: NetworkEnvironmentProviding<br/>属性: environment<br/>方法: makeEnvironment<br/>设计: DEBUG 使用 testing.api.volosophy.ai, Release 使用 api.volosophy.ai"]:::component
         DeviceProvider["<b>AppDeviceInfoProvider</b><br/>协议: DeviceInfoProviding<br/>属性: appCode, appVersion, appPlatform, appPlatformVersion<br/>方法: machineIdentifier, platform(from)<br/>用于: X-App-* 请求头"]:::component
         AppLogger["<b>AppNetworkLogger</b><br/>协议: NetworkLogging<br/>属性: OSLog.Logger<br/>方法: log(NetworkObservationEvent)<br/>设计: 结构化日志, diagnostic 私有输出"]:::component
         AppAuth["<b>AppAuthSessionCoordinator</b><br/>类型: actor<br/>协议: AuthSessionRefreshing, AuthSessionAccessContextProviding, AuthSessionCurrentAccessTokenProviding<br/>属性: userCore, refreshTokenLoader, coordinatedSession<br/>属性: stagedLoadedSessions, nextRefreshID<br/>方法: accessToken, currentAccessTokenContext<br/>方法: loadRefreshedSession, commitRefreshedSession, handleRefreshFailure<br/>设计: token load 与 commit 分离, 防 stale commit"]:::auth

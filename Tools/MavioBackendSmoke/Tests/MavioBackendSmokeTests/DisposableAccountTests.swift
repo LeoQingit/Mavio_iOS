@@ -366,7 +366,7 @@ final class DisposableAccountTests: XCTestCase {
             "MAVIO_TEST_VERIFICATION_CODE": "111111"
         ])
 
-        XCTAssertEqual(configuration.baseURL.absoluteString, "https://testing.api.mavio.ai:9000")
+        XCTAssertEqual(configuration.baseURL.absoluteString, "https://testing.api.volosophy.ai")
     }
 
     func testSmokeConfigurationRejectsCleartextBaseURLWithoutOptIn() throws {

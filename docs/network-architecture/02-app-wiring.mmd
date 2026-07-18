@@ -13,7 +13,7 @@ flowchart LR
 
     subgraph RuntimeProviders["Runtime providers"]
         direction TB
-        Environment["<b>AppNetworkEnvironmentProvider</b><br/>NetworkEnvironmentProviding<br/>DEBUG: testing.api.mavio.ai:9000<br/>Release: api.mavio.ai"]:::component
+        Environment["<b>AppNetworkEnvironmentProvider</b><br/>NetworkEnvironmentProviding<br/>DEBUG: testing.api.volosophy.ai<br/>Release: api.volosophy.ai"]:::component
         Device["<b>AppDeviceInfoProvider</b><br/>DeviceInfoProviding<br/>appCode, appVersion<br/>appPlatform, appPlatformVersion<br/>machineIdentifier"]:::component
         Logger["<b>AppNetworkLogger</b><br/>NetworkLogging<br/>OSLog.Logger<br/>diagnostic output remains structured"]:::logging
         Managed["<b>ManagedURLSession</b><br/>retained by app client<br/>invalidateAndCancel<br/>finishTasksAndInvalidate"]:::component

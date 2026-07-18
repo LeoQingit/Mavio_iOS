@@ -15,7 +15,7 @@ struct AppNetworkEnvironmentProvider: NetworkEnvironmentProviding {
     }
 
     private static var baseURLString: String {
-        isDebugBuild ? "https://testing.api.mavio.ai:9000" : "https://api.mavio.ai"
+        isDebugBuild ? "https://testing.api.volosophy.ai" : "https://api.volosophy.ai"
     }
 
     private static var isDebugBuild: Bool {

@@ -1135,9 +1135,9 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertTrue(dependencies.authSession is AppAuthSessionCoordinator)
         XCTAssertTrue(dependencies.deviceInfoProvider is AppDeviceInfoProvider)
         XCTAssertTrue(dependencies.logger is NoopNetworkLogger)
-        XCTAssertEqual(dependencies.environment.baseURL.host, "testing.api.mavio.ai")
+        XCTAssertEqual(dependencies.environment.baseURL.host, "testing.api.volosophy.ai")
         XCTAssertEqual(dependencies.environment.baseURL.scheme, "https")
-        XCTAssertEqual(dependencies.environment.baseURL.port, 9000)
+        XCTAssertNil(dependencies.environment.baseURL.port)
         XCTAssertTrue(dependencies.environment.isDebug)
 
         let client = MavioAPIClient.makeClient(dependencies: dependencies)
@@ -1152,6 +1152,17 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertFalse(sessionOwner.configuration.httpShouldSetCookies)
         XCTAssertNil(sessionOwner.configuration.httpCookieStorage)
         XCTAssertEqual(sessionOwner.configuration.httpCookieAcceptPolicy, .never)
+    }
+
+    func testDebugInfoPlistContainsNoInsecureTransportException() throws {
+        let data = try Data(contentsOf: repositoryRoot().appendingPathComponent("Mavio/Info-Debug.plist"))
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        let transportSecurity = plist["NSAppTransportSecurity"] as? [String: Any]
+
+        XCTAssertNil(transportSecurity?["NSExceptionDomains"])
+        XCTAssertNil(transportSecurity?["NSAllowsArbitraryLoads"])
     }
 
     func testDefaultAPIClientDependenciesLetCoordinatorOwnLoginReset() throws {
