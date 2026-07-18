@@ -40,6 +40,18 @@ enum ClipsAlertKind: Identifiable {
 }
 
 @MainActor
+protocol ClipStopTaskQueue: AnyObject {
+    var snapshot: ClipTaskQueueSnapshot { get }
+    var hasWork: Bool { get }
+    var onEvent: ClipTaskQueue.EventHandler? { get set }
+
+    func stopCurrent() async
+    func stopAll() async
+}
+
+extension ClipTaskQueue: ClipStopTaskQueue {}
+
+@MainActor
 @Observable
 final class ClipsFeatureModel {
     private enum SaveRetryKind {
@@ -64,6 +76,7 @@ final class ClipsFeatureModel {
     private(set) var isInteractionLocked = false
     private(set) var operationProgress = 0.0
     private(set) var operationLabel = ""
+    private(set) var stopRequest: ClipStopRequest?
     var isSpeedMenuVisible = false
     var overlayRequest: ClipsOverlayRequest?
     var alert: ClipsAlertKind?
@@ -72,6 +85,8 @@ final class ClipsFeatureModel {
     private let coordinator: AnalysisSessionCoordinator
     private let sourceURL: URL
     private let paths: AnalysisSessionPaths
+    private let taskQueue: any ClipStopTaskQueue
+    private let onLeaveAfterStoppingAll: @MainActor () -> Void
     private let exportService = ClipExportService()
     private var didStart = false
     private var selectionGeneration = 0
@@ -91,7 +106,9 @@ final class ClipsFeatureModel {
     init(
         sessionID: UUID,
         coordinator: AnalysisSessionCoordinator,
-        paths: AnalysisSessionPaths
+        paths: AnalysisSessionPaths,
+        queue: (any ClipStopTaskQueue)? = nil,
+        onLeaveAfterStoppingAll: @escaping @MainActor () -> Void = {}
     ) {
         self.sessionID = sessionID
         self.coordinator = coordinator
@@ -101,6 +118,35 @@ final class ClipsFeatureModel {
         renderedClips = Self.sourceOrdered(clips)
         selectedClipID = coordinator.session(id: sessionID)?.selectedClipID
         mainPlayer = ClipPlaybackController(sourceURL: paths.source)
+        taskQueue = queue ?? ClipTaskQueue(
+            executor: ClipTaskExecutor(
+                sessionID: sessionID,
+                sourceURL: paths.source,
+                paths: paths,
+                coordinator: coordinator
+            ),
+            resolveItems: { clipIDs in
+                let clipsByID = Dictionary(
+                    uniqueKeysWithValues: (coordinator.session(id: sessionID)?.clips ?? []).map {
+                        ($0.id, $0)
+                    }
+                )
+                return clipIDs.compactMap { clipID in
+                    guard let clip = clipsByID[clipID] else { return nil }
+                    return ClipTaskItem(
+                        clipID: clip.id,
+                        displayOrder: clip.displayOrder,
+                        title: "Clip \(clip.displayOrder)",
+                        duration: CMTimeGetSeconds(clip.sourceRange.cmTimeRange.duration),
+                        thumbnailURL: paths.thumbnails.appendingPathComponent(clip.thumbnailFileName)
+                    )
+                }
+            }
+        )
+        self.onLeaveAfterStoppingAll = onLeaveAfterStoppingAll
+        taskQueue.onEvent = { [weak self] event in
+            self?.consumeTaskQueueEvent(event)
+        }
     }
 
     var session: AnalysisSession? {
@@ -271,6 +317,7 @@ final class ClipsFeatureModel {
     func stop() {
         mainPlayer.invalidate()
         operationTask?.cancel()
+        stopRequest = nil
     }
 
     func downloadCurrentClip() {
@@ -368,6 +415,77 @@ final class ClipsFeatureModel {
 
     func thumbnailURL(for clip: AnalysisSessionClip) -> URL {
         paths.thumbnails.appendingPathComponent(clip.thumbnailFileName)
+    }
+
+    func requestStopCurrent() {
+        guard let activeBatch = taskQueue.snapshot.active else { return }
+        stopRequest = .init(
+            batchID: activeBatch.id,
+            operation: activeBatch.operation,
+            scope: .currentBatch
+        )
+    }
+
+    func attemptLeave() {
+        guard taskQueue.hasWork else {
+            stopRequest = nil
+            onLeaveAfterStoppingAll()
+            return
+        }
+        guard let batch = taskQueue.snapshot.active
+            ?? taskQueue.snapshot.failed
+            ?? taskQueue.snapshot.pending.first
+        else {
+            return
+        }
+        stopRequest = .init(
+            batchID: batch.id,
+            operation: batch.operation,
+            scope: .allAndLeave
+        )
+    }
+
+    func continueCurrentTask() {
+        stopRequest = nil
+    }
+
+    func confirmStopRequest() async {
+        guard let stopRequest else { return }
+        self.stopRequest = nil
+
+        switch stopRequest.scope {
+        case .currentBatch:
+            await taskQueue.stopCurrent()
+        case .allAndLeave:
+            await taskQueue.stopAll()
+            onLeaveAfterStoppingAll()
+        }
+    }
+
+    func consumeTaskQueueEvent(_ event: ClipTaskQueueEvent) {
+        guard let stopRequest else { return }
+
+        switch event {
+        case let .batchSucceeded(batch):
+            clearStopRequestIfMatching(batch)
+        case let .batchFailed(batch, _):
+            clearStopRequestIfMatching(batch)
+        case let .batchStopped(batchID):
+            if batchID == stopRequest.batchID {
+                self.stopRequest = nil
+            }
+        case .idle where !taskQueue.hasWork:
+            self.stopRequest = nil
+        case .batchStarted, .itemChanged, .progress, .idle:
+            break
+        }
+    }
+
+    private func clearStopRequestIfMatching(_ batch: ClipTaskBatch) {
+        guard let stopRequest,
+              batch.id == stopRequest.batchID || batch.originalBatchID == stopRequest.batchID
+        else { return }
+        self.stopRequest = nil
     }
 
     private func runSingleDownload(clipID: UUID) {
