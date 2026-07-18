@@ -102,8 +102,9 @@ Implementation is split into three independent TDD tasks:
    `mavio-network`.
 2. Android deterministic sign-out guardrail and Android-local required
    inventory in `mavio-app-networking`.
-3. iOS canonical fixture binding, Android required-identity mirror update, and
-   validator mutation probe.
+3. iOS canonical fixture binding and validator mutation probe. Update an
+   Android required-identity mirror only if the validator actually owns one;
+   none exists at the approved baseline.
 
 Tasks 1 and 2 may run concurrently only if their Android write sets remain
 disjoint. Task 3 runs concurrently with both Android tasks. Each task requires
