@@ -422,6 +422,13 @@ private final class StopQueue: ClipStopTaskQueue {
         snapshot.active != nil || snapshot.failed != nil || !snapshot.pending.isEmpty
     }
 
+    @discardableResult
+    func enqueue(_ batch: ClipTaskBatch) -> Bool { false }
+
+    func retryFailed() {}
+
+    func abandonFailed() {}
+
     func stopCurrent(batchID: UUID) async -> Bool {
         guard snapshot.active?.id == batchID else { return false }
         stopCurrentCount += 1

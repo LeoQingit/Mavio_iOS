@@ -48,23 +48,11 @@ enum ClipDeletionRequest: Equatable, Identifiable {
 enum ClipsAlertKind: Identifiable {
     case photosPermission
     case unableToPlay
-    case unableToSaveSingle
-    case unableToDeleteSingle
-    case partialDownload(saved: Int, total: Int)
-    case unableToSaveBulk
-    case partialDelete(deleted: Int, total: Int)
-    case unableToDeleteBulk
 
     var id: String {
         switch self {
         case .photosPermission: "photos-permission"
         case .unableToPlay: "unable-play"
-        case .unableToSaveSingle: "unable-save-single"
-        case .unableToDeleteSingle: "unable-delete-single"
-        case .partialDownload: "partial-download"
-        case .unableToSaveBulk: "unable-save-bulk"
-        case .partialDelete: "partial-delete"
-        case .unableToDeleteBulk: "unable-delete-bulk"
         }
     }
 }
@@ -85,13 +73,6 @@ protocol ClipStopTaskQueue: AnyObject {
 }
 
 extension ClipTaskQueue: ClipStopTaskQueue {}
-
-extension ClipStopTaskQueue {
-    @discardableResult
-    func enqueue(_ batch: ClipTaskBatch) -> Bool { false }
-    func retryFailed() {}
-    func abandonFailed() {}
-}
 
 @MainActor
 @Observable
@@ -123,9 +104,9 @@ final class ClipsFeatureModel {
     private let sourceURL: URL
     private let paths: AnalysisSessionPaths
     private let taskQueue: any ClipStopTaskQueue
-    private let previousQueueEventHandler: ClipTaskQueue.EventHandler?
     private let onLeaveAfterStoppingAll: @MainActor () -> Void
     private var didStart = false
+    private var acceptsQueueEvents = true
     private var selectionGeneration = 0
     private var selectionSnapshot: PlaybackSnapshot?
     private var deletionConfirmationTask: Task<Void, Never>?
@@ -172,11 +153,11 @@ final class ClipsFeatureModel {
             }
         )
         taskQueue = resolvedQueue
-        previousQueueEventHandler = resolvedQueue.onEvent
+        let previousQueueEventHandler = resolvedQueue.onEvent
         self.onLeaveAfterStoppingAll = onLeaveAfterStoppingAll
         resolvedQueue.onEvent = { [weak self, previousQueueEventHandler] event in
             previousQueueEventHandler?(event)
-            guard let self else { return }
+            guard let self, self.acceptsQueueEvents else { return }
             self.feedbackPresenter.consume(event)
             self.consumeTaskQueueEvent(event)
         }
@@ -341,33 +322,37 @@ final class ClipsFeatureModel {
 
     func persistAndPause() async {
         mainPlayer.pause()
-        guard var session else { return }
-        session.selectedClipID = selectedClipID
-        session.selectedPlaybackPosition = selectedClipID == nil
+        let playbackPosition = selectedClipID == nil
             ? nil
             : PersistedMediaTime(mainPlayer.currentTime)
-        try? await coordinator.saveSession(session)
+        try? await coordinator.savePlaybackSelection(
+            sessionID: sessionID,
+            selectedClipID: selectedClipID,
+            selectedPlaybackPosition: playbackPosition
+        )
     }
 
     func stop() {
+        prepareForDeparture()
         mainPlayer.invalidate()
+    }
+
+    func prepareForDeparture() {
+        guard acceptsQueueEvents else { return }
+        acceptsQueueEvents = false
+        mainPlayer.pause()
         deletionConfirmationTask?.cancel()
         deletionConfirmationTask = nil
         pendingDeletionRequest = nil
         isDeletionConfirmationDismissing = false
         stopRequest = nil
         feedbackPresenter.clear()
-        taskQueue.onEvent = previousQueueEventHandler
     }
 
     func downloadCurrentClip() {
         guard let clipID = currentClip?.id else { return }
         mainPlayer.pause(showControls: true)
         taskQueue.enqueue(.init(operation: .download, clipIDs: [clipID]))
-    }
-
-    func retrySingleDownload() {
-        taskQueue.retryFailed()
     }
 
     func deleteCurrentClip() {
@@ -386,22 +371,10 @@ final class ClipsFeatureModel {
         dismissDeletionConfirmation(confirmedRequest: pendingDeletionRequest)
     }
 
-    func retrySingleDelete() {
-        taskQueue.retryFailed()
-    }
-
     func downloadSelectedClips() {
         let ids = selectedClips.map(\.id)
         guard !ids.isEmpty else { return }
         taskQueue.enqueue(.init(operation: .download, clipIDs: ids))
-    }
-
-    func retryFailedBulkDownload() {
-        taskQueue.retryFailed()
-    }
-
-    func retryAllBulkDownload() {
-        taskQueue.retryFailed()
     }
 
     func stitchSelectedClips() {
@@ -410,28 +383,12 @@ final class ClipsFeatureModel {
         taskQueue.enqueue(.init(operation: .stitch, clipIDs: ids))
     }
 
-    func retryStitch() {
-        taskQueue.retryFailed()
-    }
-
-    func retryLastSave() {
-        taskQueue.retryFailed()
-    }
-
     func deleteSelectedClips() {
         let ids = selectedClips.map(\.id)
         guard overlayRequest == nil,
               !isDeletionConfirmationBlocking,
               !ids.isEmpty else { return }
         presentDeletionConfirmation(.bulk(ids))
-    }
-
-    func retryFailedBulkDelete() {
-        taskQueue.retryFailed()
-    }
-
-    func retryAllBulkDelete() {
-        taskQueue.retryFailed()
     }
 
     func retryFailedTask() {
@@ -521,12 +478,18 @@ final class ClipsFeatureModel {
             applyCommittedDeletion(ids: succeededIDs)
         }
 
+        if case .photosPermissionDenied = event {
+            alert = .photosPermission
+        }
+
         guard let stopRequest else { return }
 
         switch event {
         case let .batchSucceeded(batch):
             clearStopRequestIfMatching(batch)
         case let .batchFailed(batch, _):
+            clearStopRequestIfMatching(batch)
+        case let .photosPermissionDenied(batch):
             clearStopRequestIfMatching(batch)
         case let .batchStopped(batchID):
             if batchID == stopRequest.batchID {
@@ -568,7 +531,9 @@ final class ClipsFeatureModel {
             } catch {
                 return
             }
-            guard let self else { return }
+            guard let self,
+                  !Task.isCancelled,
+                  self.acceptsQueueEvents else { return }
             self.deletionConfirmationTask = nil
             self.isDeletionConfirmationDismissing = false
             guard let confirmedRequest else { return }
@@ -578,13 +543,13 @@ final class ClipsFeatureModel {
 
     private func performDeletion(_ request: ClipDeletionRequest) {
         let ids = request.clipIDs
-        guard !ids.isEmpty else { return }
+        guard acceptsQueueEvents, !ids.isEmpty else { return }
         taskQueue.enqueue(.init(operation: .delete, clipIDs: ids))
     }
 
     private func applyCommittedDeletion(ids: [UUID]) {
         let committedIDs = Set(ids)
-        guard !committedIDs.isEmpty, let updated = session else { return }
+        guard !committedIDs.isEmpty, let currentSession = session else { return }
         let oldClips = sourceOrderedClips
         let deletedCurrentID = selectedClipID.flatMap { committedIDs.contains($0) ? $0 : nil }
 
@@ -597,7 +562,7 @@ final class ClipsFeatureModel {
         let replacement = Self.replacement(
             afterDeleting: deletedCurrentID,
             oldClips: oldClips,
-            surviving: updated.clips
+            surviving: currentSession.clips
         )
         selectedClipID = replacement?.id
         selectionGeneration += 1
@@ -608,7 +573,7 @@ final class ClipsFeatureModel {
             mainPlayer.pause(showControls: true)
             Task { [weak self] in
                 guard let self else { return }
-                try? await self.persistSelection(in: updated)
+                try? await self.persistSelection()
             }
             return
         }
@@ -622,7 +587,7 @@ final class ClipsFeatureModel {
                 autoplay: false
             )
             guard generation == self.selectionGeneration else { return }
-            try? await self.persistSelection(in: updated)
+            try? await self.persistSelection()
         }
     }
 
@@ -652,13 +617,15 @@ final class ClipsFeatureModel {
         }
     }
 
-    private func persistSelection(in input: AnalysisSession) async throws {
-        var updated = input
-        updated.selectedClipID = selectedClipID
-        updated.selectedPlaybackPosition = currentClip.map {
+    private func persistSelection() async throws {
+        let playbackPosition = currentClip.map {
             PersistedMediaTime($0.sourceRange.cmTimeRange.start)
         }
-        try await coordinator.saveSession(updated)
+        try await coordinator.savePlaybackSelection(
+            sessionID: sessionID,
+            selectedClipID: selectedClipID,
+            selectedPlaybackPosition: playbackPosition
+        )
     }
 
     private func restoredClip(in session: AnalysisSession) -> AnalysisSessionClip? {

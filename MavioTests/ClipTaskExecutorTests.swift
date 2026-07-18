@@ -4,6 +4,78 @@ import XCTest
 
 @MainActor
 final class ClipTaskExecutorTests: XCTestCase {
+    func testPhotosAccessDeniedIsReportedAsPermissionIssue() async {
+        let clipID = UUID()
+        let range = CMTimeRange(
+            start: .zero,
+            duration: CMTime(seconds: 1, preferredTimescale: 600)
+        )
+        let adapter = ClipTaskExecutorAdapter(
+            sourceRange: { _ in range },
+            requestPhotoAccess: { throw ClipExportError.photosAccessDenied },
+            export: { _, _, _ in throw CocoaError(.fileWriteUnknown) },
+            saveToPhotos: { _ in },
+            deleteClip: { _ in },
+            removeOutput: { _ in }
+        )
+        let executor = ClipTaskExecutor(adapter: adapter)
+
+        let result = await executor.execute(
+            batch: .init(operation: .download, clipIDs: [clipID]),
+            items: [
+                ClipTaskItem(
+                    clipID: clipID,
+                    displayOrder: 1,
+                    title: "Clip 1",
+                    duration: 1,
+                    thumbnailURL: nil
+                )
+            ],
+            progress: { _ in }
+        )
+
+        XCTAssertEqual(result.issue, .photosAccessDenied)
+        XCTAssertTrue(result.succeededIDs.isEmpty)
+        XCTAssertTrue(result.failedIDs.isEmpty)
+    }
+
+    func testPhotosAccessRevokedDuringWriteIsReportedAsPermissionIssue() async {
+        let clipID = UUID()
+        let range = CMTimeRange(
+            start: .zero,
+            duration: CMTime(seconds: 1, preferredTimescale: 600)
+        )
+        let adapter = ClipTaskExecutorAdapter(
+            sourceRange: { _ in range },
+            requestPhotoAccess: {},
+            export: { _, destination, progress in
+                await progress(1)
+                return destination
+            },
+            saveToPhotos: { _ in throw ClipExportError.photosAccessDenied },
+            deleteClip: { _ in },
+            removeOutput: { _ in }
+        )
+        let executor = ClipTaskExecutor(adapter: adapter)
+
+        let result = await executor.execute(
+            batch: .init(operation: .download, clipIDs: [clipID]),
+            items: [
+                ClipTaskItem(
+                    clipID: clipID,
+                    displayOrder: 1,
+                    title: "Clip 1",
+                    duration: 1,
+                    thumbnailURL: nil
+                )
+            ],
+            progress: { _ in }
+        )
+
+        XCTAssertEqual(result.issue, .photosAccessDenied)
+        XCTAssertTrue(result.failedIDs.isEmpty)
+    }
+
     func testDownloadMapsExportToNinetyFiveAndPhotosWriteToOneHundred() async {
         let adapter = RecordingClipTaskAdapter(exportProgress: [0, 0.5, 1])
         let progress = ProgressRecorder()

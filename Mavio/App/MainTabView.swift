@@ -281,6 +281,10 @@ struct MainTabView: View {
     }
 
     private func handleRouteTransition(from previous: [HomeRoute], to current: [HomeRoute]) {
+        if MainTabToastRoutePolicy.shouldDismissRecordingToast(entering: current) {
+            recordingIntegration.dismissToast()
+        }
+
         let previousID = analysisSessionID(in: previous)
         let currentID = analysisSessionID(in: current)
         guard previousID != currentID else { return }
@@ -508,6 +512,13 @@ enum MainTabLogoutAction {
         await coordinator.pauseForLogout()
         await clearSession()
         onLogout()
+    }
+}
+
+enum MainTabToastRoutePolicy {
+    static func shouldDismissRecordingToast(entering path: [HomeRoute]) -> Bool {
+        guard case .clips? = path.last else { return false }
+        return true
     }
 }
 

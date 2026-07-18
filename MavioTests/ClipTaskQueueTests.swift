@@ -37,6 +37,25 @@ final class ClipTaskQueueTests: XCTestCase {
         XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: ids)))
     }
 
+    func testPhotosPermissionIssueEmitsDedicatedEventWithoutFailedBatch() async throws {
+        let id = UUID()
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        var events: [ClipTaskQueueEvent] = []
+        queue.onEvent = { events.append($0) }
+
+        XCTAssertTrue(queue.enqueue(.init(operation: .download, clipIDs: [id])))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        await executor.finishActive(issue: .photosAccessDenied)
+        try await waitUntil { !queue.hasWork }
+
+        XCTAssertNil(queue.failedBatch)
+        XCTAssertTrue(events.contains { event in
+            guard case let .photosPermissionDenied(batch) = event else { return false }
+            return batch.clipIDs == [id]
+        })
+    }
+
     func testOriginalBatchDuplicateIsSuppressedWhileRevalidatedBatchIsActive() async throws {
         let first = UUID()
         let missing = UUID()
@@ -719,13 +738,22 @@ private final class ControlledClipTaskExecutor: ClipTaskExecuting {
         continuation?.resume()
     }
 
-    func finishActive(succeeded: [UUID]? = nil, failed: [UUID] = []) async {
+    func finishActive(
+        succeeded: [UUID]? = nil,
+        failed: [UUID] = [],
+        issue: ClipTaskExecutionIssue? = nil
+    ) async {
         guard !activeExecutions.isEmpty else { return }
         let active = activeExecutions.removeFirst()
-        let succeededIDs = succeeded ?? active.batch.clipIDs.filter { !failed.contains($0) }
+        let succeededIDs = succeeded
+            ?? (issue == nil ? active.batch.clipIDs.filter { !failed.contains($0) } : [])
         await active.committed(succeededIDs)
         active.continuation.resume(
-            returning: .init(succeededIDs: succeededIDs, failedIDs: failed)
+            returning: .init(
+                succeededIDs: succeededIDs,
+                failedIDs: failed,
+                issue: issue
+            )
         )
     }
 

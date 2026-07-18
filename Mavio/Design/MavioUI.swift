@@ -54,6 +54,7 @@ enum MavioUI {
         static let iconCopy = "icon_copy"
         static let iconLogout = "icon_logout"
         static let iconClipPlay = "icon_clip_play"
+        static let iconClipPause = "icon_clip_pause"
         static let iconWatchOriginal = "icon_watch_original"
         static let iconClipEmptyVideo = "icon_clip_empty_video"
         static let iconClipDownload = "icon_clip_download"

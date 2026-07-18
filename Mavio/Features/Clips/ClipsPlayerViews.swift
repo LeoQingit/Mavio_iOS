@@ -338,6 +338,11 @@ private struct ClipScrubGestureTarget: UIViewRepresentable {
     }
 }
 
+enum ClipVideoControlMetrics {
+    static let iconSize: CGFloat = 14
+    static let hitSize: CGFloat = 22
+}
+
 struct ClipVideoControls: View {
     let controller: ClipPlaybackController
     let leadingText: String
@@ -362,18 +367,23 @@ struct ClipVideoControls: View {
                 Button { controller.togglePlayback() } label: {
                     Group {
                         if controller.isPlaying {
-                            Image(systemName: "pause.fill")
+                            Image(MavioUI.Assets.iconClipPause)
                                 .resizable()
                                 .scaledToFit()
-                                .foregroundStyle(Color.white)
                         } else {
                             Image(MavioUI.Assets.iconClipPlay)
                                 .resizable()
                                 .scaledToFit()
                         }
                     }
-                    .frame(width: 14, height: 14)
-                    .frame(width: 22, height: 22)
+                    .frame(
+                        width: ClipVideoControlMetrics.iconSize,
+                        height: ClipVideoControlMetrics.iconSize
+                    )
+                    .frame(
+                        width: ClipVideoControlMetrics.hitSize,
+                        height: ClipVideoControlMetrics.hitSize
+                    )
                 }
                 .buttonStyle(.plain)
 

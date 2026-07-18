@@ -6,6 +6,13 @@ enum ClipsSection: Int {
     case summary
 }
 
+enum ClipsLayer: Double {
+    case content = 0
+    case feedback = 10
+    case fullScreenPlayer = 20
+    case confirmation = 30
+}
+
 struct ClipsSectionSelectionDecision: Equatable {
     let section: ClipsSection
     let pausesPlayback: Bool
@@ -51,7 +58,8 @@ struct ClipsView: View {
             _model = State(initialValue: ClipsFeatureModel(
                 sessionID: sessionID,
                 coordinator: coordinator,
-                paths: paths
+                paths: paths,
+                onLeaveAfterStoppingAll: { flow.showHome() }
             ))
         }
     }
@@ -67,12 +75,18 @@ struct ClipsView: View {
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(false)
         .background(NavigationPopGestureGate(
-            isEnabled: !(model?.isDeletionConfirmationBlocking ?? false)
+            isAttemptEnabled: model.map {
+                $0.overlayRequest == nil
+                    && !$0.isDeletionConfirmationBlocking
+                    && $0.stopRequest == nil
+            } ?? false,
+            onAttempt: { model?.attemptLeave() }
         ))
         .onAppear { requestOrientation(.portrait) }
         .onDisappear {
             requestOrientation(.allButUpsideDown)
             guard let model else { return }
+            model.prepareForDeparture()
             Task {
                 await model.persistAndPause()
                 model.stop()
@@ -82,6 +96,12 @@ struct ClipsView: View {
             if phase != .active {
                 model?.mainPlayer.pause(showControls: true)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            model?.feedbackPresenter.setKeyboardVisible(true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            model?.feedbackPresenter.setKeyboardVisible(false)
         }
     }
 
@@ -102,40 +122,70 @@ struct ClipsView: View {
                         .easeInOut(duration: ClipDeleteConfirmationLayout.animationDuration),
                         value: model.pendingDeletionRequest?.id
                     )
+                    .zIndex(ClipsLayer.content.rawValue)
+
+                ClipsTaskFeedbackOverlay(
+                    presenter: model.feedbackPresenter,
+                    thumbnail: { taskItem in
+                        ClipsTaskFeedbackThumbnail(item: taskItem)
+                    },
+                    onCloseActive: model.requestStopCurrent,
+                    onRetryFailed: model.retryFailedTask,
+                    onCloseFailed: model.abandonFailedTask
+                )
+                .zIndex(ClipsLayer.feedback.rawValue)
 
                 if let request = model.overlayRequest, let session = model.session {
-                    Color.black.opacity(0.45)
-                        .ignoresSafeArea()
-                        .transition(.opacity)
-                        .allowsHitTesting(false)
+                    ZStack {
+                        Color.black.opacity(0.45)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(false)
 
-                    FullScreenPlaybackView(
-                        request: request,
-                        session: session,
-                        sourceURL: model.originalVideoURL,
-                        onDismiss: model.dismissOverlay,
-                        onFailure: model.handlePlaybackFailure
-                    )
+                        FullScreenPlaybackView(
+                            request: request,
+                            session: session,
+                            sourceURL: model.originalVideoURL,
+                            onDismiss: model.dismissOverlay,
+                            onFailure: model.handlePlaybackFailure
+                        )
+                    }
                     .transition(.opacity)
+                    .zIndex(ClipsLayer.fullScreenPlayer.rawValue)
                 }
 
                 if let request = model.pendingDeletionRequest {
-                    Color.black
-                        .opacity(ClipDeleteConfirmationLayout.backdropOpacity)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .transition(.opacity)
+                    ZStack {
+                        Color.black
+                            .opacity(ClipDeleteConfirmationLayout.backdropOpacity)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .transition(.opacity)
 
-                    ClipDeleteConfirmationView(
-                        request: request,
-                        onDelete: model.confirmPendingDeletion,
-                        onCancel: model.cancelPendingDeletion
-                    )
-                    .transition(
-                        .opacity.combined(
-                            with: .scale(scale: ClipDeleteConfirmationLayout.initialScale)
+                        ClipDeleteConfirmationView(
+                            request: request,
+                            onDelete: model.confirmPendingDeletion,
+                            onCancel: model.cancelPendingDeletion
                         )
+                        .transition(
+                            .opacity.combined(
+                                with: .scale(scale: ClipDeleteConfirmationLayout.initialScale)
+                            )
+                        )
+                    }
+                    .zIndex(ClipsLayer.confirmation.rawValue)
+                }
+
+                if let request = model.stopRequest {
+                    ClipStopConfirmationView(
+                        request: request,
+                        onContinue: { model.continueCurrentTask(requestID: $0.id) },
+                        onStop: { request in
+                            Task {
+                                await model.confirmStopRequest(requestID: request.id)
+                            }
+                        }
                     )
+                    .zIndex(ClipsLayer.confirmation.rawValue)
                 }
 
             }
@@ -270,12 +320,7 @@ struct ClipsView: View {
             }
 
             HStack {
-                Button {
-                    Task {
-                        await model.persistAndPause()
-                        flow.showHome()
-                    }
-                } label: {
+                Button(action: model.attemptLeave) {
                     Image(MavioUI.Assets.iconNavBack)
                         .resizable()
                         .scaledToFit()
@@ -431,54 +476,34 @@ struct ClipsView: View {
                 message: Text("The original video is unavailable."),
                 dismissButton: .default(Text("OK"))
             )
-        case .unableToSaveSingle:
-            Alert(
-                title: Text("Unable to Save Video"),
-                message: Text("The clip couldn't be saved to Photos. Please try again."),
-                primaryButton: .default(Text("Try Again"), action: model.retryLastSave),
-                secondaryButton: .cancel(Text("Cancel"))
-            )
-        case .unableToDeleteSingle:
-            Alert(
-                title: Text("Unable to Delete Clip"),
-                message: Text("The clip couldn't be deleted. Please try again."),
-                primaryButton: .default(Text("Try Again"), action: model.retrySingleDelete),
-                secondaryButton: .cancel(Text("Cancel"))
-            )
-        case .partialDownload(let saved, let total):
-            Alert(
-                title: Text("Some Clips Weren't Saved"),
-                message: Text("\(saved) of \(total) clips were saved to Photos."),
-                primaryButton: .default(Text("Retry Failed"), action: model.retryFailedBulkDownload),
-                secondaryButton: .cancel(Text("Done"))
-            )
-        case .unableToSaveBulk:
-            Alert(
-                title: Text("Unable to Save Clips"),
-                message: Text("None of the selected clips could be saved to Photos. Please try again."),
-                primaryButton: .default(Text("Try Again"), action: model.retryAllBulkDownload),
-                secondaryButton: .cancel(Text("Cancel"))
-            )
-        case .partialDelete(let deleted, let total):
-            Alert(
-                title: Text("Some Clips Weren't Deleted"),
-                message: Text("\(deleted) of \(total) clips were deleted."),
-                primaryButton: .default(Text("Retry Failed"), action: model.retryFailedBulkDelete),
-                secondaryButton: .cancel(Text("Done"))
-            )
-        case .unableToDeleteBulk:
-            Alert(
-                title: Text("Unable to Delete Clips"),
-                message: Text("None of the selected clips could be deleted. Please try again."),
-                primaryButton: .default(Text("Try Again"), action: model.retryAllBulkDelete),
-                secondaryButton: .cancel(Text("Cancel"))
-            )
         }
     }
 
     private func requestOrientation(_ mask: UIInterfaceOrientationMask) {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+    }
+}
+
+private struct ClipsTaskFeedbackThumbnail: View {
+    let item: ClipTaskItem
+
+    var body: some View {
+        Group {
+            if let url = item.thumbnailURL,
+               let image = UIImage(contentsOfFile: url.path) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(MavioUI.Assets.iconClipEmptyVideo)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(10)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ClipsPalette.segmented)
     }
 }
 
@@ -573,22 +598,36 @@ private struct SpeedMenuDismissRecognizer: UIViewRepresentable {
 }
 
 private struct NavigationPopGestureGate: UIViewControllerRepresentable {
-    let isEnabled: Bool
+    let isAttemptEnabled: Bool
+    let onAttempt: () -> Void
 
     func makeUIViewController(context: Context) -> Controller {
-        Controller(isEnabled: isEnabled)
+        Controller(isAttemptEnabled: isAttemptEnabled, onAttempt: onAttempt)
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.isEnabled = isEnabled
+        controller.isAttemptEnabled = isAttemptEnabled
+        controller.onAttempt = onAttempt
         controller.apply()
     }
 
     final class Controller: UIViewController {
-        var isEnabled: Bool
+        var isAttemptEnabled: Bool
+        var onAttempt: () -> Void
+        private weak var installedNavigationView: UIView?
+        private lazy var edgeRecognizer: UIScreenEdgePanGestureRecognizer = {
+            let recognizer = UIScreenEdgePanGestureRecognizer(
+                target: self,
+                action: #selector(didAttemptPop(_:))
+            )
+            recognizer.edges = .left
+            recognizer.cancelsTouchesInView = false
+            return recognizer
+        }()
 
-        init(isEnabled: Bool) {
-            self.isEnabled = isEnabled
+        init(isAttemptEnabled: Bool, onAttempt: @escaping () -> Void) {
+            self.isAttemptEnabled = isAttemptEnabled
+            self.onAttempt = onAttempt
             super.init(nibName: nil, bundle: nil)
             view.isHidden = true
         }
@@ -605,10 +644,28 @@ private struct NavigationPopGestureGate: UIViewControllerRepresentable {
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
             navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+            detachEdgeRecognizer()
         }
 
         func apply() {
-            navigationController?.interactivePopGestureRecognizer?.isEnabled = isEnabled
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+            guard let navigationView = navigationController?.view else { return }
+            if installedNavigationView !== navigationView {
+                detachEdgeRecognizer()
+                navigationView.addGestureRecognizer(edgeRecognizer)
+                installedNavigationView = navigationView
+            }
+            edgeRecognizer.isEnabled = isAttemptEnabled
+        }
+
+        private func detachEdgeRecognizer() {
+            installedNavigationView?.removeGestureRecognizer(edgeRecognizer)
+            installedNavigationView = nil
+        }
+
+        @objc private func didAttemptPop(_ recognizer: UIScreenEdgePanGestureRecognizer) {
+            guard recognizer.state == .began, isAttemptEnabled else { return }
+            onAttempt()
         }
     }
 }

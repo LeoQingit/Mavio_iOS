@@ -80,10 +80,16 @@ struct ClipExportService: Sendable {
                 let request = PHAssetCreationRequest.forAsset()
                 request.addResource(with: .video, fileURL: videoURL, options: nil)
             } completionHandler: { success, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else if success {
+                if success {
                     continuation.resume()
+                    return
+                }
+
+                let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                if status == .denied || status == .restricted {
+                    continuation.resume(throwing: ClipExportError.photosAccessDenied)
+                } else if let error {
+                    continuation.resume(throwing: error)
                 } else {
                     continuation.resume(throwing: CocoaError(.fileWriteUnknown))
                 }

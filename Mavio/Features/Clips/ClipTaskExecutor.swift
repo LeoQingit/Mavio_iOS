@@ -137,6 +137,12 @@ final class ClipTaskExecutor: ClipTaskExecuting {
     ) async -> ClipTaskExecutionResult {
         do {
             try await requestPhotoAccess()
+        } catch ClipExportError.photosAccessDenied {
+            return .init(
+                succeededIDs: [],
+                failedIDs: [],
+                issue: .photosAccessDenied
+            )
         } catch is CancellationError {
             return .init(succeededIDs: [], failedIDs: [])
         } catch {
@@ -168,6 +174,12 @@ final class ClipTaskExecutor: ClipTaskExecuting {
                 try Task.checkCancellation()
                 succeeded.append(item.clipID)
                 await report(Double(index + 1) / count, executionID: executionID, progress: progress)
+            } catch ClipExportError.photosAccessDenied {
+                return .init(
+                    succeededIDs: succeeded,
+                    failedIDs: [],
+                    issue: .photosAccessDenied
+                )
             } catch is CancellationError {
                 return .init(succeededIDs: [], failedIDs: [])
             } catch {
@@ -186,6 +198,12 @@ final class ClipTaskExecutor: ClipTaskExecuting {
     ) async -> ClipTaskExecutionResult {
         do {
             try await requestPhotoAccess()
+        } catch ClipExportError.photosAccessDenied {
+            return .init(
+                succeededIDs: [],
+                failedIDs: [],
+                issue: .photosAccessDenied
+            )
         } catch is CancellationError {
             return .init(succeededIDs: [], failedIDs: [])
         } catch {
@@ -212,6 +230,12 @@ final class ClipTaskExecutor: ClipTaskExecuting {
             try Task.checkCancellation()
             await report(1, executionID: executionID, progress: progress)
             return .init(succeededIDs: batch.clipIDs, failedIDs: [])
+        } catch ClipExportError.photosAccessDenied {
+            return .init(
+                succeededIDs: [],
+                failedIDs: [],
+                issue: .photosAccessDenied
+            )
         } catch is CancellationError {
             return .init(succeededIDs: [], failedIDs: [])
         } catch {

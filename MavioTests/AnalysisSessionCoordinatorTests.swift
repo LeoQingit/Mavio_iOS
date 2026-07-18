@@ -3887,6 +3887,34 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertTrue(persisted.clips.isEmpty)
     }
 
+    func testPlaybackSelectionMergeCannotRestoreADeletedClip() async throws {
+        let fixture = try await makeFixture { _, _, _, _ in }
+        let deleted = makeClip()
+        let surviving = makeClip()
+        var session = fixture.session
+        session.clips = [deleted, surviving]
+        try await fixture.store.save(session, expectedOwnerUserID: session.ownerUserID)
+        await fixture.coordinator.reload()
+
+        _ = try await fixture.coordinator.deleteClip(
+            sessionID: session.id,
+            clipID: deleted.id
+        )
+        try await fixture.coordinator.savePlaybackSelection(
+            sessionID: session.id,
+            selectedClipID: deleted.id,
+            selectedPlaybackPosition: PersistedMediaTime(.zero)
+        )
+
+        let persisted = try await fixture.store.load(
+            id: session.id,
+            ownerUserID: session.ownerUserID
+        )
+        XCTAssertEqual(persisted.clips.map(\.id), [surviving.id])
+        XCTAssertNil(persisted.selectedClipID)
+        XCTAssertNil(persisted.selectedPlaybackPosition)
+    }
+
     func testDeleteClipKeepsRecordAndDerivedFilesWhenIdentityIsStale() async throws {
         let fixture = try await makeFixture { _, _, _, _ in }
         let clip = makeClip()

@@ -2522,6 +2522,50 @@ final class AnalysisSessionCoordinator {
         replace(session)
     }
 
+    func savePlaybackSelection(
+        sessionID: UUID,
+        selectedClipID: UUID?,
+        selectedPlaybackPosition: PersistedMediaTime?
+    ) async throws {
+        for _ in 0..<4 {
+            guard let identity = await userCore.currentIdentity(),
+                  let previous = session(id: sessionID),
+                  previous.ownerUserID == identity.userID else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+
+            var updated = previous
+            let validClipID = selectedClipID.flatMap { candidate in
+                previous.clips.contains { $0.id == candidate } ? candidate : nil
+            }
+            updated.selectedClipID = validClipID
+            updated.selectedPlaybackPosition = validClipID == nil
+                ? nil
+                : selectedPlaybackPosition
+
+            do {
+                try await store.save(
+                    updated,
+                    replacing: previous,
+                    expectedOwnerUserID: identity.userID
+                )
+            } catch AnalysisSessionStoreError.staleWrite {
+                continue
+            }
+
+            guard await userCore.currentIdentity() == identity else {
+                throw AnalysisSessionCoordinatorError.staleUser
+            }
+            guard session(id: sessionID) == previous else {
+                continue
+            }
+            replace(updated)
+            return
+        }
+
+        throw AnalysisSessionStoreError.staleWrite
+    }
+
     func deleteClip(sessionID: UUID, clipID: UUID) async throws -> AnalysisSession {
         guard let identity = await userCore.currentIdentity(),
               var session = session(id: sessionID),

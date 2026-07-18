@@ -42,6 +42,27 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         presenter.clear()
     }
 
+    func testKeyboardVisibleAtSuccessEventDiscardsDelayedSuccessToast() async throws {
+        let clock = ManualFeedbackClock()
+        let presenter = ClipsTaskFeedbackPresenter(clock: clock)
+        let batch = Self.batch(operation: .download)
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, Self.item()))
+        presenter.setKeyboardVisible(true)
+        presenter.consume(.batchSucceeded(batch))
+        presenter.setKeyboardVisible(false)
+
+        try await clock.waitUntilPendingSleepCount(1)
+        try await advance(clock, by: .milliseconds(200))
+        try await advance(clock, by: .milliseconds(600))
+        try await waitUntil { presenter.cardVisibility == .disappearing }
+        try await advance(clock, by: .milliseconds(200))
+        try await waitUntil { presenter.card == nil }
+
+        XCTAssertNil(presenter.toast)
+    }
+
     func testSuccessKeepsCardFullyVisibleForSixTenthsAfterAppearance() async throws {
         let clock = ManualFeedbackClock()
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)

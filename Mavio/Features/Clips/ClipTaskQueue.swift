@@ -58,13 +58,29 @@ enum ClipTaskQueueEvent: Equatable, Sendable {
     case itemsCommitted(ClipTaskBatch, succeededIDs: [UUID])
     case batchSucceeded(ClipTaskBatch)
     case batchFailed(ClipTaskBatch, failedIDs: [UUID])
+    case photosPermissionDenied(ClipTaskBatch)
     case batchStopped(ClipTaskBatch.ID)
     case idle
+}
+
+enum ClipTaskExecutionIssue: Equatable, Sendable {
+    case photosAccessDenied
 }
 
 struct ClipTaskExecutionResult: Equatable, Sendable {
     let succeededIDs: [UUID]
     let failedIDs: [UUID]
+    let issue: ClipTaskExecutionIssue?
+
+    init(
+        succeededIDs: [UUID],
+        failedIDs: [UUID],
+        issue: ClipTaskExecutionIssue? = nil
+    ) {
+        self.succeededIDs = succeededIDs
+        self.failedIDs = failedIDs
+        self.issue = issue
+    }
 }
 
 @MainActor
@@ -297,6 +313,12 @@ final class ClipTaskQueue {
         self.executionID = nil
         activeItemIndex = 0
         executionTask = nil
+
+        if result.issue == .photosAccessDenied {
+            emit(.photosPermissionDenied(batch))
+            startNextIfPossible()
+            return
+        }
 
         let failedIDs = orderedIDs(result.failedIDs, in: batch)
         guard failedIDs.isEmpty else {

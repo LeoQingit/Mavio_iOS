@@ -42,6 +42,7 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.iconCopy,
         MavioUI.Assets.iconLogout,
         MavioUI.Assets.iconClipPlay,
+        MavioUI.Assets.iconClipPause,
         MavioUI.Assets.iconWatchOriginal,
         MavioUI.Assets.iconClipEmptyVideo,
         MavioUI.Assets.iconClipDownload,
@@ -74,6 +75,30 @@ final class MavioUITests: XCTestCase {
 
     private var appFontFiles: [String] {
         sansationFontFiles + interFontFiles
+    }
+
+    func testClipsFeedbackLayerOrder() {
+        XCTAssertLessThan(ClipsLayer.content.rawValue, ClipsLayer.feedback.rawValue)
+        XCTAssertLessThan(ClipsLayer.feedback.rawValue, ClipsLayer.fullScreenPlayer.rawValue)
+        XCTAssertLessThan(ClipsLayer.fullScreenPlayer.rawValue, ClipsLayer.confirmation.rawValue)
+    }
+
+    func testEnteringClipsDismissesParentRecordingToast() {
+        let sessionID = UUID()
+
+        XCTAssertTrue(
+            MainTabToastRoutePolicy.shouldDismissRecordingToast(
+                entering: [.clips(sessionID)]
+            )
+        )
+        XCTAssertFalse(
+            MainTabToastRoutePolicy.shouldDismissRecordingToast(
+                entering: [.analysis(sessionID)]
+            )
+        )
+        XCTAssertFalse(
+            MainTabToastRoutePolicy.shouldDismissRecordingToast(entering: [])
+        )
     }
 
     func testColorTokensMatchDesignSpec() {
@@ -150,9 +175,16 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioUI.Assets.iconRowDisclosure, "icon_row_disclosure")
         XCTAssertEqual(MavioUI.Assets.iconCopy, "icon_copy")
         XCTAssertEqual(MavioUI.Assets.iconLogout, "icon_logout")
+        XCTAssertEqual(MavioUI.Assets.iconClipPause, "icon_clip_pause")
         XCTAssertEqual(MavioUI.Assets.iconAlbumSelected, "icon_album_selected")
         XCTAssertEqual(MavioUI.Assets.iconAlbumCloud, "icon_album_cloud")
         XCTAssertEqual(MavioUI.Assets.iconClipCancel, "icon_clip_cancel")
+    }
+
+    func testClipPauseAssetContract() {
+        XCTAssertNotNil(UIImage(named: MavioUI.Assets.iconClipPause))
+        XCTAssertEqual(ClipVideoControlMetrics.iconSize, 14)
+        XCTAssertEqual(ClipVideoControlMetrics.hitSize, 22)
     }
 
     func testDesignAssetsAreBundled() {

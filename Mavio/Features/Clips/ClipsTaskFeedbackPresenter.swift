@@ -142,6 +142,8 @@ final class ClipsTaskFeedbackPresenter {
             handleSuccess(for: batch)
         case let .batchFailed(batch, _):
             handleFailure(for: batch)
+        case let .photosPermissionDenied(batch):
+            handleStop(for: batch.id)
         case let .batchStopped(batchID):
             handleStop(for: batchID)
         case .idle:
@@ -282,10 +284,12 @@ final class ClipsTaskFeedbackPresenter {
     private func handleSuccess(for batch: ClipTaskBatch) {
         guard card?.batch.id == batch.id else { return }
         itemsByOriginalBatchID[batch.originalBatchID] = nil
-        pendingTerminal = .success(
-            batchID: batch.id,
-            toast: .success(ClipsTaskCopy.success(for: batch.operation))
-        )
+        pendingTerminal = isKeyboardVisible
+            ? .silentRemoval(batchID: batch.id)
+            : .success(
+                batchID: batch.id,
+                toast: .success(ClipsTaskCopy.success(for: batch.operation))
+            )
         scheduleTerminalResolution()
     }
 
