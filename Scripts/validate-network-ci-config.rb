@@ -2847,6 +2847,7 @@ def assert_ios_package_swift_test_guard_behavior
     write_g2a_executable(File.join(bin_dir, "swift"), <<~BASH)
       #!/usr/bin/env bash
       set -euo pipefail
+      printf '%s\\n' "${MAVIO_NETWORK_CONTRACT_FIXTURES:-}" >> "$G2A_FIXTURE_ENV_LOG"
       mode="run"
       filter=""
       while [[ "$#" -gt 0 ]]; do
@@ -2879,25 +2880,45 @@ def assert_ios_package_swift_test_guard_behavior
       "skipped" => required_filters.fetch(5),
       "failed" => required_filters.fetch(6)
     }
-    statuses = cases.each_with_object({}) do |(name, target), results|
-      stdout, stderr, status = run_g2a_phase(
-        runner,
-        "phase_ios_package_tests",
-        tmpdir: tmpdir,
-        env: profile_env.merge(
-          "PATH" => "#{bin_dir}:#{G2A_SYSTEM_PATH}",
-          "G2A_PACKAGE_CASE" => name,
-          "G2A_PACKAGE_TARGET" => target
+    fixture_log = File.join(tmpdir, "package-fixture-env.log")
+    spoofed_fixture_root = "/tmp/spoofed-fixtures"
+    caller_fixture_root = ENV["MAVIO_NETWORK_CONTRACT_FIXTURES"]
+    ENV["MAVIO_NETWORK_CONTRACT_FIXTURES"] = spoofed_fixture_root
+    begin
+      statuses = cases.each_with_object({}) do |(name, target), results|
+        stdout, stderr, status = run_g2a_phase(
+          runner,
+          "phase_ios_package_tests",
+          tmpdir: tmpdir,
+          env: profile_env.merge(
+            "PATH" => "#{bin_dir}:#{G2A_SYSTEM_PATH}",
+            "G2A_PACKAGE_CASE" => name,
+            "G2A_PACKAGE_TARGET" => target,
+            "MAVIO_NETWORK_CONTRACT_FIXTURES" => spoofed_fixture_root,
+            "G2A_FIXTURE_ENV_LOG" => fixture_log
+          )
         )
-      )
-      results[name] = [status.success?, stdout, stderr]
-    end
-    with_g2a_failure_stage(:behavior) do
-      assert(statuses.fetch("passed").first,
-             "iOS package passed phase fixture [#{profile_name}] failed: #{statuses.fetch("passed").drop(1).join("\n")}")
-      accepted = %w[missing zero skipped failed].select { |name| statuses.fetch(name).first }
-      assert(accepted.empty?,
-             "iOS package phase [#{profile_name}] accepted rejected fixture(s): #{accepted.join(", ")}")
+        results[name] = [status.success?, stdout, stderr]
+      end
+      with_g2a_failure_stage(:behavior) do
+        assert(statuses.fetch("passed").first,
+               "iOS package passed phase fixture [#{profile_name}] failed: #{statuses.fetch("passed").drop(1).join("\n")}")
+        accepted = %w[missing zero skipped failed].select { |name| statuses.fetch(name).first }
+        assert(accepted.empty?,
+               "iOS package phase [#{profile_name}] accepted rejected fixture(s): #{accepted.join(", ")}")
+        fixture_values = File.readlines(fixture_log, chomp: true)
+        expected_fixture_root = File.join(File.realpath(File.dirname(File.dirname(runner))), "NetworkContractFixtures")
+        assert(!fixture_values.empty? && fixture_values.all? { |value| value == expected_fixture_root },
+               "iOS package phase [#{profile_name}] SwiftPM subprocesses must use canonical fixtures: #{fixture_values.inspect}")
+        assert(ENV.fetch("MAVIO_NETWORK_CONTRACT_FIXTURES") == spoofed_fixture_root,
+               "iOS package phase [#{profile_name}] must not change the caller fixture environment")
+      end
+    ensure
+      if caller_fixture_root
+        ENV["MAVIO_NETWORK_CONTRACT_FIXTURES"] = caller_fixture_root
+      else
+        ENV.delete("MAVIO_NETWORK_CONTRACT_FIXTURES")
+      end
     end
   end
   end
@@ -3767,6 +3788,83 @@ def assert_ios_package_coverage_fails_closed
          "run-network-coverage.sh iOS package coverage phase must enforce its minimum")
   assert(package_phase.include?("enforce_ios_package_critical_coverage_threshold"),
          "run-network-coverage.sh iOS package coverage phase must enforce critical file minimums")
+
+  G2A_PROFILES.each do |profile|
+    profile_name = profile.fetch(:name)
+    profile_env = profile.fetch(:env)
+    Dir.mktmpdir("ios-package-coverage-fixture-binding") do |tmpdir|
+      runner = write_g2a_runner_fixture(
+        body,
+        runner_name: "run-network-coverage.sh",
+        override: "",
+        tmpdir: tmpdir,
+        label: "iOS package coverage fixture binding [#{profile_name}]"
+      )
+      bin_dir = File.join(tmpdir, "bin")
+      FileUtils.mkdir_p(bin_dir)
+      fixture_log = File.join(tmpdir, "coverage-fixture-env.log")
+      coverage_report = File.join(tmpdir, "package-coverage.json")
+      File.write(
+        coverage_report,
+        JSON.generate(
+          "data" => [
+            {
+              "files" => [
+                {
+                  "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Core/G2AFixture.swift",
+                  "summary" => { "lines" => { "covered" => 1, "count" => 1 } }
+                }
+              ]
+            }
+          ]
+        )
+      )
+      write_g2a_executable(File.join(bin_dir, "swift"), <<~'BASH')
+        #!/usr/bin/env bash
+        set -euo pipefail
+        printf '%s\n' "${MAVIO_NETWORK_CONTRACT_FIXTURES:-}" >> "$G2A_FIXTURE_ENV_LOG"
+        if [[ " $* " == *" --show-codecov-path "* ]]; then
+          printf '%s\n' "$G2A_PACKAGE_COVERAGE_REPORT"
+        fi
+      BASH
+
+      spoofed_fixture_root = "/tmp/spoofed-fixtures"
+      caller_fixture_root = ENV["MAVIO_NETWORK_CONTRACT_FIXTURES"]
+      ENV["MAVIO_NETWORK_CONTRACT_FIXTURES"] = spoofed_fixture_root
+      begin
+        stdout, stderr, status = run_g2a_phase(
+          runner,
+          "phase_ios_package_coverage",
+          tmpdir: tmpdir,
+          env: profile_env.merge(
+            "PATH" => "#{bin_dir}:#{G2A_SYSTEM_PATH}",
+            "MAVIO_NETWORK_CONTRACT_FIXTURES" => spoofed_fixture_root,
+            "G2A_FIXTURE_ENV_LOG" => fixture_log,
+            "G2A_PACKAGE_COVERAGE_REPORT" => coverage_report,
+            "MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT" => "0",
+            "MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT" => "0",
+            "MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS" => "Packages/MavioNetwork/Sources/MavioNetwork/Core/G2AFixture.swift"
+          )
+        )
+        with_g2a_failure_stage(:behavior) do
+          assert(status.success?,
+                 "iOS package coverage fixture phase [#{profile_name}] failed: #{stdout}\n#{stderr}")
+          fixture_values = File.readlines(fixture_log, chomp: true)
+          expected_fixture_root = File.join(File.realpath(File.dirname(File.dirname(runner))), "NetworkContractFixtures")
+          assert(!fixture_values.empty? && fixture_values.all? { |value| value == expected_fixture_root },
+                 "iOS package coverage phase [#{profile_name}] SwiftPM subprocesses must use canonical fixtures: #{fixture_values.inspect}")
+          assert(ENV.fetch("MAVIO_NETWORK_CONTRACT_FIXTURES") == spoofed_fixture_root,
+                 "iOS package coverage phase [#{profile_name}] must not change the caller fixture environment")
+        end
+      ensure
+        if caller_fixture_root
+          ENV["MAVIO_NETWORK_CONTRACT_FIXTURES"] = caller_fixture_root
+        else
+          ENV.delete("MAVIO_NETWORK_CONTRACT_FIXTURES")
+        end
+      end
+    end
+  end
 
   Tempfile.create(["ios-package-coverage", ".json"]) do |json|
     json.write(

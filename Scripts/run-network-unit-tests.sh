@@ -322,6 +322,8 @@ java_major_version() {
 }
 
 phase_ios_package_tests() {
+  local MAVIO_NETWORK_CONTRACT_FIXTURES="$IOS_REPO/NetworkContractFixtures"
+  export MAVIO_NETWORK_CONTRACT_FIXTURES
   local swift_test_log
 
   cd "$IOS_REPO"

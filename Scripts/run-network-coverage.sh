@@ -636,6 +636,8 @@ enforce_ios_package_critical_coverage_threshold() {
 }
 
 phase_ios_package_coverage() {
+  local MAVIO_NETWORK_CONTRACT_FIXTURES="$IOS_REPO/NetworkContractFixtures"
+  export MAVIO_NETWORK_CONTRACT_FIXTURES
   local coverage_report_json coverage_summary_json
 
   cd "$IOS_REPO"
