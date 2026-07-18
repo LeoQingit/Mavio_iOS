@@ -39,10 +39,33 @@ final class ClipsFormattingTests: XCTestCase {
         XCTAssertEqual(menu, CGRect(x: 212, y: 442, width: 72, height: 89))
     }
 
+    func testPlaybackRateSpacingIsOnlyAppliedBesideDownloadButton() {
+        XCTAssertEqual(playbackRateText(1), "1x")
+        XCTAssertEqual(playbackRateText(0.5), "0.5x")
+        XCTAssertEqual(playbackRateText(0.75), "0.75x")
+
+        XCTAssertEqual(playbackRateButtonText(1), "1 x")
+        XCTAssertEqual(playbackRateButtonText(0.5), "0.5 x")
+        XCTAssertEqual(playbackRateButtonText(0.75), "0.75 x")
+    }
+
     func testPlayerWidthNeverBecomesNegativeDuringInitialLayout() {
         XCTAssertEqual(ClipsMetrics.playerWidth(containerWidth: 0), 0)
         XCTAssertEqual(ClipsMetrics.playerWidth(containerWidth: 47), 0)
         XCTAssertEqual(ClipsMetrics.playerWidth(containerWidth: 375), 327)
+    }
+
+    func testFullScreenCloseButtonUsesLanhuGeometry() {
+        XCTAssertEqual(FullScreenPlaybackLayout.closeIconSize, 24)
+        XCTAssertEqual(FullScreenPlaybackLayout.closeButtonHitSize, 44)
+        XCTAssertEqual(FullScreenPlaybackLayout.closeButtonTopGap, 20)
+        XCTAssertEqual(FullScreenPlaybackLayout.closeButtonCenterY(playerBottom: 494), 536)
+    }
+
+    func testMultiSelectCancelUsesConfirmedLayout() {
+        XCTAssertEqual(AllClipsToolbar.Metrics.cancelIconSize, 16)
+        XCTAssertEqual(AllClipsToolbar.Metrics.cancelItemSpacing, 4)
+        XCTAssertEqual(AllClipsToolbar.Metrics.cancelButtonSize, CGSize(width: 64, height: 22))
     }
 
     func testScrubTranslationUsesFixedTrackWidthAndClampsToEndpoints() {

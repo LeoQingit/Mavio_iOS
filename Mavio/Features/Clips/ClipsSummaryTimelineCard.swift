@@ -108,7 +108,7 @@ private struct SummaryMinuteChart: View {
 
             HStack(alignment: .bottom, spacing: layout.gap) {
                 ForEach(Array(counts.enumerated()), id: \.offset) { index, count in
-                    RoundedRectangle(cornerRadius: ClipsSummaryMetrics.timelineBarCornerRadius)
+                    RoundedRectangle(cornerRadius: layout.barCornerRadius)
                         .fill(index == peak?.bucketIndex ? ClipsSummaryMetrics.primary : ClipsSummaryMetrics.timelineNormal)
                         .frame(width: layout.barWidth, height: ClipsSummaryTimelineLayout.height(count: count, maximum: maximum))
                         .frame(height: ClipsSummaryMetrics.timelineChartMaximumHeight, alignment: .bottom)
@@ -173,8 +173,6 @@ private extension ClipsSummaryMetrics {
     static let timelineBaseline: CGFloat = 201
     static let timelineChartMaximumHeight: CGFloat = 128
     static let timelineChartTopInset = timelineBaseline - timelineChartMaximumHeight
-    static let timelineBarCornerRadius: CGFloat = 2
-
     static let timelineAxisBottomInset: CGFloat = 12
     static let timelineAxisLineHeight: CGFloat = 12
     static let timelineAxisTopInset = timelineCardHeight - timelineAxisBottomInset - timelineAxisLineHeight

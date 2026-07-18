@@ -31,6 +31,7 @@ final class ClipsSummaryPresentationTests: XCTestCase {
         let layout = ClipsSummaryTimelineLayout.make(bucketCount: 35, availableWidth: 303)
 
         XCTAssertEqual(layout.barWidth / layout.gap, 5.0 / 6.0, accuracy: 0.0001)
+        XCTAssertEqual(layout.barCornerRadius, layout.barWidth / 2, accuracy: 0.0001)
         XCTAssertEqual(
             layout.barWidth * 35 + layout.gap * 34,
             303,
@@ -64,6 +65,13 @@ final class ClipsSummaryPresentationTests: XCTestCase {
         )
     }
 
+    func testProgressLabelStartsSixPointsBelowTheTrack() {
+        XCTAssertEqual(
+            ClipsSummaryProgressLabelLayout.topOffset(trackHeight: 9, gap: 6),
+            15
+        )
+    }
+
     func testSummaryRatioRingUsesConfirmedOuterGeometryAndDotEndpoints() {
         XCTAssertEqual(SummaryRatioRingGeometry.outerDiameter, 132)
         XCTAssertEqual(SummaryRatioRingGeometry.lineWidth, 17)
@@ -92,23 +100,27 @@ final class ClipsSummaryPresentationTests: XCTestCase {
         XCTAssertEqual(SummaryRatioRingGeometry.arcFraction(fraction: 2), 1)
     }
 
-    func testSectionSelectionRejectsRepeatedLockedAndOverlayBlockedChanges() {
+    func testSectionSelectionRejectsRepeatedAndOverlayBlockedChangesButNotLegacyOperationLock() {
         XCTAssertNil(ClipsSectionSelectionPolicy.decision(
             current: .clips,
             target: .clips,
-            isInteractionLocked: false,
             hasBlockingOverlay: false
         ))
+        XCTAssertEqual(
+            ClipsSectionSelectionPolicy.decision(
+                current: .clips,
+                target: .summary,
+                hasBlockingOverlay: false
+            ),
+            ClipsSectionSelectionDecision(
+                section: .summary,
+                pausesPlayback: true,
+                dismissesSpeedMenu: true
+            )
+        )
         XCTAssertNil(ClipsSectionSelectionPolicy.decision(
             current: .clips,
             target: .summary,
-            isInteractionLocked: true,
-            hasBlockingOverlay: false
-        ))
-        XCTAssertNil(ClipsSectionSelectionPolicy.decision(
-            current: .clips,
-            target: .summary,
-            isInteractionLocked: false,
             hasBlockingOverlay: true
         ))
     }
@@ -118,7 +130,6 @@ final class ClipsSummaryPresentationTests: XCTestCase {
             ClipsSectionSelectionPolicy.decision(
                 current: .clips,
                 target: .summary,
-                isInteractionLocked: false,
                 hasBlockingOverlay: false
             ),
             ClipsSectionSelectionDecision(
@@ -131,7 +142,6 @@ final class ClipsSummaryPresentationTests: XCTestCase {
             ClipsSectionSelectionPolicy.decision(
                 current: .summary,
                 target: .clips,
-                isInteractionLocked: false,
                 hasBlockingOverlay: false
             ),
             ClipsSectionSelectionDecision(

@@ -18,6 +18,7 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.iconGift,
         MavioUI.Assets.iconGiftMuted,
         MavioUI.Assets.iconClose,
+        MavioUI.Assets.iconFullScreenClose,
         MavioUI.Assets.iconCheck,
         MavioUI.Assets.iconSuccessCheck,
         MavioUI.Assets.homeDefaultHeroPreview,
@@ -158,6 +159,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioUI.Assets.iconGift, "icon_gift")
         XCTAssertEqual(MavioUI.Assets.iconGiftMuted, "icon_gift_muted")
         XCTAssertEqual(MavioUI.Assets.iconClose, "icon_close")
+        XCTAssertEqual(MavioUI.Assets.iconFullScreenClose, "icon_full_screen_close")
         XCTAssertEqual(MavioUI.Assets.iconCheck, "icon_check")
         XCTAssertEqual(MavioUI.Assets.iconSuccessCheck, "icon_success_check")
         XCTAssertEqual(MavioUI.Assets.homeDefaultHeroPreview, "home_default_hero_preview")

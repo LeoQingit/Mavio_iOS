@@ -1,6 +1,16 @@
 import AVFoundation
 import SwiftUI
 
+enum FullScreenPlaybackLayout {
+    static let closeIconSize: CGFloat = 24
+    static let closeButtonHitSize: CGFloat = 44
+    static let closeButtonTopGap: CGFloat = 20
+
+    static func closeButtonCenterY(playerBottom: CGFloat) -> CGFloat {
+        playerBottom + closeButtonTopGap + closeButtonHitSize / 2
+    }
+}
+
 struct FullScreenPlaybackView: View {
     let request: ClipsOverlayRequest
     let session: AnalysisSession
@@ -50,14 +60,23 @@ struct FullScreenPlaybackView: View {
                     controller.pause(showControls: true)
                     onDismiss()
                 } label: {
-                    Image(MavioUI.Assets.iconClose)
+                    Image(MavioUI.Assets.iconFullScreenClose)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 24, height: 24)
-                        .frame(width: 44, height: 44)
+                        .frame(
+                            width: FullScreenPlaybackLayout.closeIconSize,
+                            height: FullScreenPlaybackLayout.closeIconSize
+                        )
+                        .frame(
+                            width: FullScreenPlaybackLayout.closeButtonHitSize,
+                            height: FullScreenPlaybackLayout.closeButtonHitSize
+                        )
                 }
                 .buttonStyle(.plain)
-                .position(x: geometry.size.width / 2, y: playerBottom + 20 + 22)
+                .position(
+                    x: geometry.size.width / 2,
+                    y: FullScreenPlaybackLayout.closeButtonCenterY(playerBottom: playerBottom)
+                )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

@@ -1,6 +1,12 @@
 import SwiftUI
 
 struct AllClipsToolbar: View {
+    enum Metrics {
+        static let cancelIconSize: CGFloat = 16
+        static let cancelItemSpacing: CGFloat = 4
+        static let cancelButtonSize = CGSize(width: 64, height: 22)
+    }
+
     let model: ClipsFeatureModel
 
     var body: some View {
@@ -84,19 +90,22 @@ struct AllClipsToolbar: View {
             Spacer()
 
             Button(action: model.cancelMultiSelect) {
-                HStack(spacing: 8) {
+                HStack(spacing: Metrics.cancelItemSpacing) {
+                    Image(MavioUI.Assets.iconClipCancel)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: Metrics.cancelIconSize, height: Metrics.cancelIconSize)
+
                     Text("Cancel")
                         .font(MavioUI.Typography.inter(12))
                         .foregroundStyle(ClipsPalette.secondary)
                         .frame(height: 15)
-                    Image(MavioUI.Assets.iconClose)
-                        .renderingMode(.template)
-                        .resizable()
-                        .scaledToFit()
-                        .foregroundStyle(Color(red: 90 / 255, green: 90 / 255, blue: 104 / 255))
-                        .frame(width: 9, height: 9)
                 }
-                .frame(width: 64, height: 22, alignment: .trailing)
+                .frame(
+                    width: Metrics.cancelButtonSize.width,
+                    height: Metrics.cancelButtonSize.height,
+                    alignment: .trailing
+                )
             }
             .buttonStyle(.plain)
         }

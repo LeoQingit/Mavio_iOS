@@ -72,6 +72,10 @@ struct ClipsSummaryTimelineLayout: Equatable {
     let barWidth: CGFloat
     let gap: CGFloat
 
+    var barCornerRadius: CGFloat {
+        barWidth / 2
+    }
+
     static func make(bucketCount: Int, availableWidth: CGFloat) -> Self {
         guard bucketCount > 0, availableWidth > 0 else { return .init(barWidth: 0, gap: 0) }
         let units = CGFloat(bucketCount * 5 + max(bucketCount - 1, 0) * 6)
@@ -88,5 +92,9 @@ struct ClipsSummaryTimelineLayout: Equatable {
 enum ClipsSummaryProgressLabelLayout {
     static func leading(fillX: CGFloat, labelWidth: CGFloat, trackWidth: CGFloat) -> CGFloat {
         min(max(fillX - labelWidth / 2, 0), max(trackWidth - labelWidth, 0))
+    }
+
+    static func topOffset(trackHeight: CGFloat, gap: CGFloat) -> CGFloat {
+        trackHeight + gap
     }
 }

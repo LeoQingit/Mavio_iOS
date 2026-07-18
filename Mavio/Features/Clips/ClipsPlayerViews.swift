@@ -613,12 +613,16 @@ struct MainClipPlayerCard: View {
     }
 
     private func rateText(_ rate: Float) -> String {
-        playbackRateText(rate)
+        playbackRateButtonText(rate)
     }
 }
 
-private func playbackRateText(_ rate: Float) -> String {
+func playbackRateText(_ rate: Float) -> String {
     rate == 1 ? "1x" : String(format: "%gx", rate)
+}
+
+func playbackRateButtonText(_ rate: Float) -> String {
+    rate == 1 ? "1 x" : String(format: "%g x", rate)
 }
 
 struct SelectionSummaryCard: View {

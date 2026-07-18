@@ -16,6 +16,7 @@ enum MavioUI {
         static let iconGift = "icon_gift"
         static let iconGiftMuted = "icon_gift_muted"
         static let iconClose = "icon_close"
+        static let iconFullScreenClose = "icon_full_screen_close"
         static let iconCheck = "icon_check"
         static let iconSuccessCheck = "icon_success_check"
         static let homeDefaultHeroPreview = "home_default_hero_preview"

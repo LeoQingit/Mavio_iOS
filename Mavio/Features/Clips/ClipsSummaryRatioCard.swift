@@ -314,7 +314,10 @@ private struct SummaryRatioProgressTrack: View {
                     .frame(height: ClipsSummaryMetrics.progressLabelLineHeight)
                     .offset(
                         x: labelLeading,
-                        y: ClipsSummaryMetrics.progressLabelTopGap
+                        y: ClipsSummaryProgressLabelLayout.topOffset(
+                            trackHeight: ClipsSummaryMetrics.progressTrackHeight,
+                            gap: ClipsSummaryMetrics.progressLabelTopGap
+                        )
                     )
             }
         }
