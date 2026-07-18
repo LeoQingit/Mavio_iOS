@@ -101,6 +101,7 @@ enum RecordingGuideLayout {
     static let skipPressedOpacity = 0.8
 
     static let navigationControlDiameter = RecordingDesign.Size.navigationControlDiameter
+    static let backIconSize: CGFloat = 20
     static let navigationIconSize = RecordingDesign.Size.navigationIcon
     static let navigationOuterScreenEdge = RecordingDesign.Spacing.navigationHorizontalSafeEdge
     static let finalActionDiameter = RecordingDesign.Size.finalActionDiameter

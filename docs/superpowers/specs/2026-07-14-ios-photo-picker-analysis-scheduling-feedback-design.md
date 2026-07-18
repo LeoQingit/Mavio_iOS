@@ -15,9 +15,10 @@ and clip-list geometry unless a rule below explicitly replaces it.
 
 ## Design Sources
 
-The primary Lanhu project is:
+The primary Lanhu project is identified by:
 
-`https://lanhuapp.com/web/#/item/project/stage?pid=08b10451-dcea-49e4-8a02-60fec2c17ffc&tid=695062fd-1bdd-421f-a8bb-2815691ed410`
+- Project ID: `08b10451-dcea-49e4-8a02-60fec2c17ffc`
+- Stage ID: `695062fd-1bdd-421f-a8bb-2815691ed410`
 
 Relevant designs are:
 

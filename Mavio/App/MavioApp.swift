@@ -10,9 +10,36 @@ final class MavioAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
+struct LaunchRootView<Content: View>: View {
+    @ObservedObject var launchGate: LaunchPresentationGate
+    private let content: Content
+
+    init(
+        launchGate: LaunchPresentationGate,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.launchGate = launchGate
+        self.content = content()
+    }
+
+    var body: some View {
+        ZStack {
+            content
+
+            if launchGate.isPresented {
+                LaunchScreenView()
+            }
+        }
+        .task {
+            await launchGate.dismissAfterFirstFrame()
+        }
+    }
+}
+
 @main
 struct MavioApp: App {
     @UIApplicationDelegateAdaptor(MavioAppDelegate.self) private var appDelegate
+    @StateObject private var launchGate = LaunchPresentationGate()
 
     #if DEBUG
     private let recordingGuideFixture = RecordingGuideDebugFixtureConfiguration(
@@ -22,20 +49,17 @@ struct MavioApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            if let recordingGuideFixture {
-                RecordingGuideDebugFixtureView(configuration: recordingGuideFixture)
-            } else {
+            LaunchRootView(launchGate: launchGate) {
+                #if DEBUG
+                if let recordingGuideFixture {
+                    RecordingGuideDebugFixtureView(configuration: recordingGuideFixture)
+                } else {
+                    ContentView()
+                }
+                #else
                 ContentView()
-                    .task {
-                        if let user = DebugUserBootstrap.user() {
-                            await UserCore.shared.update(user: user)
-                        }
-                    }
+                #endif
             }
-            #else
-            ContentView()
-            #endif
         }
     }
 }

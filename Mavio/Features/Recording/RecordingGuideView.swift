@@ -222,12 +222,12 @@ struct RecordingGuideChrome: View {
         return Button {
             onAction(.backGuide)
         } label: {
-            Image(MavioUI.Assets.recordingGuideBack)
+            Image(MavioUI.Assets.iconNavBackNavigation)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(
-                    width: RecordingGuideLayout.navigationIconSize,
-                    height: RecordingGuideLayout.navigationIconSize
+                    width: RecordingGuideLayout.backIconSize,
+                    height: RecordingGuideLayout.backIconSize
                 )
         }
         .buttonStyle(RecordingGuideCircleButtonStyle(

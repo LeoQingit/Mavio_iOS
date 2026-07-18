@@ -5,7 +5,7 @@ struct LoginRegistrationView: View {
         static let buttonHorizontalPadding: CGFloat = 24
         static let buttonHeight: CGFloat = 56
         static let buttonCornerRadius: CGFloat = 30
-        static let loginButtonBottomPadding: CGFloat = 40
+        static let loginButtonBottomPadding: CGFloat = 26
         static let signupButtonBottomPadding: CGFloat = 16
         static let textHorizontalPadding: CGFloat = 32
         static let subtitleLineSpacing: CGFloat = 4

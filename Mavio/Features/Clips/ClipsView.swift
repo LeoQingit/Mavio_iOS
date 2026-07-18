@@ -321,11 +321,11 @@ struct ClipsView: View {
 
             HStack {
                 Button(action: model.attemptLeave) {
-                    Image(MavioUI.Assets.iconNavBack)
+                    Image(MavioUI.Assets.iconNavBackNavigation)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 20, height: 20)
-                        .frame(width: 44, height: 44)
+                        .frame(width: ClipsMetrics.backIconSize, height: ClipsMetrics.backIconSize)
+                        .frame(width: ClipsMetrics.backButtonSize, height: ClipsMetrics.backButtonSize)
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 12)
