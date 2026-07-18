@@ -2,7 +2,7 @@ import SwiftUI
 
 enum ClipsTaskFeedbackLayout {
     static let horizontalInset: CGFloat = 16
-    static let bottomInset: CGFloat = 16
+    static let screenBottomInset: CGFloat = 32
     static let cardHeight: CGFloat = 78
     static let cornerRadius: CGFloat = 12
     static let thumbnailSize = CGSize(width: 62, height: 46)
@@ -25,13 +25,17 @@ enum ClipsTaskFeedbackLayout {
     static let progressTrack = Color(red: 12 / 255, green: 12 / 255, blue: 16 / 255)
     static let progressFill = Color(red: 203 / 255, green: 255 / 255, blue: 61 / 255)
 
-    static func cardFrame(in size: CGSize, safeAreaInsets: EdgeInsets) -> CGRect {
+    static func cardFrame(in size: CGSize) -> CGRect {
         CGRect(
             x: horizontalInset,
-            y: size.height - safeAreaInsets.bottom - bottomInset - cardHeight,
+            y: size.height - screenBottomInset - cardHeight,
             width: max(0, size.width - horizontalInset * 2),
             height: cardHeight
         )
+    }
+
+    static func opacity(for visibility: ClipsTaskFeedbackVisibility) -> Double {
+        visibility == .visible ? 1 : 0
     }
 }
 
@@ -84,7 +88,7 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
             RoundedRectangle(cornerRadius: ClipsTaskFeedbackLayout.cornerRadius)
                 .strokeBorder(Color.white.opacity(0.05), lineWidth: 1)
         }
-        .opacity(visibility == .hidden ? 0 : 1)
+        .opacity(ClipsTaskFeedbackLayout.opacity(for: visibility))
         .animation(.easeInOut(duration: 0.2), value: visibility)
         .animation(.easeInOut(duration: 0.1), value: contentTransition)
         .onChange(of: card) { _, nextCard in
@@ -238,10 +242,7 @@ struct ClipsTaskFeedbackOverlay<Thumbnail: View>: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let taskCardFrame = ClipsTaskFeedbackLayout.cardFrame(
-                in: geometry.size,
-                safeAreaInsets: geometry.safeAreaInsets
-            )
+            let taskCardFrame = ClipsTaskFeedbackLayout.cardFrame(in: geometry.size)
             let isCardVisible = presenter.card != nil && presenter.cardVisibility != .hidden
             let toastAnchor: MavioToastAnchor = isCardVisible
                 ? .aboveTaskCard(taskCardFrame)
@@ -264,7 +265,11 @@ struct ClipsTaskFeedbackOverlay<Thumbnail: View>: View {
 
                 if let toast = presenter.toast {
                     MavioToastOverlay(text: toast.copy, style: toast.style, anchor: toastAnchor)
-                        .opacity(presenter.toastVisibility == .hidden ? 0 : 1)
+                        .opacity(
+                            ClipsTaskFeedbackLayout.opacity(
+                                for: presenter.toastVisibility
+                            )
+                        )
                         .animation(
                             .easeInOut(duration: MavioToastMotion.fadeDuration),
                             value: presenter.toastVisibility
@@ -272,5 +277,6 @@ struct ClipsTaskFeedbackOverlay<Thumbnail: View>: View {
                 }
             }
         }
+        .ignoresSafeArea()
     }
 }

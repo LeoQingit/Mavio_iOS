@@ -193,6 +193,7 @@ final class MavioUITests: XCTestCase {
 
     func testClipsTaskCardLayout() {
         XCTAssertEqual(ClipsTaskFeedbackLayout.horizontalInset, 16)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.screenBottomInset, 32)
         XCTAssertEqual(ClipsTaskFeedbackLayout.cardHeight, 78)
         XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailSize, CGSize(width: 62, height: 46))
         XCTAssertEqual(ClipsTaskFeedbackLayout.thumbnailLeading, 16)
@@ -202,6 +203,21 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ClipsTaskFeedbackLayout.progressHeight, 4)
         XCTAssertEqual(ClipsTaskFeedbackLayout.closeHitSize, 18)
         XCTAssertEqual(MavioToastLayout.taskCardSpacing, 8)
+    }
+
+    func testClipsTaskCardUsesPhysicalScreenAnchorFromLanhu() {
+        let frame = ClipsTaskFeedbackLayout.cardFrame(
+            in: CGSize(width: 375, height: 812)
+        )
+
+        XCTAssertEqual(frame, CGRect(x: 16, y: 702, width: 343, height: 78))
+    }
+
+    func testClipsFeedbackOpacityMapsLifecycleEndpoints() {
+        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .hidden), 0)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .appearing), 0)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .visible), 1)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .disappearing), 0)
     }
 
     func testClipsTaskCardUsesApprovedActionAssets() {
