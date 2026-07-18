@@ -3836,11 +3836,21 @@ def assert_ios_package_coverage_fails_closed
           "data" => [
             {
               "files" => [
+                "Auth/G2AFixture.swift",
+                "Core/RequestEpochFencing.swift",
+                "Core/NetworkClient.swift",
+                "Core/NetworkClient+EndpointPipeline.swift",
+                "Core/EndpointPipeline.swift",
+                "Core/AuthRetryHandler.swift",
+                "Session/NetworkSession.swift",
+                "Session/URLSessionSafetyDelegates.swift",
+                "Session/UploadProgressReporter.swift"
+              ].map do |relative_path|
                 {
-                  "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/Core/G2AFixture.swift",
+                  "filename" => "/tmp/Packages/MavioNetwork/Sources/MavioNetwork/#{relative_path}",
                   "summary" => { "lines" => { "covered" => 1, "count" => 1 } }
                 }
-              ]
+              end
             }
           ]
         )
@@ -3862,7 +3872,7 @@ def assert_ios_package_coverage_fails_closed
         "G2A_PACKAGE_COVERAGE_REPORT" => coverage_report,
         "MAVIO_IOS_PACKAGE_COVERAGE_MIN_PERCENT" => "0",
         "MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_MIN_PERCENT" => "0",
-        "MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS" => "Packages/MavioNetwork/Sources/MavioNetwork/Core/G2AFixture.swift"
+        "MAVIO_IOS_PACKAGE_CRITICAL_COVERAGE_PATTERNS" => "Packages/MavioNetwork/Sources/MavioNetwork/Auth/G2AFixture.swift"
       )
       stdout, stderr, status = run_g2a_phase(
         runner,
