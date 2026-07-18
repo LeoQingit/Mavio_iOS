@@ -1,5 +1,4 @@
 import AVFoundation
-import Photos
 import SwiftUI
 import UIKit
 
@@ -12,6 +11,37 @@ enum ClipsOverlayRequest: Identifiable {
         case .original: "original"
         case .clip(let clip): clip.id.uuidString
         }
+    }
+}
+
+enum ClipDeletionRequest: Equatable, Identifiable {
+    case single(UUID)
+    case bulk([UUID])
+
+    var id: String {
+        switch self {
+        case .single(let id):
+            "single-\(id.uuidString)"
+        case .bulk(let ids):
+            "bulk-\(ids.map(\.uuidString).joined(separator: "-"))"
+        }
+    }
+
+    var clipIDs: [UUID] {
+        switch self {
+        case .single(let id): [id]
+        case .bulk(let ids): ids
+        }
+    }
+
+    var title: String {
+        clipIDs.count == 1 ? "Delete this clip?" : "Delete selected clips?"
+    }
+
+    var message: String {
+        clipIDs.count == 1
+            ? "This clip will be permanently removed from this session."
+            : "These clips will be permanently removed from this session."
     }
 }
 
@@ -43,6 +73,12 @@ enum ClipsAlertKind: Identifiable {
 protocol ClipStopTaskQueue: AnyObject {
     var snapshot: ClipTaskQueueSnapshot { get }
     var hasWork: Bool { get }
+    var onEvent: ClipTaskQueue.EventHandler? { get set }
+
+    @discardableResult
+    func enqueue(_ batch: ClipTaskBatch) -> Bool
+    func retryFailed()
+    func abandonFailed()
 
     func stopCurrent(batchID: UUID) async -> Bool
     func stopAll() async
@@ -50,14 +86,16 @@ protocol ClipStopTaskQueue: AnyObject {
 
 extension ClipTaskQueue: ClipStopTaskQueue {}
 
+extension ClipStopTaskQueue {
+    @discardableResult
+    func enqueue(_ batch: ClipTaskBatch) -> Bool { false }
+    func retryFailed() {}
+    func abandonFailed() {}
+}
+
 @MainActor
 @Observable
 final class ClipsFeatureModel {
-    private enum SaveRetryKind {
-        case single
-        case stitch
-    }
-
     struct PlaybackSnapshot {
         let clipID: UUID?
         let sourceStart: CMTime
@@ -72,35 +110,25 @@ final class ClipsFeatureModel {
     private(set) var isMainSwitching = true
     private(set) var isMultiSelect = false
     private(set) var selectedClipIDs: Set<UUID> = []
-    private(set) var isInteractionLocked = false
-    private(set) var operationProgress = 0.0
-    private(set) var operationLabel = ""
+    private(set) var pendingDeletionRequest: ClipDeletionRequest?
+    private(set) var isDeletionConfirmationDismissing = false
     private(set) var stopRequest: ClipStopRequest?
     var isSpeedMenuVisible = false
     var overlayRequest: ClipsOverlayRequest?
     var alert: ClipsAlertKind?
+    let feedbackPresenter: ClipsTaskFeedbackPresenter
 
     private let sessionID: UUID
     private let coordinator: AnalysisSessionCoordinator
     private let sourceURL: URL
     private let paths: AnalysisSessionPaths
     private let taskQueue: any ClipStopTaskQueue
+    private let previousQueueEventHandler: ClipTaskQueue.EventHandler?
     private let onLeaveAfterStoppingAll: @MainActor () -> Void
-    private let exportService = ClipExportService()
     private var didStart = false
     private var selectionGeneration = 0
     private var selectionSnapshot: PlaybackSnapshot?
-    private var operationTask: Task<Void, Never>?
-    private var retrySingleClipID: UUID?
-    private var retryDeleteClipID: UUID?
-    private var retryStitchIDs: [UUID] = []
-    private var saveRetryKind = SaveRetryKind.single
-    private var bulkDownloadOriginalIDs: [UUID] = []
-    private var bulkDownloadSucceededIDs: Set<UUID> = []
-    private var bulkDownloadFailedIDs: [UUID] = []
-    private var bulkDeleteOriginalIDs: [UUID] = []
-    private var bulkDeleteSucceededIDs: Set<UUID> = []
-    private var bulkDeleteFailedIDs: [UUID] = []
+    private var deletionConfirmationTask: Task<Void, Never>?
 
     init(
         sessionID: UUID,
@@ -117,7 +145,8 @@ final class ClipsFeatureModel {
         renderedClips = Self.sourceOrdered(clips)
         selectedClipID = coordinator.session(id: sessionID)?.selectedClipID
         mainPlayer = ClipPlaybackController(sourceURL: paths.source)
-        taskQueue = queue ?? ClipTaskQueue(
+        feedbackPresenter = ClipsTaskFeedbackPresenter()
+        let resolvedQueue = queue ?? ClipTaskQueue(
             executor: ClipTaskExecutor(
                 sessionID: sessionID,
                 sourceURL: paths.source,
@@ -142,7 +171,15 @@ final class ClipsFeatureModel {
                 }
             }
         )
+        taskQueue = resolvedQueue
+        previousQueueEventHandler = resolvedQueue.onEvent
         self.onLeaveAfterStoppingAll = onLeaveAfterStoppingAll
+        resolvedQueue.onEvent = { [weak self, previousQueueEventHandler] event in
+            previousQueueEventHandler?(event)
+            guard let self else { return }
+            self.feedbackPresenter.consume(event)
+            self.consumeTaskQueueEvent(event)
+        }
     }
 
     var session: AnalysisSession? {
@@ -168,8 +205,8 @@ final class ClipsFeatureModel {
         !sourceOrderedClips.isEmpty && selectedClipIDs.count == sourceOrderedClips.count
     }
 
-    var isExporting: Bool {
-        isInteractionLocked && !operationLabel.isEmpty
+    var isDeletionConfirmationBlocking: Bool {
+        pendingDeletionRequest != nil || isDeletionConfirmationDismissing
     }
 
     func start() async {
@@ -193,7 +230,7 @@ final class ClipsFeatureModel {
     }
 
     func selectClip(_ clip: AnalysisSessionClip) {
-        guard !isInteractionLocked, !isMultiSelect else { return }
+        guard !isMultiSelect, !isDeletionConfirmationBlocking else { return }
         isSpeedMenuVisible = false
         let isReselection = clip.id == selectedClipID
         let rate = isReselection ? mainPlayer.playbackRate : 1
@@ -222,7 +259,7 @@ final class ClipsFeatureModel {
     }
 
     func enterMultiSelect() {
-        guard !isInteractionLocked, !isMultiSelect else { return }
+        guard !isMultiSelect, !isDeletionConfirmationBlocking else { return }
         let sourceStart = currentClip?.sourceRange.cmTimeRange.start ?? .zero
         selectionSnapshot = PlaybackSnapshot(
             clipID: selectedClipID,
@@ -240,7 +277,7 @@ final class ClipsFeatureModel {
     }
 
     func cancelMultiSelect() {
-        guard !isInteractionLocked, isMultiSelect else { return }
+        guard isMultiSelect, !isDeletionConfirmationBlocking else { return }
         let snapshot = selectionSnapshot
         selectedClipIDs.removeAll()
         withAnimation(.easeInOut(duration: 0.2)) {
@@ -250,7 +287,7 @@ final class ClipsFeatureModel {
     }
 
     func toggleSelection(_ clip: AnalysisSessionClip) {
-        guard isMultiSelect, !isInteractionLocked else { return }
+        guard isMultiSelect, !isDeletionConfirmationBlocking else { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             if selectedClipIDs.contains(clip.id) {
                 selectedClipIDs.remove(clip.id)
@@ -261,7 +298,7 @@ final class ClipsFeatureModel {
     }
 
     func toggleAllSelections() {
-        guard isMultiSelect, !isInteractionLocked else { return }
+        guard isMultiSelect, !isDeletionConfirmationBlocking else { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             if areAllClipsSelected {
                 selectedClipIDs.removeAll()
@@ -272,7 +309,8 @@ final class ClipsFeatureModel {
     }
 
     func presentOriginal() {
-        guard !isInteractionLocked, overlayRequest == nil else { return }
+        guard overlayRequest == nil,
+              !isDeletionConfirmationBlocking else { return }
         mainPlayer.pause()
         guard FileManager.default.fileExists(atPath: originalVideoURL.path) else {
             alert = .unableToPlay
@@ -284,7 +322,8 @@ final class ClipsFeatureModel {
     }
 
     func presentClip(_ clip: AnalysisSessionClip) {
-        guard !isInteractionLocked, overlayRequest == nil else { return }
+        guard overlayRequest == nil,
+              !isDeletionConfirmationBlocking else { return }
         guard FileManager.default.fileExists(atPath: originalVideoURL.path) else {
             alert = .unableToPlay
             return
@@ -312,91 +351,95 @@ final class ClipsFeatureModel {
 
     func stop() {
         mainPlayer.invalidate()
-        operationTask?.cancel()
+        deletionConfirmationTask?.cancel()
+        deletionConfirmationTask = nil
+        pendingDeletionRequest = nil
+        isDeletionConfirmationDismissing = false
         stopRequest = nil
+        feedbackPresenter.clear()
+        taskQueue.onEvent = previousQueueEventHandler
     }
 
     func downloadCurrentClip() {
-        guard let clip = currentClip else { return }
-        saveRetryKind = .single
-        retrySingleClipID = clip.id
+        guard let clipID = currentClip?.id else { return }
         mainPlayer.pause(showControls: true)
-        runSingleDownload(clipID: clip.id)
+        taskQueue.enqueue(.init(operation: .download, clipIDs: [clipID]))
     }
 
     func retrySingleDownload() {
-        guard let retrySingleClipID else { return }
-        runSingleDownload(clipID: retrySingleClipID)
+        taskQueue.retryFailed()
     }
 
     func deleteCurrentClip() {
-        guard let clip = currentClip else { return }
-        retryDeleteClipID = clip.id
-        runSingleDelete(clipID: clip.id)
+        guard overlayRequest == nil,
+              !isDeletionConfirmationBlocking,
+              let clip = currentClip else { return }
+        presentDeletionConfirmation(.single(clip.id))
+    }
+
+    func cancelPendingDeletion() {
+        dismissDeletionConfirmation(confirmedRequest: nil)
+    }
+
+    func confirmPendingDeletion() {
+        guard let pendingDeletionRequest else { return }
+        dismissDeletionConfirmation(confirmedRequest: pendingDeletionRequest)
     }
 
     func retrySingleDelete() {
-        guard let retryDeleteClipID else { return }
-        runSingleDelete(clipID: retryDeleteClipID)
+        taskQueue.retryFailed()
     }
 
     func downloadSelectedClips() {
         let ids = selectedClips.map(\.id)
         guard !ids.isEmpty else { return }
-        bulkDownloadOriginalIDs = ids
-        bulkDownloadSucceededIDs = []
-        bulkDownloadFailedIDs = ids
-        runBulkDownload(ids: ids)
+        taskQueue.enqueue(.init(operation: .download, clipIDs: ids))
     }
 
     func retryFailedBulkDownload() {
-        runBulkDownload(ids: bulkDownloadFailedIDs)
+        taskQueue.retryFailed()
     }
 
     func retryAllBulkDownload() {
-        bulkDownloadSucceededIDs = []
-        runBulkDownload(ids: bulkDownloadOriginalIDs)
+        taskQueue.retryFailed()
     }
 
     func stitchSelectedClips() {
         let ids = selectedClips.map(\.id)
         guard ids.count >= 2 else { return }
-        saveRetryKind = .stitch
-        retryStitchIDs = ids
-        runStitch(ids: ids)
+        taskQueue.enqueue(.init(operation: .stitch, clipIDs: ids))
     }
 
     func retryStitch() {
-        runStitch(ids: retryStitchIDs)
+        taskQueue.retryFailed()
     }
 
     func retryLastSave() {
-        switch saveRetryKind {
-        case .single: retrySingleDownload()
-        case .stitch: retryStitch()
-        }
+        taskQueue.retryFailed()
     }
 
     func deleteSelectedClips() {
         let ids = selectedClips.map(\.id)
-        guard !ids.isEmpty else { return }
-        bulkDeleteOriginalIDs = ids
-        bulkDeleteSucceededIDs = []
-        bulkDeleteFailedIDs = ids
-        runBulkDelete(ids: ids)
+        guard overlayRequest == nil,
+              !isDeletionConfirmationBlocking,
+              !ids.isEmpty else { return }
+        presentDeletionConfirmation(.bulk(ids))
     }
 
     func retryFailedBulkDelete() {
-        runBulkDelete(ids: bulkDeleteFailedIDs)
+        taskQueue.retryFailed()
     }
 
     func retryAllBulkDelete() {
-        bulkDeleteSucceededIDs = []
-        runBulkDelete(ids: bulkDeleteOriginalIDs)
+        taskQueue.retryFailed()
     }
 
-    func cancelOperation() {
-        operationTask?.cancel()
+    func retryFailedTask() {
+        taskQueue.retryFailed()
+    }
+
+    func abandonFailedTask() {
+        taskQueue.abandonFailed()
     }
 
     func openSettings() {
@@ -473,6 +516,11 @@ final class ClipsFeatureModel {
     }
 
     func consumeTaskQueueEvent(_ event: ClipTaskQueueEvent) {
+        if case let .itemsCommitted(batch, succeededIDs) = event,
+           batch.operation == .delete {
+            applyCommittedDeletion(ids: succeededIDs)
+        }
+
         guard let stopRequest else { return }
 
         switch event {
@@ -486,7 +534,7 @@ final class ClipsFeatureModel {
             }
         case .idle where !taskQueue.hasWork:
             self.stopRequest = nil
-        case .batchStarted, .itemChanged, .progress, .idle:
+        case .batchStarted, .itemChanged, .progress, .itemsCommitted, .idle:
             break
         }
     }
@@ -498,247 +546,84 @@ final class ClipsFeatureModel {
         self.stopRequest = nil
     }
 
-    private func runSingleDownload(clipID: UUID) {
-        guard !isInteractionLocked else { return }
-        isInteractionLocked = true
-        operationTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.exportService.requestPhotoAccess()
-                try Task.checkCancellation()
-                self.beginExport(label: "Saving clip")
-                guard let clip = self.session?.clips.first(where: { $0.id == clipID }) else {
-                    throw CocoaError(.fileNoSuchFile)
-                }
-                let url = try await self.exportedURL(for: clip) { progress in
-                    Task { @MainActor in self.operationProgress = progress }
-                }
-                try Task.checkCancellation()
-                try await self.exportService.saveToPhotos(videoURL: url)
-                try Task.checkCancellation()
-                self.finishOperation()
-            } catch is CancellationError {
-                self.finishOperation()
-            } catch ClipExportError.photosAccessDenied {
-                self.finishOperation()
-                self.alert = .photosPermission
-            } catch {
-                self.finishOperation()
-                self.alert = .unableToSaveSingle
-            }
+    private func presentDeletionConfirmation(_ request: ClipDeletionRequest) {
+        deletionConfirmationTask?.cancel()
+        deletionConfirmationTask = nil
+        isSpeedMenuVisible = false
+        mainPlayer.pause(showControls: true)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            pendingDeletionRequest = request
         }
     }
 
-    private func runSingleDelete(clipID: UUID) {
-        guard !isInteractionLocked else { return }
-        mainPlayer.pause(showControls: true)
-        isInteractionLocked = true
+    private func dismissDeletionConfirmation(confirmedRequest: ClipDeletionRequest?) {
+        guard pendingDeletionRequest != nil, !isDeletionConfirmationDismissing else { return }
+        isDeletionConfirmationDismissing = true
+        withAnimation(.easeInOut(duration: 0.2)) {
+            pendingDeletionRequest = nil
+        }
+        deletionConfirmationTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch {
+                return
+            }
+            guard let self else { return }
+            self.deletionConfirmationTask = nil
+            self.isDeletionConfirmationDismissing = false
+            guard let confirmedRequest else { return }
+            self.performDeletion(confirmedRequest)
+        }
+    }
+
+    private func performDeletion(_ request: ClipDeletionRequest) {
+        let ids = request.clipIDs
+        guard !ids.isEmpty else { return }
+        taskQueue.enqueue(.init(operation: .delete, clipIDs: ids))
+    }
+
+    private func applyCommittedDeletion(ids: [UUID]) {
+        let committedIDs = Set(ids)
+        guard !committedIDs.isEmpty, let updated = session else { return }
         let oldClips = sourceOrderedClips
-        let oldPosition = mainPlayer.currentTime
+        let deletedCurrentID = selectedClipID.flatMap { committedIDs.contains($0) ? $0 : nil }
+
+        withAnimation(.easeInOut(duration: 0.2)) {
+            renderedClips.removeAll { committedIDs.contains($0.id) }
+            selectedClipIDs.subtract(committedIDs)
+        }
+        guard let deletedCurrentID else { return }
+
+        let replacement = Self.replacement(
+            afterDeleting: deletedCurrentID,
+            oldClips: oldClips,
+            surviving: updated.clips
+        )
+        selectedClipID = replacement?.id
+        selectionGeneration += 1
+        let generation = selectionGeneration
+
+        guard let replacement else {
+            isMultiSelect = false
+            mainPlayer.pause(showControls: true)
+            Task { [weak self] in
+                guard let self else { return }
+                try? await self.persistSelection(in: updated)
+            }
+            return
+        }
+
         Task { [weak self] in
             guard let self else { return }
-            do {
-                let updated = try await self.coordinator.deleteClip(
-                    sessionID: self.sessionID,
-                    clipID: clipID
-                )
-                self.removeRenderedClip(id: clipID)
-                let replacement = Self.replacement(
-                    afterDeleting: clipID,
-                    oldClips: oldClips,
-                    surviving: updated.clips
-                )
-                self.selectedClipID = replacement?.id
-                if let replacement {
-                    await self.mainPlayer.configure(
-                        range: replacement.sourceRange.cmTimeRange,
-                        position: replacement.sourceRange.cmTimeRange.start,
-                        rate: 1,
-                        autoplay: false
-                    )
-                } else {
-                    self.mainPlayer.pause(showControls: true)
-                }
-                try? await self.persistSelection(in: updated)
-                self.isInteractionLocked = false
-            } catch {
-                self.isInteractionLocked = false
-                await self.mainPlayer.seekPaused(to: oldPosition)
-                self.alert = .unableToDeleteSingle
-            }
+            await self.mainPlayer.configure(
+                range: replacement.sourceRange.cmTimeRange,
+                position: replacement.sourceRange.cmTimeRange.start,
+                rate: 1,
+                autoplay: false
+            )
+            guard generation == self.selectionGeneration else { return }
+            try? await self.persistSelection(in: updated)
         }
-    }
-
-    private func runBulkDownload(ids: [UUID]) {
-        guard !ids.isEmpty, !isInteractionLocked else { return }
-        isInteractionLocked = true
-        operationTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.exportService.requestPhotoAccess()
-                try Task.checkCancellation()
-                self.beginExport(label: "Saving clips")
-                var failed: [UUID] = []
-                for (index, id) in ids.enumerated() {
-                    try Task.checkCancellation()
-                    do {
-                        guard let clip = self.session?.clips.first(where: { $0.id == id }) else {
-                            throw CocoaError(.fileNoSuchFile)
-                        }
-                        let url = try await self.exportedURL(for: clip, progress: { _ in })
-                        try Task.checkCancellation()
-                        try await self.exportService.saveToPhotos(videoURL: url)
-                        self.bulkDownloadSucceededIDs.insert(id)
-                        try Task.checkCancellation()
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        failed.append(id)
-                    }
-                    self.operationProgress = Double(index + 1) / Double(ids.count)
-                }
-                self.bulkDownloadFailedIDs = failed
-                self.finishOperation()
-                self.presentBulkDownloadResult()
-            } catch is CancellationError {
-                self.finishOperation()
-            } catch ClipExportError.photosAccessDenied {
-                self.finishOperation()
-                self.alert = .photosPermission
-            } catch {
-                self.finishOperation()
-                self.alert = .unableToSaveBulk
-            }
-        }
-    }
-
-    private func runStitch(ids: [UUID]) {
-        guard ids.count >= 2, !isInteractionLocked else { return }
-        isInteractionLocked = true
-        operationTask = Task { [weak self] in
-            guard let self else { return }
-            var outputURL: URL?
-            do {
-                try await self.exportService.requestPhotoAccess()
-                try Task.checkCancellation()
-                self.beginExport(label: "Creating video")
-                let clipsByID = Dictionary(uniqueKeysWithValues: (self.session?.clips ?? []).map { ($0.id, $0) })
-                let ranges = ids.compactMap { clipsByID[$0]?.sourceRange.cmTimeRange }
-                guard ranges.count == ids.count else { throw CocoaError(.fileNoSuchFile) }
-                let destination = self.paths.exports
-                    .appendingPathComponent("stitched-\(UUID().uuidString).mov")
-                outputURL = try await self.exportService.export(
-                    sourceURL: self.sourceURL,
-                    ranges: ranges,
-                    destinationURL: destination
-                ) { progress in
-                    Task { @MainActor in self.operationProgress = progress }
-                }
-                try Task.checkCancellation()
-                try await self.exportService.saveToPhotos(videoURL: outputURL!)
-                try Task.checkCancellation()
-                outputURL.map { try? FileManager.default.removeItem(at: $0) }
-                self.finishOperation()
-            } catch is CancellationError {
-                outputURL.map { try? FileManager.default.removeItem(at: $0) }
-                self.finishOperation()
-            } catch ClipExportError.photosAccessDenied {
-                outputURL.map { try? FileManager.default.removeItem(at: $0) }
-                self.finishOperation()
-                self.alert = .photosPermission
-            } catch {
-                outputURL.map { try? FileManager.default.removeItem(at: $0) }
-                self.finishOperation()
-                self.alert = .unableToSaveSingle
-            }
-        }
-    }
-
-    private func runBulkDelete(ids: [UUID]) {
-        guard !ids.isEmpty, !isInteractionLocked else { return }
-        isInteractionLocked = true
-        operationTask = Task { [weak self] in
-            guard let self else { return }
-            var failed: [UUID] = []
-            for id in ids {
-                do {
-                    _ = try await self.coordinator.deleteClip(sessionID: self.sessionID, clipID: id)
-                    self.bulkDeleteSucceededIDs.insert(id)
-                    self.selectedClipIDs.remove(id)
-                    self.removeRenderedClip(id: id)
-                    try? await Task.sleep(for: .milliseconds(200))
-                } catch {
-                    failed.append(id)
-                }
-            }
-            self.bulkDeleteFailedIDs = failed
-            self.isInteractionLocked = false
-            if self.session?.clips.isEmpty == true {
-                self.isMultiSelect = false
-                self.selectedClipID = nil
-                self.mainPlayer.pause(showControls: true)
-            }
-            self.presentBulkDeleteResult()
-        }
-    }
-
-    private func exportedURL(
-        for clip: AnalysisSessionClip,
-        progress: @escaping @Sendable (Double) -> Void
-    ) async throws -> URL {
-        if let cached = clip.cachedExportFileName {
-            let url = paths.exports.appendingPathComponent(cached)
-            if FileManager.default.fileExists(atPath: url.path) {
-                return url
-            }
-        }
-
-        let destination = paths.exports.appendingPathComponent("clip-\(clip.id.uuidString).mov")
-        try? FileManager.default.removeItem(at: destination)
-        let url = try await exportService.export(
-            sourceURL: sourceURL,
-            ranges: [clip.sourceRange.cmTimeRange],
-            destinationURL: destination,
-            progress: progress
-        )
-        guard var updated = session,
-              let index = updated.clips.firstIndex(where: { $0.id == clip.id }) else {
-            return url
-        }
-        updated.clips[index].cachedExportFileName = url.lastPathComponent
-        try await coordinator.saveSession(updated)
-        return url
-    }
-
-    private func beginExport(label: String) {
-        operationLabel = label
-        operationProgress = 0
-        isInteractionLocked = true
-    }
-
-    private func finishOperation() {
-        operationTask = nil
-        operationLabel = ""
-        operationProgress = 0
-        isInteractionLocked = false
-    }
-
-    private func presentBulkDownloadResult() {
-        let total = bulkDownloadOriginalIDs.count
-        let saved = bulkDownloadSucceededIDs.count
-        if saved == total { return }
-        alert = saved > 0
-            ? .partialDownload(saved: saved, total: total)
-            : .unableToSaveBulk
-    }
-
-    private func presentBulkDeleteResult() {
-        let total = bulkDeleteOriginalIDs.count
-        let deleted = bulkDeleteSucceededIDs.count
-        if deleted == total { return }
-        alert = deleted > 0
-            ? .partialDelete(deleted: deleted, total: total)
-            : .unableToDeleteBulk
     }
 
     private func restore(snapshot: PlaybackSnapshot?) {
@@ -774,12 +659,6 @@ final class ClipsFeatureModel {
             PersistedMediaTime($0.sourceRange.cmTimeRange.start)
         }
         try await coordinator.saveSession(updated)
-    }
-
-    private func removeRenderedClip(id: UUID) {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            renderedClips.removeAll { $0.id == id }
-        }
     }
 
     private func restoredClip(in session: AnalysisSession) -> AnalysisSessionClip? {

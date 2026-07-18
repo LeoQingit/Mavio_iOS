@@ -349,6 +349,48 @@ final class ClipTaskQueueTests: XCTestCase {
         XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .download, .delete])
     }
 
+    func testCommittedItemsEventPrecedesPartialFailureTerminalEvent() async throws {
+        let ids = [UUID(), UUID(), UUID()]
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        var events: [ClipTaskQueueEvent] = []
+        queue.onEvent = { events.append($0) }
+        let batch = ClipTaskBatch(operation: .delete, clipIDs: ids)
+
+        XCTAssertTrue(queue.enqueue(batch))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        await executor.finishActive(succeeded: [ids[0], ids[2]], failed: [ids[1]])
+        try await waitUntil { queue.failedBatch != nil }
+
+        let committedIndex = try XCTUnwrap(events.firstIndex {
+            $0 == .itemsCommitted(batch, succeededIDs: [ids[0], ids[2]])
+        })
+        let failedIndex = try XCTUnwrap(events.firstIndex {
+            if case .batchFailed = $0 { return true }
+            return false
+        })
+        XCTAssertLessThan(committedIndex, failedIndex)
+    }
+
+    func testCommittedDeleteStillEmitsAfterStopBegins() async throws {
+        let ids = [UUID(), UUID()]
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+        var events: [ClipTaskQueueEvent] = []
+        queue.onEvent = { events.append($0) }
+        let batch = ClipTaskBatch(operation: .delete, clipIDs: ids)
+
+        XCTAssertTrue(queue.enqueue(batch))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        let stopTask = Task { await queue.stopCurrent() }
+        try await waitUntil { executor.isCancelling }
+        await executor.reportCommittedFromActive([ids[0]])
+        await executor.finishCancellation()
+        await stopTask.value
+
+        XCTAssertTrue(events.contains(.itemsCommitted(batch, succeededIDs: [ids[0]])))
+    }
+
     func testQueueFailurePresentsFirstFailedClipAfterLaterItemsWereProcessed() async throws {
         let ids = [UUID(), UUID(), UUID()]
         let items = ids.enumerated().map { index, id in
@@ -621,6 +663,7 @@ private final class ControlledClipTaskExecutor: ClipTaskExecuting {
     private struct ActiveExecution {
         let batch: ClipTaskBatch
         let progress: @Sendable (Double) async -> Void
+        let committed: @Sendable ([UUID]) async -> Void
         let continuation: CheckedContinuation<ClipTaskExecutionResult, Never>
     }
 
@@ -633,13 +676,21 @@ private final class ControlledClipTaskExecutor: ClipTaskExecuting {
     func execute(
         batch: ClipTaskBatch,
         items: [ClipTaskItem],
-        progress: @escaping @Sendable (Double) async -> Void
+        progress: @escaping @Sendable (Double) async -> Void,
+        committed: @escaping @Sendable ([UUID]) async -> Void
     ) async -> ClipTaskExecutionResult {
         startedBatches.append(batch)
         startedItems.append(items)
 
         return await withCheckedContinuation { continuation in
-            activeExecutions.append(.init(batch: batch, progress: progress, continuation: continuation))
+            activeExecutions.append(
+                .init(
+                    batch: batch,
+                    progress: progress,
+                    committed: committed,
+                    continuation: continuation
+                )
+            )
         }
     }
 
@@ -672,8 +723,14 @@ private final class ControlledClipTaskExecutor: ClipTaskExecuting {
         guard !activeExecutions.isEmpty else { return }
         let active = activeExecutions.removeFirst()
         let succeededIDs = succeeded ?? active.batch.clipIDs.filter { !failed.contains($0) }
+        await active.committed(succeededIDs)
         active.continuation.resume(
             returning: .init(succeededIDs: succeededIDs, failedIDs: failed)
         )
+    }
+
+    func reportCommittedFromActive(_ ids: [UUID]) async {
+        guard let active = activeExecutions.first else { return }
+        await active.committed(ids)
     }
 }

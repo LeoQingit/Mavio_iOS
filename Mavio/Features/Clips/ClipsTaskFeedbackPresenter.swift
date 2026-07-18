@@ -136,6 +136,8 @@ final class ClipsTaskFeedbackPresenter {
             updateCard(for: batch, item: item, progress: progress)
         case let .progress(batchID, progress):
             updateProgress(for: batchID, progress: progress)
+        case .itemsCommitted:
+            break
         case let .batchSucceeded(batch):
             handleSuccess(for: batch)
         case let .batchFailed(batch, _):

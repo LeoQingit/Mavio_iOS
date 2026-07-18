@@ -71,7 +71,8 @@ final class ClipTaskExecutor: ClipTaskExecuting {
     func execute(
         batch: ClipTaskBatch,
         items: [ClipTaskItem],
-        progress: @escaping @Sendable (Double) async -> Void
+        progress: @escaping @Sendable (Double) async -> Void,
+        committed: @escaping @Sendable ([UUID]) async -> Void
     ) async -> ClipTaskExecutionResult {
         while let activeExecution {
             _ = await activeExecution.task.value
@@ -86,7 +87,13 @@ final class ClipTaskExecutor: ClipTaskExecuting {
             guard let self else {
                 return ClipTaskExecutionResult(succeededIDs: [], failedIDs: [])
             }
-            return await self.run(batch: batch, items: items, executionID: id, progress: progress)
+            return await self.run(
+                batch: batch,
+                items: items,
+                executionID: id,
+                progress: progress,
+                committed: committed
+            )
         }
         activeExecution = .init(id: id, task: task)
         let result = await task.value
@@ -105,7 +112,8 @@ final class ClipTaskExecutor: ClipTaskExecuting {
         batch: ClipTaskBatch,
         items: [ClipTaskItem],
         executionID: UUID,
-        progress: @escaping @Sendable (Double) async -> Void
+        progress: @escaping @Sendable (Double) async -> Void,
+        committed: @escaping @Sendable ([UUID]) async -> Void
     ) async -> ClipTaskExecutionResult {
         switch batch.operation {
         case .download:
@@ -113,7 +121,12 @@ final class ClipTaskExecutor: ClipTaskExecuting {
         case .stitch:
             return await stitch(batch: batch, items: items, executionID: executionID, progress: progress)
         case .delete:
-            return await delete(items: items, executionID: executionID, progress: progress)
+            return await delete(
+                items: items,
+                executionID: executionID,
+                progress: progress,
+                committed: committed
+            )
         }
     }
 
@@ -209,7 +222,8 @@ final class ClipTaskExecutor: ClipTaskExecuting {
     private func delete(
         items: [ClipTaskItem],
         executionID: UUID,
-        progress: @escaping @Sendable (Double) async -> Void
+        progress: @escaping @Sendable (Double) async -> Void,
+        committed: @escaping @Sendable ([UUID]) async -> Void
     ) async -> ClipTaskExecutionResult {
         var succeeded: [UUID] = []
         var failed: [UUID] = []
@@ -219,8 +233,9 @@ final class ClipTaskExecutor: ClipTaskExecuting {
             do {
                 try Task.checkCancellation()
                 try await adapter.deleteClip(item.clipID)
-                try Task.checkCancellation()
                 succeeded.append(item.clipID)
+                await committed([item.clipID])
+                try Task.checkCancellation()
             } catch is CancellationError {
                 return .init(succeededIDs: [], failedIDs: [])
             } catch {

@@ -55,6 +55,7 @@ enum ClipTaskQueueEvent: Equatable, Sendable {
     case batchStarted(ClipTaskBatch, ClipTaskItem)
     case itemChanged(ClipTaskBatch, ClipTaskItem, Double)
     case progress(ClipTaskBatch.ID, Double)
+    case itemsCommitted(ClipTaskBatch, succeededIDs: [UUID])
     case batchSucceeded(ClipTaskBatch)
     case batchFailed(ClipTaskBatch, failedIDs: [UUID])
     case batchStopped(ClipTaskBatch.ID)
@@ -71,10 +72,21 @@ protocol ClipTaskExecuting: AnyObject {
     func execute(
         batch: ClipTaskBatch,
         items: [ClipTaskItem],
-        progress: @escaping @Sendable (Double) async -> Void
+        progress: @escaping @Sendable (Double) async -> Void,
+        committed: @escaping @Sendable ([UUID]) async -> Void
     ) async -> ClipTaskExecutionResult
 
     func cancelCurrent() async
+}
+
+extension ClipTaskExecuting {
+    func execute(
+        batch: ClipTaskBatch,
+        items: [ClipTaskItem],
+        progress: @escaping @Sendable (Double) async -> Void
+    ) async -> ClipTaskExecutionResult {
+        await execute(batch: batch, items: items, progress: progress, committed: { _ in })
+    }
 }
 
 @MainActor
@@ -224,6 +236,13 @@ final class ClipTaskQueue {
                             items: items,
                             executionID: executionID
                         )
+                    },
+                    committed: { [weak self] succeededIDs in
+                        await self?.reportCommitted(
+                            succeededIDs,
+                            for: batch,
+                            executionID: executionID
+                        )
                     }
                 )
                 self.finish(result, for: batch, executionID: executionID)
@@ -279,7 +298,7 @@ final class ClipTaskQueue {
         activeItemIndex = 0
         executionTask = nil
 
-        let failedIDs = orderedFailedIDs(result.failedIDs, in: batch)
+        let failedIDs = orderedIDs(result.failedIDs, in: batch)
         guard failedIDs.isEmpty else {
             let failureBatch = ClipTaskBatch(
                 operation: batch.operation,
@@ -297,9 +316,21 @@ final class ClipTaskQueue {
         startNextIfPossible()
     }
 
-    private func orderedFailedIDs(_ failedIDs: [UUID], in batch: ClipTaskBatch) -> [UUID] {
-        let failedIDSet = Set(failedIDs)
-        return batch.clipIDs.filter { failedIDSet.contains($0) }
+    private func orderedIDs(_ ids: [UUID], in batch: ClipTaskBatch) -> [UUID] {
+        let idSet = Set(ids)
+        return batch.clipIDs.filter { idSet.contains($0) }
+    }
+
+    private func reportCommitted(
+        _ succeededIDs: [UUID],
+        for batch: ClipTaskBatch,
+        executionID: UUID
+    ) {
+        guard activeBatch?.id == batch.id,
+              self.executionID == executionID || isCancellingActiveExecution else { return }
+        let orderedSucceededIDs = orderedIDs(succeededIDs, in: batch)
+        guard !orderedSucceededIDs.isEmpty else { return }
+        emit(.itemsCommitted(batch, succeededIDs: orderedSucceededIDs))
     }
 
     private func stop(_ batch: ClipTaskBatch) async {

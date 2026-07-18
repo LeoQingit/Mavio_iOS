@@ -16,11 +16,9 @@ enum ClipsSectionSelectionPolicy {
     static func decision(
         current: ClipsSection,
         target: ClipsSection,
-        isInteractionLocked: Bool,
         hasBlockingOverlay: Bool
     ) -> ClipsSectionSelectionDecision? {
         guard target != current,
-              !isInteractionLocked,
               !hasBlockingOverlay else { return nil }
 
         let entersSummary = target == .summary
@@ -68,7 +66,9 @@ struct ClipsView: View {
         .background(ClipsPalette.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(false)
-        .background(NavigationPopGestureGate(isEnabled: !(model?.isInteractionLocked ?? false)))
+        .background(NavigationPopGestureGate(
+            isEnabled: !(model?.isDeletionConfirmationBlocking ?? false)
+        ))
         .onAppear { requestOrientation(.portrait) }
         .onDisappear {
             requestOrientation(.allButUpsideDown)
@@ -92,8 +92,16 @@ struct ClipsView: View {
                     .overlayPreferenceValue(ClipsOverlayAnchorKey.self) { anchors in
                         speedMenuOverlay(model, anchors: anchors)
                     }
-                    .blur(radius: model.overlayRequest == nil ? 0 : 8)
+                    .blur(
+                        radius: model.overlayRequest == nil && model.pendingDeletionRequest == nil
+                            ? 0
+                            : ClipDeleteConfirmationLayout.backgroundBlurRadius
+                    )
                     .animation(.easeInOut(duration: 0.2), value: model.overlayRequest?.id)
+                    .animation(
+                        .easeInOut(duration: ClipDeleteConfirmationLayout.animationDuration),
+                        value: model.pendingDeletionRequest?.id
+                    )
 
                 if let request = model.overlayRequest, let session = model.session {
                     Color.black.opacity(0.45)
@@ -111,16 +119,31 @@ struct ClipsView: View {
                     .transition(.opacity)
                 }
 
-                if model.isExporting {
-                    operationProgress(model)
-                        .transition(.opacity)
-                } else if model.isInteractionLocked {
-                    Color.black.opacity(0.001)
+                if let request = model.pendingDeletionRequest {
+                    Color.black
+                        .opacity(ClipDeleteConfirmationLayout.backdropOpacity)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
+                        .transition(.opacity)
+
+                    ClipDeleteConfirmationView(
+                        request: request,
+                        onDelete: model.confirmPendingDeletion,
+                        onCancel: model.cancelPendingDeletion
+                    )
+                    .transition(
+                        .opacity.combined(
+                            with: .scale(scale: ClipDeleteConfirmationLayout.initialScale)
+                        )
+                    )
                 }
+
             }
             .animation(.easeInOut(duration: 0.2), value: model.overlayRequest?.id)
+            .animation(
+                .easeInOut(duration: ClipDeleteConfirmationLayout.animationDuration),
+                value: model.pendingDeletionRequest?.id
+            )
         }
         .task { await model.start() }
         .alert(item: alertBinding(model)) { alert in
@@ -185,7 +208,10 @@ struct ClipsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(.easeInOut(duration: 0.2), value: selectedSection)
         }
-        .allowsHitTesting(!model.isInteractionLocked && model.overlayRequest == nil)
+        .allowsHitTesting(
+            model.overlayRequest == nil
+                && !model.isDeletionConfirmationBlocking
+        )
     }
 
     private func clipsPage(_ model: ClipsFeatureModel, geometry: GeometryProxy) -> some View {
@@ -268,8 +294,7 @@ struct ClipsView: View {
         guard let decision = ClipsSectionSelectionPolicy.decision(
             current: selectedSection,
             target: section,
-            isInteractionLocked: model.isInteractionLocked,
-            hasBlockingOverlay: model.overlayRequest != nil
+            hasBlockingOverlay: model.overlayRequest != nil || model.isDeletionConfirmationBlocking
         ) else { return }
 
         if decision.pausesPlayback {
@@ -376,23 +401,6 @@ struct ClipsView: View {
                 ClipRowView(clip: clip, model: model, ordinalWidth: width)
             }
         }
-    }
-
-    private func operationProgress(_ model: ClipsFeatureModel) -> some View {
-        VStack(spacing: 18) {
-            ProgressView(value: model.operationProgress)
-                .tint(MavioUI.Colors.primary)
-                .frame(width: 210)
-            Text("\(Int((model.operationProgress * 100).rounded()))%")
-                .font(MavioUI.Typography.sansation(24, weight: .bold))
-                .foregroundStyle(Color.white)
-            Button("Cancel", action: model.cancelOperation)
-                .font(MavioUI.Typography.inter(14))
-                .foregroundStyle(ClipsPalette.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.6))
-        .ignoresSafeArea()
     }
 
     private func reviewReduction(_ session: AnalysisSession?) -> Int {

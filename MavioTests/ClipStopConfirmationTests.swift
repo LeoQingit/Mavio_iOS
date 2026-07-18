@@ -449,7 +449,8 @@ private final class StopConfirmationExecutor: ClipTaskExecuting {
     func execute(
         batch: ClipTaskBatch,
         items: [ClipTaskItem],
-        progress: @escaping @Sendable (Double) async -> Void
+        progress: @escaping @Sendable (Double) async -> Void,
+        committed: @escaping @Sendable ([UUID]) async -> Void
     ) async -> ClipTaskExecutionResult {
         startedBatches.append(batch)
         return await withCheckedContinuation { continuation in
