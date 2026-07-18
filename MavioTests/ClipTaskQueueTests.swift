@@ -275,7 +275,7 @@ final class ClipTaskQueueTests: XCTestCase {
         XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .delete])
     }
 
-    func testStopAllRetainsActiveReservationUntilCancellationCompletes() async throws {
+    func testStopAllRejectsNewBatchesUntilCancellationCompletes() async throws {
         let executor = ControlledClipTaskExecutor()
         let queue = Self.makeQueue(executor: executor)
         let firstIDs = [UUID(), UUID()]
@@ -287,15 +287,33 @@ final class ClipTaskQueueTests: XCTestCase {
         let stopTask = Task { await queue.stopAll() }
         try await waitUntil { executor.isCancelling }
 
-        XCTAssertTrue(queue.enqueue(.init(operation: .delete, clipIDs: nextIDs)))
+        XCTAssertFalse(queue.enqueue(.init(operation: .delete, clipIDs: nextIDs)))
         XCTAssertEqual(executor.startedBatches.map(\.operation), [.download])
         XCTAssertEqual(queue.activeBatch?.operation, .download)
 
         await executor.finishCancellation()
         await stopTask.value
-        try await waitUntil { executor.startedBatches.count == 2 }
+        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download])
+        XCTAssertFalse(queue.hasWork)
+    }
 
-        XCTAssertEqual(executor.startedBatches.map(\.operation), [.download, .delete])
+    func testStopCurrentByIDDoesNotCancelReplacementBatch() async throws {
+        let first = ClipTaskBatch(operation: .download, clipIDs: [UUID()])
+        let replacement = ClipTaskBatch(operation: .delete, clipIDs: [UUID()])
+        let executor = ControlledClipTaskExecutor()
+        let queue = Self.makeQueue(executor: executor)
+
+        XCTAssertTrue(queue.enqueue(first))
+        XCTAssertTrue(queue.enqueue(replacement))
+        try await waitUntil { executor.startedBatches.count == 1 }
+        await executor.finishActive(succeeded: first.clipIDs, failed: [])
+        try await waitUntil { queue.activeBatch?.id == replacement.id }
+
+        let stopped = await queue.stopCurrent(batchID: first.id)
+
+        XCTAssertFalse(stopped)
+        XCTAssertEqual(queue.activeBatch?.id, replacement.id)
+        XCTAssertFalse(executor.isCancelling)
     }
 
     func testPartialFailurePausesLaterBatchAndRetryUsesOnlyFailedIDs() async throws {

@@ -44,7 +44,7 @@ protocol ClipStopTaskQueue: AnyObject {
     var snapshot: ClipTaskQueueSnapshot { get }
     var hasWork: Bool { get }
 
-    func stopCurrent() async
+    func stopCurrent(batchID: UUID) async -> Bool
     func stopAll() async
 }
 
@@ -441,18 +441,19 @@ final class ClipsFeatureModel {
         )
     }
 
-    func continueCurrentTask() {
+    func continueCurrentTask(requestID: UUID) {
+        guard stopRequest?.id == requestID else { return }
         stopRequest = nil
     }
 
-    func confirmStopRequest() async {
-        guard let stopRequest else { return }
+    func confirmStopRequest(requestID: UUID) async {
+        guard let stopRequest, stopRequest.id == requestID else { return }
         self.stopRequest = nil
         guard isCurrent(stopRequest) else { return }
 
         switch stopRequest.scope {
         case .currentBatch:
-            await taskQueue.stopCurrent()
+            _ = await taskQueue.stopCurrent(batchID: stopRequest.batchID)
         case .allAndLeave:
             await taskQueue.stopAll()
             onLeaveAfterStoppingAll()

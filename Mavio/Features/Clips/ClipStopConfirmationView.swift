@@ -52,12 +52,16 @@ enum ClipStopConfirmationAction {
     case continueTask
     case stop
 
-    func perform(onContinue: () -> Void, onStop: () -> Void) {
+    func perform(
+        request: ClipStopRequest,
+        onContinue: (ClipStopRequest) -> Void,
+        onStop: (ClipStopRequest) -> Void
+    ) {
         switch self {
         case .continueTask:
-            onContinue()
+            onContinue(request)
         case .stop:
-            onStop()
+            onStop(request)
         }
     }
 }
@@ -128,8 +132,8 @@ enum ClipStopConfirmationLayout {
 
 struct ClipStopConfirmationView: View {
     let request: ClipStopRequest
-    let onContinue: () -> Void
-    let onStop: () -> Void
+    let onContinue: (ClipStopRequest) -> Void
+    let onStop: (ClipStopRequest) -> Void
     @State private var isPresented = false
 
     var body: some View {
@@ -179,6 +183,7 @@ struct ClipStopConfirmationView: View {
             Button {
                 dismiss {
                     ClipStopConfirmationAction.continueTask.perform(
+                        request: request,
                         onContinue: onContinue,
                         onStop: onStop
                     )
@@ -208,7 +213,11 @@ struct ClipStopConfirmationView: View {
 
             Button {
                 dismiss {
-                    ClipStopConfirmationAction.stop.perform(onContinue: onContinue, onStop: onStop)
+                    ClipStopConfirmationAction.stop.perform(
+                        request: request,
+                        onContinue: onContinue,
+                        onStop: onStop
+                    )
                 }
             } label: {
                 Text("Stop")

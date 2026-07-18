@@ -44,16 +44,23 @@ final class ClipStopConfirmationTests: XCTestCase {
     }
 
     func testStopConfirmationActionRoutesCallbacks() {
+        let request = ClipStopRequest(
+            batchID: UUID(),
+            operation: .download,
+            scope: .currentBatch
+        )
         var continued = false
         var stopped = false
 
         ClipStopConfirmationAction.continueTask.perform(
-            onContinue: { continued = true },
-            onStop: { stopped = true }
+            request: request,
+            onContinue: { continued = $0.id == request.id },
+            onStop: { stopped = $0.id == request.id }
         )
         ClipStopConfirmationAction.stop.perform(
-            onContinue: { continued = true },
-            onStop: { stopped = true }
+            request: request,
+            onContinue: { continued = $0.id == request.id },
+            onStop: { stopped = $0.id == request.id }
         )
 
         XCTAssertTrue(continued)
@@ -116,9 +123,10 @@ final class ClipStopConfirmationTests: XCTestCase {
         let fixture = try await makeFixture()
         _ = try await fixture.enqueueActive(operation: .download)
         fixture.model.requestStopCurrent()
+        let requestID = try XCTUnwrap(fixture.model.stopRequest?.id)
         let before = fixture.queue.snapshot
 
-        fixture.model.continueCurrentTask()
+        fixture.model.continueCurrentTask(requestID: requestID)
 
         XCTAssertNil(fixture.model.stopRequest)
         XCTAssertEqual(fixture.queue.snapshot, before)
@@ -131,8 +139,9 @@ final class ClipStopConfirmationTests: XCTestCase {
         let next = ClipTaskBatch(operation: .delete, clipIDs: [UUID()])
         XCTAssertTrue(fixture.queue.enqueue(next))
         fixture.model.requestStopCurrent()
+        let requestID = try XCTUnwrap(fixture.model.stopRequest?.id)
 
-        await fixture.model.confirmStopRequest()
+        await fixture.model.confirmStopRequest(requestID: requestID)
         try await waitUntil { fixture.executor.startedBatches.count == 2 }
 
         XCTAssertNil(fixture.model.stopRequest)
@@ -147,11 +156,33 @@ final class ClipStopConfirmationTests: XCTestCase {
         let queue = StopQueue(snapshot: .init(active: original, pending: [], failed: nil))
         let model = try await makeModel(queue: queue)
         model.requestStopCurrent()
+        let requestID = try XCTUnwrap(model.stopRequest?.id)
         queue.snapshot = .init(active: replacement, pending: [], failed: nil)
 
-        await model.confirmStopRequest()
+        await model.confirmStopRequest(requestID: requestID)
 
         XCTAssertNil(model.stopRequest)
+        XCTAssertEqual(queue.stopCurrentCount, 0)
+        XCTAssertEqual(queue.snapshot.active?.id, replacement.id)
+    }
+
+    func testDelayedOldModalActionsDoNotAffectNewRequest() async throws {
+        let original = ClipTaskBatch(operation: .download, clipIDs: [UUID()])
+        let replacement = ClipTaskBatch(operation: .delete, clipIDs: [UUID()])
+        let queue = StopQueue(snapshot: .init(active: original, pending: [], failed: nil))
+        let model = try await makeModel(queue: queue)
+        model.requestStopCurrent()
+        let oldRequestID = try XCTUnwrap(model.stopRequest?.id)
+
+        model.consumeTaskQueueEvent(.batchSucceeded(original))
+        queue.snapshot = .init(active: replacement, pending: [], failed: nil)
+        model.requestStopCurrent()
+        let newRequest = try XCTUnwrap(model.stopRequest)
+
+        model.continueCurrentTask(requestID: oldRequestID)
+        await model.confirmStopRequest(requestID: oldRequestID)
+
+        XCTAssertEqual(model.stopRequest, newRequest)
         XCTAssertEqual(queue.stopCurrentCount, 0)
         XCTAssertEqual(queue.snapshot.active?.id, replacement.id)
     }
@@ -161,8 +192,9 @@ final class ClipStopConfirmationTests: XCTestCase {
         _ = try await fixture.enqueueActive(operation: .download)
         XCTAssertTrue(fixture.queue.enqueue(.init(operation: .delete, clipIDs: [UUID()])))
         fixture.model.attemptLeave()
+        let requestID = try XCTUnwrap(fixture.model.stopRequest?.id)
 
-        await fixture.model.confirmStopRequest()
+        await fixture.model.confirmStopRequest(requestID: requestID)
 
         XCTAssertNil(fixture.model.stopRequest)
         XCTAssertFalse(fixture.queue.hasWork)
@@ -178,8 +210,9 @@ final class ClipStopConfirmationTests: XCTestCase {
             failedLeave.value += 1
         })
         failedModel.attemptLeave()
+        let failedRequestID = try XCTUnwrap(failedModel.stopRequest?.id)
 
-        await failedModel.confirmStopRequest()
+        await failedModel.confirmStopRequest(requestID: failedRequestID)
 
         XCTAssertEqual(failedQueue.stopAllCount, 1)
         XCTAssertFalse(failedQueue.hasWork)
@@ -192,8 +225,9 @@ final class ClipStopConfirmationTests: XCTestCase {
             pendingLeave.value += 1
         })
         pendingModel.attemptLeave()
+        let pendingRequestID = try XCTUnwrap(pendingModel.stopRequest?.id)
 
-        await pendingModel.confirmStopRequest()
+        await pendingModel.confirmStopRequest(requestID: pendingRequestID)
 
         XCTAssertEqual(pendingQueue.stopAllCount, 1)
         XCTAssertFalse(pendingQueue.hasWork)
@@ -388,9 +422,11 @@ private final class StopQueue: ClipStopTaskQueue {
         snapshot.active != nil || snapshot.failed != nil || !snapshot.pending.isEmpty
     }
 
-    func stopCurrent() async {
+    func stopCurrent(batchID: UUID) async -> Bool {
+        guard snapshot.active?.id == batchID else { return false }
         stopCurrentCount += 1
         snapshot = .init(active: nil, pending: snapshot.pending, failed: snapshot.failed)
+        return true
     }
 
     func stopAll() async {

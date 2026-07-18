@@ -90,6 +90,7 @@ final class ClipTaskQueue {
     @ObservationIgnored private var executionTask: Task<Void, Never>?
     @ObservationIgnored private var executionID: UUID?
     @ObservationIgnored private var isCancellingActiveExecution = false
+    @ObservationIgnored private var isStoppingAll = false
     @ObservationIgnored private var activeItemIndex = 0
 
     private(set) var activeBatch: ClipTaskBatch?
@@ -117,7 +118,7 @@ final class ClipTaskQueue {
 
     @discardableResult
     func enqueue(_ batch: ClipTaskBatch) -> Bool {
-        guard !containsDuplicate(of: batch) else { return false }
+        guard !isStoppingAll, !containsDuplicate(of: batch) else { return false }
         pendingBatches.append(batch)
         startNextIfPossible()
         return true
@@ -141,15 +142,29 @@ final class ClipTaskQueue {
         await stop(activeBatch)
     }
 
+    @discardableResult
+    func stopCurrent(batchID: UUID) async -> Bool {
+        guard let activeBatch, activeBatch.id == batchID else { return false }
+        await stop(activeBatch)
+        return true
+    }
+
     func stopAll() async {
+        guard !isStoppingAll else { return }
+        isStoppingAll = true
         pendingBatches.removeAll()
         failedBatch = nil
 
         guard let activeBatch else {
+            isStoppingAll = false
             startNextIfPossible()
             return
         }
         await stop(activeBatch)
+        pendingBatches.removeAll()
+        failedBatch = nil
+        isStoppingAll = false
+        startNextIfPossible()
     }
 
     private func containsDuplicate(of batch: ClipTaskBatch) -> Bool {
@@ -160,7 +175,10 @@ final class ClipTaskQueue {
     }
 
     private func startNextIfPossible() {
-        guard activeBatch == nil, failedBatch == nil, !isCancellingActiveExecution else { return }
+        guard activeBatch == nil,
+              failedBatch == nil,
+              !isCancellingActiveExecution,
+              !isStoppingAll else { return }
 
         while !pendingBatches.isEmpty {
             let queuedBatch = pendingBatches.removeFirst()
