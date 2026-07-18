@@ -34,6 +34,15 @@ final class ClipStopConfirmationTests: XCTestCase {
         XCTAssertEqual(ClipStopConfirmationLayout.animationDuration, 0.2)
     }
 
+    func testStopConfirmationPresentationMapsBackdropOpacityAndCardScale() {
+        XCTAssertEqual(ClipStopConfirmationLayout.backdropOpacity(isPresented: false), 0)
+        XCTAssertEqual(ClipStopConfirmationLayout.backdropOpacity(isPresented: true), 0.6)
+        XCTAssertEqual(ClipStopConfirmationLayout.cardOpacity(isPresented: false), 0)
+        XCTAssertEqual(ClipStopConfirmationLayout.cardOpacity(isPresented: true), 1)
+        XCTAssertEqual(ClipStopConfirmationLayout.cardScale(isPresented: false), 0.96)
+        XCTAssertEqual(ClipStopConfirmationLayout.cardScale(isPresented: true), 1)
+    }
+
     func testStopConfirmationActionRoutesCallbacks() {
         var continued = false
         var stopped = false
@@ -132,6 +141,21 @@ final class ClipStopConfirmationTests: XCTestCase {
         XCTAssertEqual(fixture.leaveCount.value, 0)
     }
 
+    func testConfirmCurrentDoesNotStopReplacementBatchAfterRequestBecomesStale() async throws {
+        let original = ClipTaskBatch(operation: .download, clipIDs: [UUID()])
+        let replacement = ClipTaskBatch(operation: .delete, clipIDs: [UUID()])
+        let queue = StopQueue(snapshot: .init(active: original, pending: [], failed: nil))
+        let model = try await makeModel(queue: queue)
+        model.requestStopCurrent()
+        queue.snapshot = .init(active: replacement, pending: [], failed: nil)
+
+        await model.confirmStopRequest()
+
+        XCTAssertNil(model.stopRequest)
+        XCTAssertEqual(queue.stopCurrentCount, 0)
+        XCTAssertEqual(queue.snapshot.active?.id, replacement.id)
+    }
+
     func testConfirmAllStopsActiveQueueAndLeaves() async throws {
         let fixture = try await makeFixture()
         _ = try await fixture.enqueueActive(operation: .download)
@@ -202,6 +226,17 @@ final class ClipStopConfirmationTests: XCTestCase {
         queue.snapshot = .init(active: nil, pending: [], failed: nil)
         model.consumeTaskQueueEvent(.idle)
         XCTAssertNil(model.stopRequest)
+    }
+
+    func testModelDoesNotTakeExclusiveOwnershipOfQueueEvents() async throws {
+        let queue = StopQueue(snapshot: .init(active: nil, pending: [], failed: nil))
+        let eventCount = Counter()
+        queue.onEvent = { _ in eventCount.value += 1 }
+
+        _ = try await makeModel(queue: queue)
+        queue.onEvent?(.idle)
+
+        XCTAssertEqual(eventCount.value, 1)
     }
 
     private func makeFixture() async throws -> StopFixture {

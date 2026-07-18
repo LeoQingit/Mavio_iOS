@@ -86,9 +86,21 @@ enum ClipStopConfirmationLayout {
     static let secondaryHitExpansion: CGFloat = 12
 
     static let backgroundBlurRadius: CGFloat = 8
-    static let backdropOpacity = 0.6
+    static let maximumBackdropOpacity = 0.6
     static let initialScale: CGFloat = 0.96
     static let animationDuration: TimeInterval = 0.2
+
+    static func backdropOpacity(isPresented: Bool) -> Double {
+        isPresented ? maximumBackdropOpacity : 0
+    }
+
+    static func cardOpacity(isPresented: Bool) -> Double {
+        isPresented ? 1 : 0
+    }
+
+    static func cardScale(isPresented: Bool) -> CGFloat {
+        isPresented ? 1 : initialScale
+    }
 
     static let cardFill = Color(
         red: 18.0 / 255.0,
@@ -118,8 +130,29 @@ struct ClipStopConfirmationView: View {
     let request: ClipStopRequest
     let onContinue: () -> Void
     let onStop: () -> Void
+    @State private var isPresented = false
 
     var body: some View {
+        ZStack {
+            Color.black
+                .opacity(ClipStopConfirmationLayout.backdropOpacity(isPresented: isPresented))
+                .ignoresSafeArea()
+
+            card
+                .opacity(ClipStopConfirmationLayout.cardOpacity(isPresented: isPresented))
+                .scaleEffect(ClipStopConfirmationLayout.cardScale(isPresented: isPresented))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(
+            .easeInOut(duration: ClipStopConfirmationLayout.animationDuration),
+            value: isPresented
+        )
+        .onAppear {
+            isPresented = true
+        }
+    }
+
+    private var card: some View {
         VStack(spacing: 0) {
             Text(ClipStopCopy.title(for: request.operation))
                 .font(MavioUI.Typography.inter(ClipStopConfirmationLayout.titleFontSize, weight: .semibold))
@@ -144,10 +177,12 @@ struct ClipStopConfirmationView: View {
                 .padding(.top, ClipStopConfirmationLayout.titleMessageGap)
 
             Button {
-                ClipStopConfirmationAction.continueTask.perform(
-                    onContinue: onContinue,
-                    onStop: onStop
-                )
+                dismiss {
+                    ClipStopConfirmationAction.continueTask.perform(
+                        onContinue: onContinue,
+                        onStop: onStop
+                    )
+                }
             } label: {
                 Text("Continue")
                     .font(
@@ -172,7 +207,9 @@ struct ClipStopConfirmationView: View {
             .padding(.top, ClipStopConfirmationLayout.messagePrimaryButtonGap)
 
             Button {
-                ClipStopConfirmationAction.stop.perform(onContinue: onContinue, onStop: onStop)
+                dismiss {
+                    ClipStopConfirmationAction.stop.perform(onContinue: onContinue, onStop: onStop)
+                }
             } label: {
                 Text("Stop")
                     .font(MavioUI.Typography.inter(ClipStopConfirmationLayout.secondaryLabelFontSize))
@@ -203,6 +240,17 @@ struct ClipStopConfirmationView: View {
                     ClipStopConfirmationLayout.cardBorder,
                     lineWidth: ClipStopConfirmationLayout.cardBorderWidth
                 )
+        }
+    }
+
+    private func dismiss(perform action: @escaping () -> Void) {
+        guard isPresented else { return }
+        isPresented = false
+        Task { @MainActor in
+            try? await Task.sleep(
+                for: .seconds(ClipStopConfirmationLayout.animationDuration)
+            )
+            action()
         }
     }
 }

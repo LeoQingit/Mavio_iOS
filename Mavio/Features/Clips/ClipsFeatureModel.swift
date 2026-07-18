@@ -43,7 +43,6 @@ enum ClipsAlertKind: Identifiable {
 protocol ClipStopTaskQueue: AnyObject {
     var snapshot: ClipTaskQueueSnapshot { get }
     var hasWork: Bool { get }
-    var onEvent: ClipTaskQueue.EventHandler? { get set }
 
     func stopCurrent() async
     func stopAll() async
@@ -144,9 +143,6 @@ final class ClipsFeatureModel {
             }
         )
         self.onLeaveAfterStoppingAll = onLeaveAfterStoppingAll
-        taskQueue.onEvent = { [weak self] event in
-            self?.consumeTaskQueueEvent(event)
-        }
     }
 
     var session: AnalysisSession? {
@@ -452,6 +448,7 @@ final class ClipsFeatureModel {
     func confirmStopRequest() async {
         guard let stopRequest else { return }
         self.stopRequest = nil
+        guard isCurrent(stopRequest) else { return }
 
         switch stopRequest.scope {
         case .currentBatch:
@@ -459,6 +456,18 @@ final class ClipsFeatureModel {
         case .allAndLeave:
             await taskQueue.stopAll()
             onLeaveAfterStoppingAll()
+        }
+    }
+
+    private func isCurrent(_ request: ClipStopRequest) -> Bool {
+        let snapshot = taskQueue.snapshot
+        switch request.scope {
+        case .currentBatch:
+            return snapshot.active?.id == request.batchID
+        case .allAndLeave:
+            return snapshot.active?.id == request.batchID
+                || snapshot.failed?.id == request.batchID
+                || snapshot.pending.contains { $0.id == request.batchID }
         }
     }
 
