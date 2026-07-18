@@ -1,6 +1,6 @@
 # Android Sign-Out Required Barrier
 
-Status: ready-for-agent
+Status: completed
 
 Severity: P2
 
@@ -22,3 +22,13 @@ regression can therefore obtain a false-green local gate.
 - Update Android-local inventory smoke coverage.
 - Do not use sleeps, duration increases, or negative timeouts.
 
+## Resolution
+
+Implemented in Android root commit
+`7c3611b9b5a88613c3de8031eb34d4a99543c78f`.
+
+The new smoke sentinel failed against the delay-based test. The barrier-driven
+test, exact required identity, required app-networking gate, direct regression,
+and `AppNetworkingGradleSmokeTest` all passed after the change. Independent
+task review approved the implementation; the main thread reran the required
+and smoke gates successfully.

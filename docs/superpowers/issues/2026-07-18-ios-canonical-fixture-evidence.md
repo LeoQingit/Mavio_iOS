@@ -1,6 +1,6 @@
 # iOS Canonical Fixture Evidence
 
-Status: ready-for-agent
+Status: completed
 
 Severity: P2
 
@@ -25,3 +25,18 @@ fixture tree and its adjacent regenerated manifest.
   SwiftPM subprocess sees the canonical path.
 - Direct fixture-loader override support remains available outside the gates.
 
+## Resolution
+
+Implemented by iOS root commits
+`50145e8adc3983b385b3d4f624c00a7425453470`,
+`dfcdb7051419b1def8add2efc45329d45aa0b6d5`, and
+`787890000a6de05d5fcf306c9c875b9548875fa7`.
+
+Unit and coverage/codecov spoof mutations produced discriminating RED
+failures. Same-shell probes prove the local binding does not leak, and every
+fake SwiftPM invocation observes the canonical fixture root. Shell and Ruby
+syntax checks passed; a clean isolated layout using the existing pinned
+Android commit completed the full validator with
+`network CI configuration ok`. The real workspace continues to reject the
+deliberately unmodified Android GitHub pin mismatch. Independent re-review
+reported no remaining findings.

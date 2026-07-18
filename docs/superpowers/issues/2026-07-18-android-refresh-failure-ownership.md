@@ -1,6 +1,6 @@
 # Android Refresh Failure Ownership
 
-Status: ready-for-agent
+Status: completed
 
 Severity: P2
 
@@ -25,3 +25,13 @@ fatal error.
 - Plain cancellation behavior remains unchanged.
 - Deterministic barrier tests prove both fixes before implementation.
 
+## Resolution
+
+Implemented in nested Android commit
+`6bf3a083cc462f5f5e314b5303c210e71d08f992`, integrated by parent commit
+`163c0094d784ca62e5fc7db8ea3a96fa0aed1c2c`.
+
+The scoped publication regression and nested-fatal cause/suppressed matrix
+failed before the fix. Focused tests, all 116 `TokenRefreshCoordinatorTest`
+cases, and the complete nested `./gradlew test --rerun-tasks` gate passed
+afterward. Independent task review reported no findings.
