@@ -1,6 +1,6 @@
 # Runtime Remediation Phase 4: Transport And Upload P2
 
-Status: ready-for-agent
+Status: completed
 
 Severity: P2
 
@@ -64,3 +64,6 @@ Spec: `docs/superpowers/specs/2026-07-16-runtime-remediation-batch-design.md`
   250/250; all four cross-platform unit-gate phases passed.
 - API-26 runtime remains explicitly unavailable because no API-26 device or
   image is installed; source, assembly, and packaged DEX controls passed.
+- Final iOS default-option upload preflight follow-up is package `f407aee`,
+  parent `8a60cbe`; missing, directory, and unreadable inputs fail before
+  progress or transport. The focused and full `667/667` package gates pass.

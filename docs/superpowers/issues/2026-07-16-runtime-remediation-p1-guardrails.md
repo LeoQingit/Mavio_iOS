@@ -1,6 +1,6 @@
 # Runtime Remediation Phase 2: P1 Guardrails
 
-Status: ready-for-agent
+Status: completed
 
 Severity: P1
 
@@ -33,3 +33,12 @@ to protect:
 - No short negative timeout is used as a substitute for arrival proof.
 - Exact required identities and mirrors are updated in the same change.
 - Local required-test and validator gates pass.
+
+## Resolution
+
+- Required-test tasks fail closed on absent inventory, transition tests use
+  explicit handshakes, inherited outcomes have direct controls, and sign-out
+  ordering uses deterministic transport barriers.
+- The final validator prints `network CI configuration ok`; Android required
+  network/app tasks and their inventory verifiers execute successfully.
+- GitHub/remote CI remains the approved binding exclusion.

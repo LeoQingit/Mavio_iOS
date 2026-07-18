@@ -1,6 +1,6 @@
 # Runtime Remediation Phase 3: Auth And Close P2
 
-Status: ready-for-agent
+Status: completed
 
 Severity: P2
 
@@ -34,3 +34,14 @@ public failure category.
 - Existing close-before/after-commit and fatal-dominance controls stay green.
 - iOS and Android may implement independently but receive a final parity review.
 - No callback/decode hard deadline or auth state-machine expansion is added.
+
+## Resolution
+
+- All listed iOS/Android cancellation, refresh scope, reentrant drain, callback
+  failure, retry-after-close, and live-flight identity boundaries are covered
+  by deterministic tests and reviewed commits.
+- Android follow-up `fd88be4..cd8cdbd` additionally makes fatal waiter
+  ownership settlement part of global/reentrant drain completion without
+  changing ordinary callback or public API behavior.
+- Final Android coordinator `110/110`, required `114/114`, full network `737`
+  with one existing skip, and strict integrated gates passed.

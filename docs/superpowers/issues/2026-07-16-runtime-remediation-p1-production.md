@@ -1,6 +1,6 @@
 # Runtime Remediation Phase 1: P1 Production
 
-Status: ready-for-agent
+Status: completed
 
 Severity: P1
 
@@ -37,3 +37,13 @@ state:
 - iOS and Android login tests cover cancellation before and after admission.
 - Focused suites and required-test registries pass.
 - Independent task review reports spec compliance and code quality clean.
+
+## Resolution
+
+- Coordinator-local scope ownership, OkHttp throwable single ownership, and
+  dual-platform login commit admission were implemented with deterministic
+  RED/GREEN controls and reviewed nested/parent commits.
+- Final iOS package, Android required/full, and strict four-phase integrated
+  unit gates passed on 2026-07-18.
+- No unresolved in-scope P1/P2 remains at iOS root `8a60cbe`, package
+  `f407aee`, Android root `f031998`, and network `cd8cdbd`.
