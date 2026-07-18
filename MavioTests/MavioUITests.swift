@@ -928,3 +928,5 @@ final class MavioUITests: XCTestCase {
         }
     }
 }
+        MavioUI.Assets.iconClipCancel,
+        XCTAssertEqual(MavioUI.Assets.iconClipCancel, "icon_clip_cancel")

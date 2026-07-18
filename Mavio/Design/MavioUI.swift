@@ -224,3 +224,4 @@ private extension Color {
         )
     }
 }
+        static let iconClipCancel = "icon_clip_cancel"
