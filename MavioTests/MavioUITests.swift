@@ -215,7 +215,7 @@ final class MavioUITests: XCTestCase {
 
     func testClipsFeedbackOpacityMapsLifecycleEndpoints() {
         XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .hidden), 0)
-        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .appearing), 0)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .appearing), 1)
         XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .visible), 1)
         XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .disappearing), 0)
     }

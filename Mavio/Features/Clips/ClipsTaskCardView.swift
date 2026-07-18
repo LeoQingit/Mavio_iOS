@@ -35,7 +35,12 @@ enum ClipsTaskFeedbackLayout {
     }
 
     static func opacity(for visibility: ClipsTaskFeedbackVisibility) -> Double {
-        visibility == .visible ? 1 : 0
+        switch visibility {
+        case .appearing, .visible:
+            1
+        case .disappearing, .hidden:
+            0
+        }
     }
 }
 
@@ -261,6 +266,7 @@ struct ClipsTaskFeedbackOverlay<Thumbnail: View>: View {
                     )
                     .frame(width: taskCardFrame.width, height: taskCardFrame.height)
                     .position(x: taskCardFrame.midX, y: taskCardFrame.midY)
+                    .transition(.opacity)
                 }
 
                 if let toast = presenter.toast {
@@ -274,8 +280,17 @@ struct ClipsTaskFeedbackOverlay<Thumbnail: View>: View {
                             .easeInOut(duration: MavioToastMotion.fadeDuration),
                             value: presenter.toastVisibility
                         )
+                        .transition(.opacity)
                 }
             }
+            .animation(
+                .easeInOut(duration: MavioToastMotion.fadeDuration),
+                value: presenter.card?.id
+            )
+            .animation(
+                .easeInOut(duration: MavioToastMotion.fadeDuration),
+                value: presenter.toast?.id
+            )
         }
         .ignoresSafeArea()
     }
