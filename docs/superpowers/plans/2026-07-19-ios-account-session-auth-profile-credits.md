@@ -366,8 +366,10 @@ git commit -m "feat: add verified email registration flow"
 
 - Create: `Mavio/App/ResetPasswordView.swift`
 - Modify: `Mavio/App/AuthenticationFlowModel.swift`
+- Modify: `Mavio/App/AuthenticationSupport.swift`
+- Modify: `Mavio/App/ContentView.swift`
 - Modify: `Mavio/App/ForgotPasswordView.swift`
-- Modify: `Mavio/App/LoginView.swift`
+- Modify: `Mavio/App/VerificationCodeView.swift`
 - Modify: `MavioTests/AuthenticationFlowModelTests.swift`
 - Modify: `MavioTests/AuthenticationViewTests.swift`
 
@@ -393,7 +395,8 @@ xcodebuild test -quiet -project Mavio.xcodeproj -scheme Mavio \
 
 ```bash
 git add Mavio/App/ResetPasswordView.swift Mavio/App/AuthenticationFlowModel.swift \
-  Mavio/App/ForgotPasswordView.swift Mavio/App/LoginView.swift \
+  Mavio/App/AuthenticationSupport.swift Mavio/App/ContentView.swift \
+  Mavio/App/ForgotPasswordView.swift Mavio/App/VerificationCodeView.swift \
   MavioTests/AuthenticationFlowModelTests.swift MavioTests/AuthenticationViewTests.swift
 git commit -m "feat: add verification-based password reset"
 ```
