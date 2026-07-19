@@ -695,6 +695,7 @@ git commit -m "feat: present foreground credit notices"
 - Modify: `Mavio/App/AppSessionViewState.swift`
 - Modify: `Mavio/App/AuthenticationFlowModel.swift`
 - Modify: `Mavio/App/MainTabView.swift`
+- Modify: `Mavio/Features/Credits/CreditsNoticeCoordinator.swift`
 - Modify: `Mavio/Features/Analysis/AnalysisSessionCoordinator.swift`
 - Create/Modify: `MavioTests/AccountLifecycleTests.swift`
 - Modify: `MavioTests/UserCoreAccountStateTests.swift`
@@ -752,6 +753,7 @@ git commit -m "feat: make logout locally authoritative"
 - Modify: `MavioTests/AnalysisSessionCoordinatorTests.swift`
 - Modify: `MavioTests/AnalysisSessionStoreTests.swift`
 - Modify: `MavioTests/RecordingIntegrationTests.swift`
+- Modify: `MavioTests/CreditsNoticeCoordinatorTests.swift`
 
 **Admission record:** Capture the real `UserSessionIdentity`, stable account-lifecycle generation, and an opaque account-directory cleanup target before sending `DELETE /users/me`. Keep readable identity/snapshot/local presentation intact while the request is pending. Freeze only new account-owned mutations through a separate generation-bound write-admission Interface; failure can unfreeze only the same account lifecycle. A JWT refresh is not an account-lifecycle change and must not stale the deletion response.
 
