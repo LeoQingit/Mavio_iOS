@@ -1317,58 +1317,52 @@ final class MavioUITests: XCTestCase {
         ))
     }
 
-    func testAccountDeletionConfirmationHidesTabBar() {
-        XCTAssertFalse(MainTabAccountDeletionConfirmation.shouldShowTabBar(
-            selectedTab: .profile,
-            homePathIsEmpty: true,
-            profilePathIsEmpty: true,
-            isPresented: true
-        ))
-    }
-
-    func testAccountDeletionConfirmationCancelDismissesWithoutDeleting() {
-        var isPresented = true
+    @MainActor
+    func testAccountDeletionConfirmationDismissesForIdentityReplacement() {
+        let confirmation = MainTabAccountDeletionConfirmation()
+        let accountA = UserSessionIdentity(userID: "account-a", generation: 1)
+        let accountB = UserSessionIdentity(userID: "account-b", generation: 2)
         var deleteCount = 0
 
-        MainTabAccountDeletionConfirmation.cancel(isPresented: &isPresented)
-        if isPresented {
+        confirmation.present(identity: accountA)
+        confirmation.identityDidChange(to: accountB)
+        XCTAssertFalse(confirmation.isPresented)
+
+        confirmation.present(identity: accountA)
+        confirmation.confirm(currentIdentity: accountB, isDeletingAccount: false) {
             deleteCount += 1
         }
-
-        XCTAssertFalse(isPresented)
+        XCTAssertFalse(confirmation.isPresented)
         XCTAssertEqual(deleteCount, 0)
     }
 
-    func testAccountDeletionConfirmationDismissesBeforeDeleteAndRejectsDuplicates() {
-        var isPresented = true
-        var events: [String] = []
+    @MainActor
+    func testAccountDeletionConfirmationDismissesBeforeOneMatchingDeleteAndGuardsDeleting() {
+        let confirmation = MainTabAccountDeletionConfirmation()
+        let identity = UserSessionIdentity(userID: "account", generation: 1)
+        var deleteCount = 0
 
-        MainTabAccountDeletionConfirmation.confirm(
-            isPresented: &isPresented,
-            isDeletingAccount: false,
-            onDismiss: { events.append("dismiss") }
-        ) {
-            events.append("delete")
+        confirmation.present(identity: identity)
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: false) {
+            XCTAssertFalse(confirmation.isPresented)
+            deleteCount += 1
         }
-        MainTabAccountDeletionConfirmation.confirm(
-            isPresented: &isPresented,
-            isDeletingAccount: false
-        ) {
-            events.append("duplicate delete")
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: false) {
+            deleteCount += 1
         }
 
-        XCTAssertFalse(isPresented)
-        XCTAssertEqual(events, ["dismiss", "delete"])
-
-        isPresented = true
-        MainTabAccountDeletionConfirmation.confirm(
-            isPresented: &isPresented,
-            isDeletingAccount: true
-        ) {
-            events.append("deleting")
+        confirmation.present(identity: identity)
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: true) {
+            deleteCount += 1
         }
-        XCTAssertTrue(isPresented)
-        XCTAssertEqual(events, ["dismiss", "delete"])
+
+        XCTAssertFalse(confirmation.isPresented)
+        XCTAssertEqual(deleteCount, 1)
+    }
+
+    func testContentViewHidesExternalOverlaysDuringAccountDeletionConfirmation() {
+        XCTAssertFalse(ContentView.shouldShowExternalOverlays(isAccountDeletionPresented: true))
+        XCTAssertTrue(ContentView.shouldShowExternalOverlays(isAccountDeletionPresented: false))
     }
 
     @MainActor

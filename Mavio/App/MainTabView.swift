@@ -42,7 +42,7 @@ struct MainTabView: View {
     @State private var analysisCompletionTask: Task<Void, Never>?
     @State private var accountActionGeneration: UInt64 = 0
     @State private var profilePath: [ProfileRoute] = []
-    @State private var showsAccountDeletionConfirmation = false
+    @ObservedObject private var accountDeletionConfirmation: MainTabAccountDeletionConfirmation
 
     static func shouldShowTabBar(
         selectedTab: Tab,
@@ -59,12 +59,27 @@ struct MainTabView: View {
 
     @MainActor
     init() {
-        self.init(sessionState: AppSessionViewState())
+        self.init(
+            sessionState: AppSessionViewState(),
+            accountDeletionConfirmation: MainTabAccountDeletionConfirmation()
+        )
     }
 
     @MainActor
     init(sessionState: AppSessionViewState) {
+        self.init(
+            sessionState: sessionState,
+            accountDeletionConfirmation: MainTabAccountDeletionConfirmation()
+        )
+    }
+
+    @MainActor
+    init(
+        sessionState: AppSessionViewState,
+        accountDeletionConfirmation: MainTabAccountDeletionConfirmation
+    ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
+        _accountDeletionConfirmation = ObservedObject(wrappedValue: accountDeletionConfirmation)
         let coordinator = AnalysisSessionCoordinator()
         let flow = HomeAnalysisFlow()
         let recordingFlow = RecordingFlow()
@@ -150,7 +165,9 @@ struct MainTabView: View {
                                     onRecordingTips: startProfileRecording,
                                     onLogout: performLogout,
                                     onRequestDeleteAccount: {
-                                        showsAccountDeletionConfirmation = true
+                                        accountDeletionConfirmation.present(
+                                            identity: sessionState.currentIdentity
+                                        )
                                     }
                                 )
                                 .navigationDestination(for: ProfileRoute.self) { route in
@@ -167,7 +184,7 @@ struct MainTabView: View {
                             selectedTab: selectedTab,
                             homePathIsEmpty: flow.path.isEmpty,
                             profilePathIsEmpty: profilePath.isEmpty,
-                            isPresented: showsAccountDeletionConfirmation
+                            isPresented: accountDeletionConfirmation.isPresented
                         ) {
                             tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
                         }
@@ -196,14 +213,14 @@ struct MainTabView: View {
                 }
             }
             .blur(
-                radius: showsAccountDeletionConfirmation
+                radius: accountDeletionConfirmation.isPresented
                     ? ClipDeleteConfirmationLayout.backgroundBlurRadius
                     : 0
             )
-            .allowsHitTesting(!showsAccountDeletionConfirmation)
-            .accessibilityHidden(showsAccountDeletionConfirmation)
+            .allowsHitTesting(!accountDeletionConfirmation.isPresented)
+            .accessibilityHidden(accountDeletionConfirmation.isPresented)
 
-            if showsAccountDeletionConfirmation {
+            if accountDeletionConfirmation.isPresented {
                 ZStack {
                     Color.black
                         .opacity(ClipDeleteConfirmationLayout.backdropOpacity)
@@ -214,17 +231,15 @@ struct MainTabView: View {
                         message: ProfileView.Copy.deleteConfirmationMessage,
                         confirmTitle: ProfileView.Copy.deleteConfirmationAction,
                         onConfirm: {
-                            MainTabAccountDeletionConfirmation.confirm(
-                                isPresented: &showsAccountDeletionConfirmation,
+                            accountDeletionConfirmation.confirm(
+                                currentIdentity: sessionState.currentIdentity,
                                 isDeletingAccount: sessionState.isDeletingAccount
                             ) {
                                 Task { @MainActor in await performDeleteAccount() }
                             }
                         },
                         onCancel: {
-                            MainTabAccountDeletionConfirmation.cancel(
-                                isPresented: &showsAccountDeletionConfirmation
-                            )
+                            accountDeletionConfirmation.cancel()
                         }
                     )
                     .transition(
@@ -238,7 +253,7 @@ struct MainTabView: View {
         }
         .animation(
             .easeInOut(duration: ClipDeleteConfirmationLayout.animationDuration),
-            value: showsAccountDeletionConfirmation
+            value: accountDeletionConfirmation.isPresented
         )
     }
 
@@ -839,7 +854,40 @@ enum MainTabOrientationPolicy {
     }
 }
 
-enum MainTabAccountDeletionConfirmation {
+@MainActor
+final class MainTabAccountDeletionConfirmation: ObservableObject {
+    @Published private(set) var presentedIdentity: UserSessionIdentity?
+
+    var isPresented: Bool { presentedIdentity != nil }
+
+    func present(identity: UserSessionIdentity?) {
+        presentedIdentity = identity
+    }
+
+    func cancel() {
+        presentedIdentity = nil
+    }
+
+    func identityDidChange(to identity: UserSessionIdentity?) {
+        guard presentedIdentity != identity else { return }
+        cancel()
+    }
+
+    func confirm(
+        currentIdentity: UserSessionIdentity?,
+        isDeletingAccount: Bool,
+        onDelete: () -> Void
+    ) {
+        guard let presentedIdentity,
+              presentedIdentity == currentIdentity else {
+            cancel()
+            return
+        }
+        cancel()
+        guard !isDeletingAccount else { return }
+        onDelete()
+    }
+
     static func shouldShowTabBar(
         selectedTab: MainTabView.Tab,
         homePathIsEmpty: Bool,
@@ -853,21 +901,6 @@ enum MainTabAccountDeletionConfirmation {
         )
     }
 
-    static func cancel(isPresented: inout Bool) {
-        isPresented = false
-    }
-
-    static func confirm(
-        isPresented: inout Bool,
-        isDeletingAccount: Bool,
-        onDismiss: () -> Void = {},
-        onDelete: () -> Void
-    ) {
-        guard isPresented, !isDeletingAccount else { return }
-        isPresented = false
-        onDismiss()
-        onDelete()
-    }
 }
 
 private struct ProfileRootView: View {
