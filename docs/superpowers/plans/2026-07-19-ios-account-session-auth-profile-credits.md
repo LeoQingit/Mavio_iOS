@@ -474,11 +474,14 @@ git commit -m "feat: add combined Apple account entry"
 - Create: `MavioTests/AccountAdmissionTests.swift`
 - Modify: `Mavio/Design/MavioUI.swift`
 - Modify: `Mavio/App/AppSessionViewState.swift`
+- Modify: `Mavio/App/ContentView.swift`
 - Modify: `Mavio/App/MainTabView.swift`
 - Modify: `Mavio/App/HomeView.swift`
+- Modify: `Mavio/Domain/CurrentUserSnapshot.swift`
 - Modify: `Mavio/Features/Analysis/AnalysisSessionCoordinator.swift`
 - Modify: `Mavio/Features/Recording/RecordingFlow.swift`
 - Modify: `MavioTests/AnalysisSessionCoordinatorTests.swift`
+- Modify: `MavioTests/AppSessionViewStateTests.swift`
 - Modify: `MavioTests/MavioUITests.swift`
 
 - [ ] **Step 1: Import the exact supplied avatar slices.** Copy, without resampling, the 48/96/144 pixel PNGs from `/Users/leoqin/Downloads/Component 21_slices/Component 21.png`, `Component 21@2x.png`, and `Component 21@3x.png` into one `avatar_default.imageset`; add a standard universal 1x/2x/3x `Contents.json` and `MavioUI.Assets.avatarDefault`.
@@ -532,10 +535,12 @@ Expected dimensions: 48x48, 96x96, 144x144. Expected static-account-value matche
 
 ```bash
 git add Mavio/Assets.xcassets/avatar_default.imageset Mavio/Design/MavioUI.swift \
-  Mavio/App/AppSessionViewState.swift Mavio/App/MainTabView.swift Mavio/App/HomeView.swift \
+  Mavio/App/AppSessionViewState.swift Mavio/App/ContentView.swift \
+  Mavio/App/MainTabView.swift Mavio/App/HomeView.swift Mavio/Domain/CurrentUserSnapshot.swift \
   Mavio/Features/Analysis/AnalysisSessionCoordinator.swift Mavio/Features/Recording/RecordingFlow.swift \
   MavioTests/CurrentUserPresentationTests.swift MavioTests/AccountAdmissionTests.swift \
-  MavioTests/AnalysisSessionCoordinatorTests.swift MavioTests/MavioUITests.swift
+  MavioTests/AnalysisSessionCoordinatorTests.swift MavioTests/AppSessionViewStateTests.swift \
+  MavioTests/MavioUITests.swift
 git commit -m "feat: show real account profile state"
 ```
 
