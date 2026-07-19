@@ -439,11 +439,10 @@ final class MavioUITests: XCTestCase {
         XCTAssertGreaterThan(try opaqueBlackPixelCount(in: image), 0)
     }
 
-    func testLoginRegistrationMetricsMatchDesignSpec() {
+    func testLoginRegistrationMetricsMatchDesignSpec() throws {
         XCTAssertEqual(LoginRegistrationView.Metrics.buttonHorizontalPadding, 24)
         XCTAssertEqual(LoginRegistrationView.Metrics.buttonHeight, 56)
         XCTAssertEqual(LoginRegistrationView.Metrics.buttonCornerRadius, 30)
-        XCTAssertEqual(LoginRegistrationView.Metrics.loginButtonBottomPadding, 26)
         XCTAssertEqual(LoginRegistrationView.Metrics.signupButtonBottomPadding, 16)
         XCTAssertEqual(LoginRegistrationView.Metrics.textHorizontalPadding, 32)
         XCTAssertEqual(LoginRegistrationView.Metrics.subtitleLineSpacing, 4)
@@ -455,12 +454,25 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowYOffset, 10)
         XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowRadius, 32)
         XCTAssertEqual(LoginRegistrationView.Metrics.orHeight, 16)
-        XCTAssertEqual(LoginRegistrationView.Metrics.orBottomPadding, 16)
+        XCTAssertEqual(LoginRegistrationView.Metrics.orVerticalSpacing, 16)
+        XCTAssertEqual(LoginRegistrationView.Metrics.orDividerTextSpacing, 9)
+        XCTAssertEqual(LoginRegistrationView.Metrics.orDividerHeight, 1)
+        XCTAssertEqual(LoginRegistrationView.Metrics.orDividerOpacity, 0.05)
         XCTAssertEqual(LoginRegistrationView.Metrics.appleButtonHeight, 56)
+        XCTAssertEqual(LoginRegistrationView.Metrics.appleButtonBottomPadding, 26)
         XCTAssertEqual(LoginRegistrationView.Metrics.appleButtonCornerRadius, 32)
         XCTAssertEqual(LoginRegistrationView.Metrics.appleIconSize, 16)
         XCTAssertEqual(LoginRegistrationView.Metrics.appleIconTextSpacing, 12)
         XCTAssertEqual(LoginRegistrationView.Metrics.buttonWidth(in: 375), 327)
+
+        let source = try source(at: "Mavio/App/LoginRegistrationView.swift")
+        XCTAssertTrue(source.contains("HStack(spacing: Metrics.orDividerTextSpacing)"))
+        XCTAssertTrue(source.contains(".fill(MavioUI.Colors.textPrimary.opacity(Metrics.orDividerOpacity))"))
+        XCTAssertEqual(
+            source.components(separatedBy: ".padding(.bottom, Metrics.orVerticalSpacing)").count - 1,
+            2
+        )
+        XCTAssertTrue(source.contains(".padding(.bottom, Metrics.appleButtonBottomPadding)"))
     }
 
     @MainActor

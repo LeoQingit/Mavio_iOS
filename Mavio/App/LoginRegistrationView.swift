@@ -5,7 +5,6 @@ struct LoginRegistrationView: View {
         static let buttonHorizontalPadding: CGFloat = 24
         static let buttonHeight: CGFloat = 56
         static let buttonCornerRadius: CGFloat = 30
-        static let loginButtonBottomPadding: CGFloat = 26
         static let signupButtonBottomPadding: CGFloat = 16
         static let textHorizontalPadding: CGFloat = 32
         static let subtitleLineSpacing: CGFloat = 4
@@ -17,8 +16,12 @@ struct LoginRegistrationView: View {
         static let signupShadowYOffset: CGFloat = 10
         static let signupShadowRadius: CGFloat = 32
         static let orHeight: CGFloat = 16
-        static let orBottomPadding: CGFloat = 16
+        static let orVerticalSpacing: CGFloat = 16
+        static let orDividerTextSpacing: CGFloat = 9
+        static let orDividerHeight: CGFloat = 1
+        static let orDividerOpacity = 0.05
         static let appleButtonHeight: CGFloat = 56
+        static let appleButtonBottomPadding: CGFloat = 26
         static let appleButtonCornerRadius: CGFloat = 32
         static let appleIconSize: CGFloat = 16
         static let appleIconTextSpacing: CGFloat = 12
@@ -93,14 +96,21 @@ struct LoginRegistrationView: View {
                         .buttonStyle(.plain)
                         .padding(.trailing, Metrics.buttonHorizontalPadding)
                         .padding(.leading, Metrics.buttonHorizontalPadding)
-                        .padding(.bottom, Metrics.loginButtonBottomPadding)
+                        .padding(.bottom, Metrics.orVerticalSpacing)
 
-                        Text(Copy.or)
-                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
-                            .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: Metrics.orHeight)
-                            .padding(.bottom, Metrics.orBottomPadding)
+                        HStack(spacing: Metrics.orDividerTextSpacing) {
+                            orDivider
+
+                            Text(Copy.or)
+                                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
+                                .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
+
+                            orDivider
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: Metrics.orHeight)
+                        .padding(.horizontal, Metrics.buttonHorizontalPadding)
+                        .padding(.bottom, Metrics.orVerticalSpacing)
 
                         Button(action: onApple) {
                             HStack(spacing: Metrics.appleIconTextSpacing) {
@@ -130,7 +140,7 @@ struct LoginRegistrationView: View {
                         .buttonStyle(.plain)
                         .disabled(appleIsSubmitting)
                         .padding(.horizontal, Metrics.buttonHorizontalPadding)
-                        .padding(.bottom, Metrics.loginButtonBottomPadding)
+                        .padding(.bottom, Metrics.appleButtonBottomPadding)
                     }
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: geometry.size.height, alignment: .bottomLeading)
@@ -138,6 +148,12 @@ struct LoginRegistrationView: View {
                 .scrollIndicators(.hidden)
             }
         }
+    }
+
+    private var orDivider: some View {
+        Rectangle()
+            .fill(MavioUI.Colors.textPrimary.opacity(Metrics.orDividerOpacity))
+            .frame(height: Metrics.orDividerHeight)
     }
 
     private var gradientTitle: some View {
