@@ -3,27 +3,27 @@ import CoreGraphics
 @testable import Mavio
 
 final class CreditsNoticeBannerTests: XCTestCase {
-    func testCreditsPresentationSkipsProfileCreditsAndExistingPresentation() {
-        XCTAssertTrue(MainTabView.shouldPresentCredits(
+    func testCreditsNoticePresentsFromHomeAndPushesFromProfileWithoutDuplicates() {
+        XCTAssertEqual(MainTabView.creditsNoticeDestination(
             selectedTab: .home,
             profilePath: [],
             isPresented: false
-        ))
-        XCTAssertTrue(MainTabView.shouldPresentCredits(
+        ), .present)
+        XCTAssertEqual(MainTabView.creditsNoticeDestination(
             selectedTab: .profile,
             profilePath: [],
             isPresented: false
-        ))
-        XCTAssertFalse(MainTabView.shouldPresentCredits(
+        ), .pushProfile)
+        XCTAssertEqual(MainTabView.creditsNoticeDestination(
             selectedTab: .profile,
             profilePath: [.credits],
             isPresented: false
-        ))
-        XCTAssertFalse(MainTabView.shouldPresentCredits(
+        ), .none)
+        XCTAssertEqual(MainTabView.creditsNoticeDestination(
             selectedTab: .home,
             profilePath: [],
             isPresented: true
-        ))
+        ), .none)
     }
 
     @MainActor
@@ -119,7 +119,7 @@ final class CreditsNoticeBannerTests: XCTestCase {
         XCTAssertTrue(overlaySource.contains(".ignoresSafeArea()"))
     }
 
-    func testHomeAndBannerEntriesUseTheSharedCreditsPresentation() throws {
+    func testHomeUsesPresentationWhileBannerUsesContextualDestination() throws {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -137,6 +137,7 @@ final class CreditsNoticeBannerTests: XCTestCase {
         XCTAssertTrue(mainTabSource.contains("onCredits: presentCreditsIfNeeded"))
         XCTAssertTrue(mainTabSource.contains(".fullScreenCover(isPresented: $creditsIsPresented)"))
         XCTAssertTrue(mainTabSource.contains(".onChange(of: creditsNoticePresentationRequestGeneration)"))
+        XCTAssertTrue(mainTabSource.contains("openCreditsFromNotice()"))
         XCTAssertFalse(homeFlowSource.contains("func showCredits()"))
         XCTAssertFalse(homeFlowSource.contains("case credits"))
     }

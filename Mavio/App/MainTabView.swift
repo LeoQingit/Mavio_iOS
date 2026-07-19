@@ -32,6 +32,12 @@ struct MainTabView: View {
         case profile
     }
 
+    enum CreditsNoticeDestination: Equatable {
+        case none
+        case present
+        case pushProfile
+    }
+
     @State private var selectedTab: Tab = .home
     @ObservedObject private var sessionState: AppSessionViewState
     @State private var coordinator = AnalysisSessionCoordinator()
@@ -59,13 +65,18 @@ struct MainTabView: View {
         }
     }
 
-    static func shouldPresentCredits(
+    static func creditsNoticeDestination(
         selectedTab: Tab,
         profilePath: [ProfileRoute],
         isPresented: Bool
-    ) -> Bool {
-        guard !isPresented else { return false }
-        return selectedTab != .profile || profilePath.last != .credits
+    ) -> CreditsNoticeDestination {
+        guard !isPresented else { return .none }
+        switch selectedTab {
+        case .home:
+            return .present
+        case .profile:
+            return profilePath.last == .credits ? .none : .pushProfile
+        }
     }
 
     @MainActor
@@ -320,7 +331,7 @@ struct MainTabView: View {
             accountActionGeneration &+= 1
         }
         .onChange(of: creditsNoticePresentationRequestGeneration) {
-            presentCreditsIfNeeded()
+            openCreditsFromNotice()
         }
     }
 
@@ -409,12 +420,23 @@ struct MainTabView: View {
     }
 
     private func presentCreditsIfNeeded() {
-        guard Self.shouldPresentCredits(
+        guard !creditsIsPresented else { return }
+        creditsIsPresented = true
+    }
+
+    private func openCreditsFromNotice() {
+        switch Self.creditsNoticeDestination(
             selectedTab: selectedTab,
             profilePath: profilePath,
             isPresented: creditsIsPresented
-        ) else { return }
-        creditsIsPresented = true
+        ) {
+        case .none:
+            break
+        case .present:
+            creditsIsPresented = true
+        case .pushProfile:
+            profilePath.append(.credits)
+        }
     }
 
     private func recordCurrentLandscapeOrientation() {
