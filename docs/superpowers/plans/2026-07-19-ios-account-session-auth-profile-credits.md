@@ -257,10 +257,10 @@ git commit -m "feat: restore authenticated account state optimistically"
 **Narrow Adapter:** Use a closure-backed `AuthenticationNetworkAdapter` value for `beginAuthSessionCommit`, `signIn`, `requestCode`, `resetPassword`, durable JWT commit, and uncommitted-session revoke. Production closures call existing MavioNetwork endpoints; tests inject deterministic closures. Do not define a one-implementation protocol.
 
 ```swift
-let beginAuthSessionCommit: @Sendable () async -> UInt64
+let beginAuthSessionCommit: @Sendable () async throws -> UInt64
 ```
 
-Keep the existing facade's reserved generation `0` cancellation convention; tests inject this closure to verify admission-before-request ordering.
+Production uses the throwing admission facade so credential-retirement integrity failures remain distinguishable from cancellation. Keep reserved generation `0` as the nonthrowing cancellation value for injected tests and legacy callers; tests inject this closure to verify admission-before-request ordering.
 
 - [ ] **Step 1: Write auth-support RED tests.** Cover required/email validation only, lowercase 64-character SHA-256 output, no hashing before submit, stable mapping of the backend codes/statuses actually exercised by the contract, offline copy, 429 detail parsing, and the exact unknown fallback `Something went wrong. Please try again.`. Assert no result uses backend `msg` or raw `detail` as user-visible text.
 
