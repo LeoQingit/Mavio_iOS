@@ -1,6 +1,14 @@
 import SwiftUI
 
 enum MavioUI {
+    enum Layout {
+        static let topContentEdge: CGFloat = 68
+
+        static func topPadding(safeAreaTop: CGFloat) -> CGFloat {
+            max(topContentEdge - safeAreaTop, 0)
+        }
+    }
+
     enum Assets {
         static let loginRegistrationBackground = "login_registration_background"
         static let launchVolosophyLogo = "launch_volosophy_logo"
@@ -29,9 +37,13 @@ enum MavioUI {
         static let iconAnalysisStepPreparing = "icon_analysis_step_preparing"
         static let iconAnalysisStepComplete = "icon_analysis_step_complete"
         static let iconAnalysisStepDetectingBallHits = "icon_analysis_step_detecting_ball_hits"
+        static let iconAnalysisStepDetectingBallHitsComplete = "icon_analysis_step_detecting_ball_hits_complete"
         static let iconAnalysisStepCreatingClips = "icon_analysis_step_creating_clips"
+        static let iconAnalysisStepCreatingClipsComplete = "icon_analysis_step_creating_clips_complete"
         static let iconAnalysisStepGeneratingSummary = "icon_analysis_step_generating_summary"
+        static let iconAnalysisStepGeneratingSummaryComplete = "icon_analysis_step_generating_summary_complete"
         static let iconAnalysisStepFinalizingResults = "icon_analysis_step_finalizing_results"
+        static let iconAnalysisStepFinalizingResultsComplete = "icon_analysis_step_finalizing_results_complete"
         static let iconSummaryReviewClips = "icon_summary_review_clips"
         static let iconSummaryPeakIntensity = "icon_summary_peak_intensity"
         static let iconTabHomeSelected = "icon_tab_home_selected"

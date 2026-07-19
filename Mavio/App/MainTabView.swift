@@ -623,7 +623,6 @@ struct ProfileView: View {
 
     enum Metrics {
         static let horizontalPadding: CGFloat = 24
-        static let headerTopPadding: CGFloat = 24
         static let avatarOuterSize: CGFloat = 48
         static let avatarInnerSize: CGFloat = 40
         static let avatarStrokeWidth: CGFloat = 1
@@ -708,7 +707,10 @@ struct ProfileView: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
                     header
-                        .padding(.top, Metrics.headerTopPadding)
+                        .padding(
+                            .top,
+                            MavioUI.Layout.topPadding(safeAreaTop: geometry.safeAreaInsets.top)
+                        )
 
                     statsCard
                         .padding(.top, Metrics.statsTopPadding)

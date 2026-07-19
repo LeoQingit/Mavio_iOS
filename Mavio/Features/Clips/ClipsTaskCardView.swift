@@ -16,7 +16,8 @@ enum ClipsTaskFeedbackLayout {
     static let trailingInset: CGFloat = 16
     static let closeHitSize: CGFloat = 18
     static let retryHitSize: CGFloat = 22
-    static let actionVisualSize: CGFloat = 16
+    static let closeVisualSize: CGFloat = 16
+    static let retryVisualSize: CGFloat = 16
     static let closeAssetName = MavioUI.Assets.iconClipCancel
     static let retryAssetName = MavioUI.Assets.iconRetry
 
@@ -42,23 +43,26 @@ enum ClipsTaskFeedbackLayout {
             0
         }
     }
+
+    static func showsProgress(for phase: ClipsTaskCardState.Phase) -> Bool {
+        switch phase {
+        case .active, .failed:
+            true
+        }
+    }
 }
 
 struct ClipsTaskCardView<Thumbnail: View>: View {
     let card: ClipsTaskCardState
     let visibility: ClipsTaskFeedbackVisibility
-    let contentTransition: ClipsTaskCardContentTransition
     let thumbnail: (ClipTaskItem) -> Thumbnail
     let onCloseActive: () -> Void
     let onRetryFailed: () -> Void
     let onCloseFailed: () -> Void
-    @State private var renderedCard: ClipsTaskCardState
-    @State private var previousCard: ClipsTaskCardState?
 
     init(
         card: ClipsTaskCardState,
         visibility: ClipsTaskFeedbackVisibility,
-        contentTransition: ClipsTaskCardContentTransition,
         @ViewBuilder thumbnail: @escaping (ClipTaskItem) -> Thumbnail,
         onCloseActive: @escaping () -> Void,
         onRetryFailed: @escaping () -> Void,
@@ -66,23 +70,20 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
     ) {
         self.card = card
         self.visibility = visibility
-        self.contentTransition = contentTransition
         self.thumbnail = thumbnail
         self.onCloseActive = onCloseActive
         self.onRetryFailed = onRetryFailed
         self.onCloseFailed = onCloseFailed
-        _renderedCard = State(initialValue: card)
     }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if let previousCard {
-                content(for: previousCard)
-                    .opacity(contentTransition == .crossfading ? 1 : 0)
-            }
+            identityContent(for: card)
+                .id([card.batch.id, card.item.clipID])
+                .transition(.opacity)
 
-            content(for: renderedCard)
-                .opacity(contentTransition == .crossfading && previousCard != nil ? 0 : 1)
+            progressBar(for: card)
+                .id(card.batch.id)
 
             actions
         }
@@ -95,14 +96,10 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
         }
         .opacity(ClipsTaskFeedbackLayout.opacity(for: visibility))
         .animation(.easeInOut(duration: 0.2), value: visibility)
-        .animation(.easeInOut(duration: 0.1), value: contentTransition)
-        .onChange(of: card) { _, nextCard in
-            previousCard = renderedCard
-            renderedCard = nextCard
-        }
+        .animation(.easeInOut(duration: 0.1), value: card.item.clipID)
     }
 
-    private func content(for card: ClipsTaskCardState) -> some View {
+    private func identityContent(for card: ClipsTaskCardState) -> some View {
         GeometryReader { geometry in
             let actionWidth = card.phase == .failed
                 ? ClipsTaskFeedbackLayout.retryHitSize
@@ -114,13 +111,6 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
                 0,
                 geometry.size.width - ClipsTaskFeedbackLayout.contentLeading - actionWidth
             )
-            let trackWidth = max(
-                0,
-                geometry.size.width
-                    - ClipsTaskFeedbackLayout.contentLeading
-                    - ClipsTaskFeedbackLayout.trailingInset
-            )
-
             ZStack(alignment: .topLeading) {
                 thumbnail(card.item)
                     .frame(
@@ -152,21 +142,34 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
                     y: ClipsTaskFeedbackLayout.contentTop
                 )
 
-                if card.phase == .active {
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(ClipsTaskFeedbackLayout.progressTrack)
+            }
+        }
+    }
 
-                        Capsule()
-                            .fill(ClipsTaskFeedbackLayout.progressFill)
-                            .frame(width: trackWidth * min(max(card.progress, 0), 1))
-                    }
-                    .frame(width: trackWidth, height: ClipsTaskFeedbackLayout.progressHeight)
-                    .offset(
-                        x: ClipsTaskFeedbackLayout.contentLeading,
-                        y: ClipsTaskFeedbackLayout.progressTop
-                    )
+    private func progressBar(for card: ClipsTaskCardState) -> some View {
+        GeometryReader { geometry in
+            let trackWidth = max(
+                0,
+                geometry.size.width
+                    - ClipsTaskFeedbackLayout.contentLeading
+                    - ClipsTaskFeedbackLayout.trailingInset
+            )
+
+            if ClipsTaskFeedbackLayout.showsProgress(for: card.phase) {
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(ClipsTaskFeedbackLayout.progressTrack)
+
+                    Capsule()
+                        .fill(ClipsTaskFeedbackLayout.progressFill)
+                        .frame(width: trackWidth * min(max(card.progress, 0), 1))
                 }
+                .frame(width: trackWidth, height: ClipsTaskFeedbackLayout.progressHeight)
+                .offset(
+                    x: ClipsTaskFeedbackLayout.contentLeading,
+                    y: ClipsTaskFeedbackLayout.progressTop
+                )
+                .animation(.linear(duration: 0.1), value: card.progress)
             }
         }
     }
@@ -175,7 +178,10 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
     private var actions: some View {
         ZStack(alignment: .topTrailing) {
             Button(action: card.phase == .active ? onCloseActive : onCloseFailed) {
-                taskActionImage(named: ClipsTaskFeedbackLayout.closeAssetName)
+                taskActionImage(
+                    named: ClipsTaskFeedbackLayout.closeAssetName,
+                    visualSize: ClipsTaskFeedbackLayout.closeVisualSize
+                )
                     .frame(
                         width: ClipsTaskFeedbackLayout.closeHitSize,
                         height: ClipsTaskFeedbackLayout.closeHitSize
@@ -188,7 +194,10 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
 
             if card.phase == .failed {
                 Button(action: onRetryFailed) {
-                    taskActionImage(named: ClipsTaskFeedbackLayout.retryAssetName)
+                    taskActionImage(
+                        named: ClipsTaskFeedbackLayout.retryAssetName,
+                        visualSize: ClipsTaskFeedbackLayout.retryVisualSize
+                    )
                         .frame(
                             width: ClipsTaskFeedbackLayout.retryHitSize,
                             height: ClipsTaskFeedbackLayout.retryHitSize
@@ -212,14 +221,14 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
         )
     }
 
-    private func taskActionImage(named assetName: String) -> some View {
+    private func taskActionImage(named assetName: String, visualSize: CGFloat) -> some View {
         Image(assetName)
             .renderingMode(.original)
             .resizable()
             .scaledToFit()
             .frame(
-                width: ClipsTaskFeedbackLayout.actionVisualSize,
-                height: ClipsTaskFeedbackLayout.actionVisualSize
+                width: visualSize,
+                height: visualSize
             )
     }
 }
@@ -258,7 +267,6 @@ struct ClipsTaskFeedbackOverlay<Thumbnail: View>: View {
                     ClipsTaskCardView(
                         card: card,
                         visibility: presenter.cardVisibility,
-                        contentTransition: presenter.cardContentTransition,
                         thumbnail: thumbnail,
                         onCloseActive: onCloseActive,
                         onRetryFailed: onRetryFailed,

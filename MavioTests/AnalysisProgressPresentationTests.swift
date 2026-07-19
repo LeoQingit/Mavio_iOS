@@ -125,6 +125,62 @@ final class AnalysisProgressPresentationTests: XCTestCase {
         )
     }
 
+    func testStageLeadingIconsSwitchOnlyWhenTheirStatusCompletes() {
+        let defaultIcons = [
+            MavioUI.Assets.iconAnalysisStepPreparing,
+            MavioUI.Assets.iconAnalysisStepDetectingBallHits,
+            MavioUI.Assets.iconAnalysisStepCreatingClips,
+            MavioUI.Assets.iconAnalysisStepGeneratingSummary,
+            MavioUI.Assets.iconAnalysisStepFinalizingResults
+        ]
+        let completedIcons = [
+            MavioUI.Assets.iconAnalysisStepPreparing,
+            MavioUI.Assets.iconAnalysisStepDetectingBallHitsComplete,
+            MavioUI.Assets.iconAnalysisStepCreatingClipsComplete,
+            MavioUI.Assets.iconAnalysisStepGeneratingSummaryComplete,
+            MavioUI.Assets.iconAnalysisStepFinalizingResultsComplete
+        ]
+
+        for index in defaultIcons.indices {
+            XCTAssertEqual(
+                AnalysisStageList.leadingIconName(at: index, for: .inactive),
+                defaultIcons[index]
+            )
+            XCTAssertEqual(
+                AnalysisStageList.leadingIconName(at: index, for: .completed),
+                completedIcons[index]
+            )
+        }
+
+        let nonCompletedStates: [AnalysisProgressPresentation.StageState] = [
+            .inactive,
+            .loading,
+            .failed
+        ]
+        for state in nonCompletedStates {
+            XCTAssertEqual(
+                AnalysisStageList.leadingIconName(at: 0, for: state),
+                MavioUI.Assets.iconAnalysisStepPreparing
+            )
+            XCTAssertTrue(AnalysisStageList.leadingIconUsesTemplate(at: 0, for: state))
+        }
+        XCTAssertEqual(
+            AnalysisStageList.leadingIconName(at: 0, for: .completed),
+            MavioUI.Assets.iconAnalysisStepPreparing
+        )
+        XCTAssertFalse(AnalysisStageList.leadingIconUsesTemplate(at: 0, for: .completed))
+        for index in 1..<defaultIcons.count {
+            for state in nonCompletedStates {
+                XCTAssertEqual(
+                    AnalysisStageList.leadingIconName(at: index, for: state),
+                    defaultIcons[index]
+                )
+                XCTAssertFalse(AnalysisStageList.leadingIconUsesTemplate(at: index, for: state))
+            }
+            XCTAssertFalse(AnalysisStageList.leadingIconUsesTemplate(at: index, for: .completed))
+        }
+    }
+
     func testOnlyPhotoAssetRetryWithDeniedPermissionRequiresAlert() {
         XCTAssertTrue(
             AnalysisProgressPresentation.requiresPhotosPermissionForRetry(
@@ -152,7 +208,7 @@ final class AnalysisProgressPresentationTests: XCTestCase {
         XCTAssertTrue(AnalysisProgressRing.shouldShowProgressDot(for: 1))
         XCTAssertFalse(AnalysisProgressRing.shouldShowProgressArc(for: 0))
         XCTAssertTrue(AnalysisProgressRing.shouldShowProgressArc(for: 0.001))
-        XCTAssertEqual(AnalysisProgressRing.progressCenterlineRadius(for: 210), 99)
+        XCTAssertEqual(AnalysisProgressRing.progressCenterlineRadius(for: 210), 105)
     }
 
     func testRingUsesOneClampedValueForAllRenderedProgress() {

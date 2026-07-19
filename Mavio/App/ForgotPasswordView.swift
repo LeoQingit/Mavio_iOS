@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ForgotPasswordView: View {
     enum Metrics {
-        static let backButtonTopPadding: CGFloat = LoginView.Metrics.backButtonTopPadding
         static let backButtonLeading: CGFloat = LoginView.Metrics.backButtonLeading
         static let backButtonSize: CGFloat = LoginView.Metrics.backButtonSize
         static let backIconSize: CGFloat = LoginView.Metrics.backIconSize
@@ -37,7 +36,10 @@ struct ForgotPasswordView: View {
 
                 VStack(alignment: .leading, spacing: 0) {
                     backButton
-                        .padding(.top, geometry.safeAreaInsets.top + Metrics.backButtonTopPadding)
+                        .padding(
+                            .top,
+                            MavioUI.Layout.topPadding(safeAreaTop: geometry.safeAreaInsets.top)
+                        )
                         .padding(.leading, Metrics.backButtonLeading)
 
                     Text(Copy.title)

@@ -2,7 +2,6 @@ import SwiftUI
 
 struct LoginView: View {
     enum Metrics {
-        static let backButtonTopPadding: CGFloat = 24
         static let backButtonLeading: CGFloat = 32
         static let backButtonSize: CGFloat = 44
         static let backIconSize: CGFloat = 18
@@ -50,7 +49,10 @@ struct LoginView: View {
 
                 VStack(alignment: .leading, spacing: 0) {
                     backButton
-                        .padding(.top, geometry.safeAreaInsets.top + Metrics.backButtonTopPadding)
+                        .padding(
+                            .top,
+                            MavioUI.Layout.topPadding(safeAreaTop: geometry.safeAreaInsets.top)
+                        )
                         .padding(.leading, Metrics.backButtonLeading)
 
                     Text(Copy.title)

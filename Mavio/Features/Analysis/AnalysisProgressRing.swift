@@ -18,7 +18,7 @@ struct AnalysisProgressRing: View {
     }
 
     static func progressCenterlineRadius(for diameter: CGFloat) -> CGFloat {
-        max((diameter - lineWidth) / 2, 0)
+        max(diameter / 2, 0)
     }
 
     static func renderedProgress(for fraction: Double) -> RenderedProgress {
