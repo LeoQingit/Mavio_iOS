@@ -5,6 +5,23 @@ import XCTest
 
 @MainActor
 final class ClipDeleteConfirmationTests: XCTestCase {
+    func testDestructiveConfirmationCarriesCallerProvidedCopy() {
+        let confirmation = DestructiveConfirmationView(
+            title: "Delete Account?",
+            message: "This permanently deletes your account and app-owned account data.",
+            confirmTitle: "Delete",
+            onConfirm: {},
+            onCancel: {}
+        )
+
+        XCTAssertEqual(confirmation.title, "Delete Account?")
+        XCTAssertEqual(
+            confirmation.message,
+            "This permanently deletes your account and app-owned account data."
+        )
+        XCTAssertEqual(confirmation.confirmTitle, "Delete")
+    }
+
     func testDeletionRequestUsesSingularCopyForSingleAndOneItemBulkRequests() {
         let id = UUID()
 

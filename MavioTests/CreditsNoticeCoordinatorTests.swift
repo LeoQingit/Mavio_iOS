@@ -162,6 +162,25 @@ final class CreditsNoticeCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testAccountDeletionConfirmationBlockerDefersNoticeUntilDismissed() async {
+        let clock = CreditsNoticeManualClock()
+        let fetch = CreditsNoticeFetchProbe()
+        let coordinator = makeCoordinator(clock: clock, fetch: fetch)
+        let identity = UserSessionIdentity(userID: "player", generation: 1)
+
+        coordinator.setBlocker(.accountDeletionConfirmation, isBlocked: true)
+        coordinator.setSceneActivity(.active)
+        coordinator.setIdentity(identity)
+        await fetch.waitForInvocationCount(1)
+        await fetch.succeed(with: CreditNoticeView(id: "deferred", detail: "Deferred"))
+        await coordinator.waitForFetchForTesting()
+
+        XCTAssertNil(coordinator.banner)
+        coordinator.setBlocker(.accountDeletionConfirmation, isBlocked: false)
+        XCTAssertEqual(coordinator.banner?.id, "deferred")
+    }
+
+    @MainActor
     func testMarkReadAndRefreshStartOnlyAfterBannerIsFullyVisible() async {
         let clock = CreditsNoticeManualClock()
         let fetch = CreditsNoticeFetchProbe()

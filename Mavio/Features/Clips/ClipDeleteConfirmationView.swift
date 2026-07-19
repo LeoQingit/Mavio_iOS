@@ -52,14 +52,17 @@ enum ClipDeleteConfirmationLayout {
     )
 }
 
-struct ClipDeleteConfirmationView: View {
-    let request: ClipDeletionRequest
-    let onDelete: () -> Void
+struct DestructiveConfirmationView: View {
+    let title: String
+    let message: String
+    let confirmTitle: String
+    let onConfirm: () -> Void
     let onCancel: () -> Void
+    @AccessibilityFocusState private var isTitleFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(request.title)
+            Text(title)
                 .font(
                     MavioUI.Typography.inter(
                         ClipDeleteConfirmationLayout.titleFontSize,
@@ -73,8 +76,11 @@ struct ClipDeleteConfirmationView: View {
                     height: ClipDeleteConfirmationLayout.titleHeight
                 )
                 .padding(.top, ClipDeleteConfirmationLayout.contentInset)
+                .accessibilityHeading(.h1)
+                .accessibilityFocused($isTitleFocused)
+                .accessibilityIdentifier("mavio.destructive-confirmation.title")
 
-            Text(request.message)
+            Text(message)
                 .font(MavioUI.Typography.inter(ClipDeleteConfirmationLayout.messageFontSize))
                 .foregroundStyle(ClipDeleteConfirmationLayout.secondaryLabel)
                 .multilineTextAlignment(.center)
@@ -86,8 +92,8 @@ struct ClipDeleteConfirmationView: View {
                 )
                 .padding(.top, ClipDeleteConfirmationLayout.titleMessageGap)
 
-            Button(action: onDelete) {
-                Text("Delete")
+            Button(role: .destructive, action: onConfirm) {
+                Text(confirmTitle)
                     .font(
                         MavioUI.Typography.inter(
                             ClipDeleteConfirmationLayout.deleteLabelFontSize,
@@ -99,6 +105,7 @@ struct ClipDeleteConfirmationView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("mavio.destructive-confirmation.confirm")
             .frame(
                 width: ClipDeleteConfirmationLayout.deleteButtonSize.width,
                 height: ClipDeleteConfirmationLayout.deleteButtonSize.height
@@ -146,5 +153,25 @@ struct ClipDeleteConfirmationView: View {
                     lineWidth: ClipDeleteConfirmationLayout.cardBorderWidth
                 )
         }
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, onCancel)
+        .accessibilityIdentifier("mavio.destructive-confirmation.modal")
+        .onAppear { isTitleFocused = true }
+    }
+}
+
+struct ClipDeleteConfirmationView: View {
+    let request: ClipDeletionRequest
+    let onDelete: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        DestructiveConfirmationView(
+            title: request.title,
+            message: request.message,
+            confirmTitle: "Delete",
+            onConfirm: onDelete,
+            onCancel: onCancel
+        )
     }
 }

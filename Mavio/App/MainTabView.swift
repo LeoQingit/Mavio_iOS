@@ -43,6 +43,7 @@ struct MainTabView: View {
     @State private var accountActionGeneration: UInt64 = 0
     @State private var profilePath: [ProfileRoute] = []
     @State private var creditsIsPresented = false
+    @ObservedObject private var accountDeletionConfirmation: MainTabAccountDeletionConfirmation
     private let creditsNoticePresentationRequestGeneration: UInt64
 
     static func shouldShowTabBar(
@@ -77,7 +78,24 @@ struct MainTabView: View {
         sessionState: AppSessionViewState,
         creditsNoticePresentationRequestGeneration: UInt64 = 0
     ) {
+        self.init(
+            sessionState: sessionState,
+            accountDeletionConfirmation: MainTabAccountDeletionConfirmation(),
+            creditsNoticePresentationRequestGeneration:
+                creditsNoticePresentationRequestGeneration
+        )
+    }
+
+    @MainActor
+    init(
+        sessionState: AppSessionViewState,
+        accountDeletionConfirmation: MainTabAccountDeletionConfirmation,
+        creditsNoticePresentationRequestGeneration: UInt64 = 0
+    ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
+        _accountDeletionConfirmation = ObservedObject(
+            wrappedValue: accountDeletionConfirmation
+        )
         self.creditsNoticePresentationRequestGeneration =
             creditsNoticePresentationRequestGeneration
         let coordinator = AnalysisSessionCoordinator()
@@ -119,95 +137,118 @@ struct MainTabView: View {
     }
 
     private var mainContent: some View {
-        ZStack {
-            GeometryReader { geometry in
-                ZStack(alignment: .bottom) {
-                    TabView(selection: $selectedTab) {
-                        NavigationStack(path: $flow.path) {
-                            HomeView(
-                                sessionState: sessionState,
-                                coordinator: coordinator,
-                                flow: flow,
-                                onUpload: startUpload,
-                                onRecord: startHomeRecording,
-                                onCredits: presentCreditsIfNeeded,
-                                onOpenSession: openSession
-                            )
-                            .navigationDestination(for: HomeRoute.self) { route in
-                                switch route {
-                                case .videoPicker:
-                                    VideoPickerView(coordinator: coordinator, flow: flow)
-                                case .analysis(let id):
-                                    UploadAnalysisView(
-                                        sessionID: id,
-                                        coordinator: coordinator,
-                                        flow: flow
-                                    )
-                                case .clips(let id):
-                                    ClipsView(
-                                        sessionID: id,
-                                        coordinator: coordinator,
-                                        flow: flow,
-                                        noticeCoordinator: sessionState.creditsNoticeCoordinator
-                                    )
-                                }
-                            }
-                        }
-                        .tag(Tab.home)
-                        .toolbar(.hidden, for: .tabBar)
-
-                        NavigationStack(path: $profilePath) {
-                            ProfileRootView(
-                                sessionState: sessionState,
-                                coordinator: coordinator,
-                                onRecordingTips: startProfileRecording,
-                                onLogout: performLogout,
-                                onDeleteAccount: performDeleteAccount
-                            )
-                            .navigationDestination(for: ProfileRoute.self) { route in
-                                switch route {
-                                case .credits:
-                                    CreditsView(
-                                        sessionState: sessionState,
-                                        navigationControl: .back
-                                    )
-                                }
-                            }
-                        }
-                        .tag(Tab.profile)
-                        .toolbar(.hidden, for: .tabBar)
-                    }
-                    if Self.shouldShowTabBar(
-                        selectedTab: selectedTab,
-                        homePathIsEmpty: flow.path.isEmpty,
-                        profilePathIsEmpty: profilePath.isEmpty
-                    ) {
-                        tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
-                    }
+        AccountDeletionConfirmationLayer(
+            isPresented: accountDeletionConfirmation.isPresented,
+            onConfirm: {
+                accountDeletionConfirmation.confirm(
+                    currentIdentity: sessionState.currentIdentity,
+                    isDeletingAccount: sessionState.isDeletingAccount
+                ) { identity in
+                    Task { @MainActor in await performDeleteAccount(expectedIdentity: identity) }
                 }
-                .ignoresSafeArea(.container, edges: .bottom)
-                .background(MavioUI.Colors.background.ignoresSafeArea())
+            },
+            onCancel: {
+                accountDeletionConfirmation.cancel()
             }
+        ) {
+            ZStack {
+                GeometryReader { geometry in
+                    ZStack(alignment: .bottom) {
+                        TabView(selection: $selectedTab) {
+                            NavigationStack(path: $flow.path) {
+                                HomeView(
+                                    sessionState: sessionState,
+                                    coordinator: coordinator,
+                                    flow: flow,
+                                    onUpload: startUpload,
+                                    onRecord: startHomeRecording,
+                                    onCredits: presentCreditsIfNeeded,
+                                    onOpenSession: openSession
+                                )
+                                .navigationDestination(for: HomeRoute.self) { route in
+                                    switch route {
+                                    case .videoPicker:
+                                        VideoPickerView(coordinator: coordinator, flow: flow)
+                                    case .analysis(let id):
+                                        UploadAnalysisView(
+                                            sessionID: id,
+                                            coordinator: coordinator,
+                                            flow: flow
+                                        )
+                                    case .clips(let id):
+                                        ClipsView(
+                                            sessionID: id,
+                                            coordinator: coordinator,
+                                            flow: flow,
+                                            noticeCoordinator: sessionState.creditsNoticeCoordinator
+                                        )
+                                    }
+                                }
+                            }
+                            .tag(Tab.home)
+                            .toolbar(.hidden, for: .tabBar)
 
-            if recordingFlow.isFullscreenPresented {
-                RecordingFlowView(
-                    flow: recordingFlow,
-                    cameraViewModel: recordingIntegration.cameraViewModel,
-                    cameraHandlesScenePhase: false,
-                    onAction: runRecordingViewAction,
-                    onCameraOutput: cameraOutputHandler(
-                        for: recordingIntegration.cameraViewModel
+                            NavigationStack(path: $profilePath) {
+                                ProfileRootView(
+                                    sessionState: sessionState,
+                                    coordinator: coordinator,
+                                    onRecordingTips: startProfileRecording,
+                                    onLogout: performLogout,
+                                    onRequestDeleteAccount: {
+                                        guard let identity = sessionState.currentIdentity else { return }
+                                        accountDeletionConfirmation.present(identity: identity)
+                                    }
+                                )
+                                .navigationDestination(for: ProfileRoute.self) { route in
+                                    switch route {
+                                    case .credits:
+                                        CreditsView(
+                                            sessionState: sessionState,
+                                            navigationControl: .back
+                                        )
+                                    }
+                                }
+                            }
+                            .tag(Tab.profile)
+                            .toolbar(.hidden, for: .tabBar)
+                        }
+                        if MainTabAccountDeletionConfirmation.shouldShowTabBar(
+                            selectedTab: selectedTab,
+                            homePathIsEmpty: flow.path.isEmpty,
+                            profilePathIsEmpty: profilePath.isEmpty,
+                            isPresented: accountDeletionConfirmation.isPresented
+                        ) {
+                            tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
+                        }
+                    }
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .background(MavioUI.Colors.background.ignoresSafeArea())
+                }
+
+                if recordingFlow.isFullscreenPresented {
+                    RecordingFlowView(
+                        flow: recordingFlow,
+                        cameraViewModel: recordingIntegration.cameraViewModel,
+                        cameraHandlesScenePhase: false,
+                        onAction: runRecordingViewAction,
+                        onCameraOutput: cameraOutputHandler(
+                            for: recordingIntegration.cameraViewModel
+                        )
                     )
-                )
-                    .zIndex(1)
-            }
+                        .zIndex(1)
+                }
 
-            if let toast = recordingIntegration.presentedToast {
-                MavioToastOverlay(text: toast, style: toastStyle(for: toast))
-                    .transition(.opacity)
-                    .zIndex(2)
+                if let toast = recordingIntegration.presentedToast {
+                    MavioToastOverlay(text: toast, style: toastStyle(for: toast))
+                        .transition(.opacity)
+                        .zIndex(2)
+                }
             }
         }
+        .animation(
+            .easeInOut(duration: ClipDeleteConfirmationLayout.animationDuration),
+            value: accountDeletionConfirmation.isPresented
+        )
     }
 
     private var sessionObservedView: some View {
@@ -494,8 +535,7 @@ struct MainTabView: View {
         )
     }
 
-    private func performDeleteAccount() async {
-        let capturedIdentity = sessionState.currentIdentity
+    private func performDeleteAccount(expectedIdentity: UserSessionIdentity) async {
         let flow = flow
         let recordingTaskOwner = recordingTaskOwner
         let analysisCompletionTask = analysisCompletionTask
@@ -503,18 +543,13 @@ struct MainTabView: View {
         let coordinator = coordinator
         await sessionState.deleteAccount(
             confirmed: true,
+            expectedIdentity: expectedIdentity,
             completeAccountExit: {
                 flow.showHome()
                 recordingTaskOwner.cancel()
                 analysisCompletionTask?.cancel()
                 await recordingIntegration.cancel()
-                if let capturedIdentity {
-                    await coordinator.pauseForRetiredLogout(
-                        capturedIdentity: capturedIdentity
-                    )
-                } else {
-                    await coordinator.pauseForLogout()
-                }
+                await coordinator.pauseForRetiredLogout(capturedIdentity: expectedIdentity)
             }
         )
     }
@@ -825,12 +860,114 @@ enum MainTabOrientationPolicy {
     }
 }
 
+@MainActor
+final class MainTabAccountDeletionConfirmation: ObservableObject {
+    @Published private(set) var presentedIdentity: UserSessionIdentity?
+
+    var isPresented: Bool { presentedIdentity != nil }
+
+    func present(identity: UserSessionIdentity?) {
+        presentedIdentity = identity
+    }
+
+    func cancel() {
+        presentedIdentity = nil
+    }
+
+    func identityDidChange(to identity: UserSessionIdentity?) {
+        guard presentedIdentity != identity else { return }
+        cancel()
+    }
+
+    func confirm(
+        currentIdentity: UserSessionIdentity?,
+        isDeletingAccount: Bool,
+        onDelete: (UserSessionIdentity) -> Void
+    ) {
+        guard let presentedIdentity,
+              presentedIdentity == currentIdentity else {
+            cancel()
+            return
+        }
+        cancel()
+        guard !isDeletingAccount else { return }
+        onDelete(presentedIdentity)
+    }
+
+    static func shouldShowTabBar(
+        selectedTab: MainTabView.Tab,
+        homePathIsEmpty: Bool,
+        profilePathIsEmpty: Bool,
+        isPresented: Bool
+    ) -> Bool {
+        !isPresented && MainTabView.shouldShowTabBar(
+            selectedTab: selectedTab,
+            homePathIsEmpty: homePathIsEmpty,
+            profilePathIsEmpty: profilePathIsEmpty
+        )
+    }
+
+}
+
+struct AccountDeletionConfirmationLayer<Background: View>: View {
+    let isPresented: Bool
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+    let background: Background
+
+    init(
+        isPresented: Bool,
+        onConfirm: @escaping () -> Void,
+        onCancel: @escaping () -> Void,
+        @ViewBuilder background: () -> Background
+    ) {
+        self.isPresented = isPresented
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+        self.background = background()
+    }
+
+    var body: some View {
+        ZStack {
+            background
+                .blur(
+                    radius: isPresented ? ClipDeleteConfirmationLayout.backgroundBlurRadius : 0
+                )
+                .allowsHitTesting(!isPresented)
+                .accessibilityHidden(isPresented)
+
+            if isPresented {
+                ZStack {
+                    Color.black
+                        .opacity(ClipDeleteConfirmationLayout.backdropOpacity)
+                        .ignoresSafeArea()
+                        .accessibilityIdentifier("mavio.account-deletion.backdrop")
+
+                    DestructiveConfirmationView(
+                        title: ProfileView.Copy.deleteConfirmationTitle,
+                        message: ProfileView.Copy.deleteConfirmationMessage,
+                        confirmTitle: ProfileView.Copy.deleteConfirmationAction,
+                        onConfirm: onConfirm,
+                        onCancel: onCancel
+                    )
+                    .transition(
+                        .opacity.combined(
+                            with: .scale(scale: ClipDeleteConfirmationLayout.initialScale)
+                        )
+                    )
+                }
+                .transition(.opacity)
+            }
+        }
+    }
+}
+
 private struct ProfileRootView: View {
     @ObservedObject var sessionState: AppSessionViewState
     let coordinator: AnalysisSessionCoordinator
     let onRecordingTips: () -> Void
     let onLogout: @MainActor () async -> Void
-    let onDeleteAccount: @MainActor () async -> Void
+    let onRequestDeleteAccount: () -> Void
 
     var body: some View {
         ProfileView(
@@ -838,7 +975,7 @@ private struct ProfileRootView: View {
             coordinator: coordinator,
             onRecordingTips: onRecordingTips,
             onLogout: onLogout,
-            onDeleteAccount: onDeleteAccount
+            onRequestDeleteAccount: onRequestDeleteAccount
         )
     }
 }
@@ -848,9 +985,8 @@ struct ProfileView: View {
     private let coordinator: AnalysisSessionCoordinator
     private let onRecordingTips: () -> Void
     private let onLogout: @MainActor () async -> Void
-    private let onDeleteAccount: @MainActor () async -> Void
+    private let onRequestDeleteAccount: () -> Void
     @State private var isLoggingOut = false
-    @State private var showsDeleteConfirmation = false
 
     @MainActor
     init(
@@ -858,27 +994,27 @@ struct ProfileView: View {
         coordinator: AnalysisSessionCoordinator,
         onRecordingTips: @escaping () -> Void = {},
         onLogout: @escaping @MainActor () async -> Void = {},
-        onDeleteAccount: @escaping @MainActor () async -> Void = {}
+        onRequestDeleteAccount: @escaping () -> Void = {}
     ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
         self.coordinator = coordinator
         self.onRecordingTips = onRecordingTips
         self.onLogout = onLogout
-        self.onDeleteAccount = onDeleteAccount
+        self.onRequestDeleteAccount = onRequestDeleteAccount
     }
 
     @MainActor
     init(
         onRecordingTips: @escaping () -> Void = {},
         onLogout: @escaping @MainActor () async -> Void = {},
-        onDeleteAccount: @escaping @MainActor () async -> Void = {}
+        onRequestDeleteAccount: @escaping () -> Void = {}
     ) {
         let sessionState = AppSessionViewState()
         _sessionState = ObservedObject(wrappedValue: sessionState)
         coordinator = AnalysisSessionCoordinator()
         self.onRecordingTips = onRecordingTips
         self.onLogout = onLogout
-        self.onDeleteAccount = onDeleteAccount
+        self.onRequestDeleteAccount = onRequestDeleteAccount
     }
 
     enum Metrics {
@@ -963,52 +1099,46 @@ struct ProfileView: View {
         static let deleteConfirmationTitle = "Delete Account?"
         static let deleteConfirmationMessage =
             "This permanently deletes your account and app-owned account data."
+        static let deleteConfirmationAction = "Delete"
     }
 
     var body: some View {
         GeometryReader { geometry in
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 0) {
-                    header
-                        .padding(
-                            .top,
-                            MavioUI.Layout.topPadding(safeAreaTop: geometry.safeAreaInsets.top)
-                        )
+            ZStack {
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        header
+                            .padding(
+                                .top,
+                                MavioUI.Layout.topPadding(safeAreaTop: geometry.safeAreaInsets.top)
+                            )
 
-                    statsCard
-                        .padding(.top, Metrics.statsTopPadding)
+                        statsCard
+                            .padding(.top, Metrics.statsTopPadding)
 
-                    creditsCard
-                        .padding(.top, Metrics.cardSpacing)
+                        creditsCard
+                            .padding(.top, Metrics.cardSpacing)
 
-                    settingsCard
-                        .padding(.top, Metrics.cardSpacing)
+                        settingsCard
+                            .padding(.top, Metrics.cardSpacing)
 
-                    logoutButton
-                        .padding(.top, Metrics.cardSpacing)
+                        logoutButton
+                            .padding(.top, Metrics.cardSpacing)
 
-                    deleteAccountButton
-                        .padding(.top, Metrics.cardSpacing)
-                        .padding(
-                            .bottom,
-                            MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: geometry.safeAreaInsets.bottom)
-                        )
+                        deleteAccountButton
+                            .padding(.top, Metrics.cardSpacing)
+                            .padding(
+                                .bottom,
+                                MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: geometry.safeAreaInsets.bottom)
+                            )
+                    }
+                    .padding(.horizontal, Metrics.horizontalPadding)
                 }
-                .padding(.horizontal, Metrics.horizontalPadding)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(MavioUI.Colors.background.ignoresSafeArea())
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(MavioUI.Colors.background.ignoresSafeArea())
         }
         .toolbar(.hidden, for: .navigationBar)
-        .alert(Copy.deleteConfirmationTitle, isPresented: $showsDeleteConfirmation) {
-            Button("Cancel", role: .cancel) {}
-            Button(Copy.deleteAccount, role: .destructive) {
-                Task { @MainActor in await onDeleteAccount() }
-            }
-            .disabled(sessionState.isDeletingAccount)
-        } message: {
-            Text(Copy.deleteConfirmationMessage)
-        }
     }
 
     private var header: some View {
@@ -1370,9 +1500,16 @@ struct ProfileView: View {
     }
 
     private var deleteAccountButton: some View {
-        Button(role: .destructive) {
-            guard !sessionState.isDeletingAccount, !sessionState.isLoggingOut else { return }
-            showsDeleteConfirmation = true
+        let canRequestAccountDeletion = Self.canRequestAccountDeletion(
+            identity: sessionState.currentIdentity,
+            isDeletingAccount: sessionState.isDeletingAccount,
+            isLoggingOut: sessionState.isLoggingOut,
+            isLocallyLoggingOut: isLoggingOut
+        )
+
+        return Button(role: .destructive) {
+            guard canRequestAccountDeletion else { return }
+            onRequestDeleteAccount()
         } label: {
             Text(Copy.deleteAccount)
                 .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
@@ -1388,7 +1525,17 @@ struct ProfileView: View {
                 )
         }
         .buttonStyle(.plain)
-        .disabled(sessionState.isDeletingAccount || sessionState.isLoggingOut || isLoggingOut)
+        .opacity(canRequestAccountDeletion ? 1 : 0.5)
+        .disabled(!canRequestAccountDeletion)
+    }
+
+    static func canRequestAccountDeletion(
+        identity: UserSessionIdentity?,
+        isDeletingAccount: Bool,
+        isLoggingOut: Bool,
+        isLocallyLoggingOut: Bool
+    ) -> Bool {
+        identity != nil && !isDeletingAccount && !isLoggingOut && !isLocallyLoggingOut
     }
 }
 

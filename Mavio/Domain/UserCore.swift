@@ -349,10 +349,23 @@ actor UserCore {
     }
 
     func beginAccountDeletion() -> UserSessionIdentity? {
-        guard let identity = currentIdentity(), token != nil, !loginRequiredValue else {
+        admitAccountDeletion(expectedIdentity: nil)
+    }
+
+    func beginAccountDeletion(expectedIdentity: UserSessionIdentity) -> UserSessionIdentity? {
+        admitAccountDeletion(expectedIdentity: expectedIdentity)
+    }
+
+    private func admitAccountDeletion(
+        expectedIdentity: UserSessionIdentity?
+    ) -> UserSessionIdentity? {
+        guard let identity = currentIdentity(),
+              expectedIdentity == nil || identity == expectedIdentity,
+              token != nil,
+              !loginRequiredValue,
+              accountDeletionIdentity != identity else {
             return nil
         }
-        guard accountDeletionIdentity != identity else { return nil }
         accountDeletionIdentity = identity
         return identity
     }

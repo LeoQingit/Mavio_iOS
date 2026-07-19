@@ -1149,6 +1149,13 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ProfileView.Copy.about, "About Volosophy")
         XCTAssertEqual(ProfileView.Copy.version, "v0.1")
         XCTAssertEqual(ProfileView.Copy.logout, "Log out")
+        XCTAssertEqual(ProfileView.Copy.deleteAccount, "Delete Account")
+        XCTAssertEqual(ProfileView.Copy.deleteConfirmationTitle, "Delete Account?")
+        XCTAssertEqual(
+            ProfileView.Copy.deleteConfirmationMessage,
+            "This permanently deletes your account and app-owned account data."
+        )
+        XCTAssertEqual(ProfileView.Copy.deleteConfirmationAction, "Delete")
     }
 
     func testHomeMetricsMatchDesignSpec() {
@@ -1318,6 +1325,152 @@ final class MavioUITests: XCTestCase {
     }
 
     @MainActor
+    func testAccountDeletionConfirmationHidesTabBar() {
+        XCTAssertFalse(MainTabAccountDeletionConfirmation.shouldShowTabBar(
+            selectedTab: .profile,
+            homePathIsEmpty: true,
+            profilePathIsEmpty: true,
+            isPresented: true
+        ))
+    }
+
+    func testAccountDeletionEligibilityRequiresIdentityAndNoAccountActionsInProgress() {
+        let identity = UserSessionIdentity(userID: "account", generation: 1)
+
+        XCTAssertFalse(ProfileView.canRequestAccountDeletion(
+            identity: nil,
+            isDeletingAccount: false,
+            isLoggingOut: false,
+            isLocallyLoggingOut: false
+        ))
+        XCTAssertTrue(ProfileView.canRequestAccountDeletion(
+            identity: identity,
+            isDeletingAccount: false,
+            isLoggingOut: false,
+            isLocallyLoggingOut: false
+        ))
+        XCTAssertFalse(ProfileView.canRequestAccountDeletion(
+            identity: identity,
+            isDeletingAccount: true,
+            isLoggingOut: false,
+            isLocallyLoggingOut: false
+        ))
+        XCTAssertFalse(ProfileView.canRequestAccountDeletion(
+            identity: identity,
+            isDeletingAccount: false,
+            isLoggingOut: true,
+            isLocallyLoggingOut: false
+        ))
+        XCTAssertFalse(ProfileView.canRequestAccountDeletion(
+            identity: identity,
+            isDeletingAccount: false,
+            isLoggingOut: false,
+            isLocallyLoggingOut: true
+        ))
+    }
+
+    @MainActor
+    func testAccountDeletionConfirmationDismissesForIdentityReplacement() {
+        let confirmation = MainTabAccountDeletionConfirmation()
+        let accountA = UserSessionIdentity(userID: "account-a", generation: 1)
+        let accountB = UserSessionIdentity(userID: "account-b", generation: 2)
+        var deleteCount = 0
+
+        confirmation.present(identity: accountA)
+        confirmation.identityDidChange(to: accountB)
+        XCTAssertFalse(confirmation.isPresented)
+
+        confirmation.present(identity: accountA)
+        confirmation.confirm(currentIdentity: accountB, isDeletingAccount: false) { _ in
+            deleteCount += 1
+        }
+        XCTAssertFalse(confirmation.isPresented)
+        XCTAssertEqual(deleteCount, 0)
+    }
+
+    @MainActor
+    func testAccountDeletionConfirmationPassesCapturedIdentityAfterDismissalAndIsSingleShot() {
+        let confirmation = MainTabAccountDeletionConfirmation()
+        let identity = UserSessionIdentity(userID: "account", generation: 1)
+        var deleteCount = 0
+
+        confirmation.present(identity: identity)
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: false) {
+            XCTAssertEqual($0, identity)
+            XCTAssertFalse(confirmation.isPresented)
+            deleteCount += 1
+        }
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: false) { _ in
+            deleteCount += 1
+        }
+
+        confirmation.present(identity: identity)
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: true) { _ in
+            deleteCount += 1
+        }
+
+        XCTAssertFalse(confirmation.isPresented)
+        XCTAssertEqual(deleteCount, 1)
+    }
+
+    @MainActor
+    func testAccountDeletionConfirmationCancelDoesNotDelete() {
+        let confirmation = MainTabAccountDeletionConfirmation()
+        let identity = UserSessionIdentity(userID: "account", generation: 1)
+        var deleteCount = 0
+
+        confirmation.present(identity: identity)
+        confirmation.cancel()
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: false) { _ in
+            deleteCount += 1
+        }
+
+        XCTAssertFalse(confirmation.isPresented)
+        XCTAssertEqual(deleteCount, 0)
+    }
+
+    @MainActor
+    func testHostedAccountDeletionModalBlocksBackgroundAndWiresActions() async throws {
+        let actions = AccountDeletionModalActionProbe()
+        let layer = AccountDeletionConfirmationLayer(
+            isPresented: true,
+            onConfirm: { actions.confirmCount += 1 },
+            onCancel: { actions.cancelCount += 1 }
+        ) {
+            Button("Background") { actions.backgroundCount += 1 }
+                .accessibilityIdentifier("mavio.account-deletion.background")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        let host = UIHostingController(rootView: layer)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.frame = window.bounds
+        host.view.layoutIfNeeded()
+        await Task.yield()
+        host.view.layoutIfNeeded()
+
+        let backgroundHit = try XCTUnwrap(host.view.hitTest(CGPoint(x: 12, y: 12), with: nil))
+        XCTAssertFalse(hasAccessibilityIdentifier(
+            "mavio.account-deletion.background",
+            in: backgroundHit
+        ))
+        _ = backgroundHit.accessibilityActivate()
+        XCTAssertEqual(actions.backgroundCount, 0)
+
+        layer.onConfirm()
+        layer.onCancel()
+        XCTAssertEqual(actions.confirmCount, 1)
+        XCTAssertEqual(actions.cancelCount, 1)
+    }
+
+    func testContentViewHidesExternalOverlaysDuringAccountDeletionConfirmation() {
+        XCTAssertFalse(ContentView.shouldShowExternalOverlays(isAccountDeletionPresented: true))
+        XCTAssertTrue(ContentView.shouldShowExternalOverlays(isAccountDeletionPresented: false))
+    }
+
+    @MainActor
     func testCompletionNavigationRequiresExactVisibleUploadRoute() {
         let completedSessionID = UUID()
         let otherSessionID = UUID()
@@ -1412,6 +1565,15 @@ final class MavioUITests: XCTestCase {
         }.first
     }
 
+    private func hasAccessibilityIdentifier(_ identifier: String, in view: UIView?) -> Bool {
+        var current = view
+        while let candidate = current {
+            if candidate.accessibilityIdentifier == identifier { return true }
+            current = candidate.superview
+        }
+        return false
+    }
+
     private func source(at relativePath: String) throws -> String {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -1452,6 +1614,13 @@ final class MavioUITests: XCTestCase {
             )
         }
     }
+}
+
+@MainActor
+private final class AccountDeletionModalActionProbe {
+    var backgroundCount = 0
+    var confirmCount = 0
+    var cancelCount = 0
 }
 
 private struct MavioUITestTimeout: Error {}

@@ -19,6 +19,7 @@ struct ContentView: View {
     @StateObject private var authenticationModel: AuthenticationFlowModel
     @StateObject private var appleAuthorizationAdapter: AppleAuthorizationAdapter
     @State private var creditsNoticePresentationRequestGeneration: UInt64 = 0
+    @StateObject private var accountDeletionConfirmation: MainTabAccountDeletionConfirmation
     private let onRenderedBranchChange: ((Branch) -> Void)?
 
     init(onRenderedBranchChange: ((Branch) -> Void)? = nil) {
@@ -32,6 +33,9 @@ struct ContentView: View {
                 appleAuthorizationAdapter: appleAuthorizationAdapter
             )
         )
+        _accountDeletionConfirmation = StateObject(
+            wrappedValue: MainTabAccountDeletionConfirmation()
+        )
         self.onRenderedBranchChange = onRenderedBranchChange
     }
 
@@ -44,6 +48,9 @@ struct ContentView: View {
                 sessionState: sessionState,
                 appleAuthorizationAdapter: appleAuthorizationAdapter
             )
+        )
+        _accountDeletionConfirmation = StateObject(
+            wrappedValue: MainTabAccountDeletionConfirmation()
         )
         self.onRenderedBranchChange = onRenderedBranchChange
     }
@@ -62,13 +69,17 @@ struct ContentView: View {
                 case .networkWiring:
                     MainTabView(
                         sessionState: sessionState,
+                        accountDeletionConfirmation: accountDeletionConfirmation,
                         creditsNoticePresentationRequestGeneration:
                             creditsNoticePresentationRequestGeneration
                     )
                 }
             }
 
-            if let toast = sessionState.toast {
+            if let toast = sessionState.toast,
+               Self.shouldShowExternalOverlays(
+                   isAccountDeletionPresented: accountDeletionConfirmation.isPresented
+               ) {
                 MavioToastOverlay(text: toast.text, style: toast.style)
                     .transition(.opacity)
                     .zIndex(10)
@@ -76,10 +87,14 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: MavioToastMotion.fadeDuration), value: sessionState.toast)
         .overlay {
-            CreditsNoticeBannerHost(
-                coordinator: sessionState.creditsNoticeCoordinator,
-                onTap: { creditsNoticePresentationRequestGeneration &+= 1 }
-            )
+            if Self.shouldShowExternalOverlays(
+                isAccountDeletionPresented: accountDeletionConfirmation.isPresented
+            ) {
+                CreditsNoticeBannerHost(
+                    coordinator: sessionState.creditsNoticeCoordinator,
+                    onTap: { creditsNoticePresentationRequestGeneration &+= 1 }
+                )
+            }
         }
         .accessibilityIdentifier(content.accessibilityIdentifier)
         .onAppear {
@@ -87,6 +102,7 @@ struct ContentView: View {
             sessionState.creditsNoticeCoordinator.setSceneActivity(
                 Self.noticeSceneActivity(scenePhase, branch: branch)
             )
+            updateAccountDeletionNoticeBlocker()
         }
         .onChange(of: scenePhase) { _, phase in
             sessionState.creditsNoticeCoordinator.setSceneActivity(
@@ -94,9 +110,26 @@ struct ContentView: View {
             )
         }
         .onChange(of: branch) { _, newBranch in
+            if newBranch != .networkWiring {
+                accountDeletionConfirmation.cancel()
+            }
             onRenderedBranchChange?(newBranch)
             sessionState.creditsNoticeCoordinator.setSceneActivity(
                 Self.noticeSceneActivity(scenePhase, branch: newBranch)
+            )
+            updateAccountDeletionNoticeBlocker()
+        }
+        .onChange(of: accountDeletionConfirmation.isPresented) { _, _ in
+            updateAccountDeletionNoticeBlocker()
+        }
+        .onChange(of: sessionState.currentIdentity) { _, identity in
+            accountDeletionConfirmation.identityDidChange(to: identity)
+        }
+        .onDisappear {
+            accountDeletionConfirmation.cancel()
+            sessionState.creditsNoticeCoordinator.setBlocker(
+                .accountDeletionConfirmation,
+                isBlocked: false
             )
         }
         .onChange(of: sessionState.displayState) { oldState, newState in
@@ -204,6 +237,17 @@ struct ContentView: View {
         case .background: return .background
         @unknown default: return .inactive
         }
+    }
+
+    static func shouldShowExternalOverlays(isAccountDeletionPresented: Bool) -> Bool {
+        !isAccountDeletionPresented
+    }
+
+    private func updateAccountDeletionNoticeBlocker() {
+        sessionState.creditsNoticeCoordinator.setBlocker(
+            .accountDeletionConfirmation,
+            isBlocked: accountDeletionConfirmation.isPresented
+        )
     }
 }
 
