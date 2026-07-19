@@ -271,4 +271,3 @@ git add \
   MavioTests/MavioUITests.swift
 git commit -m "feat: use in-app account deletion confirmation"
 ```
-
