@@ -1,0 +1,171 @@
+import SwiftUI
+
+struct VerificationCodeView: View {
+    enum Metrics {
+        static let codeBoxCount = 6
+        static let horizontalPadding: CGFloat = 32
+        static let backButtonTopPadding: CGFloat = 24
+        static let backButtonSize: CGFloat = 44
+        static let backIconSize: CGFloat = 18
+        static let titleTopPadding: CGFloat = 32
+        static let subtitleTopPadding: CGFloat = 12
+        static let codeTopPadding: CGFloat = 36
+        static let codeSpacing: CGFloat = 8
+        static let codeBoxHeight: CGFloat = 56
+        static let codeBoxCornerRadius: CGFloat = 16
+        static let submitTopPadding: CGFloat = 32
+        static let submitHeight: CGFloat = 56
+        static let submitCornerRadius: CGFloat = 30
+        static let resendTopPadding: CGFloat = 20
+    }
+
+    enum Copy {
+        static let title = "Verify your email"
+        static let subtitle = "Enter the six-digit code sent to your email."
+        static let submit = "Verify"
+        static let resend = "Resend code"
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var flowModel: AuthenticationFlowModel
+    @FocusState private var isCodeFocused: Bool
+    let onGetStarted: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .topLeading) {
+                MavioUI.Colors.background
+                    .ignoresSafeArea()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        backButton
+                            .padding(.top, geometry.safeAreaInsets.top + Metrics.backButtonTopPadding)
+
+                        Text(Copy.title)
+                            .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.title))
+                            .foregroundStyle(MavioUI.Colors.primary)
+                            .padding(.top, Metrics.titleTopPadding)
+
+                        Text(Copy.subtitle)
+                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                            .foregroundStyle(MavioUI.Colors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, Metrics.subtitleTopPadding)
+
+                        verificationInput
+                            .padding(.top, Metrics.codeTopPadding)
+
+                        MavioPrimaryButton(
+                            title: Copy.submit,
+                            cornerRadius: Metrics.submitCornerRadius,
+                            action: flowModel.submitRegistration
+                        )
+                        .frame(height: Metrics.submitHeight)
+                        .padding(.top, Metrics.submitTopPadding)
+                        .disabled(flowModel.registrationIsSubmitting)
+
+                        resendControl
+                            .padding(.top, Metrics.resendTopPadding)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .padding(.horizontal, Metrics.horizontalPadding)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            }
+        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(isPresented: successBinding) {
+            SignUpSuccessView(onGetStarted: onGetStarted)
+        }
+        .onAppear { isCodeFocused = true }
+        .onDisappear(perform: flowModel.verificationPageDisappeared)
+    }
+
+    private var verificationInput: some View {
+        ZStack {
+            TextField("", text: $flowModel.registrationCode)
+                .keyboardType(.numberPad)
+                .textContentType(.oneTimeCode)
+                .focused($isCodeFocused)
+                .foregroundStyle(.clear)
+                .tint(.clear)
+                .frame(maxWidth: .infinity)
+                .frame(height: Metrics.codeBoxHeight)
+                .contentShape(Rectangle())
+                .opacity(0.02)
+                .accessibilityLabel("Verification code")
+                .accessibilityValue(flowModel.registrationCode)
+                .accessibilityHint("Six digits")
+                .zIndex(1)
+
+            HStack(spacing: Metrics.codeSpacing) {
+                ForEach(0..<Metrics.codeBoxCount, id: \.self) { index in
+                    Text(digit(at: index))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.title))
+                        .foregroundStyle(MavioUI.Colors.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Metrics.codeBoxHeight)
+                        .background(codeBoxBackground)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private var codeBoxBackground: some View {
+        RoundedRectangle(cornerRadius: Metrics.codeBoxCornerRadius)
+            .fill(MavioUI.Colors.inputFill)
+            .overlay {
+                RoundedRectangle(cornerRadius: Metrics.codeBoxCornerRadius)
+                    .stroke(MavioUI.Colors.inputStroke, lineWidth: 1)
+            }
+    }
+
+    private var resendControl: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let seconds = flowModel.registrationResendSecondsRemaining()
+            Button {
+                flowModel.requestRegistrationCode()
+            } label: {
+                Text(seconds > 0 ? "Resend in \(seconds)s" : Copy.resend)
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout))
+                    .foregroundStyle(MavioUI.Colors.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(seconds > 0 || flowModel.registrationIsRequestingCode)
+        }
+    }
+
+    private var backButton: some View {
+        Button(action: dismiss.callAsFunction) {
+            Image(MavioUI.Assets.iconNavBack)
+                .resizable()
+                .scaledToFit()
+                .frame(width: Metrics.backIconSize, height: Metrics.backIconSize)
+                .frame(width: Metrics.backButtonSize, height: Metrics.backButtonSize)
+                .background(MavioUI.Colors.inputFill, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(flowModel.registrationIsSubmitting)
+    }
+
+    private var successBinding: Binding<Bool> {
+        Binding(
+            get: { flowModel.registrationDestination == .success },
+            set: { _ in }
+        )
+    }
+
+    private func digit(at index: Int) -> String {
+        guard index < flowModel.registrationCode.count else { return "" }
+        let codeIndex = flowModel.registrationCode.index(
+            flowModel.registrationCode.startIndex,
+            offsetBy: index
+        )
+        return String(flowModel.registrationCode[codeIndex])
+    }
+}

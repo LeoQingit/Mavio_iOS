@@ -38,6 +38,69 @@ final class AppSessionViewStateTests: XCTestCase {
     }
 
     @MainActor
+    func testRegistrationCommitPrefetchesSharedCurrentUserWhileHoldingSuccessRoute() async throws {
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let probe = CurrentUserLoadProbe()
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { try await probe.load() }
+        )
+        await state.waitForBootstrapForTesting()
+        await userCore.update(token: Token(token: "committed"))
+
+        let held = await state.registrationFlowCommitted()
+        XCTAssertTrue(held)
+        XCTAssertEqual(state.displayState, .loginRequired)
+        await probe.waitForInvocationCount(1)
+
+        await probe.succeed(with: userView(id: "registered", username: "player"))
+        await state.waitForCurrentUserRefreshForTesting()
+        XCTAssertEqual(state.snapshot?.id, "registered")
+        XCTAssertEqual(state.displayState, .loginRequired)
+
+        state.authenticationFlowCompleted()
+        for _ in 0..<100 where state.displayState != .networkWiring { await Task.yield() }
+
+        XCTAssertEqual(state.displayState, .networkWiring)
+        let invocationCount = await probe.invocationCount
+        XCTAssertEqual(invocationCount, 1)
+    }
+
+    @MainActor
+    func testTerminalInvalidationEndsHeldRegistrationSuccessRoute() async throws {
+        let center = NotificationCenter()
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let probe = CurrentUserLoadProbe()
+        let state = AppSessionViewState(
+            notificationCenter: center,
+            userCore: userCore,
+            loadCurrentUser: { try await probe.load() }
+        )
+        await state.waitForBootstrapForTesting()
+        await userCore.update(token: Token(token: "committed"))
+        let held = await state.registrationFlowCommitted()
+        XCTAssertTrue(held)
+        let resetGeneration = state.authenticationResetGeneration
+
+        center.post(
+            name: UserCore.loginRequiredNotification,
+            object: nil,
+            userInfo: [
+                UserCore.loginRequiredNotificationValueKey: true,
+                UserCore.sessionChangeReasonNotificationValueKey:
+                    UserSessionChangeReason.terminalInvalidation.rawValue
+            ]
+        )
+        for _ in 0..<100 where state.authenticationResetGeneration == resetGeneration {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(state.displayState, .loginRequired)
+        XCTAssertEqual(state.authenticationResetGeneration, resetGeneration + 1)
+        XCTAssertEqual(state.toast?.text, "Your session has expired. Please log in again.")
+    }
+
+    @MainActor
     func testLateAuthenticationCompletionCannotRestoreMainAfterAccountExit() async throws {
         let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
         let routeGate = RoutePublicationGate(blockingInvocation: 1)

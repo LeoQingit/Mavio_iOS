@@ -26,14 +26,6 @@ struct SignUpView: View {
         static let createButtonHorizontalPadding: CGFloat = 32
         static let createButtonHeight: CGFloat = 56
         static let createButtonCornerRadius: CGFloat = 30
-        static let orTopPadding: CGFloat = 16
-        static let orHeight: CGFloat = 16
-        static let appleButtonTopPadding: CGFloat = 16
-        static let appleButtonHorizontalPadding: CGFloat = 32
-        static let appleButtonHeight: CGFloat = 56
-        static let appleButtonCornerRadius: CGFloat = 32
-        static let appleIconSize: CGFloat = 16
-        static let appleIconTextSpacing: CGFloat = 12
     }
 
     enum Copy {
@@ -45,16 +37,11 @@ struct SignUpView: View {
         static let terms = "Terms & Conditions"
         static let privacyPolicy = "Privacy Policy"
         static let createAccount = "Create account"
-        static let or = "or"
-        static let signUpWithApple = "Sign up with Apple"
     }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var username = ""
-    @State private var email = ""
-    @State private var password = ""
+    @ObservedObject var flowModel: AuthenticationFlowModel
     @State private var isPasswordVisible = false
-    @State private var didCreateAccount = false
     var onGetStarted: () -> Void = {}
 
     var body: some View {
@@ -77,14 +64,14 @@ struct SignUpView: View {
                         .padding(.bottom, Metrics.titleBottomPadding)
 
                     SignUpInputField(
-                        text: $username,
+                        text: $flowModel.registrationUsername,
                         placeholder: Copy.usernamePlaceholder,
                         iconName: MavioUI.Assets.iconInputUser
                     )
                     .padding(.horizontal, Metrics.fieldHorizontalPadding)
 
                     SignUpInputField(
-                        text: $email,
+                        text: $flowModel.registrationEmail,
                         placeholder: Copy.emailPlaceholder,
                         iconName: MavioUI.Assets.iconInputEmail
                     )
@@ -94,7 +81,7 @@ struct SignUpView: View {
                     .padding(.horizontal, Metrics.fieldHorizontalPadding)
 
                     SignUpPasswordField(
-                        password: $password,
+                        password: $flowModel.registrationPassword,
                         isPasswordVisible: $isPasswordVisible
                     )
                     .padding(.top, Metrics.fieldSpacing)
@@ -111,22 +98,12 @@ struct SignUpView: View {
                     MavioPrimaryButton(
                         title: Copy.createAccount,
                         cornerRadius: Metrics.createButtonCornerRadius,
-                        action: submitRegistrationForUITest
+                        action: flowModel.requestRegistrationCode
                     )
                         .frame(height: Metrics.createButtonHeight)
                         .padding(.top, Metrics.createButtonTopPadding)
                         .padding(.horizontal, Metrics.createButtonHorizontalPadding)
-
-                    Text(Copy.or)
-                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
-                        .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: Metrics.orHeight)
-                        .padding(.top, Metrics.orTopPadding)
-
-                    appleButton
-                        .padding(.top, Metrics.appleButtonTopPadding)
-                        .padding(.horizontal, Metrics.appleButtonHorizontalPadding)
+                        .disabled(flowModel.registrationIsRequestingCode)
 
                     Spacer(minLength: 0)
                 }
@@ -135,14 +112,10 @@ struct SignUpView: View {
         }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
-        .navigationDestination(isPresented: $didCreateAccount) {
-            SignUpSuccessView(onGetStarted: onGetStarted)
+        .navigationDestination(isPresented: registrationNavigationBinding) {
+            VerificationCodeView(flowModel: flowModel, onGetStarted: onGetStarted)
         }
-    }
-
-    private func submitRegistrationForUITest() {
-        // Temporary UI-test seam. Replace with the real registration success callback later.
-        didCreateAccount = true
+        .onDisappear(perform: flowModel.signUpPageDisappeared)
     }
 
     private var backButton: some View {
@@ -159,31 +132,15 @@ struct SignUpView: View {
         .buttonStyle(.plain)
     }
 
-    private var appleButton: some View {
-        Button(action: {}) {
-            HStack(spacing: Metrics.appleIconTextSpacing) {
-                Image(MavioUI.Assets.logoApple)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: Metrics.appleIconSize, height: Metrics.appleIconSize)
-
-                Text(Copy.signUpWithApple)
-                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout))
-                    .foregroundStyle(MavioUI.Colors.textPrimary)
+    private var registrationNavigationBinding: Binding<Bool> {
+        Binding(
+            get: { flowModel.registrationDestination != nil },
+            set: { isPresented in
+                if !isPresented {
+                    flowModel.registrationNavigationDismissed()
+                }
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: Metrics.appleButtonHeight)
-            .background {
-                RoundedRectangle(cornerRadius: Metrics.appleButtonCornerRadius)
-                    .fill(MavioUI.Colors.inputFill)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: Metrics.appleButtonCornerRadius)
-                    .stroke(MavioUI.Colors.inputStroke, lineWidth: 1)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: Metrics.appleButtonCornerRadius))
-        }
-        .buttonStyle(.plain)
+        )
     }
 
     private var privacyText: AttributedString {

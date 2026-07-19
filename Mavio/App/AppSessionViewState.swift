@@ -31,6 +31,7 @@ final class AppSessionViewState: ObservableObject {
     @Published private(set) var snapshot: CurrentUserSnapshot?
     @Published private(set) var currentUser = CurrentUserPresentation.placeholder
     @Published private(set) var toast: Toast?
+    @Published private(set) var authenticationResetGeneration: UInt64 = 0
 
     var loginRequired: Bool {
         displayState == .loginRequired
@@ -65,6 +66,7 @@ final class AppSessionViewState: ObservableObject {
     private var completedRefreshFlightID: UInt64?
     private var refreshFailureFeedback: CurrentUserFailureFeedback?
     private var activeAccountLifecycleGeneration: UInt64?
+    private var isHoldingRegistrationSuccess = false
     private var toastTask: Task<Void, Never>?
     private var toastID: UInt64 = 0
     private var routeIntentGeneration: UInt64 = 0
@@ -128,7 +130,7 @@ final class AppSessionViewState: ObservableObject {
     func refreshCurrentUser(
         feedback: CurrentUserFailureFeedback = .profile
     ) async -> Bool {
-        guard displayState == .networkWiring,
+        guard (displayState == .networkWiring || isHoldingRegistrationSuccess),
               let lifecycleGeneration = activeAccountLifecycleGeneration else {
             return false
         }
@@ -195,8 +197,28 @@ final class AppSessionViewState: ObservableObject {
     func authenticationFlowCompleted() {
         let capturedIntent = routeIntentGeneration
         Task { @MainActor [weak self] in
-            _ = await self?.publishAuthenticatedRoute(capturedIntent: capturedIntent)
+            guard let self else { return }
+            if isHoldingRegistrationSuccess {
+                _ = await revealHeldAuthenticatedRoute(capturedIntent: capturedIntent)
+            } else {
+                _ = await publishAuthenticatedRoute(capturedIntent: capturedIntent)
+            }
         }
+    }
+
+    func registrationFlowCommitted() async -> Bool {
+        guard displayState == .loginRequired,
+              let lifecycleGeneration = await userCore
+                .authenticatedAccountLifecycleGeneration() else {
+            return false
+        }
+        let currentGeneration = await userCore.accountLifecycleGeneration()
+        guard lifecycleGeneration == currentGeneration else { return false }
+        activeAccountLifecycleGeneration = lifecycleGeneration
+        isHoldingRegistrationSuccess = true
+        terminalInvalidationHandled = false
+        startBackgroundCurrentUserRefresh()
+        return true
     }
 
     func authenticationFlowExited() {
@@ -262,9 +284,28 @@ final class AppSessionViewState: ObservableObject {
         }
 
         activeAccountLifecycleGeneration = validatedLifecycleGeneration
+        isHoldingRegistrationSuccess = false
         terminalInvalidationHandled = false
         displayState = .networkWiring
         startBackgroundCurrentUserRefresh()
+        return true
+    }
+
+    private func revealHeldAuthenticatedRoute(capturedIntent: UInt64) async -> Bool {
+        guard isHoldingRegistrationSuccess,
+              let expectedLifecycleGeneration = activeAccountLifecycleGeneration else {
+            return false
+        }
+        await prepareAuthenticatedRoutePublication()
+        guard !Task.isCancelled,
+              capturedIntent == routeIntentGeneration,
+              let validatedLifecycleGeneration = await userCore
+                .authenticatedAccountLifecycleGeneration(),
+              validatedLifecycleGeneration == expectedLifecycleGeneration else {
+            return false
+        }
+        isHoldingRegistrationSuccess = false
+        displayState = .networkWiring
         return true
     }
 
@@ -306,6 +347,7 @@ final class AppSessionViewState: ObservableObject {
         if reason == .terminalInvalidation, terminalInvalidationHandled {
             return
         }
+        let wasHoldingRegistrationSuccess = isHoldingRegistrationSuccess
         routeIntentGeneration &+= 1
         refreshFlightID &+= 1
         refreshTask?.cancel()
@@ -314,6 +356,10 @@ final class AppSessionViewState: ObservableObject {
         backgroundRefreshTask?.cancel()
         backgroundRefreshTask = nil
         activeAccountLifecycleGeneration = nil
+        isHoldingRegistrationSuccess = false
+        if wasHoldingRegistrationSuccess {
+            authenticationResetGeneration &+= 1
+        }
         snapshot = nil
         currentUser = .placeholder
         clearToast()

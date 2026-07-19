@@ -67,8 +67,34 @@ enum AuthenticationSupport {
         return nil
     }
 
+    static func registrationValidationMessage(
+        username: String,
+        email: String,
+        password: String
+    ) -> String? {
+        guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "Username is required."
+        }
+        return loginValidationMessage(email: email, password: password)
+    }
+
     static func sha256Hex(_ plaintext: String) -> String {
         SHA256.hash(data: Data(plaintext.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func verificationCodeDigits(_ text: String) -> String {
+        String(
+            text.unicodeScalars
+                .filter { (48...57).contains($0.value) }
+                .prefix(6)
+                .map(Character.init)
+        )
+    }
+
+    static func registrationCodeValidationMessage(_ code: String) -> String? {
+        verificationCodeDigits(code).count == 6
+            ? nil
+            : "Please enter the six-digit verification code."
     }
 
     static func failureMessage(for error: any Error) -> String {

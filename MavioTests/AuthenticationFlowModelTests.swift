@@ -24,6 +24,408 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
     }
 
+    func testRegistrationSupportValidatesOnlyRequiredFieldsAndEmailShape() {
+        XCTAssertEqual(
+            AuthenticationSupport.registrationValidationMessage(
+                username: "  ",
+                email: "user@example.com",
+                password: "password"
+            ),
+            "Username is required."
+        )
+        XCTAssertEqual(
+            AuthenticationSupport.registrationValidationMessage(
+                username: "player",
+                email: "invalid",
+                password: "password"
+            ),
+            "Please enter a valid email."
+        )
+        XCTAssertEqual(
+            AuthenticationSupport.registrationValidationMessage(
+                username: "player",
+                email: "user@example.com",
+                password: ""
+            ),
+            "Password is required."
+        )
+        XCTAssertNil(
+            AuthenticationSupport.registrationValidationMessage(
+                username: "backend-decides-policy",
+                email: " USER+tag@Example.COM ",
+                password: "backend-decides-policy"
+            )
+        )
+    }
+
+    @MainActor
+    func testCreateAccountRequestsRegisterCodeAndStartsAbsoluteDeadlineOnSuccess() async {
+        let now = ContinuousClock.now
+        let probe = RegistrationProbe(jwt: jwt())
+        let model = AuthenticationFlowModel(
+            network: registrationAdapter(probe),
+            registrationNow: { now },
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onAuthenticated: {}
+        )
+        model.registrationUsername = " player "
+        model.registrationEmail = " USER@Example.COM "
+        model.registrationPassword = "password"
+
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+
+        let requests = await probe.codeRequests
+        XCTAssertEqual(requests, [.init(email: "user@example.com", purpose: .register)])
+        XCTAssertEqual(model.registrationUsername, "player")
+        XCTAssertEqual(model.registrationEmail, "user@example.com")
+        XCTAssertEqual(model.registrationResendDeadline, now.advanced(by: .seconds(60)))
+        XCTAssertEqual(model.registrationDestination, .verification)
+    }
+
+    @MainActor
+    func testFailedRegistrationResendKeepsPriorDeadlineAndMapsKnownWaitOnlyToToast() async {
+        let clock = RegistrationTestClock()
+        let probe = RegistrationProbe(jwt: jwt())
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: registrationAdapter(probe),
+            registrationNow: { clock.now },
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: {}
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        let firstDeadline = model.registrationResendDeadline
+
+        clock.advance(by: .seconds(61))
+        await probe.setRequestError(
+            NetworkError.backend(
+                BackendError(
+                    code: "TooManyRequests",
+                    detail: .object([
+                        "retry_after": .int(12),
+                        "raw": .string("must-not-leak")
+                    ]),
+                    msg: "must-not-leak"
+                ),
+                statusCode: 429,
+                data: Data()
+            )
+        )
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+
+        XCTAssertEqual(model.registrationResendDeadline, firstDeadline)
+        XCTAssertEqual(toasts.map(\.0), ["Please try again in 12 seconds."])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+    }
+
+    @MainActor
+    func testActiveRegistrationDeadlineReopensVerificationWithoutSendingAgain() async {
+        let probe = RegistrationProbe(jwt: jwt())
+        let model = AuthenticationFlowModel(
+            network: registrationAdapter(probe),
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onAuthenticated: {}
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        model.registrationNavigationDismissed()
+
+        model.requestRegistrationCode()
+        await Task.yield()
+
+        let requests = await probe.codeRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(model.registrationDestination, .verification)
+    }
+
+    @MainActor
+    func testActiveRegistrationDeadlineStillValidatesBeforeReopeningVerification() async {
+        let probe = RegistrationProbe(jwt: jwt())
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: registrationAdapter(probe),
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: {}
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        model.registrationNavigationDismissed()
+        model.registrationPassword = ""
+
+        model.requestRegistrationCode()
+        await Task.yield()
+
+        let requests = await probe.codeRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertNil(model.registrationDestination)
+        XCTAssertEqual(toasts.map(\.0), ["Password is required."])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+    }
+
+    @MainActor
+    func testRegistrationEmailChangeFencesPendingCodeRequestCompletion() async {
+        let gate = RegistrationCodeRequestGate()
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: codeRequestGateAdapter(gate),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "first@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        await gate.waitUntilRequestStarts(1)
+
+        model.registrationEmail = "second@example.com"
+        await gate.release(.success(()))
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertEqual(model.registrationCode, "")
+        XCTAssertNil(model.registrationResendDeadline)
+        XCTAssertNil(model.registrationDestination)
+        XCTAssertFalse(model.registrationIsRequestingCode)
+        XCTAssertEqual(toasts, [])
+    }
+
+    @MainActor
+    func testVerificationDismissFencesPendingResendSuccessAndPreservesPriorDeadline() async {
+        let clock = RegistrationTestClock()
+        let gate = RegistrationCodeRequestGate(immediateRequestCount: 1)
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: codeRequestGateAdapter(gate),
+            registrationNow: { clock.now },
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        let priorDeadline = model.registrationResendDeadline
+        clock.advance(by: .seconds(61))
+
+        model.requestRegistrationCode()
+        await gate.waitUntilRequestStarts(2)
+        model.registrationNavigationDismissed()
+        await gate.release(.success(()))
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertEqual(model.registrationUsername, "player")
+        XCTAssertEqual(model.registrationEmail, "user@example.com")
+        XCTAssertEqual(model.registrationPassword, "password")
+        XCTAssertEqual(model.registrationResendDeadline, priorDeadline)
+        XCTAssertNil(model.registrationDestination)
+        XCTAssertFalse(model.registrationIsRequestingCode)
+        XCTAssertEqual(toasts, [])
+    }
+
+    @MainActor
+    func testVerificationDismissFencesPendingResendFailureToast() async {
+        let clock = RegistrationTestClock()
+        let gate = RegistrationCodeRequestGate(immediateRequestCount: 1)
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: codeRequestGateAdapter(gate),
+            registrationNow: { clock.now },
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        let priorDeadline = model.registrationResendDeadline
+        clock.advance(by: .seconds(61))
+
+        model.requestRegistrationCode()
+        await gate.waitUntilRequestStarts(2)
+        model.registrationNavigationDismissed()
+        await gate.release(.failure(NetworkError.requestFailed(URLError(.timedOut))))
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertEqual(model.registrationResendDeadline, priorDeadline)
+        XCTAssertNil(model.registrationDestination)
+        XCTAssertFalse(model.registrationIsRequestingCode)
+        XCTAssertEqual(toasts, [])
+    }
+
+    @MainActor
+    func testChangingRegistrationEmailClearsCodeAndDeadline() async {
+        let now = ContinuousClock.now
+        let model = AuthenticationFlowModel(
+            network: registrationAdapter(RegistrationProbe(jwt: jwt())),
+            registrationNow: { now },
+            onToast: { _, _ in },
+            onAuthenticated: {}
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "first@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        model.registrationCode = "123456"
+
+        model.registrationEmail = "second@example.com"
+
+        XCTAssertEqual(model.registrationCode, "")
+        XCTAssertNil(model.registrationResendDeadline)
+    }
+
+    @MainActor
+    func testRegistrationCodeKeepsOnlySixASCIIDigitsWithoutSubmitting() async {
+        let probe = RegistrationProbe(jwt: jwt())
+        let model = AuthenticationFlowModel(
+            network: registrationAdapter(probe),
+            onToast: { _, _ in },
+            onAuthenticated: {}
+        )
+
+        model.registrationCode = "1a٢234567"
+        await Task.yield()
+
+        XCTAssertEqual(model.registrationCode, "123456")
+        let payloads = await probe.authPayloads
+        XCTAssertEqual(payloads, [])
+    }
+
+    @MainActor
+    func testExplicitRegistrationSubmitAdmitsHashesCommitsThenHoldsSuccess() async {
+        let probe = RegistrationProbe(jwt: jwt())
+        let model = AuthenticationFlowModel(
+            network: registrationAdapter(probe),
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onRegistrationCommitted: {
+                await probe.registrationCommitted()
+                return true
+            },
+            onAuthenticated: { XCTFail("Registration must hold the success page") }
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        model.registrationCode = "123456"
+        let eventsBeforeSubmit = await probe.events
+        XCTAssertEqual(eventsBeforeSubmit, ["requestCode"])
+
+        model.submitRegistration()
+        for _ in 0..<100 where model.registrationIsSubmitting { await Task.yield() }
+        for _ in 0..<100 {
+            if await probe.events.count == 5 { break }
+            await Task.yield()
+        }
+
+        let events = await probe.events
+        XCTAssertEqual(events, ["requestCode", "begin", "signIn", "commit", "registrationCommitted"])
+        let payloads = await probe.authPayloads
+        XCTAssertEqual(
+            payloads,
+            [.emailRegister(
+                email: "user@example.com",
+                passwordHash: "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8",
+                code: "123456",
+                username: "player"
+            )]
+        )
+        XCTAssertEqual(model.registrationDestination, .success)
+        XCTAssertEqual(model.registrationPassword, "")
+    }
+
+    @MainActor
+    func testFailedRegistrationCommitRevokesOnceAndStaysOnVerification() async {
+        let probe = RegistrationProbe(jwt: jwt(), commitResult: false)
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: registrationAdapter(probe),
+            onToast: { toasts.append(($0, $1)) },
+            onRegistrationCommitted: {
+                XCTFail("Failed commit must not prefetch")
+                return false
+            },
+            onAuthenticated: { XCTFail("Failed commit must not authenticate") }
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        model.registrationCode = "123456"
+
+        model.submitRegistration()
+        for _ in 0..<100 where model.registrationIsSubmitting { await Task.yield() }
+
+        let events = await probe.events
+        XCTAssertEqual(events, ["requestCode", "begin", "signIn", "commit", "generation", "revoke"])
+        XCTAssertEqual(model.registrationDestination, .verification)
+        XCTAssertEqual(model.registrationPassword, "password")
+        XCTAssertEqual(toasts.map(\.0), [AuthenticationSupport.unknownFailureMessage])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+    }
+
+    @MainActor
+    func testRegistrationDuplicateSubmitIsIgnoredAndPageExitRevokesLateJWT() async {
+        let gate = RegistrationSubmitGate(jwt: jwt())
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { await gate.begin() },
+                signIn: { try await gate.signIn($0) },
+                requestCode: { _, purpose in XCTAssertEqual(purpose, .register) },
+                resetPassword: { _, _, _ in },
+                commitAuthSession: { await gate.commit($0, generation: $1) },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { await gate.revoke($0) }
+            ),
+            onToast: { text, _ in toasts.append(text) },
+            onRegistrationCommitted: {
+                XCTFail("Cancelled registration must not prefetch")
+                return false
+            },
+            onAuthenticated: { XCTFail("Cancelled registration must not authenticate") }
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        model.registrationCode = "123456"
+
+        model.submitRegistration()
+        model.submitRegistration()
+        await gate.waitUntilSignInStarts()
+        model.registrationNavigationDismissed()
+        await gate.releaseSignIn()
+        for _ in 0..<100 { await Task.yield() }
+
+        let beginCount = await gate.beginCount
+        let signInCount = await gate.signInCount
+        let commitCount = await gate.commitCount
+        let revokeCount = await gate.revokeCount
+        XCTAssertEqual(beginCount, 1)
+        XCTAssertEqual(signInCount, 1)
+        XCTAssertEqual(commitCount, 0)
+        XCTAssertEqual(revokeCount, 1)
+        XCTAssertEqual(toasts, [])
+        XCTAssertFalse(model.registrationIsSubmitting)
+    }
+
     func testAuthenticationSupportProducesLowercaseSHA256HexFromUTF8() {
         let hash = AuthenticationSupport.sha256Hex("password")
 
@@ -434,12 +836,101 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
     }
 
+    private func registrationAdapter(_ probe: RegistrationProbe) -> AuthenticationNetworkAdapter {
+        AuthenticationNetworkAdapter(
+            beginAuthSessionCommit: { try await probe.begin() },
+            signIn: { try await probe.signIn($0) },
+            requestCode: { try await probe.requestCode(email: $0, purpose: $1) },
+            resetPassword: { _, _, _ in },
+            commitAuthSession: { await probe.commit($0, generation: $1) },
+            isAuthSessionGenerationCurrent: { await probe.isGenerationCurrent($0) },
+            revokeUncommittedSession: { await probe.revoke($0) }
+        )
+    }
+
+    private func codeRequestGateAdapter(
+        _ gate: RegistrationCodeRequestGate
+    ) -> AuthenticationNetworkAdapter {
+        AuthenticationNetworkAdapter(
+            beginAuthSessionCommit: { 401 },
+            signIn: { _ in throw CancellationError() },
+            requestCode: { try await gate.request(email: $0, purpose: $1) },
+            resetPassword: { _, _, _ in },
+            commitAuthSession: { _, _ in true },
+            isAuthSessionGenerationCurrent: { _ in true },
+            revokeUncommittedSession: { _ in }
+        )
+    }
+
     private func jwt() -> JwtDetail {
         JwtDetail(
             token: "remote-token",
             tokenType: "Bearer",
             expiresAtUnixSeconds: 4_102_444_800
         )
+    }
+}
+
+private actor RegistrationProbe {
+    struct CodeRequest: Equatable {
+        let email: String
+        let purpose: CodePurpose
+    }
+
+    let jwt: JwtDetail
+    let commitResult: Bool
+    private(set) var codeRequests: [CodeRequest] = []
+    private(set) var authPayloads: [AuthPayload] = []
+    private var requestError: (any Error)?
+
+    private(set) var events: [String] = []
+
+    init(jwt: JwtDetail, commitResult: Bool = true) {
+        self.jwt = jwt
+        self.commitResult = commitResult
+    }
+
+    func setRequestError(_ error: any Error) {
+        requestError = error
+    }
+
+    func requestCode(email: String, purpose: CodePurpose) throws {
+        events.append("requestCode")
+        codeRequests.append(.init(email: email, purpose: purpose))
+        if let requestError { throw requestError }
+    }
+
+    func begin() -> UInt64 {
+        events.append("begin")
+        return 201
+    }
+    func signIn(_ payload: AuthPayload) -> JwtDetail {
+        events.append("signIn")
+        authPayloads.append(payload)
+        return jwt
+    }
+    func commit(_ jwt: JwtDetail, generation: UInt64) -> Bool {
+        events.append("commit")
+        return commitResult
+    }
+    func isGenerationCurrent(_ generation: UInt64) -> Bool {
+        events.append("generation")
+        return true
+    }
+    func revoke(_ jwt: JwtDetail) {
+        events.append("revoke")
+    }
+    func registrationCommitted() {
+        events.append("registrationCommitted")
+    }
+}
+
+@MainActor
+private final class RegistrationTestClock {
+    private(set) var now = ContinuousClock.now
+
+    func advance(by duration: Duration) {
+        now = now.advanced(by: duration)
     }
 }
 
@@ -612,5 +1103,90 @@ private actor LoginRequestGate {
 
     func revoke(_ jwt: JwtDetail) {
         XCTAssertEqual(jwt, self.jwt)
+    }
+}
+
+private actor RegistrationSubmitGate {
+    let jwt: JwtDetail
+    private(set) var beginCount = 0
+    private(set) var signInCount = 0
+    private(set) var commitCount = 0
+    private(set) var revokeCount = 0
+    private var signInContinuation: CheckedContinuation<Void, Never>?
+
+    init(jwt: JwtDetail) {
+        self.jwt = jwt
+    }
+
+    func begin() -> UInt64 {
+        beginCount += 1
+        return 303
+    }
+
+    func signIn(_ payload: AuthPayload) async throws -> JwtDetail {
+        guard case .emailRegister = payload else {
+            XCTFail("Expected email registration payload")
+            throw CancellationError()
+        }
+        signInCount += 1
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { signInContinuation = $0 }
+        } onCancel: {
+            // The test releases transport completion to verify stale JWT revocation.
+        }
+        return jwt
+    }
+
+    func waitUntilSignInStarts() async {
+        while signInCount == 0 { await Task.yield() }
+    }
+
+    func releaseSignIn() {
+        signInContinuation?.resume()
+        signInContinuation = nil
+    }
+
+    func commit(_ jwt: JwtDetail, generation: UInt64) -> Bool {
+        commitCount += 1
+        return true
+    }
+
+    func revoke(_ jwt: JwtDetail) {
+        revokeCount += 1
+    }
+}
+
+private actor RegistrationCodeRequestGate {
+    private let immediateRequestCount: Int
+    private var requestCount = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    init(immediateRequestCount: Int = 0) {
+        self.immediateRequestCount = immediateRequestCount
+    }
+
+    func request(email: String, purpose: CodePurpose) async throws {
+        XCTAssertEqual(purpose, .register)
+        requestCount += 1
+        waiters.forEach { $0.resume() }
+        waiters.removeAll()
+        guard requestCount > immediateRequestCount else { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation = $0 }
+        } onCancel: {
+            // The test releases transport completion to verify stale fencing.
+        }
+    }
+
+    func waitUntilRequestStarts(_ count: Int) async {
+        while requestCount < count {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+    }
+
+    func release(_ result: Result<Void, Error>) {
+        continuation?.resume(with: result)
+        continuation = nil
     }
 }

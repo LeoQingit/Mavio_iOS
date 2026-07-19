@@ -69,6 +69,9 @@ struct ContentView: View {
                 authenticationModel.reset()
             }
         }
+        .onChange(of: sessionState.authenticationResetGeneration) { _, _ in
+            authenticationModel.reset()
+        }
     }
 
     private var authenticationView: some View {
@@ -84,7 +87,10 @@ struct ContentView: View {
                     case .login:
                         LoginView(flowModel: authenticationModel)
                     case .signUp:
-                        SignUpView(onGetStarted: sessionState.authenticationFlowCompleted)
+                        SignUpView(
+                            flowModel: authenticationModel,
+                            onGetStarted: sessionState.authenticationFlowCompleted
+                        )
                     case .forgotPassword:
                         ForgotPasswordView()
                     }
@@ -98,6 +104,9 @@ struct ContentView: View {
         AuthenticationFlowModel(
             onToast: { text, style in
                 sessionState.presentToast(text: text, style: style)
+            },
+            onRegistrationCommitted: {
+                await sessionState.registrationFlowCommitted()
             },
             onAuthenticated: {
                 sessionState.authenticationFlowCompleted()

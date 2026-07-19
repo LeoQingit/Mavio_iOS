@@ -729,14 +729,6 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(SignUpView.Metrics.createButtonHorizontalPadding, 32)
         XCTAssertEqual(SignUpView.Metrics.createButtonHeight, 56)
         XCTAssertEqual(SignUpView.Metrics.createButtonCornerRadius, 30)
-        XCTAssertEqual(SignUpView.Metrics.orTopPadding, 16)
-        XCTAssertEqual(SignUpView.Metrics.orHeight, 16)
-        XCTAssertEqual(SignUpView.Metrics.appleButtonTopPadding, 16)
-        XCTAssertEqual(SignUpView.Metrics.appleButtonHorizontalPadding, 32)
-        XCTAssertEqual(SignUpView.Metrics.appleButtonHeight, 56)
-        XCTAssertEqual(SignUpView.Metrics.appleButtonCornerRadius, 32)
-        XCTAssertEqual(SignUpView.Metrics.appleIconSize, 16)
-        XCTAssertEqual(SignUpView.Metrics.appleIconTextSpacing, 12)
     }
 
     func testSignUpCopyMatchesDesignSpec() {
@@ -751,8 +743,9 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(SignUpView.Copy.terms, "Terms & Conditions")
         XCTAssertEqual(SignUpView.Copy.privacyPolicy, "Privacy Policy")
         XCTAssertEqual(SignUpView.Copy.createAccount, "Create account")
-        XCTAssertEqual(SignUpView.Copy.or, "or")
-        XCTAssertEqual(SignUpView.Copy.signUpWithApple, "Sign up with Apple")
+        let source = try? source(at: "Mavio/App/SignUpView.swift")
+        XCTAssertFalse(source?.contains("logoApple") == true)
+        XCTAssertFalse(source?.contains("Sign up with Apple") == true)
     }
 
     func testLoginMetricsMatchDesignSpec() {
