@@ -8,7 +8,7 @@ final class CurrentUserPresentationTests: XCTestCase {
         let presentation = CurrentUserPresentation.placeholder
 
         XCTAssertEqual(presentation.avatarAssetName, "avatar_default")
-        XCTAssertNil(presentation.avatarURL)
+        XCTAssertNil(presentation.avatarInitial)
         XCTAssertEqual(presentation.username, "@Volosophy")
         XCTAssertEqual(ProfileView.Copy.betaMember, "Beta Member")
         XCTAssertEqual(presentation.inviteCode, "")
@@ -28,21 +28,37 @@ final class CurrentUserPresentationTests: XCTestCase {
         XCTAssertEqual(alice.username, "@alice")
         XCTAssertEqual(alreadyPrefixed.username, "@alice")
         XCTAssertEqual(repeatedPrefix.username, "@alice")
-        XCTAssertEqual(alice.avatarURL, URL(string: "https://example.com/avatar.png"))
+        XCTAssertEqual(alice.avatarInitial, "A")
+        XCTAssertEqual(alreadyPrefixed.avatarInitial, "A")
+        XCTAssertEqual(repeatedPrefix.avatarInitial, "A")
         XCTAssertEqual(alice.inviteCode, "REAL42")
         XCTAssertEqual(alice.inviteCopyValue, "REAL42")
         XCTAssertEqual(alice.creditBalance, 42)
     }
 
-    func testAbsentOrMalformedAvatarFallsBackToDefaultAsset() {
-        for avatar in [nil, "", "not a web URL", "file:///tmp/private.png"] {
+    func testServerSnapshotAlwaysUsesUsernameInitialRegardlessOfAvatarValue() {
+        for avatar in [nil, "", "not a web URL", "https://example.com/avatar.png"] {
             let presentation = CurrentUserPresentation(
                 snapshot: snapshot(username: "alice", avatar: avatar)
             )
 
-            XCTAssertNil(presentation.avatarURL, String(describing: avatar))
+            XCTAssertEqual(presentation.avatarInitial, "A")
             XCTAssertEqual(presentation.avatarAssetName, "avatar_default")
         }
+    }
+
+    func testProfileRendersLoadedAccountInitialWithHistoricalAvatarStyle() throws {
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Mavio/App/MainTabView.swift")
+        let source = try String(contentsOf: sourceURL, encoding: .utf8)
+
+        XCTAssertTrue(source.contains("if let initial = account.avatarInitial"))
+        XCTAssertTrue(source.contains("red: 216 / 255"))
+        XCTAssertTrue(source.contains("green: 255 / 255"))
+        XCTAssertTrue(source.contains("blue: 61 / 255"))
+        XCTAssertTrue(source.contains("MavioUI.Typography.inter(24, weight: .semibold)"))
     }
 
     func testBlankInviteRetainsPresentationButCannotCopy() {

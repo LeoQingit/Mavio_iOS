@@ -1263,16 +1263,20 @@ struct ProfileView: View {
 
     @ViewBuilder
     private var avatar: some View {
-        if let url = account.avatarURL {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                case .empty, .failure:
-                    Image(account.avatarAssetName).resizable().scaledToFill()
-                @unknown default:
-                    Image(account.avatarAssetName).resizable().scaledToFill()
-                }
+        if let initial = account.avatarInitial {
+            ZStack {
+                Circle()
+                    .fill(Color(
+                        red: 216 / 255,
+                        green: 255 / 255,
+                        blue: 61 / 255
+                    ))
+
+                Text(initial)
+                    .font(MavioUI.Typography.inter(24, weight: .semibold))
+                    .foregroundStyle(MavioUI.Colors.buttonText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .frame(width: Metrics.avatarInnerSize, height: Metrics.avatarInnerSize)
             .clipShape(Circle())

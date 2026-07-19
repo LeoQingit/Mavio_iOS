@@ -27,7 +27,7 @@ struct CurrentUserPresentation: Equatable, Sendable {
     static let defaultAvatarAssetName = "avatar_default"
     static let placeholder = CurrentUserPresentation(
         avatarAssetName: defaultAvatarAssetName,
-        avatarURL: nil,
+        avatarInitial: nil,
         username: "@Volosophy",
         inviteCode: "",
         creditBalance: 0,
@@ -37,7 +37,7 @@ struct CurrentUserPresentation: Equatable, Sendable {
     )
 
     let avatarAssetName: String
-    let avatarURL: URL?
+    let avatarInitial: String?
     let username: String
     let inviteCode: String
     let creditBalance: Int64
@@ -63,7 +63,7 @@ struct CurrentUserPresentation: Equatable, Sendable {
         }
         self.init(
             avatarAssetName: Self.defaultAvatarAssetName,
-            avatarURL: Self.webAvatarURL(snapshot.avatar),
+            avatarInitial: trimmedUsername.first.map { String($0).uppercased() },
             username: "@\(trimmedUsername)",
             inviteCode: snapshot.inviteCode,
             creditBalance: snapshot.creditBalance,
@@ -84,19 +84,9 @@ struct CurrentUserPresentation: Equatable, Sendable {
         return String(format: "%.1fh", locale: Locale(identifier: "en_US_POSIX"), rounded)
     }
 
-    private static func webAvatarURL(_ value: String?) -> URL? {
-        guard let value,
-              let url = URL(string: value),
-              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              url.host != nil else {
-            return nil
-        }
-        return url
-    }
-
     private init(
         avatarAssetName: String,
-        avatarURL: URL?,
+        avatarInitial: String?,
         username: String,
         inviteCode: String,
         creditBalance: Int64,
@@ -105,7 +95,7 @@ struct CurrentUserPresentation: Equatable, Sendable {
         reviewSavedSeconds: TimeInterval
     ) {
         self.avatarAssetName = avatarAssetName
-        self.avatarURL = avatarURL
+        self.avatarInitial = avatarInitial
         self.username = username
         self.inviteCode = inviteCode
         self.creditBalance = creditBalance
