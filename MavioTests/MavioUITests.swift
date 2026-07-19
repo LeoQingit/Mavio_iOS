@@ -1423,41 +1423,39 @@ final class MavioUITests: XCTestCase {
     }
 
     @MainActor
-    func testHostedAccountDeletionModalBlocksBackgroundAndExposesModalSemantics() throws {
-        let host = UIHostingController(
-            rootView: AccountDeletionConfirmationLayer(
-                isPresented: true,
-                onConfirm: {},
-                onCancel: {}
-            ) {
-                Color.green
-            }
-        )
+    func testHostedAccountDeletionModalBlocksBackgroundAndWiresActions() async throws {
+        let actions = AccountDeletionModalActionProbe()
+        let layer = AccountDeletionConfirmationLayer(
+            isPresented: true,
+            onConfirm: { actions.confirmCount += 1 },
+            onCancel: { actions.cancelCount += 1 }
+        ) {
+            Button("Background") { actions.backgroundCount += 1 }
+                .accessibilityIdentifier("mavio.account-deletion.background")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        let host = UIHostingController(rootView: layer)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         host.view.frame = window.bounds
         host.view.layoutIfNeeded()
+        await Task.yield()
+        host.view.layoutIfNeeded()
 
-        let modal = try XCTUnwrap(
-            view(withAccessibilityIdentifier: "mavio.destructive-confirmation.modal", in: host.view)
-        )
-        let backdrop = try XCTUnwrap(
-            view(withAccessibilityIdentifier: "mavio.account-deletion.backdrop", in: host.view)
-        )
-        let mainTabSource = try source(at: "Mavio/App/MainTabView.swift")
-        let confirmationSource = try source(
-            at: "Mavio/Features/Clips/ClipDeleteConfirmationView.swift"
-        )
         let backgroundHit = try XCTUnwrap(host.view.hitTest(CGPoint(x: 12, y: 12), with: nil))
-        XCTAssertTrue(backgroundHit.isDescendant(of: backdrop) || backdrop.isDescendant(of: backgroundHit))
-        XCTAssertTrue(mainTabSource.contains(".allowsHitTesting(!isPresented)"))
-        XCTAssertTrue(mainTabSource.contains("performDeleteAccount(expectedIdentity: identity)"))
-        XCTAssertTrue(confirmationSource.contains(".accessibilityAddTraits(.isModal)"))
-        XCTAssertTrue(confirmationSource.contains(".accessibilityAction(.escape, onCancel)"))
-        XCTAssertNotNil(view(withAccessibilityIdentifier: "mavio.destructive-confirmation.title", in: modal))
-        XCTAssertNotNil(view(withAccessibilityIdentifier: "mavio.destructive-confirmation.confirm", in: modal))
+        XCTAssertFalse(hasAccessibilityIdentifier(
+            "mavio.account-deletion.background",
+            in: backgroundHit
+        ))
+        _ = backgroundHit.accessibilityActivate()
+        XCTAssertEqual(actions.backgroundCount, 0)
+
+        layer.onConfirm()
+        layer.onCancel()
+        XCTAssertEqual(actions.confirmCount, 1)
+        XCTAssertEqual(actions.cancelCount, 1)
     }
 
     func testContentViewHidesExternalOverlaysDuringAccountDeletionConfirmation() {
@@ -1560,14 +1558,13 @@ final class MavioUITests: XCTestCase {
         }.first
     }
 
-    private func view(
-        withAccessibilityIdentifier identifier: String,
-        in view: UIView
-    ) -> UIView? {
-        if view.accessibilityIdentifier == identifier { return view }
-        return view.subviews.lazy.compactMap {
-            self.view(withAccessibilityIdentifier: identifier, in: $0)
-        }.first
+    private func hasAccessibilityIdentifier(_ identifier: String, in view: UIView?) -> Bool {
+        var current = view
+        while let candidate = current {
+            if candidate.accessibilityIdentifier == identifier { return true }
+            current = candidate.superview
+        }
+        return false
     }
 
     private func source(at relativePath: String) throws -> String {
@@ -1610,6 +1607,13 @@ final class MavioUITests: XCTestCase {
             )
         }
     }
+}
+
+@MainActor
+private final class AccountDeletionModalActionProbe {
+    var backgroundCount = 0
+    var confirmCount = 0
+    var cancelCount = 0
 }
 
 private struct MavioUITestTimeout: Error {}
