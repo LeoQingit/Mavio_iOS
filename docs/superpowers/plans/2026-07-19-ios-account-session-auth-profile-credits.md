@@ -314,9 +314,14 @@ git commit -m "feat: connect email login to account session"
 - Create: `Mavio/App/VerificationCodeView.swift`
 - Create: `MavioTests/AuthenticationViewTests.swift`
 - Modify: `Mavio/App/AuthenticationFlowModel.swift`
+- Modify: `Mavio/App/AuthenticationSupport.swift`
+- Modify: `Mavio/App/AppSessionViewState.swift`
+- Modify: `Mavio/App/ContentView.swift`
 - Modify: `Mavio/App/SignUpView.swift`
 - Modify: `Mavio/App/SignUpSuccessView.swift`
 - Modify: `MavioTests/AuthenticationFlowModelTests.swift`
+- Modify: `MavioTests/AppSessionViewStateTests.swift`
+- Modify: `MavioTests/MavioUITests.swift`
 
 - [ ] **Step 1: Write registration RED tests.** Cover minimal Username/Email/Password validation; `requestCode(..., .register)`; deadline set to `now + 60s` only after a successful initial send/resend; failed send and 429 leaving the prior deadline unchanged; backend wait detail appearing only in mapped Toast copy; email change clearing code/deadline; state surviving back navigation/background; six-digit filtering/paste; no auto-submit on digit six; explicit submit using `.emailRegister`; duplicate/cancel/stale suppression; durable commit before success; background `/me` beginning while `SignUpSuccessView` remains visible; and remote registration success plus failed durable commit publishing no token, staying in the verification/auth flow, invoking one best-effort captured-JWT revoke, and showing a warning Toast.
 
