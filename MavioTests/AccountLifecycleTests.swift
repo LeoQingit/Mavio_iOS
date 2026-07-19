@@ -438,6 +438,57 @@ final class AccountLifecycleTests: XCTestCase {
         XCTAssertEqual(writeAfterCancellation, identity)
     }
 
+    func testExpectedDeletionAdmissionRejectsDifferentCurrentIdentityWithoutFreezingAccount() async throws {
+        let store = InMemoryAccountCredentialStore(token: Token(token: "account-token"))
+        let userCore = UserCore(credentialStore: store)
+        _ = try await userCore.restoreCredential()
+        let generation = await userCore.accountLifecycleGeneration()
+        let didPublish = await userCore.update(
+            snapshot: CurrentUserSnapshot(Self.userView(id: "account-a")),
+            expectedAccountLifecycleGeneration: generation
+        )
+        XCTAssertTrue(didPublish)
+        let identityValue = await userCore.currentIdentity()
+        let currentIdentity = try XCTUnwrap(identityValue)
+        let expectedIdentity = UserSessionIdentity(userID: "account-b", generation: currentIdentity.generation)
+
+        let admission = await userCore.beginAccountDeletion(expectedIdentity: expectedIdentity)
+
+        XCTAssertNil(admission)
+        let writeIdentity = await userCore.currentAccountWriteIdentity()
+        XCTAssertEqual(writeIdentity, currentIdentity)
+    }
+
+    @MainActor
+    func testExpectedDeletionIdentityMismatchSkipsRequestCleanupAndPresentation() async throws {
+        let userCore = UserCore(
+            credentialStore: InMemoryAccountCredentialStore(token: Token(token: "account-token"))
+        )
+        let events = AccountDeletionEventProbe()
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { Self.userView(id: "account-a") },
+            deleteAccountRequest: { await events.record("request") },
+            appendAccountCleanup: { _ in events.recordSync("cleanup") },
+            purgeAccountData: { _ in await events.record("purge") },
+            removeAccountCleanup: { _ in events.recordSync("remove") }
+        )
+        await state.waitForBootstrapForTesting()
+        await state.waitForCurrentUserRefreshForTesting()
+        let capturedIdentity = try XCTUnwrap(state.currentIdentity)
+
+        await userCore.update(user: User(id: "account-b"))
+        let currentIdentityValue = await userCore.currentIdentity()
+        let currentIdentity = try XCTUnwrap(currentIdentityValue)
+        await state.deleteAccount(confirmed: true, expectedIdentity: capturedIdentity)
+
+        let eventValues = await events.values
+        let writeIdentity = await userCore.currentAccountWriteIdentity()
+        XCTAssertEqual(eventValues, [])
+        XCTAssertFalse(state.isDeletingAccount)
+        XCTAssertEqual(writeIdentity, currentIdentity)
+    }
+
     func testTokenRefreshDoesNotStaleDeletionRetirement() async throws {
         let store = InMemoryAccountCredentialStore(token: Token(token: "account-token"))
         let userCore = UserCore(credentialStore: store)

@@ -1374,7 +1374,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertFalse(confirmation.isPresented)
 
         confirmation.present(identity: accountA)
-        confirmation.confirm(currentIdentity: accountB, isDeletingAccount: false) {
+        confirmation.confirm(currentIdentity: accountB, isDeletingAccount: false) { _ in
             deleteCount += 1
         }
         XCTAssertFalse(confirmation.isPresented)
@@ -1382,27 +1382,82 @@ final class MavioUITests: XCTestCase {
     }
 
     @MainActor
-    func testAccountDeletionConfirmationDismissesBeforeOneMatchingDeleteAndGuardsDeleting() {
+    func testAccountDeletionConfirmationPassesCapturedIdentityAfterDismissalAndIsSingleShot() {
         let confirmation = MainTabAccountDeletionConfirmation()
         let identity = UserSessionIdentity(userID: "account", generation: 1)
         var deleteCount = 0
 
         confirmation.present(identity: identity)
         confirmation.confirm(currentIdentity: identity, isDeletingAccount: false) {
+            XCTAssertEqual($0, identity)
             XCTAssertFalse(confirmation.isPresented)
             deleteCount += 1
         }
-        confirmation.confirm(currentIdentity: identity, isDeletingAccount: false) {
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: false) { _ in
             deleteCount += 1
         }
 
         confirmation.present(identity: identity)
-        confirmation.confirm(currentIdentity: identity, isDeletingAccount: true) {
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: true) { _ in
             deleteCount += 1
         }
 
         XCTAssertFalse(confirmation.isPresented)
         XCTAssertEqual(deleteCount, 1)
+    }
+
+    @MainActor
+    func testAccountDeletionConfirmationCancelDoesNotDelete() {
+        let confirmation = MainTabAccountDeletionConfirmation()
+        let identity = UserSessionIdentity(userID: "account", generation: 1)
+        var deleteCount = 0
+
+        confirmation.present(identity: identity)
+        confirmation.cancel()
+        confirmation.confirm(currentIdentity: identity, isDeletingAccount: false) { _ in
+            deleteCount += 1
+        }
+
+        XCTAssertFalse(confirmation.isPresented)
+        XCTAssertEqual(deleteCount, 0)
+    }
+
+    @MainActor
+    func testHostedAccountDeletionModalBlocksBackgroundAndExposesModalSemantics() throws {
+        let host = UIHostingController(
+            rootView: AccountDeletionConfirmationLayer(
+                isPresented: true,
+                onConfirm: {},
+                onCancel: {}
+            ) {
+                Color.green
+            }
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.frame = window.bounds
+        host.view.layoutIfNeeded()
+
+        let modal = try XCTUnwrap(
+            view(withAccessibilityIdentifier: "mavio.destructive-confirmation.modal", in: host.view)
+        )
+        let backdrop = try XCTUnwrap(
+            view(withAccessibilityIdentifier: "mavio.account-deletion.backdrop", in: host.view)
+        )
+        let mainTabSource = try source(at: "Mavio/App/MainTabView.swift")
+        let confirmationSource = try source(
+            at: "Mavio/Features/Clips/ClipDeleteConfirmationView.swift"
+        )
+        let backgroundHit = try XCTUnwrap(host.view.hitTest(CGPoint(x: 12, y: 12), with: nil))
+        XCTAssertTrue(backgroundHit.isDescendant(of: backdrop) || backdrop.isDescendant(of: backgroundHit))
+        XCTAssertTrue(mainTabSource.contains(".allowsHitTesting(!isPresented)"))
+        XCTAssertTrue(mainTabSource.contains("performDeleteAccount(expectedIdentity: identity)"))
+        XCTAssertTrue(confirmationSource.contains(".accessibilityAddTraits(.isModal)"))
+        XCTAssertTrue(confirmationSource.contains(".accessibilityAction(.escape, onCancel)"))
+        XCTAssertNotNil(view(withAccessibilityIdentifier: "mavio.destructive-confirmation.title", in: modal))
+        XCTAssertNotNil(view(withAccessibilityIdentifier: "mavio.destructive-confirmation.confirm", in: modal))
     }
 
     func testContentViewHidesExternalOverlaysDuringAccountDeletionConfirmation() {
@@ -1502,6 +1557,16 @@ final class MavioUITests: XCTestCase {
 
         return view.subviews.lazy.compactMap {
             self.imageView(withAccessibilityIdentifier: identifier, in: $0)
+        }.first
+    }
+
+    private func view(
+        withAccessibilityIdentifier identifier: String,
+        in view: UIView
+    ) -> UIView? {
+        if view.accessibilityIdentifier == identifier { return view }
+        return view.subviews.lazy.compactMap {
+            self.view(withAccessibilityIdentifier: identifier, in: $0)
         }.first
     }
 

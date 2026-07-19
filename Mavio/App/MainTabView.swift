@@ -119,7 +119,20 @@ struct MainTabView: View {
     }
 
     private var mainContent: some View {
-        ZStack {
+        AccountDeletionConfirmationLayer(
+            isPresented: accountDeletionConfirmation.isPresented,
+            onConfirm: {
+                accountDeletionConfirmation.confirm(
+                    currentIdentity: sessionState.currentIdentity,
+                    isDeletingAccount: sessionState.isDeletingAccount
+                ) { identity in
+                    Task { @MainActor in await performDeleteAccount(expectedIdentity: identity) }
+                }
+            },
+            onCancel: {
+                accountDeletionConfirmation.cancel()
+            }
+        ) {
             ZStack {
                 GeometryReader { geometry in
                     ZStack(alignment: .bottom) {
@@ -210,44 +223,6 @@ struct MainTabView: View {
                         .transition(.opacity)
                         .zIndex(2)
                 }
-            }
-            .blur(
-                radius: accountDeletionConfirmation.isPresented
-                    ? ClipDeleteConfirmationLayout.backgroundBlurRadius
-                    : 0
-            )
-            .allowsHitTesting(!accountDeletionConfirmation.isPresented)
-            .accessibilityHidden(accountDeletionConfirmation.isPresented)
-
-            if accountDeletionConfirmation.isPresented {
-                ZStack {
-                    Color.black
-                        .opacity(ClipDeleteConfirmationLayout.backdropOpacity)
-                        .ignoresSafeArea()
-
-                    DestructiveConfirmationView(
-                        title: ProfileView.Copy.deleteConfirmationTitle,
-                        message: ProfileView.Copy.deleteConfirmationMessage,
-                        confirmTitle: ProfileView.Copy.deleteConfirmationAction,
-                        onConfirm: {
-                            accountDeletionConfirmation.confirm(
-                                currentIdentity: sessionState.currentIdentity,
-                                isDeletingAccount: sessionState.isDeletingAccount
-                            ) {
-                                Task { @MainActor in await performDeleteAccount() }
-                            }
-                        },
-                        onCancel: {
-                            accountDeletionConfirmation.cancel()
-                        }
-                    )
-                    .transition(
-                        .opacity.combined(
-                            with: .scale(scale: ClipDeleteConfirmationLayout.initialScale)
-                        )
-                    )
-                }
-                .transition(.opacity)
             }
         }
         .animation(
@@ -522,8 +497,7 @@ struct MainTabView: View {
         )
     }
 
-    private func performDeleteAccount() async {
-        let capturedIdentity = sessionState.currentIdentity
+    private func performDeleteAccount(expectedIdentity: UserSessionIdentity) async {
         let flow = flow
         let recordingTaskOwner = recordingTaskOwner
         let analysisCompletionTask = analysisCompletionTask
@@ -531,18 +505,13 @@ struct MainTabView: View {
         let coordinator = coordinator
         await sessionState.deleteAccount(
             confirmed: true,
+            expectedIdentity: expectedIdentity,
             completeAccountExit: {
                 flow.showHome()
                 recordingTaskOwner.cancel()
                 analysisCompletionTask?.cancel()
                 await recordingIntegration.cancel()
-                if let capturedIdentity {
-                    await coordinator.pauseForRetiredLogout(
-                        capturedIdentity: capturedIdentity
-                    )
-                } else {
-                    await coordinator.pauseForLogout()
-                }
+                await coordinator.pauseForRetiredLogout(capturedIdentity: expectedIdentity)
             }
         )
     }
@@ -875,7 +844,7 @@ final class MainTabAccountDeletionConfirmation: ObservableObject {
     func confirm(
         currentIdentity: UserSessionIdentity?,
         isDeletingAccount: Bool,
-        onDelete: () -> Void
+        onDelete: (UserSessionIdentity) -> Void
     ) {
         guard let presentedIdentity,
               presentedIdentity == currentIdentity else {
@@ -884,7 +853,7 @@ final class MainTabAccountDeletionConfirmation: ObservableObject {
         }
         cancel()
         guard !isDeletingAccount else { return }
-        onDelete()
+        onDelete(presentedIdentity)
     }
 
     static func shouldShowTabBar(
@@ -900,6 +869,59 @@ final class MainTabAccountDeletionConfirmation: ObservableObject {
         )
     }
 
+}
+
+struct AccountDeletionConfirmationLayer<Background: View>: View {
+    let isPresented: Bool
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+    let background: Background
+
+    init(
+        isPresented: Bool,
+        onConfirm: @escaping () -> Void,
+        onCancel: @escaping () -> Void,
+        @ViewBuilder background: () -> Background
+    ) {
+        self.isPresented = isPresented
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+        self.background = background()
+    }
+
+    var body: some View {
+        ZStack {
+            background
+                .blur(
+                    radius: isPresented ? ClipDeleteConfirmationLayout.backgroundBlurRadius : 0
+                )
+                .allowsHitTesting(!isPresented)
+                .accessibilityHidden(isPresented)
+
+            if isPresented {
+                ZStack {
+                    Color.black
+                        .opacity(ClipDeleteConfirmationLayout.backdropOpacity)
+                        .ignoresSafeArea()
+                        .accessibilityIdentifier("mavio.account-deletion.backdrop")
+
+                    DestructiveConfirmationView(
+                        title: ProfileView.Copy.deleteConfirmationTitle,
+                        message: ProfileView.Copy.deleteConfirmationMessage,
+                        confirmTitle: ProfileView.Copy.deleteConfirmationAction,
+                        onConfirm: onConfirm,
+                        onCancel: onCancel
+                    )
+                    .transition(
+                        .opacity.combined(
+                            with: .scale(scale: ClipDeleteConfirmationLayout.initialScale)
+                        )
+                    )
+                }
+                .transition(.opacity)
+            }
+        }
+    }
 }
 
 private struct ProfileRootView: View {

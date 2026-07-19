@@ -387,13 +387,24 @@ final class AppSessionViewState: ObservableObject {
 
     func deleteAccount(
         confirmed: Bool,
+        expectedIdentity: UserSessionIdentity? = nil,
         completeAccountExit: @escaping @MainActor () async -> Void = {}
     ) async {
         guard confirmed,
               !isDeletingAccount,
               !isLoggingOut,
-              displayState == .networkWiring,
-              let identity = await userCore.beginAccountDeletion() else {
+              displayState == .networkWiring else {
+            return
+        }
+        let admittedIdentity: UserSessionIdentity?
+        if let expectedIdentity {
+            admittedIdentity = await userCore.beginAccountDeletion(
+                expectedIdentity: expectedIdentity
+            )
+        } else {
+            admittedIdentity = await userCore.beginAccountDeletion()
+        }
+        guard let identity = admittedIdentity else {
             return
         }
         let cleanupTarget = accountCleanupTarget(identity.userID)

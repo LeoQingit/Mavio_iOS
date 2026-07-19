@@ -78,6 +78,7 @@ struct DestructiveConfirmationView: View {
                 .padding(.top, ClipDeleteConfirmationLayout.contentInset)
                 .accessibilityHeading(.h1)
                 .accessibilityFocused($isTitleFocused)
+                .accessibilityIdentifier("mavio.destructive-confirmation.title")
 
             Text(message)
                 .font(MavioUI.Typography.inter(ClipDeleteConfirmationLayout.messageFontSize))
@@ -104,6 +105,7 @@ struct DestructiveConfirmationView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("mavio.destructive-confirmation.confirm")
             .frame(
                 width: ClipDeleteConfirmationLayout.deleteButtonSize.width,
                 height: ClipDeleteConfirmationLayout.deleteButtonSize.height
@@ -153,6 +155,7 @@ struct DestructiveConfirmationView: View {
         }
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, onCancel)
+        .accessibilityIdentifier("mavio.destructive-confirmation.modal")
         .onAppear { isTitleFocused = true }
     }
 }
