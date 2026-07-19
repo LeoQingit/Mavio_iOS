@@ -629,6 +629,8 @@ git commit -m "feat: load real credit balance and history"
 - Modify: `Mavio/App/ContentView.swift`
 - Modify: `Mavio/App/MainTabView.swift`
 - Modify: `Mavio/Features/Clips/ClipsView.swift`
+- Modify: `MavioTests/AppSessionViewStateTests.swift`
+- Modify: `MavioTests/MavioUITests.swift`
 
 **Module boundary:** A focused, account-scoped `CreditsNoticeCoordinator` owns the active timer, one fetch task, pending Banner, seen IDs, and pending read acknowledgements. Inject fetch/mark-read/refresh/sleep closures and a clock for deterministic tests. It is not a reusable poller.
 
@@ -678,7 +680,8 @@ Expected: no matches.
 git add Mavio/Features/Credits/CreditsNoticeCoordinator.swift \
   Mavio/Features/Credits/CreditsNoticeBanner.swift Mavio/App/AppSessionViewState.swift \
   Mavio/App/ContentView.swift Mavio/App/MainTabView.swift Mavio/Features/Clips/ClipsView.swift \
-  MavioTests/CreditsNoticeCoordinatorTests.swift MavioTests/CreditsNoticeBannerTests.swift
+  MavioTests/CreditsNoticeCoordinatorTests.swift MavioTests/CreditsNoticeBannerTests.swift \
+  MavioTests/AppSessionViewStateTests.swift MavioTests/MavioUITests.swift
 git commit -m "feat: present foreground credit notices"
 ```
 
