@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
+
     enum Branch: Equatable {
         case loading
         case loginRequired
@@ -71,12 +73,26 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: MavioToastMotion.fadeDuration), value: sessionState.toast)
+        .overlay {
+            CreditsNoticeBannerHost(coordinator: sessionState.creditsNoticeCoordinator)
+        }
         .accessibilityIdentifier(content.accessibilityIdentifier)
         .onAppear {
             onRenderedBranchChange?(branch)
+            sessionState.creditsNoticeCoordinator.setSceneActivity(
+                Self.noticeSceneActivity(scenePhase, branch: branch)
+            )
+        }
+        .onChange(of: scenePhase) { _, phase in
+            sessionState.creditsNoticeCoordinator.setSceneActivity(
+                Self.noticeSceneActivity(phase, branch: branch)
+            )
         }
         .onChange(of: branch) { _, newBranch in
             onRenderedBranchChange?(newBranch)
+            sessionState.creditsNoticeCoordinator.setSceneActivity(
+                Self.noticeSceneActivity(scenePhase, branch: newBranch)
+            )
         }
         .onChange(of: sessionState.displayState) { oldState, newState in
             if oldState != .loading, newState == .loginRequired {
@@ -172,5 +188,56 @@ struct ContentView: View {
                 subtitle: "MavioNetwork wiring host"
             )
         }
+    }
+
+    static func noticeSceneActivity(_ scenePhase: ScenePhase, branch: Branch)
+        -> CreditsNoticeCoordinator.SceneActivity {
+        guard branch == .networkWiring else { return .inactive }
+        switch scenePhase {
+        case .active: return .active
+        case .inactive: return .inactive
+        case .background: return .background
+        @unknown default: return .inactive
+        }
+    }
+}
+
+private struct CreditsNoticeBannerHost: View {
+    @ObservedObject var coordinator: CreditsNoticeCoordinator
+
+    var body: some View {
+        GeometryReader { geometry in
+            let safeAreaTop = geometry.safeAreaInsets.top
+            CreditsNoticeBannerOverlay(
+                coordinator: coordinator,
+                safeAreaTop: safeAreaTop
+            )
+        }
+    }
+}
+
+private struct CreditsNoticeBannerOverlay: View {
+    @ObservedObject var coordinator: CreditsNoticeCoordinator
+    let safeAreaTop: CGFloat
+
+    var body: some View {
+        GeometryReader { _ in
+            if let notice = coordinator.banner {
+                CreditsNoticeBanner(
+                    notice: notice,
+                    safeAreaTop: safeAreaTop,
+                    onFullyVisible: {
+                        coordinator.bannerDidBecomeFullyVisible(id: notice.id)
+                    },
+                    onDismiss: {
+                        coordinator.dismissBanner(id: notice.id)
+                    }
+                )
+                .id(notice.id)
+                .zIndex(20)
+            }
+        }
+        .allowsHitTesting(coordinator.banner != nil)
+        .ignoresSafeArea()
     }
 }

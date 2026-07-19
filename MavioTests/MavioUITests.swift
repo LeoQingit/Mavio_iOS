@@ -86,6 +86,22 @@ final class MavioUITests: XCTestCase {
         XCTAssertLessThan(ClipsLayer.fullScreenPlayer.rawValue, ClipsLayer.confirmation.rawValue)
     }
 
+    @MainActor
+    func testCreditsNoticePollingIsActiveOnlyInAuthenticatedForegroundBranch() {
+        XCTAssertEqual(
+            ContentView.noticeSceneActivity(.active, branch: .networkWiring),
+            .active
+        )
+        XCTAssertEqual(
+            ContentView.noticeSceneActivity(.active, branch: .loginRequired),
+            .inactive
+        )
+        XCTAssertEqual(
+            ContentView.noticeSceneActivity(.background, branch: .networkWiring),
+            .background
+        )
+    }
+
     func testEnteringClipsDismissesParentRecordingToast() {
         let sessionID = UUID()
 

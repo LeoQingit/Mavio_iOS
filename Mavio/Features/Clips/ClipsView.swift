@@ -41,6 +41,7 @@ struct ClipsView: View {
     let sessionID: UUID
     let coordinator: AnalysisSessionCoordinator
     let flow: HomeAnalysisFlow
+    let noticeCoordinator: CreditsNoticeCoordinator?
 
     @State private var model: ClipsFeatureModel?
     @State private var selectedSection = ClipsSection.clips
@@ -49,11 +50,13 @@ struct ClipsView: View {
     init(
         sessionID: UUID,
         coordinator: AnalysisSessionCoordinator,
-        flow: HomeAnalysisFlow
+        flow: HomeAnalysisFlow,
+        noticeCoordinator: CreditsNoticeCoordinator? = nil
     ) {
         self.sessionID = sessionID
         self.coordinator = coordinator
         self.flow = flow
+        self.noticeCoordinator = noticeCoordinator
         if let paths = coordinator.pathsBySessionID[sessionID] {
             _model = State(initialValue: ClipsFeatureModel(
                 sessionID: sessionID,
@@ -82,8 +85,15 @@ struct ClipsView: View {
             } ?? false,
             onAttempt: { model?.attemptLeave() }
         ))
-        .onAppear { requestOrientation(.portrait) }
+        .onAppear {
+            requestOrientation(.portrait)
+            noticeCoordinator?.setBlocker(
+                .clipsPlayback,
+                isBlocked: model?.overlayRequest != nil
+            )
+        }
         .onDisappear {
+            noticeCoordinator?.setBlocker(.clipsPlayback, isBlocked: false)
             requestOrientation(.allButUpsideDown)
             guard let model else { return }
             model.prepareForDeparture()
@@ -96,6 +106,12 @@ struct ClipsView: View {
             if phase != .active {
                 model?.mainPlayer.pause(showControls: true)
             }
+        }
+        .onChange(of: model?.overlayRequest?.id) { _, requestID in
+            noticeCoordinator?.setBlocker(
+                .clipsPlayback,
+                isBlocked: requestID != nil
+            )
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             model?.feedbackPresenter.setKeyboardVisible(true)

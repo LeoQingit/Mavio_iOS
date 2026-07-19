@@ -132,7 +132,8 @@ struct MainTabView: View {
                                     ClipsView(
                                         sessionID: id,
                                         coordinator: coordinator,
-                                        flow: flow
+                                        flow: flow,
+                                        noticeCoordinator: sessionState.creditsNoticeCoordinator
                                     )
                                 case .credits:
                                     CreditsView(sessionState: sessionState)
@@ -275,6 +276,12 @@ struct MainTabView: View {
                 recordingIntegration.present(presentation)
             }
         }
+        .onChange(of: recordingFlow.isFullscreenPresented) { _, isPresented in
+            sessionState.creditsNoticeCoordinator.setBlocker(
+                .recording,
+                isBlocked: isPresented
+            )
+        }
     }
 
     private var lifecycleView: some View {
@@ -293,8 +300,13 @@ struct MainTabView: View {
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
             recordCurrentLandscapeOrientation()
             updateSupportedOrientation()
+            sessionState.creditsNoticeCoordinator.setBlocker(
+                .recording,
+                isBlocked: recordingFlow.isFullscreenPresented
+            )
         }
         .onDisappear {
+            sessionState.creditsNoticeCoordinator.setBlocker(.recording, isBlocked: false)
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
             analysisCompletionTask?.cancel()
             analysisCompletionTask = nil

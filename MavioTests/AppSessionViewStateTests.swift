@@ -5,6 +5,38 @@ import MavioNetwork
 
 final class AppSessionViewStateTests: XCTestCase {
     @MainActor
+    func testRealIdentityStartsNoticePollingAndAuthenticationExitStopsIt() async throws {
+        let currentUser = CurrentUserLoadProbe()
+        let notices = AppSessionNoticeFetchProbe()
+        let noticeCoordinator = CreditsNoticeCoordinator(
+            fetchNotice: { await notices.fetch() },
+            markRead: { _ in },
+            refreshCurrentUser: {},
+            sleepUntil: { _ in try await Task.sleep(for: .seconds(30)) }
+        )
+        let state = AppSessionViewState(
+            userCore: restoredUserCore(),
+            loadCurrentUser: { try await currentUser.load() },
+            creditsNoticeCoordinator: noticeCoordinator
+        )
+        noticeCoordinator.setSceneActivity(.active)
+        await state.waitForBootstrapForTesting()
+        await currentUser.waitForInvocationCount(1)
+        let countBeforeIdentity = await notices.count()
+        XCTAssertEqual(countBeforeIdentity, 0)
+
+        await currentUser.succeed(with: userView(id: "real-user"))
+        await state.waitForCurrentUserRefreshForTesting()
+        await notices.waitForInvocationCount(1)
+
+        state.authenticationFlowExited()
+        noticeCoordinator.setSceneActivity(.active)
+        for _ in 0..<20 { await Task.yield() }
+        let countAfterExit = await notices.count()
+        XCTAssertEqual(countAfterExit, 1)
+    }
+
+    @MainActor
     func testNoCredentialRoutesToAuthenticationWithoutLoadingCurrentUser() async throws {
         let probe = CurrentUserLoadProbe()
         let state = AppSessionViewState(
@@ -666,4 +698,19 @@ private actor RoutePublicationGate {
         releaseContinuation?.resume()
         releaseContinuation = nil
     }
+}
+
+private actor AppSessionNoticeFetchProbe {
+    private var invocationCount = 0
+
+    func fetch() -> CreditNoticeView? {
+        invocationCount += 1
+        return nil
+    }
+
+    func waitForInvocationCount(_ expected: Int) async {
+        while invocationCount < expected { await Task.yield() }
+    }
+
+    func count() -> Int { invocationCount }
 }

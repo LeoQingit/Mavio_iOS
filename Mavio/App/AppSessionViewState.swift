@@ -41,6 +41,7 @@ final class AppSessionViewState: ObservableObject {
     @Published private(set) var currentIdentity: UserSessionIdentity?
     @Published private(set) var toast: Toast?
     @Published private(set) var authenticationResetGeneration: UInt64 = 0
+    let creditsNoticeCoordinator: CreditsNoticeCoordinator
 
     var loginRequired: Bool {
         displayState == .loginRequired
@@ -87,13 +88,18 @@ final class AppSessionViewState: ObservableObject {
         loadCurrentUser: @escaping CurrentUserLoader = {
             try await MavioAPIClient.send(MavioUserAPI.me())
         },
+        creditsNoticeCoordinator: CreditsNoticeCoordinator? = nil,
         prepareAuthenticatedRoutePublication: @escaping
             AuthenticatedRoutePublicationPreparation = {},
         sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
     ) {
+        let noticeRefreshRelay = CreditsNoticeRefreshRelay()
         self.notificationCenter = notificationCenter
         self.userCore = userCore
         self.loadCurrentUser = loadCurrentUser
+        self.creditsNoticeCoordinator = creditsNoticeCoordinator ?? CreditsNoticeCoordinator(
+            refreshCurrentUser: { await noticeRefreshRelay.refresh() }
+        )
         self.prepareAuthenticatedRoutePublication = prepareAuthenticatedRoutePublication
         self.sleep = sleep
         observer = notificationCenter.addObserver(
@@ -108,6 +114,7 @@ final class AppSessionViewState: ObservableObject {
                 await self?.applySessionNotification(loginRequired: required == true, reason: reason)
             }
         }
+        noticeRefreshRelay.state = self
         loadTask = Task { @MainActor [weak self] in
             await self?.bootstrap()
         }
@@ -385,6 +392,7 @@ final class AppSessionViewState: ObservableObject {
             snapshot = nextSnapshot
             currentUser = CurrentUserPresentation(snapshot: nextSnapshot)
             currentIdentity = identity
+            creditsNoticeCoordinator.setIdentity(identity)
         case .transientFailure:
             switch feedback {
             case .profile:
@@ -417,6 +425,7 @@ final class AppSessionViewState: ObservableObject {
         backgroundRefreshTask?.cancel()
         backgroundRefreshTask = nil
         activeAccountLifecycleGeneration = nil
+        creditsNoticeCoordinator.setIdentity(nil)
         isHoldingRegistrationSuccess = false
         if wasHoldingRegistrationSuccess {
             authenticationResetGeneration &+= 1
@@ -440,5 +449,14 @@ final class AppSessionViewState: ObservableObject {
         toastTask?.cancel()
         toastTask = nil
         toast = nil
+    }
+}
+
+@MainActor
+private final class CreditsNoticeRefreshRelay {
+    weak var state: AppSessionViewState?
+
+    func refresh() async {
+        _ = await state?.refreshCurrentUser(feedback: .silent)
     }
 }
