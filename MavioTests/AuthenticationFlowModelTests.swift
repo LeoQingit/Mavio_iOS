@@ -59,6 +59,385 @@ final class AuthenticationFlowModelTests: XCTestCase {
     }
 
     @MainActor
+    func testForgotPasswordRequestsResetCodeAndStartsDeadlineOnlyAfterSuccess() async {
+        let now = ContinuousClock.now
+        let probe = PasswordResetProbe()
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            registrationNow: { now },
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = " USER@Example.COM "
+
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+
+        let requests = await probe.codeRequests
+        XCTAssertEqual(requests, [.init(email: "user@example.com", purpose: .resetPassword)])
+        XCTAssertEqual(model.forgotPasswordEmail, "user@example.com")
+        XCTAssertEqual(model.resetResendDeadline, now.advanced(by: .seconds(60)))
+        XCTAssertTrue(model.resetDestinationIsPresented)
+    }
+
+    @MainActor
+    func testExplicitPasswordResetHashesThenReturnsToPrefilledLoginWithSuccessToast() async {
+        let probe = PasswordResetProbe()
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: { XCTFail("Password reset must not authenticate") }
+        )
+        model.path = [.login, .forgotPassword]
+        model.forgotPasswordEmail = " USER@Example.COM "
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "123456"
+        model.resetNewPassword = "password"
+        model.resetPasswordConfirmation = "password"
+
+        model.submitPasswordReset()
+        for _ in 0..<100 where model.resetIsSubmitting { await Task.yield() }
+
+        let requests = await probe.resetRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.email, "user@example.com")
+        XCTAssertEqual(requests.first?.code, "123456")
+        XCTAssertEqual(
+            requests.first?.passwordHash,
+            "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"
+        )
+        XCTAssertEqual(toasts.map(\.0), ["Password reset successfully."])
+        XCTAssertEqual(toasts.map(\.1), [.success])
+        XCTAssertEqual(model.path, [.login])
+        XCTAssertEqual(model.loginEmail, "user@example.com")
+        XCTAssertEqual(model.loginPassword, "")
+        XCTAssertEqual(model.resetCode, "")
+        XCTAssertEqual(model.resetNewPassword, "")
+        XCTAssertEqual(model.resetPasswordConfirmation, "")
+        XCTAssertNil(model.resetResendDeadline)
+        XCTAssertFalse(model.resetDestinationIsPresented)
+    }
+
+    func testPasswordResetSupportValidatesCodePasswordAndConfirmation() {
+        XCTAssertEqual(
+            AuthenticationSupport.passwordResetValidationMessage(
+                code: "12345", newPassword: "password", confirmation: "password"
+            ),
+            "Please enter the six-digit verification code."
+        )
+        XCTAssertEqual(
+            AuthenticationSupport.passwordResetValidationMessage(
+                code: "123456", newPassword: "", confirmation: ""
+            ),
+            "New password is required."
+        )
+        XCTAssertEqual(
+            AuthenticationSupport.passwordResetValidationMessage(
+                code: "123456", newPassword: "password", confirmation: ""
+            ),
+            "Please confirm your new password."
+        )
+        XCTAssertEqual(
+            AuthenticationSupport.passwordResetValidationMessage(
+                code: "123456", newPassword: "password", confirmation: "different"
+            ),
+            "Passwords do not match."
+        )
+        XCTAssertNil(
+            AuthenticationSupport.passwordResetValidationMessage(
+                code: "123456", newPassword: "backend-policy", confirmation: "backend-policy"
+            )
+        )
+    }
+
+    @MainActor
+    func testFailedResetResendPreservesDeadlineAndShowsMappedWarning() async {
+        let clock = RegistrationTestClock()
+        let probe = PasswordResetProbe()
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            registrationNow: { clock.now },
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        let deadline = model.resetResendDeadline
+        clock.advance(by: .seconds(61))
+        await probe.setRequestError(NetworkError.requestFailed(URLError(.notConnectedToInternet)))
+
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+
+        XCTAssertEqual(model.resetResendDeadline, deadline)
+        XCTAssertEqual(toasts.map(\.0), ["You appear to be offline. Please try again."])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+    }
+
+    @MainActor
+    func testChangingForgotEmailClearsResetCodeDeadlineAndRoute() async {
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(PasswordResetProbe()),
+            onToast: { _, _ in },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "first@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "1a٢234567"
+
+        model.forgotPasswordEmail = "second@example.com"
+
+        XCTAssertEqual(model.resetCode, "")
+        XCTAssertNil(model.resetResendDeadline)
+        XCTAssertFalse(model.resetDestinationIsPresented)
+    }
+
+    @MainActor
+    func testResetBackPreservesActiveDeadlineAndReopensWithoutSecondRequest() async {
+        let now = ContinuousClock.now
+        let probe = PasswordResetProbe()
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            registrationNow: { now },
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = " USER@Example.COM "
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        let deadline = model.resetResendDeadline
+        model.resetCode = "123456"
+        model.resetNewPassword = "password"
+        model.resetPasswordConfirmation = "password"
+
+        model.passwordResetNavigationDismissed()
+
+        XCTAssertEqual(model.forgotPasswordEmail, "user@example.com")
+        XCTAssertEqual(model.resetResendDeadline, deadline)
+        XCTAssertEqual(model.resetCode, "")
+        XCTAssertEqual(model.resetNewPassword, "")
+        XCTAssertEqual(model.resetPasswordConfirmation, "")
+        XCTAssertFalse(model.resetDestinationIsPresented)
+
+        model.requestPasswordResetCode()
+        await Task.yield()
+
+        let requests = await probe.codeRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(model.resetDestinationIsPresented)
+        XCTAssertEqual(model.resetResendDeadline, deadline)
+    }
+
+    @MainActor
+    func testResetCodeRequestsIgnoreDuplicateAndStaleEmailOrPageCompletions() async {
+        let gate = PasswordResetCodeGate()
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { 0 },
+                signIn: { _ in throw CancellationError() },
+                requestCode: { try await gate.request(email: $0, purpose: $1) },
+                resetPassword: { _, _, _ in },
+                commitAuthSession: { _, _ in false },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { _ in }
+            ),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "first@example.com"
+        model.requestPasswordResetCode()
+        model.requestPasswordResetCode()
+        await gate.waitUntilRequestStarts(1)
+        let requestCount = await gate.requestCount
+        XCTAssertEqual(requestCount, 1)
+
+        model.forgotPasswordEmail = "second@example.com"
+        await gate.release()
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertEqual(toasts, [])
+        XCTAssertNil(model.resetResendDeadline)
+        XCTAssertFalse(model.resetDestinationIsPresented)
+        XCTAssertFalse(model.resetIsRequestingCode)
+
+        model.forgotPasswordEmail = "third@example.com"
+        model.requestPasswordResetCode()
+        await gate.waitUntilRequestStarts(2)
+        model.forgotPasswordNavigationDismissed()
+        await gate.release()
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertEqual(toasts, [])
+        XCTAssertEqual(model.forgotPasswordEmail, "")
+        XCTAssertNil(model.resetResendDeadline)
+        XCTAssertFalse(model.resetDestinationIsPresented)
+    }
+
+    @MainActor
+    func testFailedPasswordResetPreservesInputsAndShowsStableWarning() async {
+        let probe = PasswordResetProbe()
+        await probe.setResetError(NetworkError.requestFailed(URLError(.notConnectedToInternet)))
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: {}
+        )
+        model.path = [.login, .forgotPassword]
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "123456"
+        model.resetNewPassword = "password"
+        model.resetPasswordConfirmation = "password"
+
+        model.submitPasswordReset()
+        for _ in 0..<100 where model.resetIsSubmitting { await Task.yield() }
+
+        XCTAssertEqual(toasts.map(\.0), ["You appear to be offline. Please try again."])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+        XCTAssertEqual(model.path, [.login, .forgotPassword])
+        XCTAssertEqual(model.resetCode, "123456")
+        XCTAssertEqual(model.resetNewPassword, "password")
+        XCTAssertEqual(model.resetPasswordConfirmation, "password")
+        XCTAssertTrue(model.resetDestinationIsPresented)
+    }
+
+    @MainActor
+    func testResetSubmitIgnoresDuplicateTapAndCanceledLateCompletion() async {
+        let gate = PasswordResetGate()
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { XCTFail("Reset must not admit"); return 0 },
+                signIn: { _ in XCTFail("Reset must not sign in"); throw CancellationError() },
+                requestCode: { _, purpose in XCTAssertEqual(purpose, .resetPassword) },
+                resetPassword: { try await gate.reset(email: $0, code: $1, hash: $2) },
+                commitAuthSession: { _, _ in XCTFail("Reset must not commit"); return false },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { _ in }
+            ),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "123456"
+        model.resetNewPassword = "password"
+        model.resetPasswordConfirmation = "password"
+
+        model.submitPasswordReset()
+        model.submitPasswordReset()
+        await gate.waitUntilResetStarts()
+        let requestCount = await gate.requestCount
+        XCTAssertEqual(requestCount, 1)
+
+        model.passwordResetNavigationDismissed()
+        await gate.release()
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertEqual(toasts, [])
+        XCTAssertEqual(model.resetCode, "")
+        XCTAssertEqual(model.resetNewPassword, "")
+        XCTAssertEqual(model.resetPasswordConfirmation, "")
+        XCTAssertFalse(model.resetIsSubmitting)
+    }
+
+    @MainActor
+    func testPendingResetCodeRequestBlocksSubmit() async {
+        let clock = RegistrationTestClock()
+        let gate = PasswordResetCrossingGate()
+        let model = AuthenticationFlowModel(
+            network: passwordResetCrossingAdapter(gate),
+            registrationNow: { clock.now },
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        let initialRequestStarted = await gate.waitForCodeRequest(count: 1)
+        XCTAssertTrue(initialRequestStarted)
+        let initialDeadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while model.resetIsRequestingCode, ContinuousClock.now < initialDeadline {
+            await Task.yield()
+        }
+        XCTAssertFalse(model.resetIsRequestingCode)
+        clock.advance(by: .seconds(61))
+        model.requestPasswordResetCode()
+        let resendStarted = await gate.waitForCodeRequest(count: 2)
+        XCTAssertTrue(resendStarted)
+        model.resetCode = "123456"
+        model.resetNewPassword = "password"
+        model.resetPasswordConfirmation = "password"
+
+        model.submitPasswordReset()
+        let crossed = await gate.waitForResetRequest()
+        if crossed { await gate.releaseReset() }
+        await gate.releaseCode()
+        for _ in 0..<100 where model.resetIsRequestingCode || model.resetIsSubmitting {
+            await Task.yield()
+        }
+
+        let resetCount = await gate.resetRequestCount
+        XCTAssertFalse(crossed)
+        XCTAssertEqual(resetCount, 0)
+    }
+
+    @MainActor
+    func testPendingResetSubmitBlocksResendAndLateCodeCannotReviveSuccess() async {
+        let clock = RegistrationTestClock()
+        let gate = PasswordResetCrossingGate()
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: passwordResetCrossingAdapter(gate),
+            registrationNow: { clock.now },
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: {}
+        )
+        model.path = [.login, .forgotPassword]
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        let initialRequestStarted = await gate.waitForCodeRequest(count: 1)
+        XCTAssertTrue(initialRequestStarted)
+        let initialDeadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while model.resetIsRequestingCode, ContinuousClock.now < initialDeadline {
+            await Task.yield()
+        }
+        XCTAssertFalse(model.resetIsRequestingCode)
+        clock.advance(by: .seconds(61))
+        model.resetCode = "123456"
+        model.resetNewPassword = "password"
+        model.resetPasswordConfirmation = "password"
+        model.submitPasswordReset()
+        let resetStarted = await gate.waitForResetRequest()
+        XCTAssertTrue(resetStarted)
+
+        model.requestPasswordResetCode()
+        let crossed = await gate.waitForCodeRequest(count: 2)
+        await gate.releaseReset()
+        for _ in 0..<100 where model.resetIsSubmitting { await Task.yield() }
+        if crossed {
+            await gate.releaseCode()
+            for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        }
+
+        let codeCount = await gate.codeRequestCount
+        XCTAssertFalse(crossed)
+        XCTAssertEqual(codeCount, 1)
+        XCTAssertFalse(model.resetDestinationIsPresented)
+        XCTAssertNil(model.resetResendDeadline)
+        XCTAssertEqual(toasts.map(\.0), ["Password reset successfully."])
+        XCTAssertEqual(toasts.map(\.1), [.success])
+    }
+
+    @MainActor
     func testCreateAccountRequestsRegisterCodeAndStartsAbsoluteDeadlineOnSuccess() async {
         let now = ContinuousClock.now
         let probe = RegistrationProbe(jwt: jwt())
@@ -587,6 +966,9 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationEmail = "registration@example.com"
         model.registrationPassword = "registration-password"
         model.forgotPasswordEmail = "forgot@example.com"
+        model.resetCode = "123456"
+        model.resetNewPassword = "reset-password"
+        model.resetPasswordConfirmation = "reset-password"
         model.path = [.login, .forgotPassword]
 
         model.reset()
@@ -597,6 +979,11 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertEqual(model.registrationEmail, "")
         XCTAssertEqual(model.registrationPassword, "")
         XCTAssertEqual(model.forgotPasswordEmail, "")
+        XCTAssertEqual(model.resetCode, "")
+        XCTAssertEqual(model.resetNewPassword, "")
+        XCTAssertEqual(model.resetPasswordConfirmation, "")
+        XCTAssertNil(model.resetResendDeadline)
+        XCTAssertFalse(model.resetDestinationIsPresented)
         XCTAssertEqual(model.path, [])
     }
 
@@ -848,6 +1235,34 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
     }
 
+    private func passwordResetAdapter(
+        _ probe: PasswordResetProbe
+    ) -> AuthenticationNetworkAdapter {
+        AuthenticationNetworkAdapter(
+            beginAuthSessionCommit: { XCTFail("Reset must not admit an auth session"); return 0 },
+            signIn: { _ in XCTFail("Reset must not sign in"); throw CancellationError() },
+            requestCode: { try await probe.requestCode(email: $0, purpose: $1) },
+            resetPassword: { try await probe.reset(email: $0, code: $1, passwordHash: $2) },
+            commitAuthSession: { _, _ in XCTFail("Reset must not commit"); return false },
+            isAuthSessionGenerationCurrent: { _ in true },
+            revokeUncommittedSession: { _ in XCTFail("Reset must not revoke") }
+        )
+    }
+
+    private func passwordResetCrossingAdapter(
+        _ gate: PasswordResetCrossingGate
+    ) -> AuthenticationNetworkAdapter {
+        AuthenticationNetworkAdapter(
+            beginAuthSessionCommit: { XCTFail("Reset must not admit"); return 0 },
+            signIn: { _ in XCTFail("Reset must not sign in"); throw CancellationError() },
+            requestCode: { try await gate.requestCode(email: $0, purpose: $1) },
+            resetPassword: { try await gate.reset(email: $0, code: $1, hash: $2) },
+            commitAuthSession: { _, _ in XCTFail("Reset must not commit"); return false },
+            isAuthSessionGenerationCurrent: { _ in true },
+            revokeUncommittedSession: { _ in }
+        )
+    }
+
     private func codeRequestGateAdapter(
         _ gate: RegistrationCodeRequestGate
     ) -> AuthenticationNetworkAdapter {
@@ -868,6 +1283,138 @@ final class AuthenticationFlowModelTests: XCTestCase {
             tokenType: "Bearer",
             expiresAtUnixSeconds: 4_102_444_800
         )
+    }
+}
+
+private actor PasswordResetProbe {
+    struct CodeRequest: Equatable {
+        let email: String
+        let purpose: CodePurpose
+    }
+
+    private(set) var codeRequests: [CodeRequest] = []
+    private(set) var resetRequests: [(email: String, code: String, passwordHash: String)] = []
+    private var requestError: (any Error)?
+    private var resetError: (any Error)?
+
+    func setRequestError(_ error: any Error) {
+        requestError = error
+    }
+
+    func setResetError(_ error: any Error) {
+        resetError = error
+    }
+
+    func requestCode(email: String, purpose: CodePurpose) throws {
+        codeRequests.append(.init(email: email, purpose: purpose))
+        if let requestError { throw requestError }
+    }
+
+    func reset(email: String, code: String, passwordHash: String) throws {
+        resetRequests.append((email, code, passwordHash))
+        if let resetError { throw resetError }
+    }
+}
+
+private actor PasswordResetGate {
+    private(set) var requestCount = 0
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    func reset(email: String, code: String, hash: String) async throws {
+        requestCount += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation = $0 }
+        } onCancel: {
+            // Explicit release proves a late transport completion cannot mutate the abandoned flow.
+        }
+    }
+
+    func waitUntilResetStarts() async {
+        while requestCount == 0 { await Task.yield() }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private actor PasswordResetCodeGate {
+    private(set) var requestCount = 0
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    func request(email: String, purpose: CodePurpose) async throws {
+        XCTAssertEqual(purpose, .resetPassword)
+        requestCount += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation = $0 }
+        } onCancel: {
+            // Explicit release proves a late response remains stale after an email change.
+        }
+    }
+
+    func waitUntilRequestStarts(_ count: Int) async {
+        while requestCount < count { await Task.yield() }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private actor PasswordResetCrossingGate {
+    private(set) var codeRequestCount = 0
+    private(set) var resetRequestCount = 0
+    private var codeContinuation: CheckedContinuation<Void, Error>?
+    private var resetContinuation: CheckedContinuation<Void, Error>?
+
+    func requestCode(email: String, purpose: CodePurpose) async throws {
+        XCTAssertEqual(purpose, .resetPassword)
+        codeRequestCount += 1
+        guard codeRequestCount > 1 else { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { codeContinuation = $0 }
+        } onCancel: {
+            // Tests release explicitly to exercise late completion fencing.
+        }
+    }
+
+    func reset(email: String, code: String, hash: String) async throws {
+        resetRequestCount += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { resetContinuation = $0 }
+        } onCancel: {
+            // Tests release explicitly to exercise late completion fencing.
+        }
+    }
+
+    func waitForCodeRequest(count: Int) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while ContinuousClock.now < deadline {
+            if codeRequestCount >= count { return true }
+            await Task.yield()
+        }
+        return false
+    }
+
+    func waitForResetRequest() async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while ContinuousClock.now < deadline {
+            if resetRequestCount > 0 { return true }
+            await Task.yield()
+        }
+        return false
+    }
+
+    func releaseCode() {
+        codeContinuation?.resume()
+        codeContinuation = nil
+    }
+
+    func releaseReset() {
+        resetContinuation?.resume()
+        resetContinuation = nil
     }
 }
 

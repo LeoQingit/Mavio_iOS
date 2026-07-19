@@ -27,7 +27,7 @@ struct ForgotPasswordView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var email = ""
+    @ObservedObject var flowModel: AuthenticationFlowModel
 
     var body: some View {
         GeometryReader { geometry in
@@ -56,7 +56,7 @@ struct ForgotPasswordView: View {
                         .padding(.bottom, Metrics.subtitleBottomPadding)
 
                     LoginInputField(
-                        text: $email,
+                        text: $flowModel.forgotPasswordEmail,
                         placeholder: Copy.emailPlaceholder,
                         iconName: MavioUI.Assets.iconInputEmail
                     )
@@ -64,10 +64,15 @@ struct ForgotPasswordView: View {
                     .textInputAutocapitalization(.never)
                     .padding(.horizontal, Metrics.fieldHorizontalPadding)
 
-                    MavioPrimaryButton(title: Copy.sendResetLink, cornerRadius: Metrics.resetButtonCornerRadius) {}
+                    MavioPrimaryButton(
+                        title: Copy.sendResetLink,
+                        cornerRadius: Metrics.resetButtonCornerRadius,
+                        action: flowModel.requestPasswordResetCode
+                    )
                         .frame(height: Metrics.resetButtonHeight)
                         .padding(.top, Metrics.resetButtonTopPadding)
                         .padding(.horizontal, Metrics.resetButtonHorizontalPadding)
+                        .disabled(flowModel.resetIsRequestingCode || flowModel.resetIsSubmitting)
 
                     Spacer(minLength: 0)
                 }
@@ -76,10 +81,15 @@ struct ForgotPasswordView: View {
         }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(isPresented: resetDestinationBinding) {
+            ResetPasswordView(flowModel: flowModel)
+        }
+        .onDisappear(perform: flowModel.forgotPasswordPageDisappeared)
     }
 
     private var backButton: some View {
         Button {
+            flowModel.forgotPasswordNavigationDismissed()
             dismiss()
         } label: {
             Image(MavioUI.Assets.iconNavBack)
@@ -90,5 +100,14 @@ struct ForgotPasswordView: View {
                 .background(MavioUI.Colors.inputFill, in: Circle())
         }
         .buttonStyle(.plain)
+    }
+
+    private var resetDestinationBinding: Binding<Bool> {
+        Binding(
+            get: { flowModel.resetDestinationIsPresented },
+            set: { isPresented in
+                if !isPresented { flowModel.passwordResetNavigationDismissed() }
+            }
+        )
     }
 }

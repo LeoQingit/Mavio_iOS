@@ -28,7 +28,6 @@ struct VerificationCodeView: View {
 
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var flowModel: AuthenticationFlowModel
-    @FocusState private var isCodeFocused: Bool
     let onGetStarted: () -> Void
 
     var body: some View {
@@ -53,7 +52,7 @@ struct VerificationCodeView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, Metrics.subtitleTopPadding)
 
-                        verificationInput
+                        VerificationCodeInput(code: $flowModel.registrationCode)
                             .padding(.top, Metrics.codeTopPadding)
 
                         MavioPrimaryButton(
@@ -80,49 +79,7 @@ struct VerificationCodeView: View {
         .navigationDestination(isPresented: successBinding) {
             SignUpSuccessView(onGetStarted: onGetStarted)
         }
-        .onAppear { isCodeFocused = true }
         .onDisappear(perform: flowModel.verificationPageDisappeared)
-    }
-
-    private var verificationInput: some View {
-        ZStack {
-            TextField("", text: $flowModel.registrationCode)
-                .keyboardType(.numberPad)
-                .textContentType(.oneTimeCode)
-                .focused($isCodeFocused)
-                .foregroundStyle(.clear)
-                .tint(.clear)
-                .frame(maxWidth: .infinity)
-                .frame(height: Metrics.codeBoxHeight)
-                .contentShape(Rectangle())
-                .opacity(0.02)
-                .accessibilityLabel("Verification code")
-                .accessibilityValue(flowModel.registrationCode)
-                .accessibilityHint("Six digits")
-                .zIndex(1)
-
-            HStack(spacing: Metrics.codeSpacing) {
-                ForEach(0..<Metrics.codeBoxCount, id: \.self) { index in
-                    Text(digit(at: index))
-                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.title))
-                        .foregroundStyle(MavioUI.Colors.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: Metrics.codeBoxHeight)
-                        .background(codeBoxBackground)
-                }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-    }
-
-    private var codeBoxBackground: some View {
-        RoundedRectangle(cornerRadius: Metrics.codeBoxCornerRadius)
-            .fill(MavioUI.Colors.inputFill)
-            .overlay {
-                RoundedRectangle(cornerRadius: Metrics.codeBoxCornerRadius)
-                    .stroke(MavioUI.Colors.inputStroke, lineWidth: 1)
-            }
     }
 
     private var resendControl: some View {
@@ -160,12 +117,56 @@ struct VerificationCodeView: View {
         )
     }
 
+}
+
+struct VerificationCodeInput: View {
+    @Binding var code: String
+    @FocusState private var isCodeFocused: Bool
+
+    var body: some View {
+        ZStack {
+            TextField("", text: $code)
+                .keyboardType(.numberPad)
+                .textContentType(.oneTimeCode)
+                .focused($isCodeFocused)
+                .foregroundStyle(.clear)
+                .tint(.clear)
+                .frame(maxWidth: .infinity)
+                .frame(height: VerificationCodeView.Metrics.codeBoxHeight)
+                .contentShape(Rectangle())
+                .opacity(0.02)
+                .accessibilityLabel("Verification code")
+                .accessibilityValue(code)
+                .accessibilityHint("Six digits")
+                .zIndex(1)
+
+            HStack(spacing: VerificationCodeView.Metrics.codeSpacing) {
+                ForEach(0..<VerificationCodeView.Metrics.codeBoxCount, id: \.self) { index in
+                    Text(digit(at: index))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.title))
+                        .foregroundStyle(MavioUI.Colors.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: VerificationCodeView.Metrics.codeBoxHeight)
+                        .background(codeBoxBackground)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .onAppear { isCodeFocused = true }
+    }
+
+    private var codeBoxBackground: some View {
+        RoundedRectangle(cornerRadius: VerificationCodeView.Metrics.codeBoxCornerRadius)
+            .fill(MavioUI.Colors.inputFill)
+            .overlay {
+                RoundedRectangle(cornerRadius: VerificationCodeView.Metrics.codeBoxCornerRadius)
+                    .stroke(MavioUI.Colors.inputStroke, lineWidth: 1)
+            }
+    }
+
     private func digit(at index: Int) -> String {
-        guard index < flowModel.registrationCode.count else { return "" }
-        let codeIndex = flowModel.registrationCode.index(
-            flowModel.registrationCode.startIndex,
-            offsetBy: index
-        )
-        return String(flowModel.registrationCode[codeIndex])
+        guard index < code.count else { return "" }
+        return String(code[code.index(code.startIndex, offsetBy: index)])
     }
 }

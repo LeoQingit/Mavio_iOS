@@ -55,9 +55,14 @@ enum AuthenticationSupport {
     }
 
     static func loginValidationMessage(email: String, password: String) -> String? {
+        if let message = emailValidationMessage(email) { return message }
+        guard !password.isEmpty else { return "Password is required." }
+        return nil
+    }
+
+    static func emailValidationMessage(_ email: String) -> String? {
         let email = normalizedEmail(email)
         guard !email.isEmpty else { return "Email is required." }
-        guard !password.isEmpty else { return "Password is required." }
         guard email.range(
             of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#,
             options: .regularExpression
@@ -95,6 +100,18 @@ enum AuthenticationSupport {
         verificationCodeDigits(code).count == 6
             ? nil
             : "Please enter the six-digit verification code."
+    }
+
+    static func passwordResetValidationMessage(
+        code: String,
+        newPassword: String,
+        confirmation: String
+    ) -> String? {
+        if let message = registrationCodeValidationMessage(code) { return message }
+        guard !newPassword.isEmpty else { return "New password is required." }
+        guard !confirmation.isEmpty else { return "Please confirm your new password." }
+        guard newPassword == confirmation else { return "Passwords do not match." }
+        return nil
     }
 
     static func failureMessage(for error: any Error) -> String {

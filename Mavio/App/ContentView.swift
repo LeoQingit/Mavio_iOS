@@ -92,7 +92,7 @@ struct ContentView: View {
                             onGetStarted: sessionState.authenticationFlowCompleted
                         )
                     case .forgotPassword:
-                        ForgotPasswordView()
+                        ForgotPasswordView(flowModel: authenticationModel)
                     }
                 }
         }
