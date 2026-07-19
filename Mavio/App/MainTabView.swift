@@ -67,7 +67,6 @@ struct MainTabView: View {
         let integration = RecordingIntegrationController(
             flow: recordingFlow,
             identityProvider: {
-                guard await UserCore.shared.currentUser() != nil else { return nil }
                 return await UserCore.shared.currentIdentity()
             },
             cameraFactory: { configuration, orientation, identity in
@@ -187,13 +186,7 @@ struct MainTabView: View {
             value: recordingIntegration.presentedToast
         )
         .task {
-            #if DEBUG
-            await MainTabDebugStartup.run {
-                await coordinator.reload()
-            }
-            #else
             await coordinator.reload()
-            #endif
             await MainTabRecordingPresentationAction.perform(
                 coordinator: coordinator,
                 flow: flow,
@@ -438,23 +431,6 @@ struct MainTabView: View {
         .buttonStyle(.plain)
     }
 }
-
-#if DEBUG
-@MainActor
-enum MainTabDebugStartup {
-    static func run(
-        userCore: UserCore = .shared,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        reload: () async -> Void
-    ) async {
-        await DebugUserBootstrap.installIfNeeded(
-            in: userCore,
-            environment: environment
-        )
-        await reload()
-    }
-}
-#endif
 
 @MainActor
 final class MainTabRecordingTaskOwner {

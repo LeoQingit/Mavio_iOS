@@ -1236,13 +1236,20 @@ final class NetworkWiringTests: XCTestCase {
 
     @MainActor
     func testAppSessionViewStateMarksLoginRequiredWhenNotificationArrives() async throws {
-        await UserCore.shared.clearSession()
-        let state = AppSessionViewState()
+        let center = NotificationCenter()
+        let userCore = UserCore(
+            credentialStore: InMemoryAccountCredentialStore(token: Token(token: "stored"))
+        )
+        let state = AppSessionViewState(
+            notificationCenter: center,
+            userCore: userCore,
+            loadCurrentUser: { throw URLError(.notConnectedToInternet) }
+        )
         await state.waitForInitialLoginRequiredLoadForTesting()
 
         XCTAssertFalse(state.loginRequired)
 
-        NotificationCenter.default.post(
+        center.post(
             name: UserCore.loginRequiredNotification,
             object: nil,
             userInfo: [UserCore.loginRequiredNotificationValueKey: true]
@@ -1253,41 +1260,41 @@ final class NetworkWiringTests: XCTestCase {
 
     @MainActor
     func testAppSessionViewStateReadsDurableLoginRequiredStateForLateObservers() async throws {
-        await UserCore.shared.clearSession()
-        await UserCore.shared.setLoginVC()
-
-        let state = AppSessionViewState()
+        let state = AppSessionViewState(
+            userCore: UserCore(credentialStore: InMemoryAccountCredentialStore()),
+            loadCurrentUser: { throw URLError(.notConnectedToInternet) }
+        )
         await state.waitForInitialLoginRequiredLoadForTesting()
 
         XCTAssertTrue(state.loginRequired)
-
-        await UserCore.shared.clearSession()
     }
 
     @MainActor
     func testAppSessionViewStateDoesNotShowNetworkWiringBeforeDurableLoginStateLoads() async throws {
-        await UserCore.shared.clearSession()
-        await UserCore.shared.setLoginVC()
-
-        let state = AppSessionViewState()
+        let state = AppSessionViewState(
+            userCore: UserCore(credentialStore: InMemoryAccountCredentialStore()),
+            loadCurrentUser: { throw URLError(.notConnectedToInternet) }
+        )
 
         XCTAssertFalse(state.showsNetworkWiring)
-
-        await UserCore.shared.clearSession()
     }
 
     @MainActor
     func testAppSessionViewStateClearsLoginRequiredWhenTokenIsStored() async throws {
-        await UserCore.shared.clearSession()
-        let state = AppSessionViewState()
-
-        await UserCore.shared.setLoginVC()
-        await waitForAppSessionViewState(state, toEqual: .loginRequired)
-
-        await UserCore.shared.update(token: Token(token: "new-login", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { throw URLError(.notConnectedToInternet) }
+        )
+        await state.waitForInitialLoginRequiredLoadForTesting()
+        await userCore.update(
+            token: Token(
+                token: "new-login",
+                expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+            )
+        )
+        state.authenticationFlowCompleted()
         await waitForAppSessionViewState(state, toEqual: .networkWiring)
-
-        await UserCore.shared.clearSession()
     }
 
     @MainActor
@@ -1302,7 +1309,11 @@ final class NetworkWiringTests: XCTestCase {
         }
 
         let notificationCenter = RecordingNotificationCenter()
-        var state: AppSessionViewState? = AppSessionViewState(notificationCenter: notificationCenter)
+        var state: AppSessionViewState? = AppSessionViewState(
+            notificationCenter: notificationCenter,
+            userCore: UserCore(credentialStore: InMemoryAccountCredentialStore()),
+            loadCurrentUser: { throw URLError(.notConnectedToInternet) }
+        )
 
         XCTAssertEqual(0, notificationCenter.removedObserverCount)
 
@@ -1335,8 +1346,11 @@ final class NetworkWiringTests: XCTestCase {
 
     @MainActor
     func testContentViewBodyUsesSessionStateToSelectRenderedBranch() async throws {
-        await UserCore.shared.clearSession()
-        let state = AppSessionViewState()
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { throw URLError(.notConnectedToInternet) }
+        )
         var renderedBranches: [ContentView.Branch] = []
         let host = UIHostingController(
             rootView: ContentView(sessionState: state) { branch in
@@ -1355,19 +1369,20 @@ final class NetworkWiringTests: XCTestCase {
         host.loadViewIfNeeded()
         host.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
 
-        await waitForAppSessionViewState(state, toEqual: .networkWiring)
-        await waitForRenderedBranch(.networkWiring, in: { renderedBranches.last })
-
-        await UserCore.shared.setLoginVC()
         await waitForAppSessionViewState(state, toEqual: .loginRequired)
         await waitForRenderedBranch(.loginRequired, in: { renderedBranches.last })
 
-        await UserCore.shared.update(token: Token(token: "rendered-session", expiresAt: Date(timeIntervalSince1970: 4_102_444_800)))
+        await userCore.update(
+            token: Token(
+                token: "rendered-session",
+                expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+            )
+        )
+        state.authenticationFlowCompleted()
         await waitForAppSessionViewState(state, toEqual: .networkWiring)
         await waitForRenderedBranch(.networkWiring, in: { renderedBranches.last })
 
-        XCTAssertEqual(Array(renderedBranches.suffix(3)), [.networkWiring, .loginRequired, .networkWiring])
-        await UserCore.shared.clearSession()
+        XCTAssertEqual(Array(renderedBranches.suffix(2)), [.loginRequired, .networkWiring])
     }
 
     func testAPIClientDependenciesPreserveExplicitAppNetworkLogger() throws {

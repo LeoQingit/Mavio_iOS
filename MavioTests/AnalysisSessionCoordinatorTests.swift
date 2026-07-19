@@ -6,6 +6,26 @@ import XCTest
 
 @MainActor
 final class AnalysisSessionCoordinatorTests: XCTestCase {
+    func testRestoredCredentialPlaceholderCannotSelectAnAccountDirectoryOnReload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let userCore = UserCore(
+            credentialStore: InMemoryAccountCredentialStore(token: Token(token: "stored"))
+        )
+        _ = try await userCore.restoreCredential()
+        let coordinator = AnalysisSessionCoordinator(
+            store: AnalysisSessionStore(rootURL: root),
+            userCore: userCore
+        )
+
+        await coordinator.reload()
+
+        let identity = await userCore.currentIdentity()
+        XCTAssertNil(identity)
+        XCTAssertTrue(coordinator.sessions.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
     func testRejectedFinalizationBackgroundTaskBecomesManualRetryWithoutCancellingWriter() async throws {
         let backgroundTasks = RecordingFinalizationBackgroundTaskProbe()
         backgroundTasks.rejectNextAcquisition()

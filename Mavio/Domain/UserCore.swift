@@ -69,7 +69,8 @@ actor UserCore {
     private let credentialStore: any AccountCredentialStore
     private var token: Token?
     private var tokenIsDurable = false
-    private var user: User?
+    private var snapshot: CurrentUserSnapshot?
+    private var fixtureUser: User?
     private var sessionGenerationValue: UInt64 = 0
     private var loginRequiredValue = false
     private var accountLifecycleGenerationValue: UInt64 = 0
@@ -86,7 +87,8 @@ actor UserCore {
         accountLifecycleGenerationValue &+= 1
         token = restoredToken
         tokenIsDurable = restoredToken != nil
-        user = nil
+        snapshot = nil
+        fixtureUser = nil
         credentialIntegrityFailureValue = nil
         setLoginRequired(false)
         return restoredToken
@@ -97,7 +99,11 @@ actor UserCore {
     }
 
     func currentUser() -> User? {
-        user
+        snapshot.map { User(id: $0.id) } ?? fixtureUser
+    }
+
+    func currentSnapshot() -> CurrentUserSnapshot? {
+        snapshot
     }
 
     func currentTokenSnapshot() -> CurrentTokenSnapshot {
@@ -105,7 +111,7 @@ actor UserCore {
     }
 
     func currentIdentity() -> UserSessionIdentity? {
-        guard let user else { return nil }
+        guard let user = currentUser() else { return nil }
         return UserSessionIdentity(userID: user.id, generation: accountLifecycleGenerationValue)
     }
 
@@ -121,7 +127,35 @@ actor UserCore {
     }
 
     public func update(user: User?) {
-        self.user = user
+        if currentUser()?.id != user?.id {
+            accountLifecycleGenerationValue &+= 1
+        }
+        snapshot = nil
+        fixtureUser = user
+    }
+
+    func update(
+        snapshot: CurrentUserSnapshot,
+        expectedAccountLifecycleGeneration: UInt64
+    ) -> Bool {
+        guard token != nil,
+              !loginRequiredValue,
+              accountLifecycleGenerationValue == expectedAccountLifecycleGeneration,
+              self.snapshot?.id == nil || self.snapshot?.id == snapshot.id else {
+            return false
+        }
+        self.snapshot = snapshot
+        fixtureUser = nil
+        return true
+    }
+
+    func accountLifecycleGeneration() -> UInt64 {
+        accountLifecycleGenerationValue
+    }
+
+    func authenticatedAccountLifecycleGeneration() -> UInt64? {
+        guard token != nil, !loginRequiredValue else { return nil }
+        return accountLifecycleGenerationValue
     }
 
     public func clearSession() {
@@ -171,7 +205,7 @@ actor UserCore {
         guard sessionGenerationValue == expectedGeneration else {
             return nil
         }
-        guard token != nil || user != nil || !loginRequiredValue else {
+        guard token != nil || currentUser() != nil || !loginRequiredValue else {
             return nil
         }
 
@@ -297,7 +331,8 @@ actor UserCore {
         accountLifecycleGenerationValue &+= 1
         token = nil
         tokenIsDurable = false
-        user = nil
+        snapshot = nil
+        fixtureUser = nil
         setLoginRequired(requiringLogin, reason: reason)
     }
 
