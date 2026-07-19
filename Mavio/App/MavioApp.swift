@@ -45,13 +45,18 @@ struct MavioApp: App {
     private let recordingGuideFixture = RecordingGuideDebugFixtureConfiguration(
         arguments: ProcessInfo.processInfo.arguments
     )
+    private let uiValidationFixture = UIValidationDebugFixtureConfiguration(
+        arguments: ProcessInfo.processInfo.arguments
+    )
     #endif
 
     var body: some Scene {
         WindowGroup {
             LaunchRootView(launchGate: launchGate) {
                 #if DEBUG
-                if let recordingGuideFixture {
+                if let uiValidationFixture {
+                    UIValidationDebugFixtureView(configuration: uiValidationFixture)
+                } else if let recordingGuideFixture {
                     RecordingGuideDebugFixtureView(configuration: recordingGuideFixture)
                 } else {
                     ContentView()

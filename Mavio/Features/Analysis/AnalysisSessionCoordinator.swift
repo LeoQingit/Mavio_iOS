@@ -1080,6 +1080,16 @@ final class AnalysisSessionCoordinator {
         sessions.first { $0.id == id }
     }
 
+    #if DEBUG
+    func installUIValidationFixture(
+        session: AnalysisSession,
+        paths: AnalysisSessionPaths
+    ) {
+        sessions = [session]
+        pathsBySessionID = [session.id: paths]
+    }
+    #endif
+
     func consumeCompletedSessionID() -> UUID? {
         defer { completedSessionID = nil }
         return completedSessionID
