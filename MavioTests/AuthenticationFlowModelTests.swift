@@ -862,6 +862,283 @@ final class AuthenticationFlowModelTests: XCTestCase {
     }
 
     @MainActor
+    func testAppleExistingUserCommitsDurablyBeforeAuthentication() async {
+        let probe = AuthenticationProbe(jwt: jwt())
+        let model = AuthenticationFlowModel(
+            network: adapter(probe),
+            appleAuthorizer: { "apple-identity-token" },
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onAuthenticated: { await probe.authenticate() }
+        )
+
+        model.submitApple()
+        await waitForAppleToFinish(model)
+
+        let events = await probe.events
+        let payload = await probe.payload
+        XCTAssertEqual(events, ["begin", "signIn", "commit", "authenticated"])
+        XCTAssertEqual(payload, .apple(identityToken: "apple-identity-token", username: nil))
+        XCTAssertFalse(model.appleIsSubmitting)
+        XCTAssertEqual(model.path, [])
+    }
+
+    @MainActor
+    func testAppleSignupRequiredBackendVariantsUseOneStableMessageAndRemainInitial() async {
+        let expected = "This Apple account isn’t registered. Please sign up with email."
+        let failures: [NetworkError] = [
+            .backend(
+                BackendError(code: "UsernameRequired", detail: .string("Username"), msg: "secret"),
+                statusCode: 400,
+                data: Data()
+            ),
+            .backend(
+                BackendError(
+                    code: "MissingRequiredSignUpItem",
+                    detail: .object(["items": .array([.string("Username")])]),
+                    msg: "secret"
+                ),
+                statusCode: 400,
+                data: Data()
+            ),
+            .backend(
+                BackendError(
+                    code: "MissingRequiredSignUpItem",
+                    detail: .object(["items": .array([.string("FirstName"), .string("Email")])]),
+                    msg: "secret"
+                ),
+                statusCode: 400,
+                data: Data()
+            ),
+            .backend(
+                BackendError(code: "MissingRequiredSignUpItem", detail: nil, msg: "secret"),
+                statusCode: 400,
+                data: Data()
+            ),
+            .backend(
+                BackendError(
+                    code: "MissingRequiredSignUpItem",
+                    detail: .string(String(repeating: "unavailable", count: 100)),
+                    msg: "secret"
+                ),
+                statusCode: 400,
+                data: Data()
+            )
+        ]
+
+        for failure in failures {
+            var toasts: [(String, MavioToastStyle)] = []
+            var authenticated = false
+            let model = AuthenticationFlowModel(
+                network: AuthenticationNetworkAdapter(
+                    beginAuthSessionCommit: { 72 },
+                    signIn: { _ in throw failure },
+                    requestCode: { _, _ in },
+                    resetPassword: { _, _, _ in },
+                    commitAuthSession: { _, _ in XCTFail("New user must not commit"); return false },
+                    isAuthSessionGenerationCurrent: { _ in true },
+                    revokeUncommittedSession: { _ in XCTFail("No JWT exists to revoke") }
+                ),
+                appleAuthorizer: { "apple-identity-token" },
+                onToast: { toasts.append(($0, $1)) },
+                onAuthenticated: { authenticated = true }
+            )
+
+            model.submitApple()
+            await waitForAppleToFinish(model)
+
+            XCTAssertEqual(toasts.map(\.0), [expected])
+            XCTAssertEqual(toasts.map(\.1), [.warning])
+            XCTAssertFalse(authenticated)
+            XCTAssertEqual(model.path, [])
+        }
+    }
+
+    @MainActor
+    func testAppleCancellationIsSilentAndInvalidTokenShowsMappedWarning() async {
+        for cancellation in [AppleAuthorizationFailure.cancelled, CancellationError()] as [any Error] {
+            var toasts: [String] = []
+            let model = AuthenticationFlowModel(
+                network: adapter(AuthenticationProbe(jwt: jwt())),
+                appleAuthorizer: { throw cancellation },
+                onToast: { text, _ in toasts.append(text) },
+                onAuthenticated: { XCTFail("Cancellation must not authenticate") }
+            )
+
+            model.submitApple()
+            await waitForAppleToFinish(model)
+
+            XCTAssertEqual(toasts, [])
+            XCTAssertFalse(model.appleIsSubmitting)
+        }
+
+        let invalidAuthorizations: [@MainActor @Sendable () async throws -> String] = [
+            { () async throws -> String in throw AppleAuthorizationFailure.invalidIdentityToken },
+            { () async throws -> String in "" }
+        ]
+        for invalidAuthorization in invalidAuthorizations {
+            var toasts: [(String, MavioToastStyle)] = []
+            let probe = AuthenticationProbe(jwt: jwt())
+            let model = AuthenticationFlowModel(
+                network: adapter(probe),
+                appleAuthorizer: invalidAuthorization,
+                onToast: { toasts.append(($0, $1)) },
+                onAuthenticated: { XCTFail("Invalid token must not authenticate") }
+            )
+
+            model.submitApple()
+            await waitForAppleToFinish(model)
+
+            let events = await probe.events
+            XCTAssertEqual(events, [])
+            XCTAssertEqual(toasts.map(\.0), [AuthenticationSupport.unknownFailureMessage])
+            XCTAssertEqual(toasts.map(\.1), [.warning])
+        }
+    }
+
+    @MainActor
+    func testAppleBackendFailureUsesMappedWarningWithoutLeakingDetail() async {
+        let secret = "apple-backend-secret"
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { 17 },
+                signIn: { _ in
+                    throw NetworkError.backend(
+                        BackendError(code: "AppleRejected", detail: .string(secret), msg: secret),
+                        statusCode: 400,
+                        data: Data(secret.utf8)
+                    )
+                },
+                requestCode: { _, _ in },
+                resetPassword: { _, _, _ in },
+                commitAuthSession: { _, _ in XCTFail("Failure must not commit"); return false },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { _ in }
+            ),
+            appleAuthorizer: { "apple-identity-token" },
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: { XCTFail("Failure must not authenticate") }
+        )
+
+        model.submitApple()
+        await waitForAppleToFinish(model)
+
+        XCTAssertEqual(toasts.map(\.0), [AuthenticationSupport.unknownFailureMessage])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+        XCTAssertFalse(toasts[0].0.contains(secret))
+        XCTAssertEqual(
+            AuthenticationSupport.appleFailureMessage(
+                for: NetworkError.unauthorized(
+                    BackendError(
+                        code: "InvalidAppleIdentityToken",
+                        detail: .string(secret),
+                        msg: secret
+                    ),
+                    data: Data(secret.utf8)
+                )
+            ),
+            AuthenticationSupport.unknownFailureMessage
+        )
+    }
+
+    @MainActor
+    func testAppleDuplicateTapAndInitialPageExitCancelAuthorizationSilently() async {
+        let gate = AppleAuthorizationGate()
+        let admission = AppleAdmissionProbe()
+        let unexpectedJWT = jwt()
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { await admission.begin() },
+                signIn: { _ in XCTFail("Stale authorization must not sign in"); return unexpectedJWT },
+                requestCode: { _, _ in },
+                resetPassword: { _, _, _ in },
+                commitAuthSession: { _, _ in XCTFail("Stale authorization must not commit"); return false },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { _ in }
+            ),
+            appleAuthorizer: { try await gate.authorize() },
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: { XCTFail("Abandoned page must not authenticate") }
+        )
+
+        model.submitApple()
+        model.submitApple()
+        let authorizationStarted = await gate.waitUntilStarted()
+        XCTAssertTrue(authorizationStarted)
+        let requestCount = await gate.requestCount
+        XCTAssertEqual(requestCount, 1)
+        XCTAssertTrue(model.appleIsSubmitting)
+
+        model.initialChoicePageDisappeared()
+        await gate.release(token: "late-identity-token")
+        await Task.yield()
+
+        let beginCount = await admission.beginCount
+        XCTAssertEqual(beginCount, 0)
+        XCTAssertEqual(toasts, [])
+        XCTAssertFalse(model.appleIsSubmitting)
+    }
+
+    @MainActor
+    func testApplePageExitRevokesJWTThatArrivesAfterBackendCancellation() async {
+        let gate = AppleRequestGate(jwt: jwt())
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { await gate.begin() },
+                signIn: { try await gate.signIn($0) },
+                requestCode: { _, _ in },
+                resetPassword: { _, _, _ in },
+                commitAuthSession: { await gate.commit($0, generation: $1) },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { await gate.revoke($0) }
+            ),
+            appleAuthorizer: { "apple-identity-token" },
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: { XCTFail("Abandoned page must not authenticate") }
+        )
+
+        model.submitApple()
+        let signInStarted = await gate.waitUntilSignInStarts()
+        XCTAssertTrue(signInStarted)
+        model.initialChoicePageDisappeared()
+        await gate.releaseSignIn()
+        let revoked = await gate.waitUntilRevoked()
+        XCTAssertTrue(revoked)
+
+        let commitCount = await gate.commitCount
+        let revokeCount = await gate.revokeCount
+        XCTAssertEqual(commitCount, 0)
+        XCTAssertEqual(revokeCount, 1)
+        XCTAssertEqual(toasts, [])
+        XCTAssertFalse(model.appleIsSubmitting)
+    }
+
+    @MainActor
+    func testAppleFailedDurableCommitRevokesAndStaysInAuthentication() async {
+        let probe = AuthenticationProbe(jwt: jwt(), commitResult: false)
+        var toasts: [(String, MavioToastStyle)] = []
+        var authenticated = false
+        let model = AuthenticationFlowModel(
+            network: adapter(probe),
+            appleAuthorizer: { "apple-identity-token" },
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: { authenticated = true }
+        )
+
+        model.submitApple()
+        await waitForAppleToFinish(model)
+
+        let events = await probe.events
+        XCTAssertEqual(events, ["begin", "signIn", "commit", "generation", "revoke"])
+        XCTAssertEqual(toasts.map(\.0), [AuthenticationSupport.unknownFailureMessage])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+        XCTAssertFalse(authenticated)
+        XCTAssertEqual(model.path, [])
+    }
+
+    @MainActor
     func testLoginSubmitAdmitsThenSendsNormalizedHashedPayloadAndCommitsBeforeAuthentication() async {
         let jwt = JwtDetail(
             token: "remote-token",
@@ -1209,6 +1486,15 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertEqual(toasts.map(\.0), ["Incorrect email or password."])
         XCTAssertEqual(toasts.map(\.1), [.warning])
         XCTAssertEqual(model.loginPassword, "")
+    }
+
+    @MainActor
+    private func waitForAppleToFinish(_ model: AuthenticationFlowModel) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while model.appleIsSubmitting, ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        XCTAssertFalse(model.appleIsSubmitting)
     }
 
     private func adapter(_ probe: AuthenticationProbe) -> AuthenticationNetworkAdapter {
@@ -1650,6 +1936,101 @@ private actor LoginRequestGate {
 
     func revoke(_ jwt: JwtDetail) {
         XCTAssertEqual(jwt, self.jwt)
+    }
+}
+
+private actor AppleAuthorizationGate {
+    private(set) var requestCount = 0
+    private var continuation: CheckedContinuation<String, Error>?
+
+    func authorize() async throws -> String {
+        requestCount += 1
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation = $0 }
+        } onCancel: {
+            // The test releases explicitly to prove late authorization stays stale.
+        }
+    }
+
+    func waitUntilStarted() async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while requestCount == 0, ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        return requestCount > 0
+    }
+
+    func release(token: String) {
+        continuation?.resume(returning: token)
+        continuation = nil
+    }
+}
+
+private actor AppleAdmissionProbe {
+    private(set) var beginCount = 0
+
+    func begin() -> UInt64 {
+        beginCount += 1
+        return 1
+    }
+}
+
+private actor AppleRequestGate {
+    let jwt: JwtDetail
+    private(set) var signInCount = 0
+    private(set) var commitCount = 0
+    private(set) var revokeCount = 0
+    private var signInContinuation: CheckedContinuation<Void, Never>?
+
+    init(jwt: JwtDetail) {
+        self.jwt = jwt
+    }
+
+    func begin() -> UInt64 { 74 }
+
+    func signIn(_ payload: AuthPayload) async throws -> JwtDetail {
+        guard case .apple(identityToken: "apple-identity-token", username: nil) = payload else {
+            XCTFail("Expected immediate Apple payload")
+            throw CancellationError()
+        }
+        signInCount += 1
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { signInContinuation = $0 }
+        } onCancel: {
+            // The test releases transport completion to verify stale JWT revocation.
+        }
+        return jwt
+    }
+
+    func waitUntilSignInStarts() async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while signInCount == 0, ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        return signInCount > 0
+    }
+
+    func releaseSignIn() {
+        signInContinuation?.resume()
+        signInContinuation = nil
+    }
+
+    func commit(_ jwt: JwtDetail, generation: UInt64) -> Bool {
+        commitCount += 1
+        return true
+    }
+
+    func revoke(_ jwt: JwtDetail) {
+        XCTAssertEqual(jwt, self.jwt)
+        revokeCount += 1
+    }
+
+    func waitUntilRevoked() async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while revokeCount == 0, ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        return revokeCount > 0
     }
 }
 

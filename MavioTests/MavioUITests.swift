@@ -419,7 +419,37 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowOpacity, 0.14)
         XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowYOffset, 10)
         XCTAssertEqual(LoginRegistrationView.Metrics.signupShadowRadius, 32)
+        XCTAssertEqual(LoginRegistrationView.Metrics.orHeight, 16)
+        XCTAssertEqual(LoginRegistrationView.Metrics.orBottomPadding, 16)
+        XCTAssertEqual(LoginRegistrationView.Metrics.appleButtonHeight, 56)
+        XCTAssertEqual(LoginRegistrationView.Metrics.appleButtonCornerRadius, 32)
+        XCTAssertEqual(LoginRegistrationView.Metrics.appleIconSize, 16)
+        XCTAssertEqual(LoginRegistrationView.Metrics.appleIconTextSpacing, 12)
         XCTAssertEqual(LoginRegistrationView.Metrics.buttonWidth(in: 375), 327)
+    }
+
+    @MainActor
+    func testInitialChoiceScrollsInSmallLandscapeAtAccessibilitySize() throws {
+        let host = UIHostingController(
+            rootView: LoginRegistrationView()
+                .environment(\.sizeCategory, .accessibilityExtraExtraExtraLarge)
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 667, height: 320))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.frame = window.bounds
+        window.layoutIfNeeded()
+        host.view.layoutIfNeeded()
+
+        let scrollView = try XCTUnwrap(firstScrollView(in: host.view))
+        XCTAssertGreaterThan(scrollView.contentSize.height, scrollView.bounds.height)
+
+        let source = try source(at: "Mavio/App/LoginRegistrationView.swift")
+        XCTAssertTrue(source.contains("ScrollView"))
+        XCTAssertTrue(source.contains(".frame(minHeight: geometry.size.height"))
+        XCTAssertTrue(source.contains(".frame(minHeight: Metrics.appleButtonHeight)"))
+        XCTAssertFalse(source.contains(".frame(height: Metrics.appleButtonHeight)"))
     }
 
     func testAlbumMetrics() {
@@ -702,6 +732,34 @@ final class MavioUITests: XCTestCase {
             LoginRegistrationView.Copy.subtitle,
             "Turn long tennis videos into easy-to-review clips, automatically."
         )
+        XCTAssertEqual(LoginRegistrationView.Copy.or, "or")
+        XCTAssertEqual(LoginRegistrationView.Copy.continueWithApple, "Continue with Apple")
+    }
+
+    func testProjectEnablesOnlySignInWithAppleCapabilityForTheAppTarget() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let entitlementURL = root.appendingPathComponent("Mavio/Mavio.entitlements")
+        let data = try Data(contentsOf: entitlementURL)
+        let values = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        XCTAssertEqual(Set(values.keys), ["com.apple.developer.applesignin"])
+        XCTAssertEqual(values["com.apple.developer.applesignin"] as? [String], ["Default"])
+
+        let project = try String(
+            contentsOf: root.appendingPathComponent("Mavio.xcodeproj/project.pbxproj"),
+            encoding: .utf8
+        )
+        XCTAssertEqual(
+            project.components(separatedBy: "CODE_SIGN_ENTITLEMENTS = Mavio/Mavio.entitlements;").count - 1,
+            2
+        )
+        XCTAssertTrue(project.contains("com.apple.SignInWithApple = {"))
+        XCTAssertTrue(project.contains("enabled = 1;"))
+        XCTAssertFalse(project.contains("com.apple.Push"))
+        XCTAssertFalse(project.contains("com.apple.BackgroundModes"))
     }
 
     func testSignUpMetricsMatchDesignSpec() {
@@ -1263,6 +1321,11 @@ final class MavioUITests: XCTestCase {
 
     private func containsScrollView(_ view: UIView) -> Bool {
         view is UIScrollView || view.subviews.contains(where: containsScrollView)
+    }
+
+    private func firstScrollView(in view: UIView) -> UIScrollView? {
+        if let scrollView = view as? UIScrollView { return scrollView }
+        return view.subviews.lazy.compactMap(firstScrollView).first
     }
 
     private func imageView(

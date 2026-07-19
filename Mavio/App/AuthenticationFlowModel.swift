@@ -18,6 +18,7 @@ final class AuthenticationFlowModel: ObservableObject {
     @Published var loginEmail = ""
     @Published var loginPassword = ""
     @Published private(set) var loginIsSubmitting = false
+    @Published private(set) var appleIsSubmitting = false
 
     // Kept at the enclosing auth-flow lifetime for the registration/reset slices.
     @Published var registrationUsername = ""
@@ -68,11 +69,14 @@ final class AuthenticationFlowModel: ObservableObject {
 
     private let network: AuthenticationNetworkAdapter
     private let registrationNow: @MainActor () -> ContinuousClock.Instant
+    private let appleAuthorizer: @MainActor @Sendable () async throws -> String
     private let onToast: @MainActor @Sendable (String, MavioToastStyle) -> Void
     private let onRegistrationCommitted: @MainActor @Sendable () async -> Bool
     private let onAuthenticated: @MainActor @Sendable () async -> Void
     private var loginTask: Task<Void, Never>?
     private var loginTaskID: UInt64 = 0
+    private var appleTask: Task<Void, Never>?
+    private var appleTaskID: UInt64 = 0
     private var registrationCodeTask: Task<Void, Never>?
     private var registrationCodeTaskID: UInt64 = 0
     private var registrationSubmitTask: Task<Void, Never>?
@@ -84,6 +88,9 @@ final class AuthenticationFlowModel: ObservableObject {
 
     init(
         network: AuthenticationNetworkAdapter = .live,
+        appleAuthorizer: @escaping @MainActor @Sendable () async throws -> String = {
+            try await AppleAuthorizationAdapter().authorize()
+        },
         registrationNow: @escaping @MainActor () -> ContinuousClock.Instant = {
             ContinuousClock.now
         },
@@ -92,6 +99,7 @@ final class AuthenticationFlowModel: ObservableObject {
         onAuthenticated: @escaping @MainActor @Sendable () async -> Void
     ) {
         self.network = network
+        self.appleAuthorizer = appleAuthorizer
         self.registrationNow = registrationNow
         self.onToast = onToast
         self.onRegistrationCommitted = onRegistrationCommitted
@@ -100,6 +108,7 @@ final class AuthenticationFlowModel: ObservableObject {
 
     deinit {
         loginTask?.cancel()
+        appleTask?.cancel()
         registrationCodeTask?.cancel()
         registrationSubmitTask?.cancel()
         resetCodeTask?.cancel()
@@ -108,6 +117,62 @@ final class AuthenticationFlowModel: ObservableObject {
 
     func showLogin() {
         path.append(.login)
+    }
+
+    func submitApple() {
+        guard !appleIsSubmitting else { return }
+        appleTaskID &+= 1
+        let taskID = appleTaskID
+        appleIsSubmitting = true
+        let network = self.network
+        let authorizer = appleAuthorizer
+        appleTask = Task { @MainActor [weak self] in
+            do {
+                var identityToken = try await authorizer()
+                defer { identityToken.removeAll(keepingCapacity: false) }
+                guard !identityToken.isEmpty else {
+                    throw AppleAuthorizationFailure.invalidIdentityToken
+                }
+                let payload = AuthPayload.apple(identityToken: identityToken, username: nil)
+                identityToken.removeAll(keepingCapacity: false)
+                guard let self, isCurrentAppleTask(taskID) else { return }
+                let generation = try await network.beginAuthSessionCommit()
+                guard isCurrentAppleTask(taskID), generation != 0 else {
+                    finishApple(taskID: taskID)
+                    return
+                }
+                let jwt = try await network.signIn(payload)
+                guard isCurrentAppleTask(taskID) else {
+                    await network.revokeUncommittedSession(jwt)
+                    return
+                }
+                let committed = await network.commitAuthSession(jwt, generation)
+                guard committed else {
+                    let generationIsCurrent = await network
+                        .isAuthSessionGenerationCurrent(generation)
+                    if isCurrentAppleTask(taskID) {
+                        finishApple(taskID: taskID)
+                        if generationIsCurrent {
+                            onToast(AuthenticationSupport.unknownFailureMessage, .warning)
+                        }
+                    }
+                    await network.revokeUncommittedSession(jwt)
+                    return
+                }
+                finishApple(taskID: taskID)
+                await onAuthenticated()
+            } catch {
+                guard let self, isCurrentAppleTask(taskID) else { return }
+                finishApple(taskID: taskID)
+                if let message = AuthenticationSupport.appleFailureMessage(for: error) {
+                    onToast(message, .warning)
+                }
+            }
+        }
+    }
+
+    func initialChoicePageDisappeared() {
+        cancelApple()
     }
 
     func showSignUp() {
@@ -429,6 +494,7 @@ final class AuthenticationFlowModel: ObservableObject {
     }
 
     func reset() {
+        cancelApple()
         cancelLogin(clearEmail: true)
         cancelRegistration(clearValues: true)
         cancelPasswordReset(clearEmail: true)
@@ -437,6 +503,23 @@ final class AuthenticationFlowModel: ObservableObject {
 
     private func isCurrentLoginTask(_ taskID: UInt64) -> Bool {
         loginTaskID == taskID && loginIsSubmitting && !Task.isCancelled
+    }
+
+    private func isCurrentAppleTask(_ taskID: UInt64) -> Bool {
+        appleTaskID == taskID && appleIsSubmitting && !Task.isCancelled
+    }
+
+    private func finishApple(taskID: UInt64) {
+        guard appleTaskID == taskID else { return }
+        appleIsSubmitting = false
+        appleTask = nil
+    }
+
+    private func cancelApple() {
+        appleTaskID &+= 1
+        appleTask?.cancel()
+        appleTask = nil
+        appleIsSubmitting = false
     }
 
     private func finishLogin(taskID: UInt64) {

@@ -2,6 +2,12 @@ import CryptoKit
 import Foundation
 import MavioNetwork
 
+enum AppleAuthorizationFailure: Error, Equatable, Sendable {
+    case cancelled
+    case invalidIdentityToken
+    case missingPresentationAnchor
+}
+
 struct AuthenticationNetworkAdapter: Sendable {
     let beginAuthSessionCommit: @Sendable () async throws -> UInt64
     let signIn: @Sendable (AuthPayload) async throws -> JwtDetail
@@ -49,6 +55,8 @@ struct AuthenticationNetworkAdapter: Sendable {
 
 enum AuthenticationSupport {
     static let unknownFailureMessage = "Something went wrong. Please try again."
+    static let appleSignupRequiredMessage =
+        "This Apple account isn’t registered. Please sign up with email."
 
     static func normalizedEmail(_ email: String) -> String {
         email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -151,6 +159,28 @@ enum AuthenticationSupport {
         default:
             return unknownFailureMessage
         }
+    }
+
+    static func appleFailureMessage(for error: any Error) -> String? {
+        if error is CancellationError { return nil }
+        if case AppleAuthorizationFailure.cancelled = error { return nil }
+        let backend: BackendError?
+        switch error as? NetworkError {
+        case .backend(let error, _, _):
+            backend = error
+        case .unauthorized(let error, _):
+            backend = error
+        default:
+            backend = nil
+        }
+        if backend?.code == "UsernameRequired"
+            || backend?.code == "MissingRequiredSignUpItem" {
+            return appleSignupRequiredMessage
+        }
+        if case .unauthorized = error as? NetworkError {
+            return unknownFailureMessage
+        }
+        return failureMessage(for: error)
     }
 
     private static func rateLimitMessage(detail: JSONValue?) -> String {

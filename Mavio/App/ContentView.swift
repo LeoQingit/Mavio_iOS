@@ -15,21 +15,32 @@ struct ContentView: View {
 
     @StateObject private var sessionState: AppSessionViewState
     @StateObject private var authenticationModel: AuthenticationFlowModel
+    @StateObject private var appleAuthorizationAdapter: AppleAuthorizationAdapter
     private let onRenderedBranchChange: ((Branch) -> Void)?
 
     init(onRenderedBranchChange: ((Branch) -> Void)? = nil) {
         let sessionState = AppSessionViewState()
+        let appleAuthorizationAdapter = AppleAuthorizationAdapter()
         _sessionState = StateObject(wrappedValue: sessionState)
+        _appleAuthorizationAdapter = StateObject(wrappedValue: appleAuthorizationAdapter)
         _authenticationModel = StateObject(
-            wrappedValue: Self.makeAuthenticationModel(sessionState: sessionState)
+            wrappedValue: Self.makeAuthenticationModel(
+                sessionState: sessionState,
+                appleAuthorizationAdapter: appleAuthorizationAdapter
+            )
         )
         self.onRenderedBranchChange = onRenderedBranchChange
     }
 
     init(sessionState: AppSessionViewState, onRenderedBranchChange: ((Branch) -> Void)? = nil) {
+        let appleAuthorizationAdapter = AppleAuthorizationAdapter()
         _sessionState = StateObject(wrappedValue: sessionState)
+        _appleAuthorizationAdapter = StateObject(wrappedValue: appleAuthorizationAdapter)
         _authenticationModel = StateObject(
-            wrappedValue: Self.makeAuthenticationModel(sessionState: sessionState)
+            wrappedValue: Self.makeAuthenticationModel(
+                sessionState: sessionState,
+                appleAuthorizationAdapter: appleAuthorizationAdapter
+            )
         )
         self.onRenderedBranchChange = onRenderedBranchChange
     }
@@ -79,8 +90,16 @@ struct ContentView: View {
             LoginRegistrationView(
                 onGetStarted: sessionState.authenticationFlowCompleted,
                 onSignUp: authenticationModel.showSignUp,
-                onLogin: authenticationModel.showLogin
+                onLogin: authenticationModel.showLogin,
+                onApple: authenticationModel.submitApple,
+                appleIsSubmitting: authenticationModel.appleIsSubmitting
             )
+                .background {
+                    ApplePresentationAnchorReader { anchor in
+                        appleAuthorizationAdapter.bindPresentationAnchor(anchor)
+                    }
+                }
+                .onDisappear(perform: authenticationModel.initialChoicePageDisappeared)
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: AuthenticationFlowModel.Route.self) { route in
                     switch route {
@@ -99,9 +118,13 @@ struct ContentView: View {
     }
 
     private static func makeAuthenticationModel(
-        sessionState: AppSessionViewState
+        sessionState: AppSessionViewState,
+        appleAuthorizationAdapter: AppleAuthorizationAdapter
     ) -> AuthenticationFlowModel {
         AuthenticationFlowModel(
+            appleAuthorizer: {
+                try await appleAuthorizationAdapter.authorize()
+            },
             onToast: { text, style in
                 sessionState.presentToast(text: text, style: style)
             },

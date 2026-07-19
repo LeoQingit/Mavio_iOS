@@ -16,6 +16,12 @@ struct LoginRegistrationView: View {
         static let signupShadowOpacity = 0.14
         static let signupShadowYOffset: CGFloat = 10
         static let signupShadowRadius: CGFloat = 32
+        static let orHeight: CGFloat = 16
+        static let orBottomPadding: CGFloat = 16
+        static let appleButtonHeight: CGFloat = 56
+        static let appleButtonCornerRadius: CGFloat = 32
+        static let appleIconSize: CGFloat = 16
+        static let appleIconTextSpacing: CGFloat = 12
 
         static func buttonWidth(in containerWidth: CGFloat) -> CGFloat {
             max(0, containerWidth - buttonHorizontalPadding * 2)
@@ -25,11 +31,15 @@ struct LoginRegistrationView: View {
     enum Copy {
         static let title = "Skip the dead time.\nReview every clip faster."
         static let subtitle = "Turn long tennis videos into easy-to-review clips, automatically."
+        static let or = "or"
+        static let continueWithApple = "Continue with Apple"
     }
 
     var onGetStarted: () -> Void = {}
     var onSignUp: () -> Void = {}
     var onLogin: () -> Void = {}
+    var onApple: () -> Void = {}
+    var appleIsSubmitting = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -44,47 +54,88 @@ struct LoginRegistrationView: View {
                     .clipped()
                     .ignoresSafeArea()
 
-                VStack(alignment: .leading, spacing: 0) {
-                    Spacer()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 0)
 
-                    Image(MavioUI.Assets.logo)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: Metrics.logoSize, height: Metrics.logoSize)
-                        .padding(.leading, Metrics.textHorizontalPadding)
-                        .padding(.bottom, Metrics.logoBottomPadding)
+                        Image(MavioUI.Assets.logo)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: Metrics.logoSize, height: Metrics.logoSize)
+                            .padding(.leading, Metrics.textHorizontalPadding)
+                            .padding(.bottom, Metrics.logoBottomPadding)
 
-                    gradientTitle
-                        .padding(.horizontal, Metrics.textHorizontalPadding)
-                        .padding(.bottom, Metrics.titleBottomPadding)
+                        gradientTitle
+                            .padding(.horizontal, Metrics.textHorizontalPadding)
+                            .padding(.bottom, Metrics.titleBottomPadding)
 
-                    Text(Copy.subtitle)
-                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
-                        .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
-                        .multilineTextAlignment(.leading)
-                        .lineSpacing(Metrics.subtitleLineSpacing)
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, Metrics.textHorizontalPadding)
-                        .padding(.bottom, Metrics.subtitleBottomPadding)
+                        Text(Copy.subtitle)
+                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                            .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
+                            .multilineTextAlignment(.leading)
+                            .lineSpacing(Metrics.subtitleLineSpacing)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, Metrics.textHorizontalPadding)
+                            .padding(.bottom, Metrics.subtitleBottomPadding)
 
-                    Button(action: onSignUp) {
-                        MavioPrimaryButtonContent(title: "Sign up")
+                        Button(action: onSignUp) {
+                            MavioPrimaryButtonContent(title: "Sign up")
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, Metrics.buttonHorizontalPadding)
+                        .padding(.leading, Metrics.buttonHorizontalPadding)
+                        .padding(.bottom, Metrics.signupButtonBottomPadding)
+
+                        Button(action: onLogin) {
+                            LoginRegistrationButtonContent(title: "Log in", kind: .login)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, Metrics.buttonHorizontalPadding)
+                        .padding(.leading, Metrics.buttonHorizontalPadding)
+                        .padding(.bottom, Metrics.loginButtonBottomPadding)
+
+                        Text(Copy.or)
+                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
+                            .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: Metrics.orHeight)
+                            .padding(.bottom, Metrics.orBottomPadding)
+
+                        Button(action: onApple) {
+                            HStack(spacing: Metrics.appleIconTextSpacing) {
+                                Image(MavioUI.Assets.logoApple)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: Metrics.appleIconSize, height: Metrics.appleIconSize)
+
+                                Text(Copy.continueWithApple)
+                                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout))
+                                    .foregroundStyle(MavioUI.Colors.textPrimary)
+                                    .lineLimit(nil)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: Metrics.appleButtonHeight)
+                            .background {
+                                RoundedRectangle(cornerRadius: Metrics.appleButtonCornerRadius)
+                                    .fill(MavioUI.Colors.inputFill)
+                            }
+                            .overlay {
+                                RoundedRectangle(cornerRadius: Metrics.appleButtonCornerRadius)
+                                    .stroke(MavioUI.Colors.inputStroke, lineWidth: 1)
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: Metrics.appleButtonCornerRadius))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(appleIsSubmitting)
+                        .padding(.horizontal, Metrics.buttonHorizontalPadding)
+                        .padding(.bottom, Metrics.loginButtonBottomPadding)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, Metrics.buttonHorizontalPadding)
-                    .padding(.leading, Metrics.buttonHorizontalPadding)
-                    .padding(.bottom, Metrics.signupButtonBottomPadding)
-
-                    Button(action: onLogin) {
-                        LoginRegistrationButtonContent(title: "Log in", kind: .login)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, Metrics.buttonHorizontalPadding)
-                    .padding(.leading, Metrics.buttonHorizontalPadding)
-                    .padding(.bottom, Metrics.loginButtonBottomPadding)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: geometry.size.height, alignment: .bottomLeading)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .scrollIndicators(.hidden)
             }
         }
     }

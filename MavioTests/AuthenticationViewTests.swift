@@ -1,7 +1,148 @@
 import XCTest
+import UIKit
 @testable import Mavio
 
 final class AuthenticationViewTests: XCTestCase {
+    @MainActor
+    func testAppleAdapterRejectsMissingOrDetachedPresentationAnchor() async {
+        let adapter = AppleAuthorizationAdapter()
+
+        for anchor in [nil, UIWindow(frame: .zero)] {
+            adapter.bindPresentationAnchor(anchor)
+            do {
+                _ = try await adapter.authorize()
+                XCTFail("Authorization must not start without an attached foreground anchor")
+            } catch let error as AppleAuthorizationFailure {
+                XCTAssertEqual(error, .missingPresentationAnchor)
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testAppleAdapterHonorsCancellationBeforeAnchorValidation() async {
+        let adapter = AppleAuthorizationAdapter()
+        let task = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await adapter.authorize()
+        }
+
+        do {
+            _ = try await task.value
+            XCTFail("A pre-cancelled authorization must not validate an anchor or present UI")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("Expected CancellationError, got: \(error)")
+        }
+    }
+
+    func testInitialChoiceOwnsOrderedCustomAppleControlAndAuthFormsDoNot() throws {
+        let initial = try appSource(named: "LoginRegistrationView.swift")
+        let signUp = try XCTUnwrap(initial.range(of: "title: \"Sign up\""))
+        let login = try XCTUnwrap(initial.range(of: "title: \"Log in\""))
+        let separator = try XCTUnwrap(initial.range(of: "Text(Copy.or)"))
+        let apple = try XCTUnwrap(initial.range(of: "Text(Copy.continueWithApple)"))
+
+        XCTAssertLessThan(signUp.lowerBound, login.lowerBound)
+        XCTAssertLessThan(login.lowerBound, separator.lowerBound)
+        XCTAssertLessThan(separator.lowerBound, apple.lowerBound)
+        XCTAssertTrue(initial.contains("Image(MavioUI.Assets.logoApple)"))
+        XCTAssertTrue(initial.contains("Button(action: onApple)"))
+        XCTAssertFalse(initial.contains("ASAuthorizationAppleIDButton"))
+        XCTAssertTrue(initial.contains(".frame(minHeight: Metrics.orHeight)"))
+        XCTAssertFalse(initial.contains(".frame(height: Metrics.orHeight)"))
+
+        for name in ["LoginView.swift", "SignUpView.swift"] {
+            let source = try appSource(named: name)
+            XCTAssertFalse(source.contains("logoApple"), "\(name) must not own Apple UI")
+            XCTAssertFalse(source.contains("Continue with Apple"), "\(name) must not own Apple UI")
+        }
+    }
+
+    func testAppleAdapterOwnsNativeAuthorizationLifecycleWithoutRetainingCredential() throws {
+        let source = try appSource(named: "AppleAuthorizationAdapter.swift")
+
+        XCTAssertTrue(source.contains("ASAuthorizationControllerDelegate"))
+        XCTAssertTrue(source.contains("ASAuthorizationControllerPresentationContextProviding"))
+        XCTAssertTrue(source.contains("withCheckedThrowingContinuation"))
+        XCTAssertFalse(source.contains("requestedScopes"))
+        XCTAssertFalse(source.contains(".fullName"))
+        XCTAssertFalse(source.contains(".email"))
+        XCTAssertTrue(source.contains("credential.identityToken"))
+        XCTAssertTrue(source.contains("String(data: identityToken, encoding: .utf8)"))
+        XCTAssertTrue(source.contains("ASAuthorizationError.Code.canceled"))
+        XCTAssertFalse(source.contains("ASAuthorizationAppleIDButton"))
+        XCTAssertFalse(source.contains("private var credential"))
+        XCTAssertFalse(source.contains("private var identityToken"))
+        XCTAssertTrue(source.contains("weak var sourceAnchor"))
+        XCTAssertTrue(source.contains("private var presentationContext"))
+        XCTAssertTrue(source.contains("try Task.checkCancellation()"))
+        XCTAssertTrue(source.contains("guard !Task.isCancelled else"))
+        XCTAssertTrue(source.contains("controller?.cancel()"))
+        XCTAssertTrue(source.contains("controller = nil"))
+        XCTAssertTrue(source.contains("presentationContext = nil"))
+        XCTAssertTrue(source.contains("guard let continuation else { return }"))
+        let cancel = try XCTUnwrap(source.range(of: "controller?.cancel()"))
+        let release = try XCTUnwrap(source.range(
+            of: "controller = nil",
+            range: cancel.upperBound..<source.endIndex
+        ))
+        XCTAssertLessThan(cancel.lowerBound, release.lowerBound)
+        XCTAssertFalse(source.contains("UIApplication.shared"))
+        XCTAssertFalse(source.contains("ASPresentationAnchor()"))
+
+        let content = try appSource(named: "ContentView.swift")
+        XCTAssertTrue(content.contains(
+            "@StateObject private var appleAuthorizationAdapter: AppleAuthorizationAdapter"
+        ))
+        XCTAssertTrue(source.contains("AppleAuthorizationAdapter: NSObject, ObservableObject"))
+        XCTAssertTrue(content.contains("ApplePresentationAnchorReader"))
+        XCTAssertTrue(content.contains("appleAuthorizationAdapter.bindPresentationAnchor(anchor)"))
+        XCTAssertTrue(content.contains("try await appleAuthorizationAdapter.authorize()"))
+    }
+
+    func testAppleAdapterRejectsCallbacksFromSupersededControllers() throws {
+        let source = try appSource(named: "AppleAuthorizationAdapter.swift")
+        let callbacks = source.components(separatedBy: "func authorizationController(").dropFirst()
+
+        XCTAssertEqual(callbacks.count, 2)
+        for callback in callbacks {
+            let currentControllerGuard = try XCTUnwrap(
+                callback.range(of: "guard controller === self.controller else { return }")
+            )
+            let callbackWork = try XCTUnwrap(
+                [
+                    callback.range(of: "authorization.credential"),
+                    callback.range(of: "error as? ASAuthorizationError")
+                ]
+                .compactMap { $0 }
+                .min { $0.lowerBound < $1.lowerBound }
+            )
+            XCTAssertLessThan(currentControllerGuard.lowerBound, callbackWork.lowerBound)
+        }
+    }
+
+    func testAppleTokenIsOnlyAFlowLocalUsedToBuildImmediatePayload() throws {
+        let source = try appSource(named: "AuthenticationFlowModel.swift")
+
+        XCTAssertTrue(source.contains("var identityToken = try await authorizer()"))
+        XCTAssertTrue(source.contains("defer { identityToken.removeAll(keepingCapacity: false) }"))
+        XCTAssertTrue(source.contains(
+            "let payload = AuthPayload.apple(identityToken: identityToken, username: nil)"
+        ))
+        let payload = try XCTUnwrap(source.range(of: "let payload = AuthPayload.apple"))
+        let clear = try XCTUnwrap(source.range(
+            of: "identityToken.removeAll(keepingCapacity: false)",
+            range: payload.upperBound..<source.endIndex
+        ))
+        let begin = try XCTUnwrap(source.range(of: "network.beginAuthSessionCommit()"))
+        XCTAssertLessThan(clear.lowerBound, begin.lowerBound)
+        XCTAssertFalse(source.contains("@Published var identityToken"))
+        XCTAssertFalse(source.contains("private var identityToken"))
+    }
+
     func testVerificationCodeViewKeepsSixBoxAutofillAndExplicitSubmitContract() throws {
         XCTAssertEqual(VerificationCodeView.Metrics.codeBoxCount, 6)
 
