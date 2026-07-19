@@ -58,6 +58,7 @@ struct DestructiveConfirmationView: View {
     let confirmTitle: String
     let onConfirm: () -> Void
     let onCancel: () -> Void
+    @AccessibilityFocusState private var isTitleFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -75,6 +76,8 @@ struct DestructiveConfirmationView: View {
                     height: ClipDeleteConfirmationLayout.titleHeight
                 )
                 .padding(.top, ClipDeleteConfirmationLayout.contentInset)
+                .accessibilityHeading(.h1)
+                .accessibilityFocused($isTitleFocused)
 
             Text(message)
                 .font(MavioUI.Typography.inter(ClipDeleteConfirmationLayout.messageFontSize))
@@ -88,7 +91,7 @@ struct DestructiveConfirmationView: View {
                 )
                 .padding(.top, ClipDeleteConfirmationLayout.titleMessageGap)
 
-            Button(action: onConfirm) {
+            Button(role: .destructive, action: onConfirm) {
                 Text(confirmTitle)
                     .font(
                         MavioUI.Typography.inter(
@@ -148,6 +151,9 @@ struct DestructiveConfirmationView: View {
                     lineWidth: ClipDeleteConfirmationLayout.cardBorderWidth
                 )
         }
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, onCancel)
+        .onAppear { isTitleFocused = true }
     }
 }
 

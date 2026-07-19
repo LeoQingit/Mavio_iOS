@@ -1317,6 +1317,60 @@ final class MavioUITests: XCTestCase {
         ))
     }
 
+    func testAccountDeletionConfirmationHidesTabBar() {
+        XCTAssertFalse(MainTabAccountDeletionConfirmation.shouldShowTabBar(
+            selectedTab: .profile,
+            homePathIsEmpty: true,
+            profilePathIsEmpty: true,
+            isPresented: true
+        ))
+    }
+
+    func testAccountDeletionConfirmationCancelDismissesWithoutDeleting() {
+        var isPresented = true
+        var deleteCount = 0
+
+        MainTabAccountDeletionConfirmation.cancel(isPresented: &isPresented)
+        if isPresented {
+            deleteCount += 1
+        }
+
+        XCTAssertFalse(isPresented)
+        XCTAssertEqual(deleteCount, 0)
+    }
+
+    func testAccountDeletionConfirmationDismissesBeforeDeleteAndRejectsDuplicates() {
+        var isPresented = true
+        var events: [String] = []
+
+        MainTabAccountDeletionConfirmation.confirm(
+            isPresented: &isPresented,
+            isDeletingAccount: false,
+            onDismiss: { events.append("dismiss") }
+        ) {
+            events.append("delete")
+        }
+        MainTabAccountDeletionConfirmation.confirm(
+            isPresented: &isPresented,
+            isDeletingAccount: false
+        ) {
+            events.append("duplicate delete")
+        }
+
+        XCTAssertFalse(isPresented)
+        XCTAssertEqual(events, ["dismiss", "delete"])
+
+        isPresented = true
+        MainTabAccountDeletionConfirmation.confirm(
+            isPresented: &isPresented,
+            isDeletingAccount: true
+        ) {
+            events.append("deleting")
+        }
+        XCTAssertTrue(isPresented)
+        XCTAssertEqual(events, ["dismiss", "delete"])
+    }
+
     @MainActor
     func testCompletionNavigationRequiresExactVisibleUploadRoute() {
         let completedSessionID = UUID()
