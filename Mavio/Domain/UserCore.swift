@@ -42,6 +42,13 @@ struct RetiredUserSession: Sendable {
     let sessionGeneration: UInt64
 }
 
+enum UserSessionChangeReason: String, Sendable {
+    case logout
+    case deletion
+    case terminalInvalidation
+    case superseded
+}
+
 extension Token: CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String {
         "Token(tokenPresent=\(!token.isEmpty), expiresAt=\(expiresAt.map { String(describing: $0) } ?? "nil"))"
@@ -51,17 +58,39 @@ extension Token: CustomStringConvertible, CustomDebugStringConvertible {
 }
 
 actor UserCore {
-    public static let shared = UserCore()
+    public static let shared = UserCore(credentialStore: KeychainAccountCredentialStore())
     public static let loginRequiredNotification = Notification.Name("Mavio.UserCore.loginRequired")
+    public static let credentialIntegrityFailureNotification = Notification.Name(
+        "Mavio.UserCore.credentialIntegrityFailure"
+    )
     public static let loginRequiredNotificationValueKey = "loginRequired"
+    public static let sessionChangeReasonNotificationValueKey = "sessionChangeReason"
 
+    private let credentialStore: any AccountCredentialStore
     private var token: Token?
+    private var tokenIsDurable = false
     private var user: User?
     private var sessionGenerationValue: UInt64 = 0
     private var loginRequiredValue = false
-    private var userSessionGenerationValue: UInt64 = 0
+    private var accountLifecycleGenerationValue: UInt64 = 0
+    private var credentialIntegrityFailureValue: AccountCredentialStoreError?
 
-    init() {}
+    init(credentialStore: any AccountCredentialStore = InMemoryAccountCredentialStore()) {
+        self.credentialStore = credentialStore
+    }
+
+    @discardableResult
+    func restoreCredential() throws -> Token? {
+        let restoredToken = try credentialStore.load()
+        sessionGenerationValue &+= 1
+        accountLifecycleGenerationValue &+= 1
+        token = restoredToken
+        tokenIsDurable = restoredToken != nil
+        user = nil
+        credentialIntegrityFailureValue = nil
+        setLoginRequired(false)
+        return restoredToken
+    }
 
     public func currentToken() -> Token? {
         token
@@ -77,7 +106,7 @@ actor UserCore {
 
     func currentIdentity() -> UserSessionIdentity? {
         guard let user else { return nil }
-        return UserSessionIdentity(userID: user.id, generation: userSessionGenerationValue)
+        return UserSessionIdentity(userID: user.id, generation: accountLifecycleGenerationValue)
     }
 
     public func isTokenNearlyExpired() -> Bool {
@@ -87,49 +116,39 @@ actor UserCore {
     public func update(token: Token) {
         sessionGenerationValue &+= 1
         self.token = token
+        tokenIsDurable = false
         setLoginRequired(false)
     }
 
     public func update(user: User?) {
-        if self.user?.id != user?.id {
-            userSessionGenerationValue &+= 1
-        }
         self.user = user
     }
 
     public func clearSession() {
-        sessionGenerationValue &+= 1
-        userSessionGenerationValue &+= 1
-        token = nil
-        user = nil
-        setLoginRequired(false)
+        guard retireDurableCredentialIfPossible() else { return }
+        transitionToSignedOut(requiringLogin: false)
     }
 
     public func clearSessionAndRequireLogin() {
-        sessionGenerationValue &+= 1
-        userSessionGenerationValue &+= 1
-        token = nil
-        user = nil
-        setLoginRequired(true)
+        guard retireDurableCredentialIfPossible() else { return }
+        transitionToSignedOut(requiringLogin: true)
     }
 
-    func retireSession() -> RetiredUserSession {
+    func retireSession(reason: UserSessionChangeReason = .logout) throws -> RetiredUserSession {
         let retiredToken = token
-        sessionGenerationValue &+= 1
-        userSessionGenerationValue &+= 1
-        token = nil
-        user = nil
-        setLoginRequired(true)
+        try retireDurableCredential()
+        transitionToSignedOut(requiringLogin: true, reason: reason)
         return RetiredUserSession(token: retiredToken, sessionGeneration: sessionGenerationValue)
     }
 
     func retireSession(
-        authorization: AppAuthSessionCommitAuthorization
-    ) -> RetiredUserSession? {
+        authorization: AppAuthSessionCommitAuthorization,
+        reason: UserSessionChangeReason
+    ) throws -> RetiredUserSession? {
         guard authorization.enterWriteBoundary() else {
             return nil
         }
-        return retireSession()
+        return try retireSession(reason: reason)
     }
 
     func clearSessionIfSessionGeneration(_ expectedGeneration: UInt64) -> Bool {
@@ -141,15 +160,14 @@ actor UserCore {
             return nil
         }
 
-        sessionGenerationValue &+= 1
-        userSessionGenerationValue &+= 1
-        token = nil
-        user = nil
-        setLoginRequired(false)
+        guard retireDurableCredentialIfPossible() else { return nil }
+        transitionToSignedOut(requiringLogin: false)
         return sessionGenerationValue
     }
 
-    func clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(_ expectedGeneration: UInt64) -> UInt64? {
+    func clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(
+        _ expectedGeneration: UInt64
+    ) throws -> UInt64? {
         guard sessionGenerationValue == expectedGeneration else {
             return nil
         }
@@ -157,11 +175,8 @@ actor UserCore {
             return nil
         }
 
-        sessionGenerationValue &+= 1
-        userSessionGenerationValue &+= 1
-        token = nil
-        user = nil
-        setLoginRequired(true)
+        try retireDurableCredential()
+        transitionToSignedOut(requiringLogin: true, reason: .terminalInvalidation)
         return sessionGenerationValue
     }
 
@@ -169,11 +184,11 @@ actor UserCore {
         _ expectedGeneration: UInt64,
         terminalAdmitted: Bool,
         isWriteAuthorized: @Sendable () -> Bool
-    ) -> UInt64? {
+    ) throws -> UInt64? {
         guard terminalAdmitted || isWriteAuthorized() else {
             return nil
         }
-        return clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(expectedGeneration)
+        return try clearSessionAndRequireLoginIfSessionGenerationReturningCurrentGeneration(expectedGeneration)
     }
 
     func sessionGeneration() -> UInt64 {
@@ -181,20 +196,28 @@ actor UserCore {
     }
 
     func updateTokenIfSessionGeneration(token: Token, expectedGeneration: UInt64) -> Bool {
-        updateTokenIfSessionGenerationReturningCurrentGeneration(
-            token: token,
-            expectedGeneration: expectedGeneration
-        ) != nil
+        guard sessionGenerationValue == expectedGeneration else {
+            return false
+        }
+        sessionGenerationValue &+= 1
+        self.token = token
+        tokenIsDurable = false
+        setLoginRequired(false)
+        return true
     }
 
     func updateTokenIfSessionGenerationReturningCurrentGeneration(
         token: Token,
         expectedGeneration: UInt64
-    ) -> UInt64? {
+    ) throws -> UInt64? {
         guard sessionGenerationValue == expectedGeneration else {
             return nil
         }
 
+        if tokenIsDurable {
+            try credentialStore.save(token)
+            credentialIntegrityFailureValue = nil
+        }
         sessionGenerationValue &+= 1
         self.token = token
         setLoginRequired(false)
@@ -205,14 +228,17 @@ actor UserCore {
         token: Token,
         expectedGeneration: UInt64,
         authorization: AppAuthSessionCommitAuthorization
-    ) -> Bool {
+    ) throws -> Bool {
         guard sessionGenerationValue == expectedGeneration,
               authorization.enterLoginCommitWriteBoundary() else {
             return false
         }
 
+        try credentialStore.save(token)
+        credentialIntegrityFailureValue = nil
         sessionGenerationValue &+= 1
         self.token = token
+        tokenIsDurable = true
         setLoginRequired(false)
         return true
     }
@@ -221,23 +247,21 @@ actor UserCore {
         loginRequiredValue
     }
 
+    func credentialIntegrityFailure() -> AccountCredentialStoreError? {
+        credentialIntegrityFailureValue
+    }
+
     public func setLoginVC() {
-        sessionGenerationValue &+= 1
-        userSessionGenerationValue &+= 1
-        token = nil
-        user = nil
-        setLoginRequired(true)
+        guard retireDurableCredentialIfPossible() else { return }
+        transitionToSignedOut(requiringLogin: true)
     }
 
     func setLoginVCIfSessionGeneration(_ expectedGeneration: UInt64) -> Bool {
         guard sessionGenerationValue == expectedGeneration else {
             return false
         }
-        sessionGenerationValue &+= 1
-        userSessionGenerationValue &+= 1
-        token = nil
-        user = nil
-        setLoginRequired(true)
+        guard retireDurableCredentialIfPossible() else { return false }
+        transitionToSignedOut(requiringLogin: true)
         return true
     }
 
@@ -245,15 +269,61 @@ actor UserCore {
         sessionGenerationValue == expectedGeneration && token == nil && loginRequiredValue
     }
 
-    private func setLoginRequired(_ required: Bool) {
-        guard loginRequiredValue != required else {
+    private func setLoginRequired(
+        _ required: Bool,
+        reason: UserSessionChangeReason? = nil
+    ) {
+        let changed = loginRequiredValue != required
+        guard changed || reason != nil else {
             return
         }
         loginRequiredValue = required
+        var userInfo: [String: Any] = [Self.loginRequiredNotificationValueKey: required]
+        if let reason {
+            userInfo[Self.sessionChangeReasonNotificationValueKey] = reason.rawValue
+        }
         NotificationCenter.default.post(
             name: Self.loginRequiredNotification,
             object: nil,
-            userInfo: [Self.loginRequiredNotificationValueKey: required]
+            userInfo: userInfo
         )
+    }
+
+    private func transitionToSignedOut(
+        requiringLogin: Bool,
+        reason: UserSessionChangeReason? = nil
+    ) {
+        sessionGenerationValue &+= 1
+        accountLifecycleGenerationValue &+= 1
+        token = nil
+        tokenIsDurable = false
+        user = nil
+        setLoginRequired(requiringLogin, reason: reason)
+    }
+
+    private func retireDurableCredentialIfPossible() -> Bool {
+        do {
+            try retireDurableCredential()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func retireDurableCredential() throws {
+        guard tokenIsDurable else { return }
+        do {
+            try credentialStore.delete()
+            credentialIntegrityFailureValue = nil
+        } catch {
+            if let integrityError = error as? AccountCredentialStoreError {
+                credentialIntegrityFailureValue = integrityError
+                NotificationCenter.default.post(
+                    name: Self.credentialIntegrityFailureNotification,
+                    object: nil
+                )
+            }
+            throw error
+        }
     }
 }

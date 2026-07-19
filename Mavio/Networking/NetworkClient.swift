@@ -73,6 +73,7 @@ public enum MavioAPIClient {
             environmentProvider: any NetworkEnvironmentProviding = AppNetworkEnvironmentProvider.shared,
             deviceInfoProvider: any MavioNetwork.DeviceInfoProviding = AppDeviceInfoProvider(),
             authSession: (any MavioNetwork.AuthSessionRefreshing)? = nil,
+            userCore: UserCore = .shared,
             logger: any MavioNetwork.NetworkLogging = NoopNetworkLogger(),
             sessionConfiguration: SessionConfiguration = .default,
             managedSessionFactory: (SessionConfiguration) -> ManagedURLSession = {
@@ -85,6 +86,7 @@ public enum MavioAPIClient {
             let resolvedManagedSession = managedSession ?? managedSessionFactory(sessionConfiguration)
             let resolvedManagedSessionOwnership: NetworkClientSessionOwnership = ownsCreatedSession ? .owned : .borrowed
             let resolvedAuthSession = authSession ?? Self.makeAppAuthSessionCoordinator(
+                userCore: userCore,
                 environment: environment,
                 deviceInfoProvider: deviceInfoProvider,
                 logger: logger,
@@ -102,6 +104,7 @@ public enum MavioAPIClient {
         }
 
         private static func makeAppAuthSessionCoordinator(
+            userCore: UserCore,
             environment: MavioNetwork.NetworkEnvironment,
             deviceInfoProvider: any MavioNetwork.DeviceInfoProviding,
             logger: any MavioNetwork.NetworkLogging,
@@ -110,6 +113,7 @@ public enum MavioAPIClient {
         ) -> AppAuthSessionCoordinator {
             let refreshClientBox = RefreshClientBox()
             let coordinator = AppAuthSessionCoordinator(
+                userCore: userCore,
                 closeOwnedResources: {
                     refreshClientBox.closeAndClear()
                 }
@@ -173,16 +177,38 @@ public enum MavioAPIClient {
 
     static func signOut(
         using client: MavioNetwork.NetworkClient,
-        coordinator: AppAuthSessionCoordinator? = nil
+        coordinator: AppAuthSessionCoordinator? = nil,
+        userCore: UserCore = .shared
     ) async throws {
         let authorization: RetiredSessionAuthorization
         if let coordinator {
-            authorization = await coordinator.retireSessionForSignOut()
+            authorization = try await coordinator.retireSessionForSignOut()
         } else {
-            let retiredSession = await UserCore.shared.retireSession()
+            let retiredSession = try await userCore.retireSession()
             authorization = RetiredSessionAuthorization(token: retiredSession.token?.token)
         }
         try await client.sendRetiredSessionSignOut(authorization)
+    }
+
+    static func sendUncommittedSessionRevoke(
+        jwt: JwtDetail,
+        using client: MavioNetwork.NetworkClient = shared
+    ) async throws {
+        try await client.sendRetiredSessionSignOut(
+            RetiredSessionAuthorization(token: jwt.token)
+        )
+    }
+
+    static func beginAuthSessionCommitAdmission() async throws -> UInt64 {
+        try await beginAuthSessionCommitAdmission(
+            using: sharedDependencies.authSession as! AppAuthSessionCoordinator
+        )
+    }
+
+    static func beginAuthSessionCommitAdmission(
+        using coordinator: AppAuthSessionCoordinator
+    ) async throws -> UInt64 {
+        try await coordinator.beginAuthSessionCommit()
     }
 
     /// Returns `0` when cancellation or closure prevents retirement; committing that generation is a no-op.
@@ -191,9 +217,25 @@ public enum MavioAPIClient {
             .beginAuthSessionCommit()) ?? 0
     }
 
+    static func beginAuthSessionCommit(using coordinator: AppAuthSessionCoordinator) async -> UInt64 {
+        (try? await coordinator.beginAuthSessionCommit()) ?? 0
+    }
+
     @discardableResult
     public static func commitAuthSession(_ jwt: JwtDetail, expectedSessionGeneration: UInt64) async -> Bool {
-        await (sharedDependencies.authSession as! AppAuthSessionCoordinator).commitAuthSession(
+        await commitAuthSession(
+            jwt,
+            expectedSessionGeneration: expectedSessionGeneration,
+            using: sharedDependencies.authSession as! AppAuthSessionCoordinator
+        )
+    }
+
+    static func commitAuthSession(
+        _ jwt: JwtDetail,
+        expectedSessionGeneration: UInt64,
+        using coordinator: AppAuthSessionCoordinator
+    ) async -> Bool {
+        await coordinator.commitAuthSession(
             jwt,
             expectedSessionGeneration: expectedSessionGeneration
         )

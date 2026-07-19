@@ -1974,33 +1974,35 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testAppAPIClientCommitAuthSessionRequiresCurrentSessionGeneration() async throws {
-        await UserCore.shared.clearSession()
-        let commitGeneration = await MavioAPIClient.beginAuthSessionCommit()
+        let userCore = UserCore()
+        let coordinator = makeFacadeTestCoordinator(userCore: userCore)
+        let commitGeneration = await MavioAPIClient.beginAuthSessionCommit(using: coordinator)
         let jwt = jwtDetail(token: "seeded-token", expiresAtUnixSeconds: 4_102_444_800)
         let expectedToken = Token(token: "seeded-token", expiresAt: jwt.expiresAtDate)
 
         let didCommit = await MavioAPIClient.commitAuthSession(
             jwt,
-            expectedSessionGeneration: commitGeneration
+            expectedSessionGeneration: commitGeneration,
+            using: coordinator
         )
 
-        let storedToken = await UserCore.shared.currentToken()
+        let storedToken = await userCore.currentToken()
         XCTAssertTrue(didCommit)
         XCTAssertEqual(storedToken, expectedToken)
-        await UserCore.shared.clearSession()
     }
 
     func testBeginAuthSessionCommitRetiresCurrentAccountBeforeLoginStarts() async throws {
-        await UserCore.shared.clearSession()
-        await UserCore.shared.update(token: Token(token: "old-session-token"))
-        await UserCore.shared.update(user: User(id: "old-user"))
-        let generationBeforeRetirement = await UserCore.shared.sessionGeneration()
+        let userCore = UserCore()
+        let coordinator = makeFacadeTestCoordinator(userCore: userCore)
+        await userCore.update(token: Token(token: "old-session-token"))
+        await userCore.update(user: User(id: "old-user"))
+        let generationBeforeRetirement = await userCore.sessionGeneration()
 
-        let commitGeneration = await MavioAPIClient.beginAuthSessionCommit()
+        let commitGeneration = await MavioAPIClient.beginAuthSessionCommit(using: coordinator)
 
-        let currentToken = await UserCore.shared.currentToken()
-        let currentUser = await UserCore.shared.currentUser()
-        let loginRequired = await UserCore.shared.loginRequired()
+        let currentToken = await userCore.currentToken()
+        let currentUser = await userCore.currentUser()
+        let loginRequired = await userCore.loginRequired()
 
         XCTAssertEqual(commitGeneration, generationBeforeRetirement + 1)
         XCTAssertNil(currentToken)
@@ -2008,15 +2010,14 @@ final class NetworkWiringTests: XCTestCase {
         XCTAssertTrue(loginRequired)
 
         // A failed login has no commit call and must not restore the retired account.
-        let tokenAfterFailedLogin = await UserCore.shared.currentToken()
-        let loginRequiredAfterFailedLogin = await UserCore.shared.loginRequired()
+        let tokenAfterFailedLogin = await userCore.currentToken()
+        let loginRequiredAfterFailedLogin = await userCore.loginRequired()
         XCTAssertNil(tokenAfterFailedLogin)
         XCTAssertTrue(loginRequiredAfterFailedLogin)
-        await UserCore.shared.clearSession()
     }
 
     func testBeginAuthSessionCommitCancelsOldLeaseAndRotatesOnlyRefreshScope() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
         await userCore.clearSession()
         await userCore.update(token: Token(token: "old-session-token"))
         let refreshCoordinator = TokenRefreshCoordinator()
@@ -2084,7 +2085,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testRefreshLoadStartedInRetiredEpochCannotStageIntoNextEpoch() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         await userCore.update(token: Token(token: "account-a-token"))
         let loaderStarted = AsyncGate()
@@ -2118,7 +2119,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testRetiredRefreshScopeCommitCannotOverwriteNewLogin() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
         await userCore.clearSession()
         await userCore.update(token: Token(token: "account-a-token"))
         let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
@@ -2145,7 +2146,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testRetiredRefreshScopeDiscardCannotRemoveCurrentEpochRefresh() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         await userCore.update(token: Token(token: "account-a-token"))
         let loader = QueuedTokenRefreshLoader(tokens: [
@@ -2204,22 +2205,23 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterLoginRequired() async throws {
-        await UserCore.shared.clearSession()
-        let staleCommitGeneration = await MavioAPIClient.beginAuthSessionCommit()
+        let userCore = UserCore()
+        let coordinator = makeFacadeTestCoordinator(userCore: userCore)
+        let staleCommitGeneration = await MavioAPIClient.beginAuthSessionCommit(using: coordinator)
         let jwt = jwtDetail(token: "stale-login-token", expiresAtUnixSeconds: 4_102_444_800)
 
-        await UserCore.shared.setLoginVC()
+        await userCore.setLoginVC()
         let didCommit = await MavioAPIClient.commitAuthSession(
             jwt,
-            expectedSessionGeneration: staleCommitGeneration
+            expectedSessionGeneration: staleCommitGeneration,
+            using: coordinator
         )
 
-        let storedToken = await UserCore.shared.currentToken()
-        let loginRequired = await UserCore.shared.loginRequired()
+        let storedToken = await userCore.currentToken()
+        let loginRequired = await userCore.loginRequired()
         XCTAssertFalse(didCommit)
         XCTAssertNil(storedToken)
         XCTAssertTrue(loginRequired)
-        await UserCore.shared.clearSession()
     }
 
     func testSDKRefreshSessionUsesRefreshPathAndNoRecursiveRefresh() {
@@ -2255,27 +2257,28 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testAppAPIClientCommitAuthSessionRejectsStaleLoginAfterNewerLogin() async throws {
-        await UserCore.shared.clearSession()
-        let staleCommitGeneration = await MavioAPIClient.beginAuthSessionCommit()
+        let userCore = UserCore()
+        let coordinator = makeFacadeTestCoordinator(userCore: userCore)
+        let staleCommitGeneration = await MavioAPIClient.beginAuthSessionCommit(using: coordinator)
         let staleJWT = jwtDetail(token: "stale-login-token", expiresAtUnixSeconds: 4_102_444_800)
 
-        await UserCore.shared.update(token: Token(
+        await userCore.update(token: Token(
             token: "newer-login-token",
             expiresAt: Date(timeIntervalSince1970: 4_102_448_400)
         ))
         let didCommit = await MavioAPIClient.commitAuthSession(
             staleJWT,
-            expectedSessionGeneration: staleCommitGeneration
+            expectedSessionGeneration: staleCommitGeneration,
+            using: coordinator
         )
 
-        let storedToken = await UserCore.shared.currentToken()
+        let storedToken = await userCore.currentToken()
         XCTAssertFalse(didCommit)
         XCTAssertEqual(storedToken?.token, "newer-login-token")
-        await UserCore.shared.clearSession()
     }
 
     func testConcurrentLoginBeginsAuthorizeOnlyNewestEpochCommit() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         await userCore.update(token: Token(token: "account-a-token"))
         let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
@@ -2495,7 +2498,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testCancelledBeginAuthSessionCommitRevokesPendingAuthorizationAfterRetirement() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         await userCore.update(token: Token(token: "account-a-token"))
         await userCore.update(user: User(id: "account-a-user"))
@@ -2660,7 +2663,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testAuthSessionCommitCancellationAfterStoreAdmissionCompletesExactlyOnce() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         let commitStoredToken = AsyncGate()
         let releaseCommit = AsyncGate()
@@ -2756,7 +2759,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testCloseAfterAuthSessionCommitWriteBoundaryPreservesSuccessfulResult() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         let commitStoredToken = AsyncGate()
         let releaseCommit = AsyncGate()
@@ -2820,7 +2823,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testSuspendedAuthSessionCommitDoesNotConsumeNewerPendingCommit() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         let oldCommitStoredToken = AsyncGate()
         let releaseOldCommit = AsyncGate()
@@ -2928,8 +2931,8 @@ final class NetworkWiringTests: XCTestCase {
     func testAppAPIClientSignOutSendsRetiredATokenAndPreservesNewerBLogin() async throws {
         let responseStarted = AsyncGate()
         let releaseResponse = AsyncGate()
-        await UserCore.shared.clearSession()
-        await UserCore.shared.update(token: Token(
+        let userCore = UserCore()
+        await userCore.update(token: Token(
             token: "a-token",
             expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
         ))
@@ -2937,7 +2940,7 @@ final class NetworkWiringTests: XCTestCase {
             await responseStarted.open()
             await releaseResponse.wait()
         }
-        let (client, coordinator) = try makeSignOutTestClientAndCoordinator()
+        let (client, coordinator) = try makeSignOutTestClientAndCoordinator(userCore: userCore)
         let sessionOwner = try XCTUnwrap(client.sessionOwner)
         defer {
             sessionOwner.invalidateAndCancel()
@@ -2960,11 +2963,28 @@ final class NetworkWiringTests: XCTestCase {
         await releaseResponse.open()
         try await signOut.value
 
-        let storedBToken = await UserCore.shared.currentToken()?.token
-        let loginRequiredAfterBLogin = await UserCore.shared.loginRequired()
+        let storedBToken = await userCore.currentToken()?.token
+        let loginRequiredAfterBLogin = await userCore.loginRequired()
         XCTAssertEqual(storedBToken, "b-token")
         XCTAssertFalse(loginRequiredAfterBLogin)
-        await UserCore.shared.clearSession()
+    }
+
+    func testSendUncommittedSessionRevokeUsesCapturedTokenWithoutRefresh() async throws {
+        SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        let client = try makeSignOutTestClient(userCore: UserCore())
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        try await MavioAPIClient.sendUncommittedSessionRevoke(
+            jwt: jwtDetail(token: "uncommitted-token", expiresAtUnixSeconds: 4_102_444_800),
+            using: client
+        )
+
+        XCTAssertEqual(SignOutURLProtocol.state.loadedPaths, ["/sessions/current"])
+        XCTAssertEqual(SignOutURLProtocol.state.authorizationHeaders, ["Bearer uncommitted-token"])
     }
 
     func testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken() async throws {
@@ -2982,7 +3002,7 @@ final class NetworkWiringTests: XCTestCase {
         }
         await refreshStarted.wait()
 
-        _ = await coordinator.retireSessionForSignOut()
+        _ = try await coordinator.retireSessionForSignOut()
         let tokenAfterRetirement = await UserCore.shared.currentToken()
         let loginRequiredAfterRetirement = await UserCore.shared.loginRequired()
         XCTAssertNil(tokenAfterRetirement)
@@ -3428,7 +3448,7 @@ final class NetworkWiringTests: XCTestCase {
             XCTAssertTrue(error is CancellationError)
         }
 
-        _ = await coordinator.retireSessionForSignOut()
+        _ = try await coordinator.retireSessionForSignOut()
 
         let scopeAfterSignOut = try appAuthSessionRefreshFlightObserver(for: coordinator)
         let currentToken = await userCore.currentToken()
@@ -3443,7 +3463,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testCloseDuringSignOutRetirementCannotReopenAdmissionOrClearCurrentSession() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         await userCore.update(token: Token(token: "account-a-token"))
         let retirementStarted = AsyncGate()
@@ -3460,7 +3480,7 @@ final class NetworkWiringTests: XCTestCase {
         let initialLease = try coordinator.acquireNetworkRequestEpochLease()
         let initialScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
         let signOut = Task {
-            await coordinator.retireSessionForSignOut()
+            try await coordinator.retireSessionForSignOut()
         }
 
         guard await XCTAssertGateOpens(
@@ -3468,7 +3488,7 @@ final class NetworkWiringTests: XCTestCase {
             "Sign-out should suspend immediately before retiring UserCore."
         ) else {
             await releaseRetirement.open()
-            _ = await signOut.value
+            _ = try? await signOut.value
             await userCore.clearSession()
             return
         }
@@ -3482,7 +3502,7 @@ final class NetworkWiringTests: XCTestCase {
         }
 
         await releaseRetirement.open()
-        _ = await signOut.value
+        _ = try? await signOut.value
 
         let scopeAfterSignOut = try appAuthSessionRefreshFlightObserver(for: coordinator)
         let tokenAfterSignOut = await userCore.currentToken()
@@ -3531,7 +3551,7 @@ final class NetworkWiringTests: XCTestCase {
         let initialLease = try coordinator.acquireNetworkRequestEpochLease()
         let initialScope = try appAuthSessionRefreshFlightObserver(for: coordinator)
         let signOut = Task {
-            await coordinator.retireSessionForSignOut()
+            try await coordinator.retireSessionForSignOut()
         }
 
         guard await XCTAssertGateOpens(
@@ -3539,7 +3559,7 @@ final class NetworkWiringTests: XCTestCase {
             "Sign-out should suspend after local retirement and before replacing its refresh scope."
         ) else {
             await releaseScopeReplacement.open()
-            _ = await signOut.value
+            _ = try? await signOut.value
             await userCore.clearSession()
             return
         }
@@ -3557,7 +3577,7 @@ final class NetworkWiringTests: XCTestCase {
         }
 
         await releaseScopeReplacement.open()
-        _ = await signOut.value
+        _ = try? await signOut.value
 
         let scopeAfterSignOut = try appAuthSessionRefreshFlightObserver(for: coordinator)
         XCTAssertTrue(initialScope.session === scopeAfterSignOut.session)
@@ -6048,7 +6068,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testAppAuthSessionCoordinatorTerminalFailurePublishesLoginRequiredAndReplacementLoginClearsIt() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         await userCore.update(token: Token(token: "expired-token", expiresAt: Date().addingTimeInterval(-3600)))
         let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
@@ -6153,7 +6173,7 @@ final class NetworkWiringTests: XCTestCase {
     }
 
     func testRetiredRefreshScopeFailureCleanupCannotInvalidateNewLogin() async throws {
-        let userCore = UserCore.shared
+        let userCore = UserCore()
         await userCore.clearSession()
         await userCore.update(token: Token(token: "account-a-token"))
         let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
@@ -7487,11 +7507,11 @@ private func makeClient(managedSession: ManagedURLSession) -> NetworkClient {
     )
 }
 
-private func makeSignOutTestClient() throws -> NetworkClient {
-    try makeSignOutTestClientAndCoordinator().client
+private func makeSignOutTestClient(userCore: UserCore = .shared) throws -> NetworkClient {
+    try makeSignOutTestClientAndCoordinator(userCore: userCore).client
 }
 
-private func makeSignOutTestClientAndCoordinator() throws -> (
+private func makeSignOutTestClientAndCoordinator(userCore: UserCore = .shared) throws -> (
     client: NetworkClient,
     coordinator: AppAuthSessionCoordinator
 ) {
@@ -7511,6 +7531,7 @@ private func makeSignOutTestClientAndCoordinator() throws -> (
             appPlatform: "iPhone",
             appPlatformVersion: "26.0.0"
         ),
+        userCore: userCore,
         logger: NoopNetworkLogger(),
         managedSession: managedSession
     )
@@ -7518,6 +7539,12 @@ private func makeSignOutTestClientAndCoordinator() throws -> (
         client: MavioAPIClient.makeClient(dependencies: dependencies),
         coordinator: dependencies.authSession as! AppAuthSessionCoordinator
     )
+}
+
+private func makeFacadeTestCoordinator(userCore: UserCore) -> AppAuthSessionCoordinator {
+    AppAuthSessionCoordinator(userCore: userCore) {
+        jwtDetail(token: "unused-refresh-token", expiresAtUnixSeconds: 4_102_444_800)
+    }
 }
 
 private func appAuthSessionFixtureCases() throws -> [AppAuthSessionFixtureCase] {
