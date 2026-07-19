@@ -113,6 +113,7 @@ final class AppSessionViewStateTests: XCTestCase {
         let held = await state.registrationFlowCommitted()
         XCTAssertTrue(held)
         let resetGeneration = state.authenticationResetGeneration
+        let lifecycleGeneration = await userCore.accountLifecycleGeneration()
 
         center.post(
             name: UserCore.loginRequiredNotification,
@@ -120,7 +121,9 @@ final class AppSessionViewStateTests: XCTestCase {
             userInfo: [
                 UserCore.loginRequiredNotificationValueKey: true,
                 UserCore.sessionChangeReasonNotificationValueKey:
-                    UserSessionChangeReason.terminalInvalidation.rawValue
+                    UserSessionChangeReason.terminalInvalidation.rawValue,
+                UserCore.accountLifecycleGenerationNotificationValueKey:
+                    lifecycleGeneration
             ]
         )
         for _ in 0..<100 where state.authenticationResetGeneration == resetGeneration {
@@ -130,6 +133,37 @@ final class AppSessionViewStateTests: XCTestCase {
         XCTAssertEqual(state.displayState, .loginRequired)
         XCTAssertEqual(state.authenticationResetGeneration, resetGeneration + 1)
         XCTAssertEqual(state.toast?.text, "Your session has expired. Please log in again.")
+    }
+
+    @MainActor
+    func testLoginRequiredNotificationWithoutValidLifecycleGenerationIsIgnored() async throws {
+        for invalidGeneration: Any? in [nil, "not-a-generation", NSNumber(value: 1.5), true] {
+            let center = NotificationCenter()
+            let userCore = restoredUserCore()
+            let state = AppSessionViewState(
+                notificationCenter: center,
+                userCore: userCore,
+                loadCurrentUser: { throw TestFailure.transient }
+            )
+            await state.waitForBootstrapForTesting()
+            XCTAssertEqual(state.displayState, .networkWiring)
+            var userInfo: [String: Any] = [
+                UserCore.loginRequiredNotificationValueKey: true
+            ]
+            if let invalidGeneration {
+                userInfo[UserCore.accountLifecycleGenerationNotificationValueKey] =
+                    invalidGeneration
+            }
+
+            center.post(
+                name: UserCore.loginRequiredNotification,
+                object: nil,
+                userInfo: userInfo
+            )
+            for _ in 0..<20 { await Task.yield() }
+
+            XCTAssertEqual(state.displayState, .networkWiring)
+        }
     }
 
     @MainActor
@@ -183,19 +217,25 @@ final class AppSessionViewStateTests: XCTestCase {
     func testLateNonRequiredNotificationCannotRestoreMainAfterExplicitExit() async throws {
         let center = NotificationCenter()
         let routeGate = RoutePublicationGate(blockingInvocation: 2)
+        let userCore = restoredUserCore()
         let state = AppSessionViewState(
             notificationCenter: center,
-            userCore: restoredUserCore(),
+            userCore: userCore,
             loadCurrentUser: { throw TestFailure.transient },
             prepareAuthenticatedRoutePublication: { await routeGate.prepare() }
         )
         await state.waitForBootstrapForTesting()
         XCTAssertEqual(state.displayState, .networkWiring)
+        let lifecycleGeneration = await userCore.accountLifecycleGeneration()
 
         center.post(
             name: UserCore.loginRequiredNotification,
             object: nil,
-            userInfo: [UserCore.loginRequiredNotificationValueKey: false]
+            userInfo: [
+                UserCore.loginRequiredNotificationValueKey: false,
+                UserCore.accountLifecycleGenerationNotificationValueKey:
+                    lifecycleGeneration
+            ]
         )
         await routeGate.waitUntilBlocked()
         state.authenticationFlowExited()
@@ -480,25 +520,104 @@ final class AppSessionViewStateTests: XCTestCase {
     func testManualAndSupersededRetirementDoNotShowExpiryToast() async throws {
         for reason in [UserSessionChangeReason.logout, .superseded] {
             let center = NotificationCenter()
+            let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
             let state = AppSessionViewState(
                 notificationCenter: center,
-                userCore: UserCore(credentialStore: InMemoryAccountCredentialStore()),
+                userCore: userCore,
                 loadCurrentUser: { throw TestFailure.transient }
             )
             await state.waitForBootstrapForTesting()
+            let lifecycleGeneration = await userCore.accountLifecycleGeneration()
 
             center.post(
                 name: UserCore.loginRequiredNotification,
                 object: nil,
                 userInfo: [
                     UserCore.loginRequiredNotificationValueKey: true,
-                    UserCore.sessionChangeReasonNotificationValueKey: reason.rawValue
+                    UserCore.sessionChangeReasonNotificationValueKey: reason.rawValue,
+                    UserCore.accountLifecycleGenerationNotificationValueKey:
+                        lifecycleGeneration
                 ]
             )
             await Task.yield()
 
             XCTAssertNil(state.toast, reason.rawValue)
         }
+    }
+
+    @MainActor
+    func testDelayedOldLogoutNotificationCannotClearNewLifecycleButCurrentGenerationStillApplies() async throws {
+        let center = NotificationCenter()
+        let userCore = restoredUserCore()
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            throw TestFailure.transient
+        }
+        let users = SequencedCurrentUserLoadProbe([
+            .success(userView(id: "account-a")),
+            .success(userView(id: "account-b"))
+        ])
+        let state = AppSessionViewState(
+            notificationCenter: center,
+            userCore: userCore,
+            loadCurrentUser: { try await users.load() },
+            retireSessionForLogout: { try await coordinator.retireSessionForSignOut() },
+            sendRetiredSessionSignOut: { _ in }
+        )
+        await state.waitForBootstrapForTesting()
+        await state.waitForCurrentUserRefreshForTesting()
+        XCTAssertEqual(state.snapshot?.id, "account-a")
+
+        await state.logout()
+        let oldLogoutGeneration = await userCore.accountLifecycleGeneration()
+
+        let loginGeneration = try await coordinator.beginAuthSessionCommit()
+        let committed = await coordinator.commitAuthSession(
+            JwtDetail(
+                token: "account-b-token",
+                tokenType: "Bearer",
+                expiresAtUnixSeconds: 4_102_444_800
+            ),
+            expectedSessionGeneration: loginGeneration
+        )
+        XCTAssertTrue(committed)
+        state.authenticationFlowCompleted()
+        for _ in 0..<100 where state.displayState != .networkWiring { await Task.yield() }
+        await state.waitForCurrentUserRefreshForTesting()
+        XCTAssertEqual(state.snapshot?.id, "account-b")
+        let accountBGeneration = await userCore.accountLifecycleGeneration()
+        XCTAssertNotEqual(accountBGeneration, oldLogoutGeneration)
+
+        center.post(
+            name: UserCore.loginRequiredNotification,
+            object: nil,
+            userInfo: [
+                UserCore.loginRequiredNotificationValueKey: true,
+                UserCore.sessionChangeReasonNotificationValueKey:
+                    UserSessionChangeReason.logout.rawValue,
+                UserCore.accountLifecycleGenerationNotificationValueKey:
+                    oldLogoutGeneration
+            ]
+        )
+        for _ in 0..<50 { await Task.yield() }
+
+        XCTAssertEqual(state.displayState, .networkWiring)
+        XCTAssertEqual(state.snapshot?.id, "account-b")
+
+        center.post(
+            name: UserCore.loginRequiredNotification,
+            object: nil,
+            userInfo: [
+                UserCore.loginRequiredNotificationValueKey: true,
+                UserCore.sessionChangeReasonNotificationValueKey:
+                    UserSessionChangeReason.terminalInvalidation.rawValue,
+                UserCore.accountLifecycleGenerationNotificationValueKey:
+                    accountBGeneration
+            ]
+        )
+        for _ in 0..<50 where state.displayState != .loginRequired { await Task.yield() }
+
+        XCTAssertEqual(state.displayState, .loginRequired)
+        XCTAssertEqual(state.toast?.text, "Your session has expired. Please log in again.")
     }
 
     @MainActor
@@ -532,22 +651,26 @@ final class AppSessionViewStateTests: XCTestCase {
     func testTerminalExitCancelsPendingToastWork() async throws {
         let center = NotificationCenter()
         let sleeper = ToastSleepProbe()
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
         let state = AppSessionViewState(
             notificationCenter: center,
-            userCore: UserCore(credentialStore: InMemoryAccountCredentialStore()),
+            userCore: userCore,
             loadCurrentUser: { throw TestFailure.transient },
             sleep: { try await sleeper.sleep(for: $0) }
         )
         await state.waitForBootstrapForTesting()
         state.presentToast(text: "pending", style: .warning)
         await sleeper.waitForInvocationCount(1)
+        let lifecycleGeneration = await userCore.accountLifecycleGeneration()
 
         center.post(
             name: UserCore.loginRequiredNotification,
             object: nil,
             userInfo: [
                 UserCore.loginRequiredNotificationValueKey: true,
-                UserCore.sessionChangeReasonNotificationValueKey: UserSessionChangeReason.logout.rawValue
+                UserCore.sessionChangeReasonNotificationValueKey: UserSessionChangeReason.logout.rawValue,
+                UserCore.accountLifecycleGenerationNotificationValueKey:
+                    lifecycleGeneration
             ]
         )
         for _ in 0..<20 where state.toast != nil { await Task.yield() }

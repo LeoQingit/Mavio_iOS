@@ -200,14 +200,17 @@ final class UserCoreAccountStateTests: XCTestCase {
         _ = try await userCore.restoreCredential()
         let coordinator = makeCoordinator(userCore: userCore, refreshedToken: "unused")
 
-        _ = try await coordinator.retireSessionForSignOut()
+        let capturedRetirement = try await coordinator.retireSessionForSignOut()
+        let retirement = try XCTUnwrap(capturedRetirement)
 
         let currentToken = await userCore.currentToken()
         let loginRequired = await userCore.loginRequired()
+        let lifecycleGeneration = await userCore.accountLifecycleGeneration()
         XCTAssertEqual(store.deleteCount, 1)
         XCTAssertNil(try store.load())
         XCTAssertNil(currentToken)
         XCTAssertTrue(loginRequired)
+        XCTAssertEqual(retirement.accountLifecycleGeneration, lifecycleGeneration)
     }
 
     func testRetirementDeleteFailurePreservesCurrentSession() async throws {
@@ -263,7 +266,9 @@ final class UserCoreAccountStateTests: XCTestCase {
 
     func testRetirementReasonIsEmittedWhenLoginWasAlreadyRequired() async throws {
         let userCore = UserCore()
+        await userCore.update(token: Token(token: "original-secret"))
         await userCore.setLoginVC()
+        let generationBeforeRetirement = await userCore.accountLifecycleGeneration()
         let reasonExpectation = expectation(description: "retirement reason")
         let observer = NotificationCenter.default.addObserver(
             forName: UserCore.loginRequiredNotification,
@@ -274,6 +279,20 @@ final class UserCoreAccountStateTests: XCTestCase {
                 notification.userInfo?[UserCore.sessionChangeReasonNotificationValueKey] as? String,
                 UserSessionChangeReason.logout.rawValue
             )
+            XCTAssertEqual(
+                notification.userInfo?[UserCore.accountLifecycleGenerationNotificationValueKey]
+                    as? UInt64,
+                generationBeforeRetirement + 1
+            )
+            XCTAssertEqual(
+                Set(notification.userInfo?.keys.compactMap { $0 as? String } ?? []),
+                [
+                    UserCore.loginRequiredNotificationValueKey,
+                    UserCore.sessionChangeReasonNotificationValueKey,
+                    UserCore.accountLifecycleGenerationNotificationValueKey
+                ]
+            )
+            XCTAssertFalse(String(describing: notification.userInfo).contains("original-secret"))
             reasonExpectation.fulfill()
         }
         defer { NotificationCenter.default.removeObserver(observer) }
@@ -281,6 +300,38 @@ final class UserCoreAccountStateTests: XCTestCase {
         _ = try await userCore.retireSession(reason: .logout)
 
         await fulfillment(of: [reasonExpectation], timeout: 1)
+    }
+
+    func testLoginRequiredNotificationWithoutReasonStillCarriesLifecycleGenerationAndNoSecret() async {
+        let userCore = UserCore()
+        await userCore.update(token: Token(token: "secret-token"))
+        let generation = await userCore.accountLifecycleGeneration()
+        let notificationExpectation = expectation(description: "login required")
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserCore.loginRequiredNotification,
+            object: nil,
+            queue: nil
+        ) { notification in
+            XCTAssertEqual(
+                notification.userInfo?[UserCore.accountLifecycleGenerationNotificationValueKey]
+                    as? UInt64,
+                generation + 1
+            )
+            XCTAssertEqual(
+                Set(notification.userInfo?.keys.compactMap { $0 as? String } ?? []),
+                [
+                    UserCore.loginRequiredNotificationValueKey,
+                    UserCore.accountLifecycleGenerationNotificationValueKey
+                ]
+            )
+            XCTAssertFalse(String(describing: notification.userInfo).contains("secret-token"))
+            notificationExpectation.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        await userCore.setLoginVC()
+
+        await fulfillment(of: [notificationExpectation], timeout: 1)
     }
 
     func testSupersededLoginCannotWriteCredential() async throws {

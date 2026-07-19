@@ -42,7 +42,6 @@ struct MainTabView: View {
     @State private var analysisCompletionTask: Task<Void, Never>?
     @State private var accountActionGeneration: UInt64 = 0
     @State private var profilePath: [ProfileRoute] = []
-    private let onLogout: @MainActor () -> Void
 
     static func shouldShowTabBar(
         selectedTab: Tab,
@@ -58,14 +57,13 @@ struct MainTabView: View {
     }
 
     @MainActor
-    init(onLogout: @escaping @MainActor () -> Void = {}) {
-        self.init(sessionState: AppSessionViewState(), onLogout: onLogout)
+    init() {
+        self.init(sessionState: AppSessionViewState())
     }
 
     @MainActor
-    init(sessionState: AppSessionViewState, onLogout: @escaping @MainActor () -> Void = {}) {
+    init(sessionState: AppSessionViewState) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
-        self.onLogout = onLogout
         let coordinator = AnalysisSessionCoordinator()
         let flow = HomeAnalysisFlow()
         let recordingFlow = RecordingFlow()
@@ -148,7 +146,7 @@ struct MainTabView: View {
                                 sessionState: sessionState,
                                 coordinator: coordinator,
                                 onRecordingTips: startProfileRecording,
-                                onLogout: onLogout
+                                onLogout: performLogout
                             )
                             .navigationDestination(for: ProfileRoute.self) { route in
                                 switch route {
@@ -433,6 +431,31 @@ struct MainTabView: View {
         }
     }
 
+    private func performLogout() async {
+        let capturedIdentity = sessionState.currentIdentity
+        let flow = flow
+        let recordingTaskOwner = recordingTaskOwner
+        let analysisCompletionTask = analysisCompletionTask
+        let recordingIntegration = recordingIntegration
+        let coordinator = coordinator
+        await MainTabLogoutAction.perform(
+            sessionState: sessionState,
+            completeAccountExit: {
+                flow.showHome()
+                recordingTaskOwner.cancel()
+                analysisCompletionTask?.cancel()
+                await recordingIntegration.cancel()
+                if let capturedIdentity {
+                    await coordinator.pauseForRetiredLogout(
+                        capturedIdentity: capturedIdentity
+                    )
+                } else {
+                    await coordinator.pauseForLogout()
+                }
+            }
+        )
+    }
+
     private func openSession(_ session: AnalysisSession) {
         runOwnedAction(tab: .home, homePath: flow.path) {
             guard coordinator.session(id: session.id) != nil else { return }
@@ -680,8 +703,16 @@ enum MainTabLogoutAction {
     typealias SessionClear = @MainActor () async -> Void
 
     static func perform(
+        sessionState: AppSessionViewState,
+        completeAccountExit: @escaping @MainActor () async -> Void
+    ) async {
+        await sessionState.logout(completeAccountExit: completeAccountExit)
+    }
+
+    // Compatibility seam retained for focused recording integration tests.
+    static func perform(
         coordinator: AnalysisSessionCoordinator,
-        clearSession: @escaping SessionClear = { UserCore.shared.clearSession() },
+        clearSession: @escaping SessionClear,
         onLogout: @escaping @MainActor () -> Void
     ) async {
         await coordinator.pauseForLogout()
@@ -735,7 +766,7 @@ private struct ProfileRootView: View {
     @ObservedObject var sessionState: AppSessionViewState
     let coordinator: AnalysisSessionCoordinator
     let onRecordingTips: () -> Void
-    let onLogout: @MainActor () -> Void
+    let onLogout: @MainActor () async -> Void
 
     var body: some View {
         ProfileView(
@@ -751,7 +782,7 @@ struct ProfileView: View {
     @ObservedObject private var sessionState: AppSessionViewState
     private let coordinator: AnalysisSessionCoordinator
     private let onRecordingTips: () -> Void
-    private let onLogout: @MainActor () -> Void
+    private let onLogout: @MainActor () async -> Void
     @State private var isLoggingOut = false
 
     @MainActor
@@ -759,7 +790,7 @@ struct ProfileView: View {
         sessionState: AppSessionViewState,
         coordinator: AnalysisSessionCoordinator,
         onRecordingTips: @escaping () -> Void = {},
-        onLogout: @escaping @MainActor () -> Void = {}
+        onLogout: @escaping @MainActor () async -> Void = {}
     ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
         self.coordinator = coordinator
@@ -770,7 +801,7 @@ struct ProfileView: View {
     @MainActor
     init(
         onRecordingTips: @escaping () -> Void = {},
-        onLogout: @escaping @MainActor () -> Void = {}
+        onLogout: @escaping @MainActor () async -> Void = {}
     ) {
         let sessionState = AppSessionViewState()
         _sessionState = ObservedObject(wrappedValue: sessionState)
@@ -1213,13 +1244,10 @@ struct ProfileView: View {
 
     private var logoutButton: some View {
         Button {
-            guard !isLoggingOut else { return }
+            guard !isLoggingOut, !sessionState.isLoggingOut else { return }
             isLoggingOut = true
             Task { @MainActor in
-                await MainTabLogoutAction.perform(
-                    coordinator: coordinator,
-                    onLogout: onLogout
-                )
+                await onLogout()
                 isLoggingOut = false
             }
         } label: {
@@ -1245,7 +1273,7 @@ struct ProfileView: View {
             .contentShape(RoundedRectangle(cornerRadius: Metrics.logoutButtonCornerRadius))
         }
         .buttonStyle(.plain)
-        .disabled(isLoggingOut)
+        .disabled(isLoggingOut || sessionState.isLoggingOut)
     }
 }
 

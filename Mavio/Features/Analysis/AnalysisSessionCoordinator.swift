@@ -1102,6 +1102,24 @@ final class AnalysisSessionCoordinator {
         await task.value
     }
 
+    func pauseForRetiredLogout(capturedIdentity: UserSessionIdentity) async {
+        let task = enqueueSchedulerOperation { coordinator in
+            await coordinator.prepareForLogout(
+                retiredIdentity: capturedIdentity
+            )
+            guard await coordinator.identityIsAuthorized(
+                capturedIdentity,
+                allowsRetiredLogout: true
+            ) else { return }
+            coordinator.clearPublishedAccountState()
+        }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     func identityDidDisappear() async {
         await pauseForLogout()
     }
@@ -1173,16 +1191,43 @@ final class AnalysisSessionCoordinator {
         startWorker(lease)
     }
 
-    private func prepareForLogout() async {
+    private func prepareForLogout(
+        retiredIdentity: UserSessionIdentity? = nil
+    ) async {
+        if let retiredIdentity {
+            guard await identityIsAuthorized(
+                retiredIdentity,
+                allowsRetiredLogout: true
+            ) else { return }
+        }
         recordedPreparations.removeAll()
+        let checkpointIdentity: UserSessionIdentity?
+        if let retiredIdentity {
+            checkpointIdentity = retiredIdentity
+        } else {
+            checkpointIdentity = await userCore.currentIdentity()
+        }
         if let worker = activeWorker,
            await scheduler.isCurrent(worker.lease),
-           let identity = await userCore.currentIdentity() {
+           let identity = checkpointIdentity {
+            if let retiredIdentity {
+                guard await identityIsAuthorized(
+                    retiredIdentity,
+                    allowsRetiredLogout: true
+                ) else { return }
+            }
             await persistPausedCheckpointUntilDurable(
                 sessionID: worker.lease.sessionID,
                 capturedIdentity: identity,
-                lease: worker.lease
+                lease: worker.lease,
+                allowsRetiredLogout: retiredIdentity != nil
             )
+        }
+        if let retiredIdentity {
+            guard await identityIsAuthorized(
+                retiredIdentity,
+                allowsRetiredLogout: true
+            ) else { return }
         }
         cameraReservation = nil
         issuedCameraReservations.removeAll()
@@ -2053,9 +2098,13 @@ final class AnalysisSessionCoordinator {
         _ candidate: AnalysisSession,
         capturedIdentity: UserSessionIdentity,
         lease: AnalysisExecutionLease,
-        allowCancelled: Bool = false
+        allowCancelled: Bool = false,
+        allowsRetiredLogout: Bool = false
     ) async throws {
-        guard await userCore.currentIdentity() == capturedIdentity,
+        guard await identityIsAuthorized(
+                  capturedIdentity,
+                  allowsRetiredLogout: allowsRetiredLogout
+              ),
               lease.sessionID == candidate.id,
               await isCurrentWorker(lease),
               allowCancelled || !isWorkerCancelled(lease),
@@ -2066,7 +2115,10 @@ final class AnalysisSessionCoordinator {
         }
 
         await persistencePreparation(previous, candidate)
-        guard await userCore.currentIdentity() == capturedIdentity,
+        guard await identityIsAuthorized(
+                  capturedIdentity,
+                  allowsRetiredLogout: allowsRetiredLogout
+              ),
               await isCurrentWorker(lease),
               allowCancelled || !isWorkerCancelled(lease),
               session(id: candidate.id) == previous else {
@@ -2077,7 +2129,10 @@ final class AnalysisSessionCoordinator {
             replacing: previous,
             expectedOwnerUserID: capturedIdentity.userID
         )
-        guard await userCore.currentIdentity() == capturedIdentity,
+        guard await identityIsAuthorized(
+                  capturedIdentity,
+                  allowsRetiredLogout: allowsRetiredLogout
+              ),
               await isCurrentWorker(lease),
               allowCancelled || !isWorkerCancelled(lease),
               session(id: candidate.id) == previous else {
@@ -2289,10 +2344,14 @@ final class AnalysisSessionCoordinator {
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
         lease: AnalysisExecutionLease,
-        allowCancelled: Bool = false
+        allowCancelled: Bool = false,
+        allowsRetiredLogout: Bool = false
     ) async throws {
         guard lease.sessionID == sessionID,
-              await userCore.currentIdentity() == capturedIdentity,
+              await identityIsAuthorized(
+                  capturedIdentity,
+                  allowsRetiredLogout: allowsRetiredLogout
+              ),
               await isCurrentWorker(lease),
               let current = session(id: sessionID),
               current.ownerUserID == capturedIdentity.userID,
@@ -2302,7 +2361,8 @@ final class AnalysisSessionCoordinator {
             Self.checkpointed(current, state: .paused),
             capturedIdentity: capturedIdentity,
             lease: lease,
-            allowCancelled: allowCancelled
+            allowCancelled: allowCancelled,
+            allowsRetiredLogout: allowsRetiredLogout
         )
     }
 
@@ -2310,10 +2370,15 @@ final class AnalysisSessionCoordinator {
         sessionID: UUID,
         capturedIdentity: UserSessionIdentity,
         lease: AnalysisExecutionLease,
-        allowCancelled: Bool = false
+        allowCancelled: Bool = false,
+        allowsRetiredLogout: Bool = false
     ) async {
         while true {
-            guard await userCore.currentIdentity() == capturedIdentity,
+            if allowsRetiredLogout, Task.isCancelled { return }
+            guard await identityIsAuthorized(
+                      capturedIdentity,
+                      allowsRetiredLogout: allowsRetiredLogout
+                  ),
                   await isCurrentWorker(lease),
                   let current = session(id: sessionID),
                   current.ownerUserID == capturedIdentity.userID else { return }
@@ -2324,19 +2389,25 @@ final class AnalysisSessionCoordinator {
                     sessionID: sessionID,
                     capturedIdentity: capturedIdentity,
                     lease: lease,
-                    allowCancelled: allowCancelled
+                    allowCancelled: allowCancelled,
+                    allowsRetiredLogout: allowsRetiredLogout
                 )
                 return
             } catch {
                 // Keep the lease until its owner has a durable non-active checkpoint.
             }
 
+            if allowsRetiredLogout, Task.isCancelled { return }
+
             do {
                 let durable = try await store.load(
                     id: sessionID,
                     ownerUserID: capturedIdentity.userID
                 )
-                guard await userCore.currentIdentity() == capturedIdentity,
+                guard await identityIsAuthorized(
+                          capturedIdentity,
+                          allowsRetiredLogout: allowsRetiredLogout
+                      ),
                       await isCurrentWorker(lease) else { return }
                 if durable.state != .active { return }
                 if durable != current, session(id: sessionID) == current {
@@ -2347,8 +2418,31 @@ final class AnalysisSessionCoordinator {
             } catch {
                 // Retry transient load and write failures while this lease still owns the work.
             }
-            await Self.waitForTerminalizationRetry()
+            if allowsRetiredLogout {
+                guard await Self.waitForRetiredLogoutRetry() else { return }
+            } else {
+                await Self.waitForTerminalizationRetry()
+            }
         }
+    }
+
+    private nonisolated static func waitForRetiredLogoutRetry() async -> Bool {
+        do {
+            try await Task.sleep(for: .milliseconds(100))
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func identityIsAuthorized(
+        _ identity: UserSessionIdentity,
+        allowsRetiredLogout: Bool
+    ) async -> Bool {
+        let currentIdentity = await userCore.currentIdentity()
+        return allowsRetiredLogout
+            ? currentIdentity == nil || currentIdentity == identity
+            : currentIdentity == identity
     }
 
     private static func checkpointed(

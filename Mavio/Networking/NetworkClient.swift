@@ -180,13 +180,32 @@ public enum MavioAPIClient {
         coordinator: AppAuthSessionCoordinator? = nil,
         userCore: UserCore = .shared
     ) async throws {
-        let authorization: RetiredSessionAuthorization
+        guard let retirement = try await retireSessionForSignOut(
+            using: coordinator,
+            userCore: userCore
+        ) else { return }
+        try await sendRetiredSessionSignOut(retirement.authorization, using: client)
+    }
+
+    static func retireSessionForSignOut(
+        using coordinator: AppAuthSessionCoordinator? = sharedDependencies.authSession
+            as? AppAuthSessionCoordinator,
+        userCore: UserCore = .shared
+    ) async throws -> LogoutRetirementResult? {
         if let coordinator {
-            authorization = try await coordinator.retireSessionForSignOut()
-        } else {
-            let retiredSession = try await userCore.retireSession()
-            authorization = RetiredSessionAuthorization(token: retiredSession.token?.token)
+            return try await coordinator.retireSessionForSignOut()
         }
+        let retiredSession = try await userCore.retireSession()
+        return LogoutRetirementResult(
+            authorization: RetiredSessionAuthorization(token: retiredSession.token?.token),
+            accountLifecycleGeneration: retiredSession.accountLifecycleGeneration
+        )
+    }
+
+    static func sendRetiredSessionSignOut(
+        _ authorization: RetiredSessionAuthorization,
+        using client: MavioNetwork.NetworkClient = shared
+    ) async throws {
         try await client.sendRetiredSessionSignOut(authorization)
     }
 

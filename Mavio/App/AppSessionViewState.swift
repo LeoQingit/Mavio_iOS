@@ -1,5 +1,5 @@
 import Foundation
-import MavioNetwork
+@_spi(SessionEpochFencing) import MavioNetwork
 
 @MainActor
 final class AppSessionViewState: ObservableObject {
@@ -31,6 +31,8 @@ final class AppSessionViewState: ObservableObject {
     typealias CurrentUserLoader = @Sendable () async throws -> UserView
     typealias Sleep = @Sendable (Duration) async throws -> Void
     typealias AuthenticatedRoutePublicationPreparation = @Sendable () async -> Void
+    typealias LogoutRetirement = @Sendable () async throws -> LogoutRetirementResult?
+    typealias LogoutTransport = @Sendable (RetiredSessionAuthorization) async throws -> Void
 
     static let toastVisibleDuration = Duration.seconds(2)
     static let toastDuration = MavioToastMotion.fadeDelay + toastVisibleDuration
@@ -41,6 +43,7 @@ final class AppSessionViewState: ObservableObject {
     @Published private(set) var currentIdentity: UserSessionIdentity?
     @Published private(set) var toast: Toast?
     @Published private(set) var authenticationResetGeneration: UInt64 = 0
+    @Published private(set) var isLoggingOut = false
     let creditsNoticeCoordinator: CreditsNoticeCoordinator
 
     var loginRequired: Bool {
@@ -68,6 +71,8 @@ final class AppSessionViewState: ObservableObject {
     private let loadCurrentUser: CurrentUserLoader
     private let sleep: Sleep
     private let prepareAuthenticatedRoutePublication: AuthenticatedRoutePublicationPreparation
+    private let retireSessionForLogout: LogoutRetirement
+    private let sendRetiredSessionSignOut: LogoutTransport
     private var observer: NSObjectProtocol?
     private var loadTask: Task<Void, Never>?
     private var backgroundRefreshTask: Task<Void, Never>?
@@ -81,6 +86,11 @@ final class AppSessionViewState: ObservableObject {
     private var toastID: UInt64 = 0
     private var routeIntentGeneration: UInt64 = 0
     private var terminalInvalidationHandled = false
+    private var accountWorkIsFrozen = false
+    private var suppressedLogoutLifecycleGeneration: UInt64?
+    private var pendingLogoutNotificationGenerations: Set<UInt64> = []
+    private var accountExitTaskSequence: UInt64 = 0
+    private var accountExitTasks: [UInt64: Task<Void, Never>] = [:]
 
     init(
         notificationCenter: NotificationCenter = .default,
@@ -91,6 +101,12 @@ final class AppSessionViewState: ObservableObject {
         creditsNoticeCoordinator: CreditsNoticeCoordinator? = nil,
         prepareAuthenticatedRoutePublication: @escaping
             AuthenticatedRoutePublicationPreparation = {},
+        retireSessionForLogout: @escaping LogoutRetirement = {
+            try await MavioAPIClient.retireSessionForSignOut()
+        },
+        sendRetiredSessionSignOut: @escaping LogoutTransport = { authorization in
+            try await MavioAPIClient.sendRetiredSessionSignOut(authorization)
+        },
         sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
     ) {
         let noticeRefreshRelay = CreditsNoticeRefreshRelay()
@@ -101,6 +117,8 @@ final class AppSessionViewState: ObservableObject {
             refreshCurrentUser: { await noticeRefreshRelay.refresh() }
         )
         self.prepareAuthenticatedRoutePublication = prepareAuthenticatedRoutePublication
+        self.retireSessionForLogout = retireSessionForLogout
+        self.sendRetiredSessionSignOut = sendRetiredSessionSignOut
         self.sleep = sleep
         observer = notificationCenter.addObserver(
             forName: UserCore.loginRequiredNotification,
@@ -110,8 +128,15 @@ final class AppSessionViewState: ObservableObject {
             let required = notification.userInfo?[UserCore.loginRequiredNotificationValueKey] as? Bool
             let rawReason = notification.userInfo?[UserCore.sessionChangeReasonNotificationValueKey] as? String
             let reason = rawReason.flatMap(UserSessionChangeReason.init(rawValue:))
+            guard let lifecycleGeneration = Self.notificationLifecycleGeneration(
+                notification.userInfo?[UserCore.accountLifecycleGenerationNotificationValueKey]
+            ) else { return }
             Task { @MainActor in
-                await self?.applySessionNotification(loginRequired: required == true, reason: reason)
+                await self?.applySessionNotification(
+                    loginRequired: required == true,
+                    reason: reason,
+                    lifecycleGeneration: lifecycleGeneration
+                )
             }
         }
         noticeRefreshRelay.state = self
@@ -128,6 +153,7 @@ final class AppSessionViewState: ObservableObject {
         backgroundRefreshTask?.cancel()
         refreshTask?.cancel()
         toastTask?.cancel()
+        accountExitTasks.values.forEach { $0.cancel() }
     }
 
     func waitForInitialLoginRequiredLoadForTesting() async {
@@ -146,7 +172,8 @@ final class AppSessionViewState: ObservableObject {
     func refreshCurrentUser(
         feedback: CurrentUserFailureFeedback = .profile
     ) async -> Bool {
-        guard (displayState == .networkWiring || isHoldingRegistrationSuccess),
+        guard !accountWorkIsFrozen,
+              (displayState == .networkWiring || isHoldingRegistrationSuccess),
               let lifecycleGeneration = activeAccountLifecycleGeneration else {
             return false
         }
@@ -206,7 +233,7 @@ final class AppSessionViewState: ObservableObject {
     func admitAccountAction(
         isCurrent: @escaping @MainActor () -> Bool
     ) async -> UserSessionIdentity? {
-        guard !Task.isCancelled, isCurrent() else { return nil }
+        guard !accountWorkIsFrozen, !Task.isCancelled, isCurrent() else { return nil }
         if let candidate = currentIdentity {
             let authoritative = await userCore.currentIdentity()
             guard !Task.isCancelled,
@@ -232,6 +259,51 @@ final class AppSessionViewState: ObservableObject {
             return nil
         }
         return candidate
+    }
+
+    func logout(
+        completeAccountExit: @escaping @MainActor () async -> Void = {}
+    ) async {
+        guard !isLoggingOut, displayState == .networkWiring else { return }
+        isLoggingOut = true
+        accountWorkIsFrozen = true
+        routeIntentGeneration &+= 1
+        refreshFlightID &+= 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        refreshFailureFeedback = nil
+        backgroundRefreshTask?.cancel()
+        backgroundRefreshTask = nil
+
+        let retirement: LogoutRetirementResult
+        do {
+            guard let result = try await retireSessionForLogout() else {
+                throw CancellationError()
+            }
+            retirement = result
+        } catch {
+            isLoggingOut = false
+            accountWorkIsFrozen = false
+            await applyPendingLogoutNotifications()
+            if displayState == .networkWiring {
+                startBackgroundCurrentUserRefresh()
+            }
+            return
+        }
+
+        suppressedLogoutLifecycleGeneration = retirement.accountLifecycleGeneration
+        let retirementIsCurrent = await userCore.accountLifecycleGeneration()
+            == retirement.accountLifecycleGeneration
+        if retirementIsCurrent {
+            enterAuthentication(reason: .logout)
+        }
+        isLoggingOut = false
+        await applyPendingLogoutNotifications()
+        let sendRetiredSessionSignOut = self.sendRetiredSessionSignOut
+        Task {
+            try? await sendRetiredSessionSignOut(retirement.authorization)
+        }
+        startAccountExitTask(completeAccountExit)
     }
 
     func accountPresentation(sessions: [AnalysisSession]) -> CurrentUserPresentation {
@@ -282,6 +354,7 @@ final class AppSessionViewState: ObservableObject {
         let currentGeneration = await userCore.accountLifecycleGeneration()
         guard lifecycleGeneration == currentGeneration else { return false }
         activeAccountLifecycleGeneration = lifecycleGeneration
+        accountWorkIsFrozen = false
         isHoldingRegistrationSuccess = true
         terminalInvalidationHandled = false
         startBackgroundCurrentUserRefresh()
@@ -324,15 +397,63 @@ final class AppSessionViewState: ObservableObject {
 
     private func applySessionNotification(
         loginRequired required: Bool,
-        reason: UserSessionChangeReason?
+        reason: UserSessionChangeReason?,
+        lifecycleGeneration: UInt64
     ) async {
+        let currentGeneration = await userCore.accountLifecycleGeneration()
+        guard lifecycleGeneration == currentGeneration else { return }
         if required {
+            if reason == .logout {
+                if isLoggingOut {
+                    pendingLogoutNotificationGenerations.insert(lifecycleGeneration)
+                    return
+                }
+                if lifecycleGeneration == suppressedLogoutLifecycleGeneration {
+                    return
+                }
+            }
             enterAuthentication(reason: reason)
             return
         }
         guard displayState == .networkWiring else { return }
         let capturedIntent = routeIntentGeneration
         _ = await publishAuthenticatedRoute(capturedIntent: capturedIntent)
+    }
+
+    private func applyPendingLogoutNotifications() async {
+        let pending = pendingLogoutNotificationGenerations
+        pendingLogoutNotificationGenerations.removeAll()
+        for lifecycleGeneration in pending {
+            await applySessionNotification(
+                loginRequired: true,
+                reason: .logout,
+                lifecycleGeneration: lifecycleGeneration
+            )
+        }
+    }
+
+    private func startAccountExitTask(
+        _ operation: @escaping @MainActor () async -> Void
+    ) {
+        accountExitTaskSequence &+= 1
+        let taskID = accountExitTaskSequence
+        accountExitTasks[taskID] = Task { @MainActor [weak self] in
+            await operation()
+            self?.accountExitTasks[taskID] = nil
+        }
+    }
+
+    private nonisolated static func notificationLifecycleGeneration(
+        _ value: Any?
+    ) -> UInt64? {
+        if value is Bool { return nil }
+        if let generation = value as? UInt64 { return generation }
+        guard let number = value as? NSNumber,
+              let generation = UInt64(number.stringValue),
+              NSNumber(value: generation).compare(number) == .orderedSame else {
+            return nil
+        }
+        return generation
     }
 
     private func publishAuthenticatedRoute(capturedIntent: UInt64) async -> Bool {
@@ -351,6 +472,7 @@ final class AppSessionViewState: ObservableObject {
         }
 
         activeAccountLifecycleGeneration = validatedLifecycleGeneration
+        accountWorkIsFrozen = false
         isHoldingRegistrationSuccess = false
         terminalInvalidationHandled = false
         displayState = .networkWiring
@@ -417,6 +539,8 @@ final class AppSessionViewState: ObservableObject {
             return
         }
         let wasHoldingRegistrationSuccess = isHoldingRegistrationSuccess
+        let shouldResetAuthentication = reason != nil
+            && (displayState != .loginRequired || wasHoldingRegistrationSuccess)
         routeIntentGeneration &+= 1
         refreshFlightID &+= 1
         refreshTask?.cancel()
@@ -425,9 +549,10 @@ final class AppSessionViewState: ObservableObject {
         backgroundRefreshTask?.cancel()
         backgroundRefreshTask = nil
         activeAccountLifecycleGeneration = nil
+        accountWorkIsFrozen = true
         creditsNoticeCoordinator.setIdentity(nil)
         isHoldingRegistrationSuccess = false
-        if wasHoldingRegistrationSuccess {
+        if shouldResetAuthentication {
             authenticationResetGeneration &+= 1
         }
         snapshot = nil

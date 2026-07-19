@@ -2414,6 +2414,151 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(fixture.coordinator.session(id: session.id)?.state, .paused)
     }
 
+    func testSuccessfulRetirementStillDurablyPausesCapturedAccountBeforeClearingPublishedState() async throws {
+        let fixture = try await makePriorityFixture(count: 1)
+        let session = fixture.sessions[0]
+        let identity = await fixture.userCore.currentIdentity()
+        let capturedIdentity = try XCTUnwrap(identity)
+
+        fixture.coordinator.enterSession(session.id)
+        await fixture.runner.waitForInvocationCount(1)
+        await fixture.userCore.update(user: nil)
+
+        await fixture.coordinator.pauseForRetiredLogout(capturedIdentity: capturedIdentity)
+        await fixture.coordinator.waitForScheduling()
+
+        let paused = try await fixture.store.load(
+            id: session.id,
+            ownerUserID: session.ownerUserID
+        )
+        XCTAssertEqual(paused.state, .paused)
+        XCTAssertEqual(paused.stageFraction, 0)
+        XCTAssertEqual(paused.overallFraction, paused.resolvedPhase.baseFraction)
+        XCTAssertTrue(fixture.coordinator.sessions.isEmpty)
+        XCTAssertTrue(fixture.coordinator.pathsBySessionID.isEmpty)
+
+        await fixture.runner.resolve(session.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: session.id)
+    }
+
+    func testDelayedRetiredLogoutCannotMutateActiveReplacementLifecycleRuntime() async throws {
+        let fixture = try await makePriorityFixture(count: 2)
+        let session = fixture.sessions[0]
+        let replacementSession = fixture.sessions[1]
+        let capturedIdentityValue = await fixture.userCore.currentIdentity()
+        let capturedIdentity = try XCTUnwrap(capturedIdentityValue)
+        let teardown = DelayedRetiredTeardownGate()
+
+        fixture.coordinator.enterSession(session.id)
+        await fixture.runner.waitForInvocationCount(1)
+        await fixture.userCore.update(user: nil)
+        let delayedCleanup = Task { @MainActor in
+            await teardown.wait()
+            await fixture.coordinator.pauseForRetiredLogout(
+                capturedIdentity: capturedIdentity
+            )
+        }
+        await teardown.waitUntilBlocked()
+
+        await fixture.userCore.update(user: User(id: capturedIdentity.userID))
+        let replacementIdentityValue = await fixture.userCore.currentIdentity()
+        let replacementIdentity = try XCTUnwrap(replacementIdentityValue)
+        XCTAssertEqual(replacementIdentity.userID, capturedIdentity.userID)
+        XCTAssertNotEqual(replacementIdentity, capturedIdentity)
+        await fixture.coordinator.reload()
+        await fixture.runner.resolve(session.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: session.id)
+        fixture.coordinator.enterSession(replacementSession.id)
+        await fixture.runner.waitForInvocationCount(2)
+        let replacementWorkerToken = try XCTUnwrap(
+            fixture.coordinator.analysisTaskToken(sessionID: replacementSession.id)
+        )
+        let replacementActiveLease = await fixture.scheduler.activeLease
+        let replacementLease = try XCTUnwrap(replacementActiveLease)
+        XCTAssertEqual(
+            Set(fixture.coordinator.sessions.map(\.id)),
+            Set([session.id, replacementSession.id])
+        )
+        XCTAssertNotNil(fixture.coordinator.pathsBySessionID[session.id])
+        XCTAssertNotNil(fixture.coordinator.pathsBySessionID[replacementSession.id])
+
+        await teardown.release()
+        await delayedCleanup.value
+
+        let checkpoint = try? await fixture.store.load(
+            id: session.id,
+            ownerUserID: session.ownerUserID
+        )
+        let retiredWorkerTokenAfterCleanup = fixture.coordinator.analysisTaskToken(
+            sessionID: session.id
+        )
+        let replacementWorkerTokenAfterCleanup = fixture.coordinator.analysisTaskToken(
+            sessionID: replacementSession.id
+        )
+        let activeLeaseAfterCleanup = await fixture.scheduler.activeLease
+        let replacementLeaseIsCurrent = await fixture.scheduler.isCurrent(replacementLease)
+        let sessionIDsAfterCleanup = Set(fixture.coordinator.sessions.map(\.id))
+        let retainedSessionPath = fixture.coordinator.pathsBySessionID[session.id]
+        let retainedReplacementPath = fixture.coordinator.pathsBySessionID[replacementSession.id]
+
+        await fixture.runner.resolve(replacementSession.id, with: .failure)
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: replacementSession.id)
+        await fixture.coordinator.pauseForLogout()
+
+        XCTAssertEqual(checkpoint?.state, .paused)
+        XCTAssertNil(retiredWorkerTokenAfterCleanup)
+        XCTAssertEqual(replacementWorkerTokenAfterCleanup, replacementWorkerToken)
+        XCTAssertEqual(activeLeaseAfterCleanup, replacementLease)
+        XCTAssertTrue(replacementLeaseIsCurrent)
+        XCTAssertEqual(sessionIDsAfterCleanup, Set([session.id, replacementSession.id]))
+        XCTAssertNotNil(retainedSessionPath)
+        XCTAssertNotNil(retainedReplacementPath)
+    }
+
+    func testCancellingRetiredLogoutOwnerStopsPersistentCheckpointRetryAndReleasesWorker() async throws {
+        let attempts = RetiredLogoutPersistenceAttemptProbe()
+        let runner = ProgressAnalysisProbe()
+        let fixture = try await makeFixture(
+            persistencePreparation: { previous, candidate in
+                await attempts.observe(previous: previous, candidate: candidate)
+            }
+        ) { _, _, _, callbacks in
+            try await runner.run(callbacks: callbacks)
+        }
+        let capturedIdentity = await fixture.userCore.currentIdentity()
+        let identity = try XCTUnwrap(capturedIdentity)
+        fixture.coordinator.enterSession(fixture.session.id)
+        await runner.waitUntilStarted()
+        let paths = try await fixture.store.paths(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        let originalManifest = try Data(contentsOf: paths.manifest)
+        try Data("invalid manifest".utf8).write(to: paths.manifest)
+        await fixture.userCore.update(user: nil)
+
+        let completed = expectation(description: "cancelled retired logout returns")
+        let logout = Task { @MainActor in
+            await fixture.coordinator.pauseForRetiredLogout(capturedIdentity: identity)
+            completed.fulfill()
+        }
+        await attempts.waitForInvocationCount(2)
+        logout.cancel()
+
+        await fulfillment(of: [completed], timeout: 0.4)
+        try originalManifest.write(to: paths.manifest)
+        await logout.value
+        let attemptsAfterReturn = await attempts.invocationCount
+        try await Task.sleep(for: .milliseconds(250))
+        let attemptsAfterDelay = await attempts.invocationCount
+
+        XCTAssertEqual(attemptsAfterDelay, attemptsAfterReturn)
+        XCTAssertTrue(fixture.coordinator.sessions.isEmpty)
+        await runner.release()
+        await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
+        XCTAssertNil(fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id))
+    }
+
     func testPauseForLogoutReturnsOnlyAfterCheckpointIsDurable() async throws {
         let persistence = PersistenceGate(targetState: .paused, blocksFirst: true)
         let probe = ProgressAnalysisProbe()
@@ -4564,6 +4709,48 @@ private actor PersistenceGate {
         let waiters = blockedWaiters
         blockedWaiters.removeAll()
         waiters.forEach { $0.resume() }
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilBlocked() async {
+        if blocked { return }
+        await withCheckedContinuation { blockedWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
+private actor RetiredLogoutPersistenceAttemptProbe {
+    private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
+    private(set) var invocationCount = 0
+
+    func observe(previous: AnalysisSession, candidate: AnalysisSession) {
+        _ = previous
+        guard candidate.state == .paused else { return }
+        invocationCount += 1
+        let ready = waiters.filter { invocationCount >= $0.0 }
+        waiters.removeAll { invocationCount >= $0.0 }
+        ready.forEach { $0.1.resume() }
+    }
+
+    func waitForInvocationCount(_ count: Int) async {
+        if invocationCount >= count { return }
+        await withCheckedContinuation { waiters.append((count, $0)) }
+    }
+}
+
+private actor DelayedRetiredTeardownGate {
+    private var blocked = false
+    private var blockedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        blocked = true
+        blockedWaiters.forEach { $0.resume() }
+        blockedWaiters.removeAll()
         await withCheckedContinuation { releaseContinuation = $0 }
     }
 

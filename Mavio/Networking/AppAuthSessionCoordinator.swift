@@ -6,6 +6,11 @@ enum AppAuthSessionCoordinatorError: Error, Equatable {
     case staleRefreshCommit
 }
 
+struct LogoutRetirementResult: Sendable {
+    let authorization: RetiredSessionAuthorization
+    let accountLifecycleGeneration: UInt64
+}
+
 private struct StagedLoadedSession {
     let token: Token
     let scopeEpoch: NetworkSessionEpoch
@@ -769,14 +774,18 @@ actor AppAuthSessionCoordinator:
         return retiredSession.sessionGeneration
     }
 
-    func retireSessionForSignOut() async throws -> RetiredSessionAuthorization {
+    func retireSessionForSignOut() async throws -> LogoutRetirementResult? {
         await acquireSessionTransitionIgnoringCallerCancellation()
         defer { releaseSessionTransition() }
         let retiredSession = try await retireCurrentSessionAndOpenNextEpoch(
             recordPendingAuthSessionCommit: false,
             reason: .logout
         )
-        return RetiredSessionAuthorization(token: retiredSession?.token?.token)
+        guard let retiredSession else { return nil }
+        return LogoutRetirementResult(
+            authorization: RetiredSessionAuthorization(token: retiredSession.token?.token),
+            accountLifecycleGeneration: retiredSession.accountLifecycleGeneration
+        )
     }
 
     private func retireCurrentSessionAndOpenNextEpoch(

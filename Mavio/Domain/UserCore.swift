@@ -40,6 +40,7 @@ struct CurrentTokenSnapshot: Sendable {
 struct RetiredUserSession: Sendable {
     let token: Token?
     let sessionGeneration: UInt64
+    let accountLifecycleGeneration: UInt64
 }
 
 enum UserSessionChangeReason: String, Sendable {
@@ -65,6 +66,8 @@ actor UserCore {
     )
     public static let loginRequiredNotificationValueKey = "loginRequired"
     public static let sessionChangeReasonNotificationValueKey = "sessionChangeReason"
+    public static let accountLifecycleGenerationNotificationValueKey =
+        "accountLifecycleGeneration"
 
     private let credentialStore: any AccountCredentialStore
     private var token: Token?
@@ -172,7 +175,11 @@ actor UserCore {
         let retiredToken = token
         try retireDurableCredential()
         transitionToSignedOut(requiringLogin: true, reason: reason)
-        return RetiredUserSession(token: retiredToken, sessionGeneration: sessionGenerationValue)
+        return RetiredUserSession(
+            token: retiredToken,
+            sessionGeneration: sessionGenerationValue,
+            accountLifecycleGeneration: accountLifecycleGenerationValue
+        )
     }
 
     func retireSession(
@@ -312,7 +319,11 @@ actor UserCore {
             return
         }
         loginRequiredValue = required
-        var userInfo: [String: Any] = [Self.loginRequiredNotificationValueKey: required]
+        var userInfo: [String: Any] = [
+            Self.loginRequiredNotificationValueKey: required,
+            Self.accountLifecycleGenerationNotificationValueKey:
+                accountLifecycleGenerationValue
+        ]
         if let reason {
             userInfo[Self.sessionChangeReasonNotificationValueKey] = reason.rawValue
         }

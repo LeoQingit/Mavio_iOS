@@ -1248,11 +1248,16 @@ final class NetworkWiringTests: XCTestCase {
         await state.waitForInitialLoginRequiredLoadForTesting()
 
         XCTAssertFalse(state.loginRequired)
+        let lifecycleGeneration = await userCore.accountLifecycleGeneration()
 
         center.post(
             name: UserCore.loginRequiredNotification,
             object: nil,
-            userInfo: [UserCore.loginRequiredNotificationValueKey: true]
+            userInfo: [
+                UserCore.loginRequiredNotificationValueKey: true,
+                UserCore.accountLifecycleGenerationNotificationValueKey:
+                    lifecycleGeneration
+            ]
         )
 
         await waitForAppSessionViewState(state, toEqual: .loginRequired)
@@ -2982,6 +2987,51 @@ final class NetworkWiringTests: XCTestCase {
         let loginRequiredAfterBLogin = await userCore.loginRequired()
         XCTAssertEqual(storedBToken, "b-token")
         XCTAssertFalse(loginRequiredAfterBLogin)
+    }
+
+    func testSplitSignOutUsesOneCapturedTokenExactlyOnceAfterLocalRetirement() async throws {
+        let userCore = UserCore()
+        await userCore.update(token: Token(
+            token: "captured-account-a-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_444_800)
+        ))
+        SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        let (client, coordinator) = try makeSignOutTestClientAndCoordinator(userCore: userCore)
+        let sessionOwner = try XCTUnwrap(client.sessionOwner)
+        defer {
+            sessionOwner.invalidateAndCancel()
+            SignOutURLProtocol.state.reset(statusCode: HTTPStatusCode.noContent.rawValue)
+        }
+
+        let capturedRetirement = try await MavioAPIClient.retireSessionForSignOut(
+            using: coordinator
+        )
+        let retirement = try XCTUnwrap(capturedRetirement)
+
+        let retiredToken = await userCore.currentToken()
+        let retiredLoginRequired = await userCore.loginRequired()
+        let retiredLifecycleGeneration = await userCore.accountLifecycleGeneration()
+        XCTAssertNil(retiredToken)
+        XCTAssertTrue(retiredLoginRequired)
+        XCTAssertEqual(
+            retirement.accountLifecycleGeneration,
+            retiredLifecycleGeneration
+        )
+        await userCore.update(token: Token(
+            token: "new-account-b-token",
+            expiresAt: Date(timeIntervalSince1970: 4_102_448_400)
+        ))
+
+        try await MavioAPIClient.sendRetiredSessionSignOut(retirement.authorization, using: client)
+        try await MavioAPIClient.sendRetiredSessionSignOut(retirement.authorization, using: client)
+
+        XCTAssertEqual(SignOutURLProtocol.state.loadedPaths, ["/sessions/current"])
+        XCTAssertEqual(
+            SignOutURLProtocol.state.authorizationHeaders,
+            ["Bearer captured-account-a-token"]
+        )
+        let currentToken = await userCore.currentToken()?.token
+        XCTAssertEqual(currentToken, "new-account-b-token")
     }
 
     func testSendUncommittedSessionRevokeUsesCapturedTokenWithoutRefresh() async throws {
