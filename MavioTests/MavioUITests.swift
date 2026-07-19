@@ -1137,6 +1137,13 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ProfileView.Copy.about, "About Volosophy")
         XCTAssertEqual(ProfileView.Copy.version, "v0.1")
         XCTAssertEqual(ProfileView.Copy.logout, "Log out")
+        XCTAssertEqual(ProfileView.Copy.deleteAccount, "Delete Account")
+        XCTAssertEqual(ProfileView.Copy.deleteConfirmationTitle, "Delete Account?")
+        XCTAssertEqual(
+            ProfileView.Copy.deleteConfirmationMessage,
+            "This permanently deletes your account and app-owned account data."
+        )
+        XCTAssertEqual(ProfileView.Copy.deleteConfirmationAction, "Delete")
     }
 
     func testHomeMetricsMatchDesignSpec() {

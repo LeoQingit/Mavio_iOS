@@ -927,52 +927,81 @@ struct ProfileView: View {
         static let deleteConfirmationTitle = "Delete Account?"
         static let deleteConfirmationMessage =
             "This permanently deletes your account and app-owned account data."
+        static let deleteConfirmationAction = "Delete"
     }
 
     var body: some View {
         GeometryReader { geometry in
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 0) {
-                    header
-                        .padding(
-                            .top,
-                            MavioUI.Layout.topPadding(safeAreaTop: geometry.safeAreaInsets.top)
-                        )
+            ZStack {
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        header
+                            .padding(
+                                .top,
+                                MavioUI.Layout.topPadding(safeAreaTop: geometry.safeAreaInsets.top)
+                            )
 
-                    statsCard
-                        .padding(.top, Metrics.statsTopPadding)
+                        statsCard
+                            .padding(.top, Metrics.statsTopPadding)
 
-                    creditsCard
-                        .padding(.top, Metrics.cardSpacing)
+                        creditsCard
+                            .padding(.top, Metrics.cardSpacing)
 
-                    settingsCard
-                        .padding(.top, Metrics.cardSpacing)
+                        settingsCard
+                            .padding(.top, Metrics.cardSpacing)
 
-                    logoutButton
-                        .padding(.top, Metrics.cardSpacing)
+                        logoutButton
+                            .padding(.top, Metrics.cardSpacing)
 
-                    deleteAccountButton
-                        .padding(.top, Metrics.cardSpacing)
-                        .padding(
-                            .bottom,
-                            MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: geometry.safeAreaInsets.bottom)
-                        )
+                        deleteAccountButton
+                            .padding(.top, Metrics.cardSpacing)
+                            .padding(
+                                .bottom,
+                                MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: geometry.safeAreaInsets.bottom)
+                            )
+                    }
+                    .padding(.horizontal, Metrics.horizontalPadding)
                 }
-                .padding(.horizontal, Metrics.horizontalPadding)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(MavioUI.Colors.background.ignoresSafeArea())
+                .blur(
+                    radius: showsDeleteConfirmation
+                        ? ClipDeleteConfirmationLayout.backgroundBlurRadius
+                        : 0
+                )
+
+                if showsDeleteConfirmation {
+                    ZStack {
+                        Color.black
+                            .opacity(ClipDeleteConfirmationLayout.backdropOpacity)
+                            .ignoresSafeArea()
+
+                        DestructiveConfirmationView(
+                            title: Copy.deleteConfirmationTitle,
+                            message: Copy.deleteConfirmationMessage,
+                            confirmTitle: Copy.deleteConfirmationAction,
+                            onConfirm: {
+                                guard !sessionState.isDeletingAccount else { return }
+                                showsDeleteConfirmation = false
+                                Task { @MainActor in await onDeleteAccount() }
+                            },
+                            onCancel: { showsDeleteConfirmation = false }
+                        )
+                        .transition(
+                            .opacity.combined(
+                                with: .scale(scale: ClipDeleteConfirmationLayout.initialScale)
+                            )
+                        )
+                    }
+                    .transition(.opacity)
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(MavioUI.Colors.background.ignoresSafeArea())
         }
         .toolbar(.hidden, for: .navigationBar)
-        .alert(Copy.deleteConfirmationTitle, isPresented: $showsDeleteConfirmation) {
-            Button("Cancel", role: .cancel) {}
-            Button(Copy.deleteAccount, role: .destructive) {
-                Task { @MainActor in await onDeleteAccount() }
-            }
-            .disabled(sessionState.isDeletingAccount)
-        } message: {
-            Text(Copy.deleteConfirmationMessage)
-        }
+        .animation(
+            .easeInOut(duration: ClipDeleteConfirmationLayout.animationDuration),
+            value: showsDeleteConfirmation
+        )
     }
 
     private var header: some View {
