@@ -48,6 +48,23 @@ final class CreditsViewTests: XCTestCase {
         }
     }
 
+    func testCreditsHistoryKindsMapBackendReasonsToVisibleIcons() {
+        XCTAssertEqual(historyRecord(reason: "daily_check_in").kind, .dailyCheckIn)
+        XCTAssertEqual(historyRecord(reason: "signup").kind, .friendJoined)
+        XCTAssertEqual(historyRecord(reason: "friend_joined").kind, .friendJoined)
+    }
+
+    func testModalCreditsUsesExistingCloseAssetAndPushUsesBackAsset() {
+        XCTAssertEqual(
+            CreditsView.NavigationControl.close.assetName,
+            MavioUI.Assets.iconClose
+        )
+        XCTAssertEqual(
+            CreditsView.NavigationControl.back.assetName,
+            MavioUI.Assets.iconNavBack
+        )
+    }
+
     func testCreditsCopyMatchesApprovedDesign() {
         XCTAssertEqual(CreditsView.Copy.navigationTitle, "Credits")
         XCTAssertEqual(CreditsView.Copy.summaryTitle, "Your Credits")
@@ -250,6 +267,16 @@ final class CreditsViewTests: XCTestCase {
                 CreditsView(model: loadedModel)
             }
         ).view)
+    }
+
+    private func historyRecord(reason: String) -> CreditsHistoryRecord {
+        CreditsHistoryRecord(
+            id: reason,
+            delta: 0,
+            reason: reason,
+            balanceAfter: 0,
+            createdAt: .distantPast
+        )
     }
 }
 

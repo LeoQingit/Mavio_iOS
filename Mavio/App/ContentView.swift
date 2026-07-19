@@ -18,6 +18,7 @@ struct ContentView: View {
     @StateObject private var sessionState: AppSessionViewState
     @StateObject private var authenticationModel: AuthenticationFlowModel
     @StateObject private var appleAuthorizationAdapter: AppleAuthorizationAdapter
+    @State private var creditsNoticePresentationRequestGeneration: UInt64 = 0
     private let onRenderedBranchChange: ((Branch) -> Void)?
 
     init(onRenderedBranchChange: ((Branch) -> Void)? = nil) {
@@ -59,7 +60,11 @@ struct ContentView: View {
                 case .loginRequired:
                     authenticationView
                 case .networkWiring:
-                    MainTabView(sessionState: sessionState)
+                    MainTabView(
+                        sessionState: sessionState,
+                        creditsNoticePresentationRequestGeneration:
+                            creditsNoticePresentationRequestGeneration
+                    )
                 }
             }
 
@@ -71,7 +76,10 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: MavioToastMotion.fadeDuration), value: sessionState.toast)
         .overlay {
-            CreditsNoticeBannerHost(coordinator: sessionState.creditsNoticeCoordinator)
+            CreditsNoticeBannerHost(
+                coordinator: sessionState.creditsNoticeCoordinator,
+                onTap: { creditsNoticePresentationRequestGeneration &+= 1 }
+            )
         }
         .accessibilityIdentifier(content.accessibilityIdentifier)
         .onAppear {
@@ -201,13 +209,15 @@ struct ContentView: View {
 
 private struct CreditsNoticeBannerHost: View {
     @ObservedObject var coordinator: CreditsNoticeCoordinator
+    let onTap: @MainActor () -> Void
 
     var body: some View {
         GeometryReader { geometry in
             let safeAreaTop = geometry.safeAreaInsets.top
             CreditsNoticeBannerOverlay(
                 coordinator: coordinator,
-                safeAreaTop: safeAreaTop
+                safeAreaTop: safeAreaTop,
+                onTap: onTap
             )
         }
     }
@@ -216,6 +226,7 @@ private struct CreditsNoticeBannerHost: View {
 private struct CreditsNoticeBannerOverlay: View {
     @ObservedObject var coordinator: CreditsNoticeCoordinator
     let safeAreaTop: CGFloat
+    let onTap: @MainActor () -> Void
 
     var body: some View {
         GeometryReader { _ in
@@ -226,6 +237,7 @@ private struct CreditsNoticeBannerOverlay: View {
                     onFullyVisible: {
                         coordinator.bannerDidBecomeFullyVisible(id: notice.id)
                     },
+                    onTap: onTap,
                     onDismiss: {
                         coordinator.dismissBanner(id: notice.id)
                     }

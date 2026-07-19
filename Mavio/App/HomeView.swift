@@ -92,6 +92,7 @@ struct HomeView: View {
     @ObservedObject private var sessionState: AppSessionViewState
     let onUpload: () -> Void
     let onRecord: () -> Void
+    let onCredits: () -> Void
     let onOpenSession: (AnalysisSession) -> Void
 
     @MainActor
@@ -100,6 +101,7 @@ struct HomeView: View {
         flow: HomeAnalysisFlow,
         onUpload: @escaping () -> Void = {},
         onRecord: @escaping () -> Void = {},
+        onCredits: @escaping () -> Void = {},
         onOpenSession: @escaping (AnalysisSession) -> Void = { _ in }
     ) {
         self.init(
@@ -108,6 +110,7 @@ struct HomeView: View {
             flow: flow,
             onUpload: onUpload,
             onRecord: onRecord,
+            onCredits: onCredits,
             onOpenSession: onOpenSession
         )
     }
@@ -119,6 +122,7 @@ struct HomeView: View {
         flow: HomeAnalysisFlow,
         onUpload: @escaping () -> Void = {},
         onRecord: @escaping () -> Void = {},
+        onCredits: @escaping () -> Void = {},
         onOpenSession: @escaping (AnalysisSession) -> Void = { _ in }
     ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
@@ -126,6 +130,7 @@ struct HomeView: View {
         self.flow = flow
         self.onUpload = onUpload
         self.onRecord = onRecord
+        self.onCredits = onCredits
         self.onOpenSession = onOpenSession
     }
 
@@ -223,7 +228,7 @@ struct HomeView: View {
 
             Spacer()
 
-            Button(action: flow.showCredits) {
+            Button(action: onCredits) {
                 HStack(spacing: Metrics.creditIconTextSpacing) {
                     Image(MavioUI.Assets.iconSparkles)
                         .resizable()

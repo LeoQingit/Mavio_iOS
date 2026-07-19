@@ -3,6 +3,29 @@ import CoreGraphics
 @testable import Mavio
 
 final class CreditsNoticeBannerTests: XCTestCase {
+    func testCreditsPresentationSkipsProfileCreditsAndExistingPresentation() {
+        XCTAssertTrue(MainTabView.shouldPresentCredits(
+            selectedTab: .home,
+            profilePath: [],
+            isPresented: false
+        ))
+        XCTAssertTrue(MainTabView.shouldPresentCredits(
+            selectedTab: .profile,
+            profilePath: [],
+            isPresented: false
+        ))
+        XCTAssertFalse(MainTabView.shouldPresentCredits(
+            selectedTab: .profile,
+            profilePath: [.credits],
+            isPresented: false
+        ))
+        XCTAssertFalse(MainTabView.shouldPresentCredits(
+            selectedTab: .home,
+            profilePath: [],
+            isPresented: true
+        ))
+    }
+
     @MainActor
     func testActualLifecycleWaitsForEntranceCompletionThenKeepsFiveSecondLifetime() async {
         let sleep = CreditsNoticeBannerLifecycleSleepProbe()
@@ -62,6 +85,8 @@ final class CreditsNoticeBannerTests: XCTestCase {
         XCTAssertTrue(source.contains(".accessibilityLabel(CreditsNoticeBannerLayout.accessibilityLabel(detail: notice.detail))"))
         XCTAssertTrue(source.contains(".accessibilityAction(named: Text(\"Dismiss\")"))
         XCTAssertTrue(source.contains("UIAccessibility.post(notification: .announcement"))
+        XCTAssertTrue(source.contains("onTap()"))
+        XCTAssertTrue(source.contains("lifecycle.tapDismiss()"))
     }
 
     func testOverlayLayoutPreservesContentAndStartsBelowSafeArea() {
@@ -92,6 +117,28 @@ final class CreditsNoticeBannerTests: XCTestCase {
         XCTAssertTrue(hostSource.contains("CreditsNoticeBannerOverlay("))
         XCTAssertFalse(hostSource.contains(".ignoresSafeArea()"))
         XCTAssertTrue(overlaySource.contains(".ignoresSafeArea()"))
+    }
+
+    func testHomeAndBannerEntriesUseTheSharedCreditsPresentation() throws {
+        let repositoryRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let mainTabSource = try String(
+            contentsOf: repositoryRoot.appendingPathComponent("Mavio/App/MainTabView.swift"),
+            encoding: .utf8
+        )
+        let homeFlowSource = try String(
+            contentsOf: repositoryRoot.appendingPathComponent(
+                "Mavio/Features/Analysis/HomeAnalysisFlow.swift"
+            ),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(mainTabSource.contains("onCredits: presentCreditsIfNeeded"))
+        XCTAssertTrue(mainTabSource.contains(".fullScreenCover(isPresented: $creditsIsPresented)"))
+        XCTAssertTrue(mainTabSource.contains(".onChange(of: creditsNoticePresentationRequestGeneration)"))
+        XCTAssertFalse(homeFlowSource.contains("func showCredits()"))
+        XCTAssertFalse(homeFlowSource.contains("case credits"))
     }
 
     func testDetailAndLifetimeContractsAreBounded() {

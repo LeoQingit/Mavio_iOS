@@ -119,6 +119,7 @@ final class CreditsNoticeBannerLifecycle: ObservableObject {
 struct CreditsNoticeBanner: View {
     let notice: CreditNoticeView
     let safeAreaTop: CGFloat
+    let onTap: @MainActor () -> Void
 
     @State private var isVisible = false
     @StateObject private var lifecycle: CreditsNoticeBannerLifecycle
@@ -127,10 +128,12 @@ struct CreditsNoticeBanner: View {
         notice: CreditNoticeView,
         safeAreaTop: CGFloat,
         onFullyVisible: @escaping @MainActor () -> Void,
+        onTap: @escaping @MainActor () -> Void,
         onDismiss: @escaping @MainActor () -> Void
     ) {
         self.notice = notice
         self.safeAreaTop = safeAreaTop
+        self.onTap = onTap
         _lifecycle = StateObject(wrappedValue: CreditsNoticeBannerLifecycle(
             onFullyVisible: onFullyVisible,
             announce: {
@@ -172,7 +175,10 @@ struct CreditsNoticeBanner: View {
         .offset(y: isVisible ? 0 : -(safeAreaTop + CreditsNoticeBannerLayout.bannerHeight))
         .opacity(isVisible ? 1 : 0)
         .contentShape(Rectangle())
-        .onTapGesture(perform: lifecycle.tapDismiss)
+        .onTapGesture {
+            onTap()
+            lifecycle.tapDismiss()
+        }
         .gesture(
             DragGesture(minimumDistance: 8)
                 .onEnded { value in

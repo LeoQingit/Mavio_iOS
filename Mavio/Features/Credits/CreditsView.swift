@@ -160,9 +160,29 @@ struct CreditsView: View {
         static let historyTitle = "History"
     }
 
+    enum NavigationControl: Equatable {
+        case back
+        case close
+
+        var assetName: String {
+            switch self {
+            case .back: MavioUI.Assets.iconNavBack
+            case .close: MavioUI.Assets.iconClose
+            }
+        }
+
+        var accessibilityLabel: String {
+            switch self {
+            case .back: "Back"
+            case .close: "Close"
+            }
+        }
+    }
+
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var sessionState: AppSessionViewState
     @State private var model: CreditsFeatureModel
+    private let navigationControl: NavigationControl
 
     @MainActor
     init() {
@@ -170,9 +190,13 @@ struct CreditsView: View {
     }
 
     @MainActor
-    init(sessionState: AppSessionViewState) {
+    init(
+        sessionState: AppSessionViewState,
+        navigationControl: NavigationControl = .back
+    ) {
         let calendar = Calendar.autoupdatingCurrent
         _sessionState = ObservedObject(wrappedValue: sessionState)
+        self.navigationControl = navigationControl
         _model = State(initialValue: CreditsFeatureModel(
             dataSource: MavioCreditsDataSource(),
             calendar: calendar,
@@ -190,10 +214,12 @@ struct CreditsView: View {
     @MainActor
     init(
         sessionState: AppSessionViewState,
-        model: CreditsFeatureModel
+        model: CreditsFeatureModel,
+        navigationControl: NavigationControl = .back
     ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
         _model = State(initialValue: model)
+        self.navigationControl = navigationControl
     }
 
     @MainActor
@@ -250,7 +276,7 @@ struct CreditsView: View {
                         model.cancel()
                         dismiss()
                     } label: {
-                        Image(MavioUI.Assets.iconNavBack)
+                        Image(navigationControl.assetName)
                             .resizable()
                             .renderingMode(.original)
                             .scaledToFit()
@@ -264,6 +290,7 @@ struct CreditsView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(navigationControl.accessibilityLabel)
                     .padding(
                         .leading,
                         Metrics.backVisualLeading

@@ -42,6 +42,8 @@ struct MainTabView: View {
     @State private var analysisCompletionTask: Task<Void, Never>?
     @State private var accountActionGeneration: UInt64 = 0
     @State private var profilePath: [ProfileRoute] = []
+    @State private var creditsIsPresented = false
+    private let creditsNoticePresentationRequestGeneration: UInt64
 
     static func shouldShowTabBar(
         selectedTab: Tab,
@@ -56,14 +58,28 @@ struct MainTabView: View {
         }
     }
 
+    static func shouldPresentCredits(
+        selectedTab: Tab,
+        profilePath: [ProfileRoute],
+        isPresented: Bool
+    ) -> Bool {
+        guard !isPresented else { return false }
+        return selectedTab != .profile || profilePath.last != .credits
+    }
+
     @MainActor
     init() {
         self.init(sessionState: AppSessionViewState())
     }
 
     @MainActor
-    init(sessionState: AppSessionViewState) {
+    init(
+        sessionState: AppSessionViewState,
+        creditsNoticePresentationRequestGeneration: UInt64 = 0
+    ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
+        self.creditsNoticePresentationRequestGeneration =
+            creditsNoticePresentationRequestGeneration
         let coordinator = AnalysisSessionCoordinator()
         let flow = HomeAnalysisFlow()
         let recordingFlow = RecordingFlow()
@@ -114,6 +130,7 @@ struct MainTabView: View {
                                 flow: flow,
                                 onUpload: startUpload,
                                 onRecord: startHomeRecording,
+                                onCredits: presentCreditsIfNeeded,
                                 onOpenSession: openSession
                             )
                             .navigationDestination(for: HomeRoute.self) { route in
@@ -133,8 +150,6 @@ struct MainTabView: View {
                                         flow: flow,
                                         noticeCoordinator: sessionState.creditsNoticeCoordinator
                                     )
-                                case .credits:
-                                    CreditsView(sessionState: sessionState)
                                 }
                             }
                         }
@@ -152,7 +167,10 @@ struct MainTabView: View {
                             .navigationDestination(for: ProfileRoute.self) { route in
                                 switch route {
                                 case .credits:
-                                    CreditsView(sessionState: sessionState)
+                                    CreditsView(
+                                        sessionState: sessionState,
+                                        navigationControl: .back
+                                    )
                                 }
                             }
                         }
@@ -194,6 +212,12 @@ struct MainTabView: View {
 
     private var sessionObservedView: some View {
         mainContent
+        .fullScreenCover(isPresented: $creditsIsPresented) {
+            CreditsView(
+                sessionState: sessionState,
+                navigationControl: .close
+            )
+        }
         .animation(
             .easeInOut(duration: MavioToastMotion.fadeDuration),
             value: recordingIntegration.presentedToast
@@ -253,6 +277,9 @@ struct MainTabView: View {
         }
         .onChange(of: profilePath) {
             accountActionGeneration &+= 1
+        }
+        .onChange(of: creditsNoticePresentationRequestGeneration) {
+            presentCreditsIfNeeded()
         }
     }
 
@@ -338,6 +365,15 @@ struct MainTabView: View {
 
     private func toastStyle(for toast: String) -> MavioToastStyle {
         toast == CameraToast.recordingStopped.rawValue ? .success : .warning
+    }
+
+    private func presentCreditsIfNeeded() {
+        guard Self.shouldPresentCredits(
+            selectedTab: selectedTab,
+            profilePath: profilePath,
+            isPresented: creditsIsPresented
+        ) else { return }
+        creditsIsPresented = true
     }
 
     private func recordCurrentLandscapeOrientation() {

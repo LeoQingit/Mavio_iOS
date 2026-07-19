@@ -45,7 +45,14 @@ struct CreditsHistoryRecord: Identifiable, Equatable, Sendable {
     let createdAt: Date
 
     var kind: CreditsHistoryKind? {
-        CreditsHistoryKind(rawValue: reason)
+        switch reason {
+        case CreditsHistoryKind.dailyCheckIn.rawValue, "daily_check_in":
+            .dailyCheckIn
+        case CreditsHistoryKind.friendJoined.rawValue, "signup", "friend_joined":
+            .friendJoined
+        default:
+            nil
+        }
     }
 
     var deltaText: String {

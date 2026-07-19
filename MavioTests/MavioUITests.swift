@@ -1294,15 +1294,6 @@ final class MavioUITests: XCTestCase {
         )
     }
 
-    @MainActor
-    func testHomeCreditsRouteAppendsDestination() {
-        let flow = HomeAnalysisFlow()
-
-        flow.showCredits()
-
-        XCTAssertEqual(flow.path, [.credits])
-    }
-
     func testTabBarVisibilityUsesOnlyTheSelectedPath() {
         XCTAssertTrue(MainTabView.shouldShowTabBar(
             selectedTab: .home,
@@ -1340,9 +1331,9 @@ final class MavioUITests: XCTestCase {
         XCTAssertFalse(flow.showClipsAfterCompletion(completedSessionID))
         XCTAssertTrue(flow.path.isEmpty)
 
-        flow.path = [.credits]
+        flow.path = [.videoPicker]
         XCTAssertFalse(flow.showClipsAfterCompletion(completedSessionID))
-        XCTAssertEqual(flow.path, [.credits])
+        XCTAssertEqual(flow.path, [.videoPicker])
 
         flow.path = [.analysis(completedSessionID)]
         XCTAssertTrue(flow.showClipsAfterCompletion(completedSessionID))
