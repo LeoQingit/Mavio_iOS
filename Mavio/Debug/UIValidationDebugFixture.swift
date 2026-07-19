@@ -31,6 +31,7 @@ struct UIValidationDebugFixtureView: View {
     @State private var coordinator: AnalysisSessionCoordinator
     @State private var flow = HomeAnalysisFlow()
     @StateObject private var authenticationModel: AuthenticationFlowModel
+    @StateObject private var sessionState: AppSessionViewState
     @State private var toastPage = ToastPage.landing
     @State private var toast: ClipsToastState?
     @State private var feedbackPresenter = ClipsTaskFeedbackPresenter()
@@ -52,6 +53,7 @@ struct UIValidationDebugFixtureView: View {
             onToast: { _, _ in },
             onAuthenticated: {}
         ))
+        _sessionState = StateObject(wrappedValue: AppSessionViewState())
         let taskItems = session.clips.map(Self.taskItem)
         let taskItemsByID = Dictionary(uniqueKeysWithValues: taskItems.map { ($0.clipID, $0) })
         _taskQueue = State(initialValue: ClipTaskQueue(
@@ -103,7 +105,7 @@ struct UIValidationDebugFixtureView: View {
         case .signUp:
             SignUpView(flowModel: authenticationModel)
         case .forgotPassword:
-            ForgotPasswordView()
+            ForgotPasswordView(flowModel: authenticationModel)
         case .verification:
             VerificationCodeView(flowModel: authenticationModel, onGetStarted: {})
         case .signUpSuccess:
@@ -125,7 +127,7 @@ struct UIValidationDebugFixtureView: View {
         case .credits:
             CreditsView()
         case .profile:
-            ProfileView(coordinator: coordinator)
+            ProfileView(sessionState: sessionState, coordinator: coordinator)
         }
     }
 

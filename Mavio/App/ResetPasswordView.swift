@@ -21,7 +21,12 @@ struct ResetPasswordView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         backButton
-                            .padding(.top, geometry.safeAreaInsets.top + VerificationCodeView.Metrics.backButtonTopPadding)
+                            .padding(
+                                .top,
+                                MavioUI.Layout.topPadding(
+                                    safeAreaTop: geometry.safeAreaInsets.top
+                                )
+                            )
 
                         Text(Copy.title)
                             .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.title))
