@@ -63,6 +63,51 @@ final class CreditsViewTests: XCTestCase {
         XCTAssertEqual(CreditsView.Copy.historyTitle, "History")
     }
 
+    func testCreditsSourceUsesSharedBalanceRealHistoryRefreshAndNoStaticFailureUI() throws {
+        let repositoryRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: repositoryRoot.appendingPathComponent(
+                "Mavio/Features/Credits/CreditsView.swift"
+            ),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(source.contains("MavioCreditsDataSource()"))
+        XCTAssertTrue(source.contains("sessionState.currentUser.creditBalance"))
+        XCTAssertTrue(source.contains(".refreshable"))
+        XCTAssertFalse(source.contains("Unable to load credit history."))
+        XCTAssertFalse(source.contains("Unable to load more credit history."))
+        XCTAssertFalse(source.contains("Retry"))
+    }
+
+    @MainActor
+    func testEntryAndPullRefreshStartProfileAndHistoryBeforeEitherCompletes() async throws {
+        let gate = CreditsReloadGate()
+        let task = Task {
+            await CreditsView.reload(
+                refreshProfile: {
+                    await gate.begin(.profile)
+                },
+                refreshHistory: {
+                    await gate.begin(.history)
+                }
+            )
+        }
+
+        try await gate.waitForBoth()
+        let started = await gate.started
+        XCTAssertEqual(Set(started), Set([.profile, .history]))
+        XCTAssertFalse(task.isCancelled)
+
+        await gate.resume(.history)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(task.isCancelled)
+        await gate.resume(.profile)
+        await task.value
+    }
+
     func testCreditsMetricsMatchApprovedDesign() {
         XCTAssertEqual(CreditsView.Metrics.navigationHeight, 54)
         XCTAssertEqual(CreditsView.Metrics.navigationDividerHeight, 1)
@@ -206,4 +251,35 @@ final class CreditsViewTests: XCTestCase {
             }
         ).view)
     }
+}
+
+private actor CreditsReloadGate {
+    enum Request: Hashable, Sendable {
+        case profile
+        case history
+    }
+
+    private(set) var started: [Request] = []
+    private var continuations: [Request: CheckedContinuation<Void, Never>] = [:]
+
+    func begin(_ request: Request) async {
+        started.append(request)
+        await withCheckedContinuation { continuations[request] = $0 }
+    }
+
+    func waitForBoth() async throws {
+        for _ in 0..<1_000 {
+            if Set(started) == Set([.profile, .history]) { return }
+            await Task.yield()
+        }
+        throw CreditsViewTestError.timedOut
+    }
+
+    func resume(_ request: Request) {
+        continuations.removeValue(forKey: request)?.resume()
+    }
+}
+
+private enum CreditsViewTestError: Error {
+    case timedOut
 }

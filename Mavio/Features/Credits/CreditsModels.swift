@@ -38,7 +38,7 @@ enum CreditsHistoryKind: String, Sendable {
 }
 
 struct CreditsHistoryRecord: Identifiable, Equatable, Sendable {
-    let id: UUID
+    let id: String
     let delta: Int64
     let reason: String
     let balanceAfter: Int64

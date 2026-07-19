@@ -1,14 +1,60 @@
 import Foundation
+import MavioNetwork
 
 protocol CreditsDataSource: Sendable {
-    func fetchBalance() async throws -> Int64
-    func fetchHistory(last: UUID?, limit: Int) async throws
+    func fetchHistory(last: String?, limit: Int) async throws
         -> [CreditsHistoryRecord]
 }
 
-struct CreditsDesignMockDataSource: CreditsDataSource {
-    static let loadedBalance: Int64 = 8512
+struct MavioCreditsDataSource: CreditsDataSource {
+    typealias Loader = @Sendable (String?, Int) async throws
+        -> [CreditChangeView]
 
+    private let load: Loader
+
+    init(load: @escaping Loader = { last, limit in
+        try await MavioAPIClient.send(MavioUserAPI.listCredits(
+            last: last,
+            limit: limit
+        ))
+    }) {
+        self.load = load
+    }
+
+    func fetchHistory(
+        last: String?,
+        limit: Int
+    ) async throws -> [CreditsHistoryRecord] {
+        try await load(last, limit).map { view in
+            guard let date = Self.parse(view.createdAt) else {
+                throw MappingError.invalidCreatedAt
+            }
+            return CreditsHistoryRecord(
+                id: view.id,
+                delta: view.delta,
+                reason: view.reason,
+                balanceAfter: view.balanceAfter,
+                createdAt: date
+            )
+        }
+    }
+
+    private enum MappingError: Error {
+        case invalidCreatedAt
+    }
+
+    private static func parse(_ value: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [
+            .withInternetDateTime,
+            .withFractionalSeconds
+        ]
+        return fractional.date(from: value)
+            ?? ISO8601DateFormatter().date(from: value)
+    }
+}
+
+struct CreditsDesignMockDataSource: CreditsDataSource {
     let referenceDate: Date
     let records: [CreditsHistoryRecord]
 
@@ -50,7 +96,7 @@ struct CreditsDesignMockDataSource: CreditsDataSource {
 
         var loadedRecords: [CreditsHistoryRecord] = []
         loadedRecords.reserveCapacity(drafts.count)
-        var balanceAfter = Self.loadedBalance
+        var balanceAfter: Int64 = 8512
 
         for (index, draft) in drafts.enumerated() {
             if index > 0 {
@@ -67,14 +113,8 @@ struct CreditsDesignMockDataSource: CreditsDataSource {
         records = loadedRecords
     }
 
-    func fetchBalance() async throws -> Int64 {
-        await Task.yield()
-        try Task.checkCancellation()
-        return Self.loadedBalance
-    }
-
     func fetchHistory(
-        last: UUID?,
+        last: String?,
         limit: Int
     ) async throws -> [CreditsHistoryRecord] {
         await Task.yield()
@@ -118,14 +158,10 @@ struct CreditsDesignMockDataSource: CreditsDataSource {
         return date
     }
 
-    private static func recordID(_ ordinal: Int) -> UUID {
-        let raw = String(
+    private static func recordID(_ ordinal: Int) -> String {
+        String(
             format: "00000000-0000-0000-0000-%012X",
             ordinal
         )
-        guard let id = UUID(uuidString: raw) else {
-            preconditionFailure("Approved Mock UUID must be constructible")
-        }
-        return id
     }
 }

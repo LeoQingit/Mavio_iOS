@@ -1,4 +1,5 @@
 import Foundation
+import MavioNetwork
 import XCTest
 @testable import Mavio
 
@@ -10,7 +11,51 @@ final class CreditsFeatureModelTests: XCTestCase {
         return value
     }
 
-    func testBenefitCopyAndDeltaFormatting() {
+    func testRealDataSourcePreservesStringIDsAndMapsBothISO8601TimestampForms() async throws {
+        let calls = CreditsHistoryCallRecorder()
+        let source = MavioCreditsDataSource { last, limit in
+            await calls.record(last: last, limit: limit)
+            return [
+                CreditChangeView(
+                    id: "raw-credit-id-1",
+                    delta: 10,
+                    reason: "Daily check-in",
+                    balanceAfter: 21,
+                    createdAt: "2026-07-19T02:03:04.123Z"
+                ),
+                CreditChangeView(
+                    id: "raw-credit-id-2",
+                    delta: -2,
+                    reason: "Adjustment",
+                    balanceAfter: 19,
+                    createdAt: "2026-07-18T02:03:04Z"
+                )
+            ]
+        }
+
+        let records = try await source.fetchHistory(last: "cursor-A", limit: 50)
+        let recordedCalls = await calls.values
+
+        XCTAssertEqual(recordedCalls, [.init(last: "cursor-A", limit: 50)])
+        XCTAssertEqual(records.map(\.id), ["raw-credit-id-1", "raw-credit-id-2"])
+        XCTAssertEqual(records.map(\.delta), [10, -2])
+        XCTAssertEqual(records.map(\.balanceAfter), [21, 19])
+        XCTAssertEqual(records[0].createdAt.timeIntervalSince1970, 1_784_426_584.123, accuracy: 0.001)
+        XCTAssertEqual(records[1].createdAt.timeIntervalSince1970, 1_784_340_184, accuracy: 0.001)
+    }
+
+    func testDesignMockUsesStringCursorAndFiftyItemPages() async throws {
+        let source = CreditsDesignMockDataSource(calendar: calendar)
+        let first = try await source.fetchHistory(last: nil, limit: 50)
+        let second = try await source.fetchHistory(last: first.last?.id, limit: 50)
+
+        XCTAssertEqual(first.count, 50)
+        XCTAssertEqual(second.count, 5)
+        XCTAssertEqual(first.first?.id, "00000000-0000-0000-0000-000000000001")
+        XCTAssertEqual(second.last?.id, "00000000-0000-0000-0000-000000000037")
+    }
+
+    func testBenefitCopyAndDeltaFormattingRemainUnchanged() {
         XCTAssertEqual(
             CreditsBenefit.designValues.map(\.title),
             [
@@ -26,531 +71,247 @@ final class CreditsFeatureModelTests: XCTestCase {
         XCTAssertEqual(CreditsDeltaFormatter.string(for: 0), "0")
     }
 
-    func testDesignMockUsesFiftyItemCursorPages() async throws {
-        let source = CreditsDesignMockDataSource(calendar: calendar)
-
-        let balance = try await source.fetchBalance()
-        XCTAssertEqual(balance, 8512)
-
-        let first = try await source.fetchHistory(last: nil, limit: 50)
-        let second = try await source.fetchHistory(last: first.last?.id, limit: 50)
-        let exhausted = try await source.fetchHistory(last: second.last?.id, limit: 50)
-        let all = first + second
-
-        XCTAssertEqual(first.count, 50)
-        XCTAssertEqual(second.count, 5)
-        XCTAssertTrue(exhausted.isEmpty)
-        XCTAssertEqual(all.count, 55)
-        XCTAssertEqual(
-            all.first?.id.uuidString,
-            "00000000-0000-0000-0000-000000000001"
-        )
-        XCTAssertEqual(first.last?.reason, CreditsHistoryKind.dailyCheckIn.rawValue)
-        XCTAssertEqual(second.first?.reason, CreditsHistoryKind.friendJoined.rawValue)
-        XCTAssertEqual(
-            calendar.component(.day, from: try XCTUnwrap(first.last?.createdAt)),
-            5
-        )
-        XCTAssertEqual(
-            calendar.component(.day, from: try XCTUnwrap(second.first?.createdAt)),
-            5
-        )
-        XCTAssertEqual(
-            calendar.dateComponents(
-                [.year, .month, .day, .hour],
-                from: source.referenceDate
-            ),
-            DateComponents(year: 2026, month: 6, day: 30, hour: 12)
-        )
-
-        XCTAssertEqual(all.first?.balanceAfter, 8512)
-        for index in 1..<all.count {
-            XCTAssertEqual(
-                all[index].balanceAfter,
-                all[index - 1].balanceAfter - all[index - 1].delta
-            )
-        }
-
-        for (index, record) in all.enumerated() {
-            let expectedID = UUID(uuidString: String(
-                format: "00000000-0000-0000-0000-%012X",
-                index + 1
-            ))
-            XCTAssertEqual(record.id, expectedID)
-            XCTAssertEqual(
-                calendar.component(.year, from: record.createdAt),
-                2026
-            )
-            XCTAssertEqual(
-                calendar.component(.month, from: record.createdAt),
-                6
-            )
-
-            if index == 0 {
-                XCTAssertEqual(record.delta, 10)
-                XCTAssertEqual(
-                    record.reason,
-                    CreditsHistoryKind.dailyCheckIn.rawValue
-                )
-                XCTAssertEqual(calendar.component(.day, from: record.createdAt), 30)
-                XCTAssertEqual(calendar.component(.hour, from: record.createdAt), 12)
-            } else {
-                let pairIndex = index - 1
-                let expectedDay = 29 - pairIndex / 2
-                let isDaily = pairIndex.isMultiple(of: 2)
-                XCTAssertEqual(record.delta, isDaily ? 10 : 100)
-                XCTAssertEqual(
-                    record.reason,
-                    isDaily
-                        ? CreditsHistoryKind.dailyCheckIn.rawValue
-                        : CreditsHistoryKind.friendJoined.rawValue
-                )
-                XCTAssertEqual(
-                    calendar.component(.day, from: record.createdAt),
-                    expectedDay
-                )
-                XCTAssertEqual(
-                    calendar.component(.hour, from: record.createdAt),
-                    isDaily ? 12 : 11
-                )
-            }
-        }
-    }
-
-    func testKnownReasonsMapWithoutInventingUnknownReason() {
-        XCTAssertEqual(
-            CreditsHistoryKind(rawValue: "Daily check-in"),
-            .dailyCheckIn
-        )
-        XCTAssertEqual(
-            CreditsHistoryKind(rawValue: "Friend joined with your code"),
-            .friendJoined
-        )
-        XCTAssertNil(CreditsHistoryKind(rawValue: "signup"))
-    }
-
     @MainActor
-    func testInitialStateAndDuplicateStartRequestsOnlyOnce() async {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-        let source = CreditsImmediateDataSource(
-            balance: .success(8512),
-            history: [.success(Array(mock.records.prefix(50)))]
-        )
-        let model = CreditsFeatureModel(
-            dataSource: source,
-            calendar: calendar,
-            referenceDate: mock.referenceDate
-        )
+    func testFirstPageUsesLimitFiftyPreservesBackendOrderAndKeepsFirstDuplicate() async {
+        let duplicateFirst = record(id: "a", delta: 1)
+        let duplicateLater = record(id: "a", delta: 999)
+        let raw = [duplicateFirst, record(id: "b"), duplicateLater]
+        let source = ImmediateCreditsSource([.success(raw)])
+        let model = makeModel(source: source)
 
-        XCTAssertEqual(model.balance, 0)
-        XCTAssertEqual(model.benefits, CreditsBenefit.designValues)
-        XCTAssertTrue(model.records.isEmpty)
-        XCTAssertTrue(model.sections.isEmpty)
-        XCTAssertEqual(model.initialPhase, .idle)
-
-        model.start()
         model.start()
         await waitUntil { model.initialPhase == .loaded }
+        let calls = await source.calls
 
-        XCTAssertEqual(model.balance, 8512)
-        XCTAssertEqual(model.records.count, 50)
-        XCTAssertEqual(model.sections.first?.title, "Today")
-        XCTAssertEqual(model.sections.first?.records.count, 1)
-        XCTAssertEqual(model.paginationPhase, .ready(cursor: mock.records[49].id))
-        let balanceCallCount = await source.balanceCallCount
-        let historyCalls = await source.historyCalls
-        XCTAssertEqual(balanceCallCount, 1)
-        XCTAssertEqual(historyCalls, [.init(last: nil, limit: 50)])
+        XCTAssertEqual(calls, [.init(last: nil, limit: 50)])
+        XCTAssertEqual(model.records.map(\.id), ["a", "b"])
+        XCTAssertEqual(model.records.first?.delta, 1)
+        XCTAssertEqual(model.paginationPhase, .exhausted)
     }
 
     @MainActor
-    func testInitialFailurePublishesNeitherSide() async {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-        let page = Array(mock.records.prefix(50))
-        let sources = [
-            CreditsImmediateDataSource(
-                balance: .success(999),
-                history: [.failure(.expected)]
-            ),
-            CreditsImmediateDataSource(
-                balance: .failure(.expected),
-                history: [.success(page)]
-            )
-        ]
-
-        for source in sources {
-            let model = CreditsFeatureModel(
-                dataSource: source,
-                calendar: calendar,
-                referenceDate: mock.referenceDate
-            )
-
-            model.start()
-            await waitUntil { model.initialPhase == .failed }
-
-            XCTAssertEqual(model.balance, 0)
-            XCTAssertTrue(model.records.isEmpty)
-            XCTAssertTrue(model.sections.isEmpty)
-            XCTAssertEqual(model.paginationPhase, .unavailable)
-        }
-    }
-
-    @MainActor
-    func testInitialPublicationWaitsForBothResults() async throws {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-
-        for balanceFinishesFirst in [true, false] {
-            let source = CreditsInitialSuspendingDataSource()
-            let model = CreditsFeatureModel(
-                dataSource: source,
-                calendar: calendar,
-                referenceDate: mock.referenceDate
-            )
-
-            model.start()
-            try await source.waitForBothRequests()
-            if balanceFinishesFirst {
-                await source.resumeBalance(8512)
-            } else {
-                await source.resumeHistory(Array(mock.records.prefix(50)))
-            }
-            for _ in 0..<20 { await Task.yield() }
-
-            XCTAssertEqual(model.balance, 0)
-            XCTAssertTrue(model.records.isEmpty)
-            XCTAssertEqual(model.initialPhase, .loading)
-
-            if balanceFinishesFirst {
-                await source.resumeHistory(Array(mock.records.prefix(50)))
-            } else {
-                await source.resumeBalance(8512)
-            }
-            await waitUntil { model.initialPhase == .loaded }
-
-            XCTAssertEqual(model.balance, 8512)
-            XCTAssertEqual(model.records.count, 50)
-        }
-    }
-
-    @MainActor
-    func testInitialPageCountsUseZeroThroughFortyNineAsExhausted() async {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-
+    func testRawFinalRecordIsCursorAndFewerThanFiftyExhausts() async {
         for count in [0, 49, 50] {
-            let page = Array(mock.records.prefix(count))
-            let source = CreditsImmediateDataSource(
-                balance: .success(8512),
-                history: [.success(page)]
-            )
-            let model = CreditsFeatureModel(
-                dataSource: source,
-                calendar: calendar,
-                referenceDate: mock.referenceDate
-            )
+            let page = records(count: count, prefix: "first")
+            let source = ImmediateCreditsSource([.success(page)])
+            let model = makeModel(source: source)
 
             model.start()
             await waitUntil { model.initialPhase == .loaded }
 
-            XCTAssertEqual(model.records.count, count)
-            if count < CreditsFeatureModel.pageSize {
+            if count < 50 {
                 XCTAssertEqual(model.paginationPhase, .exhausted)
             } else {
-                XCTAssertEqual(
-                    model.paginationPhase,
-                    .ready(cursor: mock.records[49].id)
-                )
+                XCTAssertEqual(model.paginationPhase, .ready(cursor: "first-49"))
             }
-            let historyCalls = await source.historyCalls
-            XCTAssertEqual(historyCalls, [.init(last: nil, limit: 50)])
         }
     }
 
     @MainActor
-    func testInitialCancellationRejectsLateAtomicCompletion() async throws {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-        let source = CreditsInitialSuspendingDataSource()
-        let model = CreditsFeatureModel(
-            dataSource: source,
-            calendar: calendar,
-            referenceDate: mock.referenceDate
-        )
+    func testRefreshPreservesVisibleRowsUntilReplacementSucceeds() async throws {
+        let original = records(count: 2, prefix: "old")
+        let replacement = records(count: 1, prefix: "new")
+        let source = SuspendingCreditsSource(firstPage: original)
+        let model = makeModel(source: source)
 
         model.start()
-        try await source.waitForBothRequests()
-        model.cancel()
-        await source.resumeBalance(8512)
-        await source.resumeHistory(Array(mock.records.prefix(50)))
-        for _ in 0..<20 { await Task.yield() }
+        await waitUntil { model.initialPhase == .loaded }
+        let refresh = Task { await model.refresh() }
+        try await source.waitForCallCount(2)
 
-        XCTAssertEqual(model.balance, 0)
-        XCTAssertTrue(model.records.isEmpty)
-        XCTAssertTrue(model.sections.isEmpty)
+        XCTAssertEqual(model.records.map(\.id), ["old-0", "old-1"])
+        XCTAssertEqual(model.initialPhase, .loading)
+
+        await source.resume(replacement)
+        await refresh.value
+        XCTAssertEqual(model.records.map(\.id), ["new-0"])
+        XCTAssertEqual(model.initialPhase, .loaded)
+    }
+
+    @MainActor
+    func testFirstPageFailurePreservesRowsAndShowsHistoryToast() async throws {
+        let original = records(count: 2, prefix: "old")
+        let source = SuspendingCreditsSource(firstPage: original)
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = makeModel(source: source) { toasts.append(($0, $1)) }
+
+        model.start()
+        await waitUntil { model.initialPhase == .loaded }
+        let refresh = Task { await model.refresh() }
+        try await source.waitForCallCount(2)
+        await source.fail()
+        await refresh.value
+
+        XCTAssertEqual(model.records, original)
         XCTAssertEqual(model.initialPhase, .failed)
         XCTAssertEqual(model.paginationPhase, .unavailable)
+        XCTAssertFalse(model.canLoadMore)
+        XCTAssertEqual(toasts.map(\.0), ["Unable to load credit history."])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
     }
 
     @MainActor
-    func testCancelBeforeStartPermanentlyRejectsInitialIntent() async {
-        let source = CreditsImmediateDataSource(
-            balance: .success(8512),
-            history: [.success([])]
-        )
-        let model = CreditsFeatureModel(dataSource: source)
-
-        model.cancel()
-        model.start()
-        for _ in 0..<20 { await Task.yield() }
-
-        let balanceCallCount = await source.balanceCallCount
-        let historyCalls = await source.historyCalls
-        XCTAssertEqual(balanceCallCount, 0)
-        XCTAssertTrue(historyCalls.isEmpty)
-        XCTAssertEqual(model.initialPhase, .idle)
-    }
-
-    @MainActor
-    func testSecondPageMergesJunFiveAndExhausts() async {
-        let source = CreditsDesignMockDataSource(calendar: calendar)
-        let model = CreditsFeatureModel(
-            dataSource: source,
-            calendar: calendar,
-            referenceDate: source.referenceDate
-        )
+    func testTrueEmptyFirstPageIsBlankWithoutToast() async {
+        let source = ImmediateCreditsSource([.success([])])
+        var toasts: [String] = []
+        let model = makeModel(source: source) { text, _ in toasts.append(text) }
 
         model.start()
         await waitUntil { model.initialPhase == .loaded }
-        XCTAssertEqual(model.records.count, 50)
 
-        model.loadMore()
-        model.loadMore()
-        await waitUntil { model.paginationPhase == .exhausted }
-
-        XCTAssertEqual(model.records.count, 55)
-        XCTAssertEqual(
-            model.sections.first(where: { $0.title == "Jun 5" })?.records.count,
-            2
-        )
-        XCTAssertEqual(model.balance, 8512)
+        XCTAssertTrue(model.records.isEmpty)
+        XCTAssertTrue(model.sections.isEmpty)
+        XCTAssertEqual(model.paginationPhase, .exhausted)
+        XCTAssertTrue(toasts.isEmpty)
     }
 
     @MainActor
-    func testPageFailureRetainsRowsAndRetriesSameCursor() async {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-        let first = Array(mock.records.prefix(50))
-        let second = Array(mock.records.dropFirst(50))
-        let cursor = try! XCTUnwrap(first.last?.id)
-        let source = CreditsImmediateDataSource(
-            balance: .success(8512),
-            history: [
-                .success(first),
-                .failure(.expected),
-                .success(second)
-            ]
-        )
-        let model = CreditsFeatureModel(
-            dataSource: source,
-            calendar: calendar,
-            referenceDate: mock.referenceDate
-        )
-
-        model.start()
-        await waitUntil { model.initialPhase == .loaded }
-        model.loadMore()
-        await waitUntil { model.paginationPhase == .failed(cursor: cursor) }
-
-        XCTAssertEqual(model.records.count, 50)
-
-        model.loadMore()
-        await waitUntil { model.paginationPhase == .exhausted }
-
-        XCTAssertEqual(model.records.count, 55)
-        let historyCalls = await source.historyCalls
-        XCTAssertEqual(historyCalls, [
-            .init(last: nil, limit: 50),
-            .init(last: cursor, limit: 50),
-            .init(last: cursor, limit: 50)
+    func testPaginationDeDuplicatesAcrossPagesAndUsesRawFinalCursor() async {
+        let first = records(count: 50, prefix: "first")
+        let newRecord = record(id: "new")
+        let rawSecond = [newRecord]
+            + Array(repeating: first[0], count: 48)
+            + [first[10]]
+        let source = ImmediateCreditsSource([
+            .success(first),
+            .success(rawSecond)
         ])
-    }
-
-    @MainActor
-    func testPageDeDuplicationKeepsFirstSeenOrder() async {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-        let first = Array(mock.records.prefix(50))
-        let duplicate = first[10]
-        let uniqueTail = Array(mock.records.dropFirst(50))
-        let source = CreditsImmediateDataSource(
-            balance: .success(8512),
-            history: [
-                .success(first),
-                .success([duplicate] + uniqueTail)
-            ]
-        )
-        let model = CreditsFeatureModel(
-            dataSource: source,
-            calendar: calendar,
-            referenceDate: mock.referenceDate
-        )
+        let model = makeModel(source: source)
 
         model.start()
         await waitUntil { model.initialPhase == .loaded }
         model.loadMore()
-        await waitUntil { model.paginationPhase == .exhausted }
+        await waitUntil { model.paginationPhase == .ready(cursor: "first-10") }
 
-        XCTAssertEqual(model.records.count, 55)
-        XCTAssertEqual(model.records.map(\.id), mock.records.map(\.id))
-        XCTAssertEqual(Set(model.records.map(\.id)).count, 55)
+        XCTAssertEqual(model.records.map(\.id), first.map(\.id) + ["new"])
+        XCTAssertEqual(model.sections.count, 1)
+        XCTAssertEqual(model.sections.first?.title, "Today")
+        XCTAssertEqual(model.sections.first?.records.map(\.id), first.map(\.id) + ["new"])
+        let calls = await source.calls
+        XCTAssertEqual(calls[1], .init(last: "first-49", limit: 50))
     }
 
     @MainActor
-    func testFullPageWithUnchangedCursorSilentlyExhausts() async {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-        let first = Array(mock.records.prefix(50))
-        let cursorRecord = first[49]
-        let source = CreditsImmediateDataSource(
-            balance: .success(8512),
-            history: [
-                .success(first),
-                .success(Array(repeating: cursorRecord, count: 50))
-            ]
-        )
-        let model = CreditsFeatureModel(
-            dataSource: source,
-            calendar: calendar,
-            referenceDate: mock.referenceDate
-        )
-
-        model.start()
-        await waitUntil { model.initialPhase == .loaded }
-        model.loadMore()
-        await waitUntil { model.paginationPhase == .exhausted }
-
-        XCTAssertEqual(model.records.count, 50)
-    }
-
-    @MainActor
-    func testLaterPageCountsUseZeroThroughFortyNineAsExhausted() async {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-        let first = Array(mock.records.prefix(50))
-
-        for count in [0, 49, 50] {
-            let page = makeCreditsTestPage(
-                count: count,
-                before: mock.records.last!.createdAt
-            )
-            var history: [
-                Result<[CreditsHistoryRecord], CreditsTestError>
-            ] = [.success(first), .success(page)]
-            if count == 50 {
-                history.append(.success([]))
-            }
-            let source = CreditsImmediateDataSource(
-                balance: .success(8512),
-                history: history
-            )
-            let model = CreditsFeatureModel(
-                dataSource: source,
-                calendar: calendar,
-                referenceDate: mock.referenceDate
-            )
-
-            model.start()
-            await waitUntil { model.initialPhase == .loaded }
-            model.loadMore()
-
-            if count < CreditsFeatureModel.pageSize {
-                await waitUntil { model.paginationPhase == .exhausted }
-            } else {
-                let cursor = page[49].id
-                await waitUntil {
-                    model.paginationPhase == .ready(cursor: cursor)
-                }
-                model.loadMore()
-                await waitUntil { model.paginationPhase == .exhausted }
-                let calls = await source.historyCalls
-                XCTAssertEqual(calls.last, .init(last: cursor, limit: 50))
-            }
-
-            XCTAssertEqual(model.records.count, 50 + count)
-            XCTAssertEqual(model.balance, 8512)
-        }
-    }
-
-    @MainActor
-    func testRawDuplicateFinalIDBecomesNextCursor() async {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-        let first = Array(mock.records.prefix(50))
-        let requestedCursor = first[49].id
-        let rawNextCursor = first[10].id
-        let rawPage =
-            Array(repeating: first[0], count: 49) + [first[10]]
-        let source = CreditsImmediateDataSource(
-            balance: .success(8512),
-            history: [
-                .success(first),
-                .success(rawPage),
-                .success([])
-            ]
-        )
-        let model = CreditsFeatureModel(
-            dataSource: source,
-            calendar: calendar,
-            referenceDate: mock.referenceDate
-        )
-
-        model.start()
-        await waitUntil { model.initialPhase == .loaded }
-        model.loadMore()
-        await waitUntil {
-            model.paginationPhase == .ready(cursor: rawNextCursor)
-        }
-
-        XCTAssertEqual(model.records.count, 50)
-        model.loadMore()
-        await waitUntil { model.paginationPhase == .exhausted }
-
-        let calls = await source.historyCalls
-        XCTAssertEqual(calls, [
-            .init(last: nil, limit: 50),
-            .init(last: requestedCursor, limit: 50),
-            .init(last: rawNextCursor, limit: 50)
+    func testFullPageCursorStallSilentlyExhausts() async {
+        let first = records(count: 50, prefix: "first")
+        let source = ImmediateCreditsSource([
+            .success(first),
+            .success(Array(repeating: first[49], count: 50))
         ])
-    }
-
-    @MainActor
-    func testCancellationRejectsLatePageCompletion() async throws {
-        let mock = CreditsDesignMockDataSource(calendar: calendar)
-        let first = Array(mock.records.prefix(50))
-        let second = Array(mock.records.dropFirst(50))
-        let source = CreditsSuspendingDataSource(
-            balance: 8512,
-            firstPage: first
-        )
-        let model = CreditsFeatureModel(
-            dataSource: source,
-            calendar: calendar,
-            referenceDate: mock.referenceDate
-        )
+        let model = makeModel(source: source)
 
         model.start()
         await waitUntil { model.initialPhase == .loaded }
         model.loadMore()
-        try await source.waitForSecondHistoryCall()
+        await waitUntil { model.paginationPhase == .exhausted }
+
+        XCTAssertEqual(model.records, first)
+    }
+
+    @MainActor
+    func testPaginationFailurePreservesCursorDisablesRetryUntilRefresh() async throws {
+        let first = records(count: 50, prefix: "first")
+        let source = SuspendingCreditsSource(firstPage: first)
+        var toasts: [String] = []
+        let model = makeModel(source: source) { text, _ in toasts.append(text) }
+
+        model.start()
+        await waitUntil { model.initialPhase == .loaded }
+        model.loadMore()
+        try await source.waitForCallCount(2)
+        await source.fail()
+        await waitUntil { model.paginationPhase == .failed(cursor: "first-49") }
+
+        XCTAssertEqual(model.records, first)
+        XCTAssertFalse(model.isLoadingMore)
+        XCTAssertFalse(model.canLoadMore)
+        XCTAssertEqual(toasts, ["Unable to load more credit history."])
+
         model.loadMore()
         for _ in 0..<20 { await Task.yield() }
-        let historyCallCount = await source.recordedHistoryCallCount
-        XCTAssertEqual(historyCallCount, 2)
+        let callCount = await source.callCount
+        XCTAssertEqual(callCount, 2)
 
+        let refresh = Task { await model.refresh() }
+        try await source.waitForCallCount(3)
+        await source.resume(first)
+        await refresh.value
+        XCTAssertTrue(model.canLoadMore)
+    }
+
+    @MainActor
+    func testCancellationIsSilentAndLateFirstPageCannotPublish() async throws {
+        let source = SuspendingCreditsSource()
+        var toasts: [String] = []
+        let model = makeModel(source: source) { text, _ in toasts.append(text) }
+
+        model.start()
+        try await source.waitForCallCount(1)
         model.cancel()
-        await source.resumeSecondPage(second)
+        await source.resume(records(count: 1, prefix: "late"))
         for _ in 0..<20 { await Task.yield() }
 
-        XCTAssertEqual(model.records.count, 50)
-        XCTAssertEqual(model.paginationPhase, .failed(cursor: first[49].id))
+        XCTAssertTrue(model.records.isEmpty)
+        XCTAssertTrue(toasts.isEmpty)
+    }
 
+    @MainActor
+    func testCancellationIsSilentAndLatePageCannotPublish() async throws {
+        let first = records(count: 50, prefix: "first")
+        let source = SuspendingCreditsSource(firstPage: first)
+        var toasts: [String] = []
+        let model = makeModel(source: source) { text, _ in toasts.append(text) }
+
+        model.start()
+        await waitUntil { model.initialPhase == .loaded }
         model.loadMore()
+        try await source.waitForCallCount(2)
+        model.cancel()
+        await source.resume(records(count: 1, prefix: "late"))
         for _ in 0..<20 { await Task.yield() }
-        let finalHistoryCallCount = await source.recordedHistoryCallCount
-        XCTAssertEqual(finalHistoryCallCount, 2)
+
+        XCTAssertEqual(model.records, first)
+        XCTAssertTrue(toasts.isEmpty)
+    }
+
+    @MainActor
+    private func makeModel(
+        source: any CreditsDataSource,
+        onToast: @escaping @MainActor @Sendable (String, MavioToastStyle) -> Void = { _, _ in }
+    ) -> CreditsFeatureModel {
+        CreditsFeatureModel(
+            dataSource: source,
+            calendar: calendar,
+            referenceDate: date(day: 19),
+            onToast: onToast
+        )
+    }
+
+    private func date(day: Int) -> Date {
+        calendar.date(from: DateComponents(
+            year: 2026,
+            month: 7,
+            day: day,
+            hour: 12
+        ))!
+    }
+
+    private func record(
+        id: String,
+        delta: Int64 = 10,
+        day: Int = 19
+    ) -> CreditsHistoryRecord {
+        CreditsHistoryRecord(
+            id: id,
+            delta: delta,
+            reason: CreditsHistoryKind.dailyCheckIn.rawValue,
+            balanceAfter: 0,
+            createdAt: date(day: day)
+        )
+    }
+
+    private func records(count: Int, prefix: String) -> [CreditsHistoryRecord] {
+        (0..<count).map { record(id: "\(prefix)-\($0)") }
     }
 }
 
@@ -559,146 +320,71 @@ private enum CreditsTestError: Error {
     case timedOut
 }
 
-private actor CreditsImmediateDataSource: CreditsDataSource {
-    struct HistoryCall: Equatable, Sendable {
-        let last: UUID?
+private actor CreditsHistoryCallRecorder {
+    struct Call: Equatable, Sendable {
+        let last: String?
         let limit: Int
     }
 
-    private let balanceResult: Result<Int64, CreditsTestError>
-    private var historyResults:
-        [Result<[CreditsHistoryRecord], CreditsTestError>]
+    private(set) var values: [Call] = []
 
-    private(set) var balanceCallCount = 0
-    private(set) var historyCalls: [HistoryCall] = []
-
-    init(
-        balance: Result<Int64, CreditsTestError>,
-        history: [Result<[CreditsHistoryRecord], CreditsTestError>]
-    ) {
-        balanceResult = balance
-        historyResults = history
-    }
-
-    func fetchBalance() async throws -> Int64 {
-        balanceCallCount += 1
-        return try balanceResult.get()
-    }
-
-    func fetchHistory(
-        last: UUID?,
-        limit: Int
-    ) async throws -> [CreditsHistoryRecord] {
-        historyCalls.append(.init(last: last, limit: limit))
-        guard !historyResults.isEmpty else { return [] }
-        return try historyResults.removeFirst().get()
+    func record(last: String?, limit: Int) {
+        values.append(.init(last: last, limit: limit))
     }
 }
 
-private actor CreditsSuspendingDataSource: CreditsDataSource {
-    private let balance: Int64
-    private let firstPage: [CreditsHistoryRecord]
-    private var historyCallCount = 0
-    private var secondPageContinuation:
-        CheckedContinuation<[CreditsHistoryRecord], Error>?
+private actor ImmediateCreditsSource: CreditsDataSource {
+    typealias Call = CreditsHistoryCallRecorder.Call
 
-    init(balance: Int64, firstPage: [CreditsHistoryRecord]) {
-        self.balance = balance
+    private var results: [Result<[CreditsHistoryRecord], CreditsTestError>]
+    private(set) var calls: [Call] = []
+
+    init(_ results: [Result<[CreditsHistoryRecord], CreditsTestError>]) {
+        self.results = results
+    }
+
+    func fetchHistory(last: String?, limit: Int) async throws -> [CreditsHistoryRecord] {
+        calls.append(.init(last: last, limit: limit))
+        guard !results.isEmpty else { return [] }
+        return try results.removeFirst().get()
+    }
+}
+
+private actor SuspendingCreditsSource: CreditsDataSource {
+    typealias Call = CreditsHistoryCallRecorder.Call
+
+    private let firstPage: [CreditsHistoryRecord]?
+    private(set) var calls: [Call] = []
+    private var continuation: CheckedContinuation<[CreditsHistoryRecord], Error>?
+
+    init(firstPage: [CreditsHistoryRecord]? = nil) {
         self.firstPage = firstPage
     }
 
-    func fetchBalance() async throws -> Int64 {
-        balance
+    func fetchHistory(last: String?, limit: Int) async throws -> [CreditsHistoryRecord] {
+        calls.append(.init(last: last, limit: limit))
+        if calls.count == 1, let firstPage { return firstPage }
+        return try await withCheckedThrowingContinuation { continuation = $0 }
     }
 
-    func fetchHistory(
-        last: UUID?,
-        limit: Int
-    ) async throws -> [CreditsHistoryRecord] {
-        historyCallCount += 1
-        if historyCallCount == 1 {
-            return firstPage
-        }
-        return try await withCheckedThrowingContinuation {
-            secondPageContinuation = $0
-        }
-    }
+    var callCount: Int { calls.count }
 
-    func waitForSecondHistoryCall() async throws {
+    func waitForCallCount(_ expected: Int) async throws {
         for _ in 0..<1_000 {
-            if historyCallCount >= 2 { return }
+            if calls.count >= expected { return }
             await Task.yield()
         }
         throw CreditsTestError.timedOut
     }
 
-    var recordedHistoryCallCount: Int {
-        historyCallCount
+    func resume(_ records: [CreditsHistoryRecord]) {
+        continuation?.resume(returning: records)
+        continuation = nil
     }
 
-    func resumeSecondPage(_ page: [CreditsHistoryRecord]) {
-        secondPageContinuation?.resume(returning: page)
-        secondPageContinuation = nil
-    }
-}
-
-private func makeCreditsTestPage(
-    count: Int,
-    before referenceDate: Date
-) -> [CreditsHistoryRecord] {
-    (0..<count).map { index in
-        CreditsHistoryRecord(
-            id: UUID(),
-            delta: 10,
-            reason: CreditsHistoryKind.dailyCheckIn.rawValue,
-            balanceAfter: 0,
-            createdAt: referenceDate.addingTimeInterval(
-                -Double(index + 1) * 60
-            )
-        )
-    }
-}
-
-private actor CreditsInitialSuspendingDataSource: CreditsDataSource {
-    private var balanceRequested = false
-    private var historyRequested = false
-    private var balanceContinuation: CheckedContinuation<Int64, Error>?
-    private var historyContinuation:
-        CheckedContinuation<[CreditsHistoryRecord], Error>?
-
-    func fetchBalance() async throws -> Int64 {
-        balanceRequested = true
-        return try await withCheckedThrowingContinuation {
-            balanceContinuation = $0
-        }
-    }
-
-    func fetchHistory(
-        last: UUID?,
-        limit: Int
-    ) async throws -> [CreditsHistoryRecord] {
-        historyRequested = true
-        return try await withCheckedThrowingContinuation {
-            historyContinuation = $0
-        }
-    }
-
-    func waitForBothRequests() async throws {
-        for _ in 0..<1_000 {
-            if balanceRequested && historyRequested { return }
-            await Task.yield()
-        }
-        throw CreditsTestError.timedOut
-    }
-
-    func resumeBalance(_ balance: Int64) {
-        balanceContinuation?.resume(returning: balance)
-        balanceContinuation = nil
-    }
-
-    func resumeHistory(_ page: [CreditsHistoryRecord]) {
-        historyContinuation?.resume(returning: page)
-        historyContinuation = nil
+    func fail() {
+        continuation?.resume(throwing: CreditsTestError.expected)
+        continuation = nil
     }
 }
 

@@ -135,7 +135,7 @@ struct MainTabView: View {
                                         flow: flow
                                     )
                                 case .credits:
-                                    CreditsView()
+                                    CreditsView(sessionState: sessionState)
                                 }
                             }
                         }
@@ -152,7 +152,7 @@ struct MainTabView: View {
                             .navigationDestination(for: ProfileRoute.self) { route in
                                 switch route {
                                 case .credits:
-                                    CreditsView()
+                                    CreditsView(sessionState: sessionState)
                                 }
                             }
                         }

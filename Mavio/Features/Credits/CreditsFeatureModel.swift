@@ -13,15 +13,14 @@ final class CreditsFeatureModel {
 
     enum PaginationPhase: Equatable {
         case unavailable
-        case ready(cursor: UUID)
-        case loading(cursor: UUID)
-        case failed(cursor: UUID)
+        case ready(cursor: String)
+        case loading(cursor: String)
+        case failed(cursor: String)
         case exhausted
     }
 
     static let pageSize = 50
 
-    private(set) var balance: Int64 = 0
     private(set) var records: [CreditsHistoryRecord] = []
     private(set) var sections: [CreditsHistorySection] = []
     private(set) var initialPhase: InitialPhase = .idle
@@ -33,9 +32,11 @@ final class CreditsFeatureModel {
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let locale: Locale
     @ObservationIgnored private let referenceDate: Date
-    @ObservationIgnored private var seenIDs: Set<UUID> = []
-    @ObservationIgnored private var initialTask: Task<Void, Never>?
-    @ObservationIgnored private var initialRequestID: UUID?
+    @ObservationIgnored private let onToast:
+        @MainActor @Sendable (String, MavioToastStyle) -> Void
+    @ObservationIgnored private var seenIDs: Set<String> = []
+    @ObservationIgnored private var reloadTask: Task<Void, Never>?
+    @ObservationIgnored private var reloadRequestID: UUID?
     @ObservationIgnored private var pageTask: Task<Void, Never>?
     @ObservationIgnored private var pageRequestID: UUID?
     @ObservationIgnored private var isTerminated = false
@@ -44,26 +45,25 @@ final class CreditsFeatureModel {
         dataSource: any CreditsDataSource,
         calendar: Calendar = .autoupdatingCurrent,
         locale: Locale = Locale(identifier: "en_US_POSIX"),
-        referenceDate: Date = .now
+        referenceDate: Date = .now,
+        onToast: @escaping @MainActor @Sendable
+            (String, MavioToastStyle) -> Void = { _, _ in }
     ) {
         self.dataSource = dataSource
         self.calendar = calendar
         self.locale = locale
         self.referenceDate = referenceDate
+        self.onToast = onToast
     }
 
     deinit {
-        initialTask?.cancel()
+        reloadTask?.cancel()
         pageTask?.cancel()
     }
 
     var canLoadMore: Bool {
-        switch paginationPhase {
-        case .ready, .failed:
-            true
-        case .unavailable, .loading, .exhausted:
-            false
-        }
+        if case .ready = paginationPhase { return true }
+        return false
     }
 
     var isLoadingMore: Bool {
@@ -73,58 +73,36 @@ final class CreditsFeatureModel {
 
     func start() {
         guard !isTerminated, initialPhase == .idle else { return }
+        beginReload()
+    }
 
-        initialPhase = .loading
-        let requestID = UUID()
-        initialRequestID = requestID
-        let dataSource = dataSource
-
-        initialTask = Task { @MainActor [weak self] in
-            do {
-                async let loadedBalance = dataSource.fetchBalance()
-                async let loadedPage = dataSource.fetchHistory(
-                    last: nil,
-                    limit: Self.pageSize
-                )
-                let result = try await (loadedBalance, loadedPage)
-                self?.applyInitial(
-                    balance: result.0,
-                    rawPage: result.1,
-                    requestID: requestID
-                )
-            } catch is CancellationError {
-                self?.finishInitialCancellation(requestID: requestID)
-            } catch {
-                self?.finishInitialFailure(requestID: requestID)
-            }
+    func refresh() async {
+        guard !isTerminated else { return }
+        if reloadTask == nil {
+            beginReload()
         }
+        await reloadTask?.value
     }
 
     func cancel() {
         isTerminated = true
-        initialRequestID = nil
-        initialTask?.cancel()
-        initialTask = nil
+        reloadRequestID = nil
+        reloadTask?.cancel()
+        reloadTask = nil
         if initialPhase == .loading {
             initialPhase = .failed
         }
 
-        if case .loading(let cursor) = paginationPhase {
-            paginationPhase = .failed(cursor: cursor)
-        }
         pageRequestID = nil
         pageTask?.cancel()
         pageTask = nil
+        if case .loading(let cursor) = paginationPhase {
+            paginationPhase = .failed(cursor: cursor)
+        }
     }
 
     func loadMore() {
-        guard !isTerminated else { return }
-
-        let cursor: UUID
-        switch paginationPhase {
-        case .ready(let readyCursor), .failed(let readyCursor):
-            cursor = readyCursor
-        case .unavailable, .loading, .exhausted:
+        guard !isTerminated, case .ready(let cursor) = paginationPhase else {
             return
         }
 
@@ -158,86 +136,99 @@ final class CreditsFeatureModel {
         }
     }
 
-    private func applyInitial(
-        balance: Int64,
+    private func beginReload() {
+        pageRequestID = nil
+        pageTask?.cancel()
+        pageTask = nil
+        paginationPhase = .unavailable
+        initialPhase = .loading
+
+        let requestID = UUID()
+        reloadRequestID = requestID
+        let dataSource = dataSource
+        reloadTask = Task { @MainActor [weak self] in
+            do {
+                let page = try await dataSource.fetchHistory(
+                    last: nil,
+                    limit: Self.pageSize
+                )
+                self?.applyReload(rawPage: page, requestID: requestID)
+            } catch is CancellationError {
+                self?.finishReloadCancellation(requestID: requestID)
+            } catch {
+                self?.finishReloadFailure(requestID: requestID)
+            }
+        }
+    }
+
+    private func applyReload(
         rawPage: [CreditsHistoryRecord],
         requestID: UUID
     ) {
-        guard
-            initialRequestID == requestID,
-            !Task.isCancelled
-        else {
-            return
-        }
+        guard reloadRequestID == requestID, !Task.isCancelled else { return }
 
         let uniquePage = Self.unique(rawPage, excluding: [])
-        self.balance = balance
         records = uniquePage
         seenIDs = Set(uniquePage.map(\.id))
         sections = makeSections(from: uniquePage)
         initialPhase = .loaded
-
-        if rawPage.count < Self.pageSize {
-            paginationPhase = .exhausted
-        } else if let cursor = rawPage.last?.id {
-            paginationPhase = .ready(cursor: cursor)
-        } else {
-            paginationPhase = .exhausted
-        }
-
-        initialRequestID = nil
-        initialTask = nil
+        paginationPhase = Self.nextPhase(
+            rawPage: rawPage,
+            requestedCursor: nil
+        )
+        reloadRequestID = nil
+        reloadTask = nil
     }
 
-    private func finishInitialFailure(requestID: UUID) {
-        guard initialRequestID == requestID else { return }
+    private func finishReloadFailure(requestID: UUID) {
+        guard reloadRequestID == requestID else { return }
         initialPhase = .failed
         paginationPhase = .unavailable
-        initialRequestID = nil
-        initialTask = nil
+        reloadRequestID = nil
+        reloadTask = nil
+        onToast("Unable to load credit history.", .warning)
     }
 
-    private func finishInitialCancellation(requestID: UUID) {
-        guard initialRequestID == requestID else { return }
+    private func finishReloadCancellation(requestID: UUID) {
+        guard reloadRequestID == requestID else { return }
         initialPhase = .failed
-        initialRequestID = nil
-        initialTask = nil
+        paginationPhase = .unavailable
+        reloadRequestID = nil
+        reloadTask = nil
     }
 
     private func applyPage(
         rawPage: [CreditsHistoryRecord],
-        requestedCursor: UUID,
+        requestedCursor: String,
         requestID: UUID
     ) {
-        guard
-            pageRequestID == requestID,
-            !Task.isCancelled
-        else {
-            return
-        }
+        guard pageRequestID == requestID, !Task.isCancelled else { return }
 
         let uniquePage = Self.unique(rawPage, excluding: seenIDs)
         records.append(contentsOf: uniquePage)
         seenIDs.formUnion(uniquePage.map(\.id))
         sections = makeSections(from: records)
-
-        if rawPage.count < Self.pageSize {
-            paginationPhase = .exhausted
-        } else if
-            let nextCursor = rawPage.last?.id,
-            nextCursor != requestedCursor
-        {
-            paginationPhase = .ready(cursor: nextCursor)
-        } else {
-            paginationPhase = .exhausted
-        }
-
+        paginationPhase = Self.nextPhase(
+            rawPage: rawPage,
+            requestedCursor: requestedCursor
+        )
         pageRequestID = nil
         pageTask = nil
     }
 
     private func finishPageFailure(
-        cursor: UUID,
+        cursor: String,
+        requestID: UUID
+    ) {
+        guard pageRequestID == requestID else { return }
+        paginationPhase = .failed(cursor: cursor)
+        pageRequestID = nil
+        pageTask = nil
+        onToast("Unable to load more credit history.", .warning)
+    }
+
+    private func finishPageCancellation(
+        cursor: String,
         requestID: UUID
     ) {
         guard pageRequestID == requestID else { return }
@@ -246,11 +237,16 @@ final class CreditsFeatureModel {
         pageTask = nil
     }
 
-    private func finishPageCancellation(
-        cursor: UUID,
-        requestID: UUID
-    ) {
-        finishPageFailure(cursor: cursor, requestID: requestID)
+    private static func nextPhase(
+        rawPage: [CreditsHistoryRecord],
+        requestedCursor: String?
+    ) -> PaginationPhase {
+        guard rawPage.count == pageSize,
+              let cursor = rawPage.last?.id,
+              cursor != requestedCursor else {
+            return .exhausted
+        }
+        return .ready(cursor: cursor)
     }
 
     private func makeSections(
@@ -291,7 +287,7 @@ final class CreditsFeatureModel {
 
     private static func unique(
         _ records: [CreditsHistoryRecord],
-        excluding existingIDs: Set<UUID>
+        excluding existingIDs: Set<String>
     ) -> [CreditsHistoryRecord] {
         var seen = existingIDs
         return records.filter { seen.insert($0.id).inserted }

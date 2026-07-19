@@ -161,22 +161,49 @@ struct CreditsView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var sessionState: AppSessionViewState
     @State private var model: CreditsFeatureModel
 
     @MainActor
     init() {
+        self.init(sessionState: AppSessionViewState())
+    }
+
+    @MainActor
+    init(sessionState: AppSessionViewState) {
         let calendar = Calendar.autoupdatingCurrent
-        let source = CreditsDesignMockDataSource(calendar: calendar)
+        _sessionState = ObservedObject(wrappedValue: sessionState)
         _model = State(initialValue: CreditsFeatureModel(
-            dataSource: source,
+            dataSource: MavioCreditsDataSource(),
             calendar: calendar,
-            referenceDate: source.referenceDate
+            onToast: { [weak sessionState] text, style in
+                sessionState?.presentToast(text: text, style: style)
+            }
         ))
     }
 
     @MainActor
     init(model: CreditsFeatureModel) {
+        self.init(sessionState: AppSessionViewState(), model: model)
+    }
+
+    @MainActor
+    init(
+        sessionState: AppSessionViewState,
+        model: CreditsFeatureModel
+    ) {
+        _sessionState = ObservedObject(wrappedValue: sessionState)
         _model = State(initialValue: model)
+    }
+
+    @MainActor
+    static func reload(
+        refreshProfile: @escaping @MainActor () async -> Void,
+        refreshHistory: @escaping @MainActor () async -> Void
+    ) async {
+        async let profile: Void = refreshProfile()
+        async let history: Void = refreshHistory()
+        _ = await (profile, history)
     }
 
     var body: some View {
@@ -190,12 +217,24 @@ struct CreditsView: View {
             ) {
                 scrollContent
             }
+            .refreshable { await reload() }
         }
         .background(MavioUI.Colors.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .preferredColorScheme(.dark)
-        .task { model.start() }
+        .task { await reload() }
         .onDisappear { model.cancel() }
+    }
+
+    private func reload() async {
+        await Self.reload(
+            refreshProfile: {
+                _ = await sessionState.refreshCurrentUser(feedback: .profile)
+            },
+            refreshHistory: {
+                await model.refresh()
+            }
+        )
     }
 
     private var navigationBar: some View {
@@ -281,7 +320,7 @@ private extension CreditsView {
                     height: Metrics.balanceIconSize
                 )
 
-            Text(String(model.balance))
+            Text(String(sessionState.currentUser.creditBalance))
                 .font(Metrics.balanceFont.font)
                 .foregroundStyle(MavioUI.Colors.primary)
                 .tracking(Metrics.letterSpacing)

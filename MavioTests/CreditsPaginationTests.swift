@@ -146,7 +146,7 @@ final class CreditsPaginationTests: XCTestCase {
     }
 
     @MainActor
-    func testPaginatedScrollViewHostsWithoutARefreshSurface() {
+    func testPaginatedScrollViewHostsWithOnlyItsPaginationSurface() {
         let view = PaginatedScrollView(
             canLoadMore: true,
             isLoadingMore: false,
@@ -158,7 +158,7 @@ final class CreditsPaginationTests: XCTestCase {
         XCTAssertNotNil(UIHostingController(rootView: view).view)
     }
 
-    func testSourceWiresGeometryCallbackAndExcludesRefresh() throws {
+    func testPaginationSourceWiresOnlySpinnerAndNoRetryOrErrorFooter() throws {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -180,5 +180,7 @@ final class CreditsPaginationTests: XCTestCase {
             ".tint(MavioUI.Colors.textSecondary)"
         ))
         XCTAssertFalse(source.contains(".refreshable"))
+        XCTAssertFalse(source.contains("Retry"))
+        XCTAssertFalse(source.contains("Unable to load"))
     }
 }
