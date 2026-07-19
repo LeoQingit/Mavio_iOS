@@ -291,6 +291,43 @@ final class AppSessionViewStateTests: XCTestCase {
     }
 
     @MainActor
+    func testCompetingSessionStateRestoreCannotLeaveVisibleStateOnPlaceholder() async throws {
+        let userCore = restoredUserCore()
+        let visibleLoad = CurrentUserLoadProbe()
+        let visibleState = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { try await visibleLoad.load() }
+        )
+        await visibleState.waitForBootstrapForTesting()
+        await visibleLoad.waitForInvocationCount(1)
+
+        let competingLoad = CurrentUserLoadProbe()
+        let competingState = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { try await competingLoad.load() }
+        )
+        await competingState.waitForBootstrapForTesting()
+        await competingLoad.waitForInvocationCount(1)
+
+        let currentUser = userView(
+            id: "real-user",
+            username: "alice",
+            balance: 60
+        )
+        await visibleLoad.succeed(with: currentUser)
+        await visibleLoad.waitForInvocationCount(2)
+        await competingLoad.succeed(with: currentUser)
+        await competingState.waitForCurrentUserRefreshForTesting()
+        await visibleLoad.succeed(with: currentUser)
+        await visibleState.waitForCurrentUserRefreshForTesting()
+
+        XCTAssertEqual(visibleState.snapshot?.id, "real-user")
+        XCTAssertEqual(visibleState.currentUser.username, "@alice")
+        XCTAssertEqual(visibleState.currentUser.creditBalance, 60)
+        withExtendedLifetime(competingState) {}
+    }
+
+    @MainActor
     func testStaleCurrentUserResponseCannotPublishIntoNewLifecycle() async throws {
         let userCore = restoredUserCore()
         let probe = CurrentUserLoadProbe()
@@ -303,11 +340,15 @@ final class AppSessionViewStateTests: XCTestCase {
 
         _ = try await userCore.restoreCredential()
         await probe.succeed(with: userView(id: "stale-user"))
-        await state.waitForCurrentUserRefreshForTesting()
+        await probe.waitForInvocationCount(2)
 
         XCTAssertNil(state.snapshot)
+        await probe.succeed(with: userView(id: "fresh-user"))
+        await state.waitForCurrentUserRefreshForTesting()
+
+        XCTAssertEqual(state.snapshot?.id, "fresh-user")
         let identity = await userCore.currentIdentity()
-        XCTAssertNil(identity)
+        XCTAssertEqual(identity?.userID, "fresh-user")
     }
 
     @MainActor

@@ -207,6 +207,16 @@ final class AppSessionViewState: ObservableObject {
     func refreshCurrentUser(
         feedback: CurrentUserFailureFeedback = .profile
     ) async -> Bool {
+        await refreshCurrentUser(
+            feedback: feedback,
+            retriesLifecycleAdvance: true
+        )
+    }
+
+    private func refreshCurrentUser(
+        feedback: CurrentUserFailureFeedback,
+        retriesLifecycleAdvance: Bool
+    ) async -> Bool {
         guard !accountWorkIsFrozen,
               (displayState == .networkWiring || isHoldingRegistrationSuccess),
               let lifecycleGeneration = activeAccountLifecycleGeneration else {
@@ -262,6 +272,19 @@ final class AppSessionViewState: ObservableObject {
 
         let outcome = await task.value
         applyRefreshOutcome(outcome, flightID: flightID)
+        if case .stale = outcome,
+           retriesLifecycleAdvance,
+           !accountWorkIsFrozen,
+           displayState == .networkWiring || isHoldingRegistrationSuccess,
+           let currentLifecycleGeneration = await userCore
+               .authenticatedAccountLifecycleGeneration(),
+           currentLifecycleGeneration != lifecycleGeneration {
+            activeAccountLifecycleGeneration = currentLifecycleGeneration
+            return await refreshCurrentUser(
+                feedback: feedback,
+                retriesLifecycleAdvance: false
+            )
+        }
         return outcome.succeeded
     }
 
