@@ -408,6 +408,7 @@ git commit -m "feat: add verification-based password reset"
 - Create: `Mavio/App/AppleAuthorizationAdapter.swift`
 - Create: `Mavio/Mavio.entitlements`
 - Modify: `Mavio/App/AuthenticationFlowModel.swift`
+- Modify: `Mavio/App/ContentView.swift`
 - Modify: `Mavio/App/LoginRegistrationView.swift`
 - Modify: `Mavio/App/AuthenticationSupport.swift`
 - Modify: `MavioTests/AuthenticationFlowModelTests.swift`
@@ -454,7 +455,8 @@ xcodebuild build -quiet -project Mavio.xcodeproj -scheme Mavio \
 ```bash
 git add Mavio/App/AppleAuthorizationAdapter.swift Mavio/Mavio.entitlements \
   Mavio/App/AuthenticationFlowModel.swift Mavio/App/AuthenticationSupport.swift \
-  Mavio/App/LoginRegistrationView.swift MavioTests/AuthenticationFlowModelTests.swift \
+  Mavio/App/ContentView.swift Mavio/App/LoginRegistrationView.swift \
+  MavioTests/AuthenticationFlowModelTests.swift \
   MavioTests/AuthenticationViewTests.swift MavioTests/MavioUITests.swift \
   Mavio.xcodeproj/project.pbxproj
 git commit -m "feat: add combined Apple account entry"
