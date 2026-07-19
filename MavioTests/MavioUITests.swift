@@ -1188,7 +1188,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(HomeView.Metrics.tabBarBottomPadding, 56)
     }
 
-    func testHomeCopyMatchesDesignSpec() {
+    func testHomeCopyMatchesDesignSpec() throws {
         XCTAssertEqual(HomeView.Copy.beta, "Beta v1.0")
         XCTAssertEqual(HomeView.Copy.title, "Skip the dead time\nReview every clip faster")
         XCTAssertEqual(HomeView.Copy.taglinePrefix, "Volosophy Rally Clipping")
@@ -1202,6 +1202,10 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(HomeView.Copy.sessionsTitle, "Your Sessions")
         XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.contactUs))
         XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.joinCommunity))
+        XCTAssertEqual(HomeView.Copy.contactURL, URL(string: "https://volosophy.ai/contact"))
+
+        let source = try source(at: "Mavio/App/HomeView.swift")
+        XCTAssertTrue(source.contains("text[range].link = Copy.contactURL"))
     }
 
     func testHomeSessionStatusCopyMatchesStateTable() {

@@ -83,6 +83,7 @@ struct HomeView: View {
         static let sessionsTitle = "Your Sessions"
         static let footer = "V0.1 • Some clips may be missed or trimmed imperfectly - we are still refining our algorithms. Contact us or join our community to help shape the future of Volosophy."
         static let contactUs = "Contact us"
+        static let contactURL = URL(string: "https://volosophy.ai/contact")!
         static let joinCommunity = "join our community"
     }
 
@@ -341,6 +342,10 @@ struct HomeView: View {
                 text[range].foregroundColor = MavioUI.Colors.primary
                 text[range].underlineStyle = Text.LineStyle(pattern: .solid, color: MavioUI.Colors.primary)
             }
+        }
+
+        if let range = text.range(of: Copy.contactUs) {
+            text[range].link = Copy.contactURL
         }
 
         return text
