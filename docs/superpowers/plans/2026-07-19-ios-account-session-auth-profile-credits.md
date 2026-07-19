@@ -691,11 +691,14 @@ git commit -m "feat: present foreground credit notices"
 
 - Modify: `Mavio/Networking/AppAuthSessionCoordinator.swift`
 - Modify: `Mavio/Networking/NetworkClient.swift`
+- Modify: `Mavio/Domain/UserCore.swift`
 - Modify: `Mavio/App/AppSessionViewState.swift`
 - Modify: `Mavio/App/AuthenticationFlowModel.swift`
 - Modify: `Mavio/App/MainTabView.swift`
 - Modify: `Mavio/Features/Analysis/AnalysisSessionCoordinator.swift`
 - Create/Modify: `MavioTests/AccountLifecycleTests.swift`
+- Modify: `MavioTests/UserCoreAccountStateTests.swift`
+- Modify: `MavioTests/AppSessionViewStateTests.swift`
 - Modify: `MavioTests/NetworkWiringTests.swift`
 - Modify: `MavioTests/AnalysisSessionCoordinatorTests.swift`
 
