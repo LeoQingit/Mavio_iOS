@@ -45,18 +45,53 @@ struct CurrentUserPresentation: Equatable, Sendable {
     let clips: Int
     let reviewSavedSeconds: TimeInterval
 
-    init(snapshot: CurrentUserSnapshot) {
+    var inviteCopyValue: String? { inviteCode.isEmpty ? nil : inviteCode }
+    var balanceText: String { String(creditBalance) }
+    var reviewSavedText: String { Self.reviewSavedText(seconds: reviewSavedSeconds) }
+
+    init(
+        snapshot: CurrentUserSnapshot,
+        sessions: [AnalysisSession] = [],
+        identity: UserSessionIdentity? = nil
+    ) {
         let trimmedUsername = snapshot.username.drop(while: { $0 == "@" })
+        let ownedSessions: [AnalysisSession]
+        if let identity, identity.userID == snapshot.id {
+            ownedSessions = sessions.filter { $0.ownerUserID == identity.userID }
+        } else {
+            ownedSessions = []
+        }
         self.init(
             avatarAssetName: Self.defaultAvatarAssetName,
-            avatarURL: snapshot.avatar.flatMap(URL.init(string:)),
+            avatarURL: Self.webAvatarURL(snapshot.avatar),
             username: "@\(trimmedUsername)",
             inviteCode: snapshot.inviteCode,
             creditBalance: snapshot.creditBalance,
-            sessions: 0,
-            clips: 0,
-            reviewSavedSeconds: 0
+            sessions: ownedSessions.count,
+            clips: ownedSessions.reduce(0) { $0 + $1.clips.count },
+            reviewSavedSeconds: ownedSessions.reduce(0) {
+                $0 + $1.originalDuration.cmTime.seconds * $1.reviewReductionFraction
+            }
         )
+    }
+
+    static func reviewSavedText(seconds: TimeInterval) -> String {
+        let hours = max(seconds, 0) / 3_600
+        let rounded = (hours * 10).rounded() / 10
+        if rounded.rounded() == rounded {
+            return "\(Int(rounded))h"
+        }
+        return String(format: "%.1fh", locale: Locale(identifier: "en_US_POSIX"), rounded)
+    }
+
+    private static func webAvatarURL(_ value: String?) -> URL? {
+        guard let value,
+              let url = URL(string: value),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.host != nil else {
+            return nil
+        }
+        return url
     }
 
     private init(

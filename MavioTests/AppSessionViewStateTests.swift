@@ -212,8 +212,10 @@ final class AppSessionViewStateTests: XCTestCase {
         XCTAssertEqual(state.snapshot?.id, "real-user")
         XCTAssertEqual(state.currentUser.username, "@alice")
         XCTAssertEqual(state.currentUser.creditBalance, 42)
+        XCTAssertEqual(state.accountPresentation(sessions: []).creditBalance, 42)
         let identity = await userCore.currentIdentity()
         XCTAssertEqual(identity?.userID, "real-user")
+        XCTAssertEqual(state.currentIdentity, identity)
     }
 
     @MainActor
@@ -439,6 +441,7 @@ final class AppSessionViewStateTests: XCTestCase {
         XCTAssertEqual(state.displayState, .loginRequired)
         XCTAssertEqual(state.toast?.text, "Your session has expired. Please log in again.")
         XCTAssertNil(state.snapshot)
+        XCTAssertNil(state.currentIdentity)
     }
 
     @MainActor

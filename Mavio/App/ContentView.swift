@@ -57,7 +57,10 @@ struct ContentView: View {
                 case .loginRequired:
                     authenticationView
                 case .networkWiring:
-                    MainTabView(onLogout: sessionState.authenticationFlowExited)
+                    MainTabView(
+                        sessionState: sessionState,
+                        onLogout: sessionState.authenticationFlowExited
+                    )
                 }
             }
 

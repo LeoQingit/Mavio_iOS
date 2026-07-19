@@ -33,12 +33,14 @@ struct MainTabView: View {
     }
 
     @State private var selectedTab: Tab = .home
+    @ObservedObject private var sessionState: AppSessionViewState
     @State private var coordinator = AnalysisSessionCoordinator()
     @State private var flow = HomeAnalysisFlow()
     @State private var recordingFlow = RecordingFlow()
     @State private var recordingIntegration: RecordingIntegrationController
     @State private var recordingTaskOwner = MainTabRecordingTaskOwner()
     @State private var analysisCompletionTask: Task<Void, Never>?
+    @State private var accountActionGeneration: UInt64 = 0
     @State private var profilePath: [ProfileRoute] = []
     private let onLogout: @MainActor () -> Void
 
@@ -55,7 +57,14 @@ struct MainTabView: View {
         }
     }
 
+    @MainActor
     init(onLogout: @escaping @MainActor () -> Void = {}) {
+        self.init(sessionState: AppSessionViewState(), onLogout: onLogout)
+    }
+
+    @MainActor
+    init(sessionState: AppSessionViewState, onLogout: @escaping @MainActor () -> Void = {}) {
+        _sessionState = ObservedObject(wrappedValue: sessionState)
         self.onLogout = onLogout
         let coordinator = AnalysisSessionCoordinator()
         let flow = HomeAnalysisFlow()
@@ -92,19 +101,22 @@ struct MainTabView: View {
     }
 
     var body: some View {
+        lifecycleView
+    }
+
+    private var mainContent: some View {
         ZStack {
             GeometryReader { geometry in
                 ZStack(alignment: .bottom) {
                     TabView(selection: $selectedTab) {
                         NavigationStack(path: $flow.path) {
                             HomeView(
+                                sessionState: sessionState,
                                 coordinator: coordinator,
                                 flow: flow,
-                                onRecord: {
-                                    runRecordingAction {
-                                        await recordingFlow.start(source: .home)
-                                    }
-                                }
+                                onUpload: startUpload,
+                                onRecord: startHomeRecording,
+                                onOpenSession: openSession
                             )
                             .navigationDestination(for: HomeRoute.self) { route in
                                 switch route {
@@ -132,12 +144,9 @@ struct MainTabView: View {
 
                         NavigationStack(path: $profilePath) {
                             ProfileRootView(
+                                sessionState: sessionState,
                                 coordinator: coordinator,
-                                onRecordingTips: {
-                                    runRecordingAction {
-                                        await recordingFlow.start(source: .profile)
-                                    }
-                                },
+                                onRecordingTips: startProfileRecording,
                                 onLogout: onLogout
                             )
                             .navigationDestination(for: ProfileRoute.self) { route in
@@ -181,12 +190,18 @@ struct MainTabView: View {
                     .zIndex(2)
             }
         }
+    }
+
+    private var sessionObservedView: some View {
+        mainContent
         .animation(
             .easeInOut(duration: MavioToastMotion.fadeDuration),
             value: recordingIntegration.presentedToast
         )
         .task {
-            await coordinator.reload()
+            if sessionState.currentIdentity != nil {
+                await coordinator.reload()
+            }
             await MainTabRecordingPresentationAction.perform(
                 coordinator: coordinator,
                 flow: flow,
@@ -194,9 +209,11 @@ struct MainTabView: View {
             )
             #if DEBUG
             if let rawID = ProcessInfo.processInfo.environment["MAVIO_DEBUG_CLIPS_SESSION_ID"],
-               let sessionID = UUID(uuidString: rawID),
-               coordinator.session(id: sessionID) != nil {
-                flow.showClips(sessionID)
+               let sessionID = UUID(uuidString: rawID) {
+                runOwnedAction(tab: .home, homePath: flow.path) {
+                    guard coordinator.session(id: sessionID) != nil else { return }
+                    flow.showClips(sessionID)
+                }
             }
             #endif
         }
@@ -223,12 +240,24 @@ struct MainTabView: View {
             }
         }
         .onChange(of: flow.path) { previous, current in
+            accountActionGeneration &+= 1
             handleRouteTransition(from: previous, to: current)
             updateSupportedOrientation()
         }
         .onChange(of: selectedTab) {
+            accountActionGeneration &+= 1
             updateSupportedOrientation()
         }
+        .onChange(of: sessionState.currentIdentity) { previous, current in
+            currentIdentityChanged(from: previous, to: current)
+        }
+        .onChange(of: profilePath) {
+            accountActionGeneration &+= 1
+        }
+    }
+
+    private var recordingObservedView: some View {
+        sessionObservedView
         .onChange(of: recordingFlow.route) {
             updateSupportedOrientation()
             recordingIntegration.recordingRouteChanged(recordingFlow.route)
@@ -246,6 +275,10 @@ struct MainTabView: View {
                 recordingIntegration.present(presentation)
             }
         }
+    }
+
+    private var lifecycleView: some View {
+        recordingObservedView
         .onChange(of: scenePhase) { _, phase in
             let applicationPhase = recordingApplicationPhase(phase)
             recordingIntegration.applicationPhaseChanged(applicationPhase)
@@ -266,6 +299,7 @@ struct MainTabView: View {
             analysisCompletionTask?.cancel()
             analysisCompletionTask = nil
             recordingTaskOwner.cancel()
+            accountActionGeneration &+= 1
             Task { @MainActor in await recordingIntegration.cancel() }
         }
         .alert(
@@ -333,6 +367,92 @@ struct MainTabView: View {
         _ action: @escaping @MainActor () async -> Void
     ) {
         recordingTaskOwner.run(action)
+    }
+
+    private func runOwnedAction(
+        tab: Tab,
+        homePath: [HomeRoute]? = nil,
+        profilePath: [ProfileRoute]? = nil,
+        _ action: @escaping @MainActor () async -> Void
+    ) {
+        let context = MainTabAccountActionContext(
+            generation: accountActionGeneration,
+            tab: tab,
+            homePath: homePath,
+            profilePath: profilePath
+        )
+        Task { @MainActor in
+            let identity = await sessionState.admitAccountAction {
+                context.isCurrent(
+                    generation: accountActionGeneration,
+                    selectedTab: selectedTab,
+                    homePath: flow.path,
+                    profilePath: self.profilePath
+                )
+            }
+            guard identity != nil else { return }
+            guard context.isCurrent(
+                generation: accountActionGeneration,
+                selectedTab: selectedTab,
+                homePath: flow.path,
+                profilePath: self.profilePath
+            ) else {
+                return
+            }
+            await action()
+        }
+    }
+
+    private func startUpload() {
+        runOwnedAction(tab: .home, homePath: flow.path) {
+            flow.showPicker()
+        }
+    }
+
+    private func startHomeRecording() {
+        runOwnedAction(tab: .home, homePath: flow.path) {
+            await recordingFlow.start(source: .home)
+        }
+    }
+
+    private func startProfileRecording() {
+        runOwnedAction(tab: .profile, profilePath: profilePath) {
+            await recordingFlow.start(source: .profile)
+        }
+    }
+
+    private func openSession(_ session: AnalysisSession) {
+        runOwnedAction(tab: .home, homePath: flow.path) {
+            guard coordinator.session(id: session.id) != nil else { return }
+            flow.showSession(
+                session.id,
+                state: session.state,
+                hasClips: !session.clips.isEmpty
+            )
+        }
+    }
+
+    private func currentIdentityChanged(
+        from previous: UserSessionIdentity?,
+        to current: UserSessionIdentity?
+    ) {
+        if current == nil || (previous != nil && previous != current) {
+            accountActionGeneration &+= 1
+            flow.showHome()
+            profilePath.removeAll()
+            coordinator.hidePublishedAccountState()
+        }
+        Task { @MainActor in
+            if current == nil {
+                await coordinator.identityDidDisappear()
+            } else if previous != nil, previous != current {
+                await coordinator.identityDidDisappear()
+                guard sessionState.currentIdentity == current else { return }
+                await coordinator.reload()
+            } else {
+                await coordinator.reload()
+            }
+        }
     }
 
     private func runRecordingViewAction(_ action: RecordingFlowViewAction) {
@@ -429,6 +549,25 @@ struct MainTabView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct MainTabAccountActionContext: Equatable {
+    let generation: UInt64
+    let tab: MainTabView.Tab
+    let homePath: [HomeRoute]?
+    let profilePath: [ProfileRoute]?
+
+    func isCurrent(
+        generation: UInt64,
+        selectedTab: MainTabView.Tab,
+        homePath: [HomeRoute],
+        profilePath: [ProfileRoute]
+    ) -> Bool {
+        self.generation == generation
+            && tab == selectedTab
+            && (self.homePath.map { $0 == homePath } ?? true)
+            && (self.profilePath.map { $0 == profilePath } ?? true)
     }
 }
 
@@ -581,12 +720,14 @@ enum MainTabOrientationPolicy {
 }
 
 private struct ProfileRootView: View {
+    @ObservedObject var sessionState: AppSessionViewState
     let coordinator: AnalysisSessionCoordinator
     let onRecordingTips: () -> Void
     let onLogout: @MainActor () -> Void
 
     var body: some View {
         ProfileView(
+            sessionState: sessionState,
             coordinator: coordinator,
             onRecordingTips: onRecordingTips,
             onLogout: onLogout
@@ -595,6 +736,7 @@ private struct ProfileRootView: View {
 }
 
 struct ProfileView: View {
+    @ObservedObject private var sessionState: AppSessionViewState
     private let coordinator: AnalysisSessionCoordinator
     private let onRecordingTips: () -> Void
     private let onLogout: @MainActor () -> Void
@@ -602,10 +744,12 @@ struct ProfileView: View {
 
     @MainActor
     init(
+        sessionState: AppSessionViewState,
         coordinator: AnalysisSessionCoordinator,
         onRecordingTips: @escaping () -> Void = {},
         onLogout: @escaping @MainActor () -> Void = {}
     ) {
+        _sessionState = ObservedObject(wrappedValue: sessionState)
         self.coordinator = coordinator
         self.onRecordingTips = onRecordingTips
         self.onLogout = onLogout
@@ -616,6 +760,8 @@ struct ProfileView: View {
         onRecordingTips: @escaping () -> Void = {},
         onLogout: @escaping @MainActor () -> Void = {}
     ) {
+        let sessionState = AppSessionViewState()
+        _sessionState = ObservedObject(wrappedValue: sessionState)
         coordinator = AnalysisSessionCoordinator()
         self.onRecordingTips = onRecordingTips
         self.onLogout = onLogout
@@ -680,20 +826,19 @@ struct ProfileView: View {
         static let tabBarBottomPadding: CGFloat = 56
     }
 
+    private var account: CurrentUserPresentation {
+        sessionState.accountPresentation(sessions: coordinator.sessions)
+    }
+
     enum Copy {
-        static let avatarInitial = "V"
-        static let username = "@Volosophy"
         static let betaMember = "Beta Member"
-        static let sessionsValue = "18"
+        static let avatarAccessibility = "Profile avatar"
+        static let copyInviteAccessibility = "Copy invite code"
         static let sessionsLabel = "Sessions"
-        static let clipsValue = "642"
         static let clipsLabel = "Clips made"
-        static let reviewValue = "11.6h"
         static let reviewLabel = "Review saved"
         static let creditsTitle = "Your Credits"
-        static let creditsValue = "8512"
         static let inviteLabel = "INVITE CODE"
-        static let inviteCode = "K27P2M"
         static let copy = "Copy"
         static let creditsDescription = "Earn 100 credits for every friend who joins with your code."
         static let highlightedCreditsText = "100 credits"
@@ -738,22 +883,19 @@ struct ProfileView: View {
         HStack(spacing: Metrics.headerTextLeadingPadding) {
             ZStack {
                 Circle()
-                    .stroke(Color(red: 216 / 255, green: 255 / 255, blue: 61 / 255).opacity(0.2), lineWidth: Metrics.avatarStrokeWidth)
+                    .stroke(
+                        MavioUI.Colors.primary.opacity(0.2),
+                        lineWidth: Metrics.avatarStrokeWidth
+                    )
                     .frame(width: Metrics.avatarOuterSize, height: Metrics.avatarOuterSize)
 
-                Circle()
-                    .fill(Color(red: 216 / 255, green: 255 / 255, blue: 61 / 255))
-                    .frame(width: Metrics.avatarInnerSize, height: Metrics.avatarInnerSize)
-
-                Text(Copy.avatarInitial)
-                    .font(MavioUI.Typography.inter(24, weight: .semibold))
-                    .foregroundStyle(MavioUI.Colors.buttonText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                avatar
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Copy.avatarAccessibility)
 
             VStack(alignment: .leading, spacing: Metrics.headerTextVerticalSpacing) {
-                Text(Copy.username)
+                Text(account.username)
                     .font(MavioUI.Typography.inter(MavioUI.Typography.Size.body, weight: .medium))
                     .foregroundStyle(MavioUI.Colors.textPrimary)
                     .lineLimit(1)
@@ -782,15 +924,15 @@ struct ProfileView: View {
 
     private var statsCard: some View {
         HStack(spacing: 0) {
-            statColumn(value: Copy.sessionsValue, label: Copy.sessionsLabel)
+            statColumn(value: String(account.sessions), label: Copy.sessionsLabel)
 
             statsDivider
 
-            statColumn(value: Copy.clipsValue, label: Copy.clipsLabel)
+            statColumn(value: String(account.clips), label: Copy.clipsLabel)
 
             statsDivider
 
-            statColumn(value: Copy.reviewValue, label: Copy.reviewLabel)
+            statColumn(value: account.reviewSavedText, label: Copy.reviewLabel)
         }
         .frame(maxWidth: .infinity)
         .frame(height: Metrics.statsCardHeight)
@@ -875,7 +1017,7 @@ struct ProfileView: View {
                             height: Metrics.creditsSparklesIconSize
                         )
 
-                    Text(Copy.creditsValue)
+                    Text(account.balanceText)
                         .font(MavioUI.Typography.sansation(
                             24,
                             weight: .bold
@@ -938,7 +1080,7 @@ struct ProfileView: View {
                         .frame(height: 13)
                 }
 
-                Text(Copy.inviteCode)
+                Text(account.inviteCode)
                     .font(MavioUI.Typography.sansation(16, weight: .bold))
                     .foregroundStyle(MavioUI.Colors.textPrimary)
                     .lineLimit(1)
@@ -950,37 +1092,64 @@ struct ProfileView: View {
 
             Spacer(minLength: 0)
 
-            Button {
-                UIPasteboard.general.string = Copy.inviteCode
-            } label: {
-                HStack(spacing: Metrics.inviteButtonIconTextSpacing) {
-                    Image(MavioUI.Assets.iconCopy)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: Metrics.inviteButtonIconSize, height: Metrics.inviteButtonIconSize)
+            if let inviteCode = account.inviteCopyValue {
+                Button {
+                    UIPasteboard.general.string = inviteCode
+                } label: {
+                    HStack(spacing: Metrics.inviteButtonIconTextSpacing) {
+                        Image(MavioUI.Assets.iconCopy)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: Metrics.inviteButtonIconSize, height: Metrics.inviteButtonIconSize)
 
-                    Text(Copy.copy)
-                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption, weight: .semibold))
-                        .foregroundStyle(MavioUI.Colors.buttonText)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(height: 15)
+                        Text(Copy.copy)
+                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption, weight: .semibold))
+                            .foregroundStyle(MavioUI.Colors.buttonText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(height: 15)
+                    }
+                    .frame(width: Metrics.inviteButtonWidth, height: Metrics.inviteButtonHeight)
+                    .background {
+                        RoundedRectangle(cornerRadius: Metrics.inviteButtonCornerRadius)
+                            .fill(MavioUI.Colors.primary)
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: Metrics.inviteButtonCornerRadius))
                 }
-                .frame(width: Metrics.inviteButtonWidth, height: Metrics.inviteButtonHeight)
-                .background {
-                    RoundedRectangle(cornerRadius: Metrics.inviteButtonCornerRadius)
-                        .fill(MavioUI.Colors.primary)
-                }
-                .contentShape(RoundedRectangle(cornerRadius: Metrics.inviteButtonCornerRadius))
+                .buttonStyle(.plain)
+                .accessibilityLabel(Copy.copyInviteAccessibility)
+                .padding(.trailing, Metrics.inviteButtonTrailingPadding)
             }
-            .buttonStyle(.plain)
-            .padding(.trailing, Metrics.inviteButtonTrailingPadding)
         }
         .frame(maxWidth: .infinity)
         .frame(height: Metrics.inviteCardHeight)
         .background {
             RoundedRectangle(cornerRadius: Metrics.inviteCardCornerRadius)
                 .fill(Color(red: 0.05, green: 0.05, blue: 0.06))
+        }
+    }
+
+    @ViewBuilder
+    private var avatar: some View {
+        if let url = account.avatarURL {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image):
+                    image.resizable().scaledToFill()
+                case .empty, .failure:
+                    Image(account.avatarAssetName).resizable().scaledToFill()
+                @unknown default:
+                    Image(account.avatarAssetName).resizable().scaledToFill()
+                }
+            }
+            .frame(width: Metrics.avatarInnerSize, height: Metrics.avatarInnerSize)
+            .clipShape(Circle())
+        } else {
+            Image(account.avatarAssetName)
+                .resizable()
+                .scaledToFill()
+                .frame(width: Metrics.avatarInnerSize, height: Metrics.avatarInnerSize)
+                .clipShape(Circle())
         }
     }
 

@@ -223,7 +223,6 @@ final class RecordingFlow {
                 await UserCore.shared.currentIdentity()?.userID
             },
             identityProvider: {
-                guard await UserCore.shared.currentUser() != nil else { return nil }
                 return await UserCore.shared.currentIdentity()
             },
             gateFactory: { userID in

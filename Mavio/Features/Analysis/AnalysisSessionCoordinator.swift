@@ -1102,6 +1102,14 @@ final class AnalysisSessionCoordinator {
         await task.value
     }
 
+    func identityDidDisappear() async {
+        await pauseForLogout()
+    }
+
+    func hidePublishedAccountState() {
+        clearPublishedAccountState()
+    }
+
     func deleteAccountData(userID: String) async throws {
         await schedulerCommandTask?.value
         await prepareForLogout()

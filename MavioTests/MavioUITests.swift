@@ -31,6 +31,7 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.iconTabProfile,
         MavioUI.Assets.logoVolosophyWordmark,
         MavioUI.Assets.iconSparkles,
+        MavioUI.Assets.avatarDefault,
         MavioUI.Assets.iconBetaMember,
         MavioUI.Assets.iconInfoMuted,
         MavioUI.Assets.iconCreditsSparkles,
@@ -1053,19 +1054,14 @@ final class MavioUITests: XCTestCase {
     }
 
     func testProfileCopyMatchesDesignSpec() {
-        XCTAssertEqual(ProfileView.Copy.avatarInitial, "V")
-        XCTAssertEqual(ProfileView.Copy.username, "@Volosophy")
         XCTAssertEqual(ProfileView.Copy.betaMember, "Beta Member")
-        XCTAssertEqual(ProfileView.Copy.sessionsValue, "18")
+        XCTAssertEqual(ProfileView.Copy.avatarAccessibility, "Profile avatar")
+        XCTAssertEqual(ProfileView.Copy.copyInviteAccessibility, "Copy invite code")
         XCTAssertEqual(ProfileView.Copy.sessionsLabel, "Sessions")
-        XCTAssertEqual(ProfileView.Copy.clipsValue, "642")
         XCTAssertEqual(ProfileView.Copy.clipsLabel, "Clips made")
-        XCTAssertEqual(ProfileView.Copy.reviewValue, "11.6h")
         XCTAssertEqual(ProfileView.Copy.reviewLabel, "Review saved")
         XCTAssertEqual(ProfileView.Copy.creditsTitle, "Your Credits")
-        XCTAssertEqual(ProfileView.Copy.creditsValue, "8512")
         XCTAssertEqual(ProfileView.Copy.inviteLabel, "INVITE CODE")
-        XCTAssertEqual(ProfileView.Copy.inviteCode, "K27P2M")
         XCTAssertEqual(ProfileView.Copy.copy, "Copy")
         XCTAssertEqual(ProfileView.Copy.creditsDescription, "Earn 100 credits for every friend who joins with your code.")
         XCTAssertEqual(ProfileView.Copy.highlightedCreditsText, "100 credits")
@@ -1114,7 +1110,6 @@ final class MavioUITests: XCTestCase {
 
     func testHomeCopyMatchesDesignSpec() {
         XCTAssertEqual(HomeView.Copy.beta, "Beta v1.0")
-        XCTAssertEqual(HomeView.Copy.creditCount, "82")
         XCTAssertEqual(HomeView.Copy.title, "Skip the dead time\nReview every clip faster")
         XCTAssertEqual(HomeView.Copy.taglinePrefix, "Volosophy Rally Clipping")
         XCTAssertEqual(HomeView.Copy.taglineHighlight, "Free Forever")

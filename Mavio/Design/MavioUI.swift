@@ -39,6 +39,7 @@ enum MavioUI {
         static let logoVolosophyWordmark = "logo_volosophy_wordmark"
         static let iconSparkles = "icon_sparkles"
         static let iconBetaMember = "icon_beta_member"
+        static let avatarDefault = "avatar_default"
         static let iconInfoMuted = "icon_info_muted"
         static let iconCreditsSparkles = "icon_credits_sparkles"
         static let creditBalanceSparkles = "icon_credit_balance_sparkles"

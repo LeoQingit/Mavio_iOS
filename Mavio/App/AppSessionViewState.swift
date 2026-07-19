@@ -13,6 +13,14 @@ final class AppSessionViewState: ObservableObject {
         case profile
         case accountAdmission
         case silent
+
+        fileprivate var priority: Int {
+            switch self {
+            case .accountAdmission: 2
+            case .profile: 1
+            case .silent: 0
+            }
+        }
     }
 
     struct Toast: Equatable {
@@ -30,6 +38,7 @@ final class AppSessionViewState: ObservableObject {
     @Published private(set) var displayState: DisplayState = .loading
     @Published private(set) var snapshot: CurrentUserSnapshot?
     @Published private(set) var currentUser = CurrentUserPresentation.placeholder
+    @Published private(set) var currentIdentity: UserSessionIdentity?
     @Published private(set) var toast: Toast?
     @Published private(set) var authenticationResetGeneration: UInt64 = 0
 
@@ -42,7 +51,7 @@ final class AppSessionViewState: ObservableObject {
     }
 
     private enum RefreshOutcome {
-        case published(CurrentUserSnapshot)
+        case published(CurrentUserSnapshot, UserSessionIdentity)
         case transientFailure
         case terminalInvalidation
         case stale
@@ -140,6 +149,9 @@ final class AppSessionViewState: ObservableObject {
         if let activeTask = refreshTask {
             task = activeTask
             flightID = refreshFlightID
+            if feedback.priority > (refreshFailureFeedback ?? .silent).priority {
+                refreshFailureFeedback = feedback
+            }
         } else {
             refreshFlightID &+= 1
             flightID = refreshFlightID
@@ -153,7 +165,15 @@ final class AppSessionViewState: ObservableObject {
                         snapshot: nextSnapshot,
                         expectedAccountLifecycleGeneration: lifecycleGeneration
                     )
-                    return published ? .published(nextSnapshot) : .stale
+                    return published
+                        ? .published(
+                            nextSnapshot,
+                            UserSessionIdentity(
+                                userID: nextSnapshot.id,
+                                generation: lifecycleGeneration
+                            )
+                        )
+                        : .stale
                 } catch is CancellationError {
                     return .stale
                 } catch {
@@ -174,6 +194,46 @@ final class AppSessionViewState: ObservableObject {
         let outcome = await task.value
         applyRefreshOutcome(outcome, flightID: flightID)
         return outcome.succeeded
+    }
+
+    func admitAccountAction(
+        isCurrent: @escaping @MainActor () -> Bool
+    ) async -> UserSessionIdentity? {
+        guard !Task.isCancelled, isCurrent() else { return nil }
+        if let candidate = currentIdentity {
+            let authoritative = await userCore.currentIdentity()
+            guard !Task.isCancelled,
+                  isCurrent(),
+                  currentIdentity == candidate,
+                  authoritative == candidate else {
+                return nil
+            }
+            return candidate
+        }
+
+        guard await refreshCurrentUser(feedback: .accountAdmission),
+              !Task.isCancelled,
+              isCurrent(),
+              let candidate = currentIdentity else {
+            return nil
+        }
+        let authoritative = await userCore.currentIdentity()
+        guard !Task.isCancelled,
+              isCurrent(),
+              currentIdentity == candidate,
+              authoritative == candidate else {
+            return nil
+        }
+        return candidate
+    }
+
+    func accountPresentation(sessions: [AnalysisSession]) -> CurrentUserPresentation {
+        guard let snapshot else { return .placeholder }
+        return CurrentUserPresentation(
+            snapshot: snapshot,
+            sessions: sessions,
+            identity: currentIdentity
+        )
     }
 
     func presentToast(text: String, style: MavioToastStyle) {
@@ -321,9 +381,10 @@ final class AppSessionViewState: ObservableObject {
         let feedback = refreshFailureFeedback ?? .silent
         refreshFailureFeedback = nil
         switch outcome {
-        case .published(let nextSnapshot):
+        case .published(let nextSnapshot, let identity):
             snapshot = nextSnapshot
             currentUser = CurrentUserPresentation(snapshot: nextSnapshot)
+            currentIdentity = identity
         case .transientFailure:
             switch feedback {
             case .profile:
@@ -362,6 +423,7 @@ final class AppSessionViewState: ObservableObject {
         }
         snapshot = nil
         currentUser = .placeholder
+        currentIdentity = nil
         clearToast()
         displayState = .loginRequired
         terminalInvalidationHandled = reason == .terminalInvalidation

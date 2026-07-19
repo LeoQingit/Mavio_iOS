@@ -74,7 +74,6 @@ struct HomeView: View {
 
     enum Copy {
         static let beta = "Beta v1.0"
-        static let creditCount = "82"
         static let title = "Skip the dead time\nReview every clip faster"
         static let taglinePrefix = "Volosophy Rally Clipping"
         static let taglineHighlight = "Free Forever"
@@ -89,21 +88,52 @@ struct HomeView: View {
 
     let coordinator: AnalysisSessionCoordinator
     let flow: HomeAnalysisFlow
+    @ObservedObject private var sessionState: AppSessionViewState
+    let onUpload: () -> Void
     let onRecord: () -> Void
+    let onOpenSession: (AnalysisSession) -> Void
 
     @MainActor
     init(
         coordinator: AnalysisSessionCoordinator,
         flow: HomeAnalysisFlow,
-        onRecord: @escaping () -> Void = {}
+        onUpload: @escaping () -> Void = {},
+        onRecord: @escaping () -> Void = {},
+        onOpenSession: @escaping (AnalysisSession) -> Void = { _ in }
     ) {
+        self.init(
+            sessionState: AppSessionViewState(),
+            coordinator: coordinator,
+            flow: flow,
+            onUpload: onUpload,
+            onRecord: onRecord,
+            onOpenSession: onOpenSession
+        )
+    }
+
+    @MainActor
+    init(
+        sessionState: AppSessionViewState,
+        coordinator: AnalysisSessionCoordinator,
+        flow: HomeAnalysisFlow,
+        onUpload: @escaping () -> Void = {},
+        onRecord: @escaping () -> Void = {},
+        onOpenSession: @escaping (AnalysisSession) -> Void = { _ in }
+    ) {
+        _sessionState = ObservedObject(wrappedValue: sessionState)
         self.coordinator = coordinator
         self.flow = flow
+        self.onUpload = onUpload
         self.onRecord = onRecord
+        self.onOpenSession = onOpenSession
     }
 
     private var sessions: [AnalysisSession] {
         coordinator.sessions
+    }
+
+    private var account: CurrentUserPresentation {
+        sessionState.accountPresentation(sessions: sessions)
     }
 
     var body: some View {
@@ -137,7 +167,7 @@ struct HomeView: View {
                         PrimaryIconButton(
                             title: Copy.upload,
                             iconName: MavioUI.Assets.iconUploadMuted,
-                            action: flow.showPicker
+                            action: onUpload
                         )
                             .frame(height: Metrics.buttonHeight)
                             .padding(.horizontal, Metrics.horizontalPadding)
@@ -202,7 +232,7 @@ struct HomeView: View {
                             height: Metrics.creditIconSize
                         )
 
-                    Text(Copy.creditCount)
+                    Text(account.balanceText)
                         .font(MavioUI.Typography.sansation(
                             Metrics.creditFontSize
                         ))
@@ -283,7 +313,7 @@ struct HomeView: View {
                     SessionRow(
                         session: session,
                         thumbnailURL: thumbnailURL(for: session),
-                        action: { open(session) }
+                        action: { onOpenSession(session) }
                     )
                 }
             }
@@ -324,13 +354,6 @@ struct HomeView: View {
         return paths.thumbnails.appendingPathComponent(fileName)
     }
 
-    private func open(_ session: AnalysisSession) {
-        flow.showSession(
-            session.id,
-            state: session.state,
-            hasClips: !session.clips.isEmpty
-        )
-    }
 }
 
 private struct SessionRow: View {

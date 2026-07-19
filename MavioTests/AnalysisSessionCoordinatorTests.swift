@@ -6,6 +6,26 @@ import XCTest
 
 @MainActor
 final class AnalysisSessionCoordinatorTests: XCTestCase {
+    func testIdentityLossClearsPublishedSessionsWithoutDeletingAccountStore() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let session = makeSession(owner: "user-a")
+        _ = try await store.createProvisional(session)
+        let coordinator = AnalysisSessionCoordinator(store: store, userCore: userCore)
+        await coordinator.reload()
+        XCTAssertEqual(coordinator.sessions.map(\.id), [session.id])
+
+        await userCore.update(user: nil)
+        await coordinator.identityDidDisappear()
+
+        XCTAssertTrue(coordinator.sessions.isEmpty)
+        let persisted = try await store.load(id: session.id, ownerUserID: "user-a")
+        XCTAssertEqual(persisted.id, session.id)
+    }
+
     func testRestoredCredentialPlaceholderCannotSelectAnAccountDirectoryOnReload() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -499,8 +519,10 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await runner.resolve(prior.id, with: .failure)
         await finalization.succeed()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
-        for _ in 0..<500 where await runner.invocationIDs.count < 2 {
-            await Task.yield()
+        let invocationDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while await runner.invocationIDs.count < 2,
+              ContinuousClock.now < invocationDeadline {
+            try await Task.sleep(for: .milliseconds(10))
         }
 
         let invocations = await runner.invocationIDs
@@ -509,10 +531,6 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertNil(fixture.coordinator.completedSessionID)
         XCTAssertTrue(flow.path.isEmpty)
 
-        if invocations.count < 2 {
-            fixture.coordinator.leaveSession(sessionID, destination: .home)
-            await runner.waitForInvocationCount(2)
-        }
         await fixture.coordinator.pauseForLogout()
         await runner.resolve(prior.id, with: .failure)
         await fixture.coordinator.waitForAnalysisWorker(sessionID: prior.id)
