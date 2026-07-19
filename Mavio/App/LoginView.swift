@@ -39,8 +39,7 @@ struct LoginView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var email = ""
-    @State private var password = ""
+    @ObservedObject var flowModel: AuthenticationFlowModel
     @State private var isPasswordVisible = false
 
     var body: some View {
@@ -70,7 +69,7 @@ struct LoginView: View {
                         .padding(.bottom, Metrics.subtitleBottomPadding)
 
                     LoginInputField(
-                        text: $email,
+                        text: $flowModel.loginEmail,
                         placeholder: Copy.emailPlaceholder,
                         iconName: MavioUI.Assets.iconInputEmail
                     )
@@ -79,20 +78,23 @@ struct LoginView: View {
                     .padding(.horizontal, Metrics.fieldHorizontalPadding)
 
                     LoginPasswordField(
-                        password: $password,
+                        password: $flowModel.loginPassword,
                         isPasswordVisible: $isPasswordVisible
                     )
                     .padding(.top, Metrics.fieldSpacing)
                     .padding(.horizontal, Metrics.fieldHorizontalPadding)
 
-                    MavioPrimaryButton(title: Copy.login, cornerRadius: Metrics.loginButtonCornerRadius) {}
+                    MavioPrimaryButton(
+                        title: Copy.login,
+                        cornerRadius: Metrics.loginButtonCornerRadius,
+                        action: flowModel.submitLogin
+                    )
                         .frame(height: Metrics.loginButtonHeight)
                         .padding(.top, Metrics.loginButtonTopPadding)
                         .padding(.horizontal, Metrics.loginButtonHorizontalPadding)
+                        .disabled(flowModel.loginIsSubmitting)
 
-                    NavigationLink {
-                        ForgotPasswordView()
-                    } label: {
+                    Button(action: flowModel.showForgotPassword) {
                         Text(forgotPasswordText)
                             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout))
                     }
@@ -108,6 +110,7 @@ struct LoginView: View {
         }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
+        .onDisappear(perform: flowModel.loginPageDisappeared)
     }
 
     private var backButton: some View {

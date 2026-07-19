@@ -1,0 +1,147 @@
+import CryptoKit
+import Foundation
+import MavioNetwork
+
+struct AuthenticationNetworkAdapter: Sendable {
+    let beginAuthSessionCommit: @Sendable () async throws -> UInt64
+    let signIn: @Sendable (AuthPayload) async throws -> JwtDetail
+    let requestCode: @Sendable (String, CodePurpose) async throws -> Void
+    let resetPassword: @Sendable (String, String, String) async throws -> Void
+    let commitAuthSession: @Sendable (JwtDetail, UInt64) async -> Bool
+    let isAuthSessionGenerationCurrent: @Sendable (UInt64) async -> Bool
+    let revokeUncommittedSession: @Sendable (JwtDetail) async -> Void
+
+    static let live = AuthenticationNetworkAdapter(
+        beginAuthSessionCommit: {
+            try await MavioAPIClient.beginAuthSessionCommitAdmission()
+        },
+        signIn: { payload in
+            try await MavioAPIClient.send(MavioAuthAPI.signIn(payload))
+        },
+        requestCode: { email, purpose in
+            _ = try await MavioAPIClient.send(
+                MavioVerificationAPI.requestCode(email: email, purpose: purpose)
+            )
+        },
+        resetPassword: { email, code, passwordHash in
+            _ = try await MavioAPIClient.send(
+                MavioUserAPI.resetPassword(
+                    email: email,
+                    code: code,
+                    newPasswordHash: passwordHash
+                )
+            )
+        },
+        commitAuthSession: { jwt, generation in
+            await MavioAPIClient.commitAuthSession(
+                jwt,
+                expectedSessionGeneration: generation
+            )
+        },
+        isAuthSessionGenerationCurrent: { generation in
+            await UserCore.shared.sessionGeneration() == generation
+        },
+        revokeUncommittedSession: { jwt in
+            try? await MavioAPIClient.sendUncommittedSessionRevoke(jwt: jwt)
+        }
+    )
+}
+
+enum AuthenticationSupport {
+    static let unknownFailureMessage = "Something went wrong. Please try again."
+
+    static func normalizedEmail(_ email: String) -> String {
+        email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func loginValidationMessage(email: String, password: String) -> String? {
+        let email = normalizedEmail(email)
+        guard !email.isEmpty else { return "Email is required." }
+        guard !password.isEmpty else { return "Password is required." }
+        guard email.range(
+            of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#,
+            options: .regularExpression
+        ) != nil else {
+            return "Please enter a valid email."
+        }
+        return nil
+    }
+
+    static func sha256Hex(_ plaintext: String) -> String {
+        SHA256.hash(data: Data(plaintext.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func failureMessage(for error: any Error) -> String {
+        if isOffline(error) {
+            return "You appear to be offline. Please try again."
+        }
+        guard let networkError = error as? NetworkError else {
+            return unknownFailureMessage
+        }
+        switch networkError {
+        case .unauthorized:
+            return "Incorrect email or password."
+        case .backend(let backend, let statusCode, _):
+            if statusCode == 429 {
+                return rateLimitMessage(detail: backend.detail)
+            }
+            switch backend.code {
+            case "InvalidCredentials", "Unauthorized":
+                return "Incorrect email or password."
+            case "EmailTaken":
+                return "An account with this email already exists."
+            case "UsernameTaken":
+                return "This username is already taken."
+            case "InvalidVerificationCode":
+                return "The verification code is invalid."
+            default:
+                return unknownFailureMessage
+            }
+        case .httpStatus(let statusCode, _):
+            if statusCode == 401 {
+                return "Incorrect email or password."
+            }
+            if statusCode == 429 {
+                return rateLimitMessage(detail: nil)
+            }
+            return unknownFailureMessage
+        default:
+            return unknownFailureMessage
+        }
+    }
+
+    private static func rateLimitMessage(detail: JSONValue?) -> String {
+        guard let seconds = retryWaitSeconds(in: detail) else {
+            return "Too many attempts. Please try again later."
+        }
+        return "Please try again in \(seconds) seconds."
+    }
+
+    private static func retryWaitSeconds(in detail: JSONValue?) -> UInt64? {
+        guard case .object(let values) = detail else { return nil }
+        for key in ["retry_after", "retry_after_seconds", "wait_seconds", "seconds"] {
+            switch values[key] {
+            case .int(let value) where value > 0:
+                return UInt64(value)
+            case .uint(let value) where value > 0:
+                return value
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
+    private static func isOffline(_ error: any Error) -> Bool {
+        if let urlError = error as? URLError {
+            return urlError.code == .notConnectedToInternet
+                || urlError.code == .networkConnectionLost
+                || urlError.code == .internationalRoamingOff
+                || urlError.code == .dataNotAllowed
+        }
+        if case .requestFailed(let underlying) = error as? NetworkError {
+            return isOffline(underlying)
+        }
+        return false
+    }
+}

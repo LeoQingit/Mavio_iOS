@@ -14,15 +14,23 @@ struct ContentView: View {
     }
 
     @StateObject private var sessionState: AppSessionViewState
+    @StateObject private var authenticationModel: AuthenticationFlowModel
     private let onRenderedBranchChange: ((Branch) -> Void)?
 
     init(onRenderedBranchChange: ((Branch) -> Void)? = nil) {
-        _sessionState = StateObject(wrappedValue: AppSessionViewState())
+        let sessionState = AppSessionViewState()
+        _sessionState = StateObject(wrappedValue: sessionState)
+        _authenticationModel = StateObject(
+            wrappedValue: Self.makeAuthenticationModel(sessionState: sessionState)
+        )
         self.onRenderedBranchChange = onRenderedBranchChange
     }
 
     init(sessionState: AppSessionViewState, onRenderedBranchChange: ((Branch) -> Void)? = nil) {
         _sessionState = StateObject(wrappedValue: sessionState)
+        _authenticationModel = StateObject(
+            wrappedValue: Self.makeAuthenticationModel(sessionState: sessionState)
+        )
         self.onRenderedBranchChange = onRenderedBranchChange
     }
 
@@ -56,13 +64,45 @@ struct ContentView: View {
         .onChange(of: branch) { _, newBranch in
             onRenderedBranchChange?(newBranch)
         }
+        .onChange(of: sessionState.displayState) { oldState, newState in
+            if oldState != .loading, newState == .loginRequired {
+                authenticationModel.reset()
+            }
+        }
     }
 
     private var authenticationView: some View {
-        NavigationStack {
-            LoginRegistrationView(onGetStarted: sessionState.authenticationFlowCompleted)
+        NavigationStack(path: $authenticationModel.path) {
+            LoginRegistrationView(
+                onGetStarted: sessionState.authenticationFlowCompleted,
+                onSignUp: authenticationModel.showSignUp,
+                onLogin: authenticationModel.showLogin
+            )
                 .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: AuthenticationFlowModel.Route.self) { route in
+                    switch route {
+                    case .login:
+                        LoginView(flowModel: authenticationModel)
+                    case .signUp:
+                        SignUpView(onGetStarted: sessionState.authenticationFlowCompleted)
+                    case .forgotPassword:
+                        ForgotPasswordView()
+                    }
+                }
         }
+    }
+
+    private static func makeAuthenticationModel(
+        sessionState: AppSessionViewState
+    ) -> AuthenticationFlowModel {
+        AuthenticationFlowModel(
+            onToast: { text, style in
+                sessionState.presentToast(text: text, style: style)
+            },
+            onAuthenticated: {
+                sessionState.authenticationFlowCompleted()
+            }
+        )
     }
 
     static func branch(for displayState: AppSessionViewState.DisplayState) -> Branch {

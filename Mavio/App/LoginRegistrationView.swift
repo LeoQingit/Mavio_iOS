@@ -28,6 +28,8 @@ struct LoginRegistrationView: View {
     }
 
     var onGetStarted: () -> Void = {}
+    var onSignUp: () -> Void = {}
+    var onLogin: () -> Void = {}
 
     var body: some View {
         GeometryReader { geometry in
@@ -66,9 +68,7 @@ struct LoginRegistrationView: View {
                         .padding(.horizontal, Metrics.textHorizontalPadding)
                         .padding(.bottom, Metrics.subtitleBottomPadding)
 
-                    NavigationLink {
-                        SignUpView(onGetStarted: onGetStarted)
-                    } label: {
+                    Button(action: onSignUp) {
                         MavioPrimaryButtonContent(title: "Sign up")
                     }
                     .buttonStyle(.plain)
@@ -76,9 +76,7 @@ struct LoginRegistrationView: View {
                     .padding(.leading, Metrics.buttonHorizontalPadding)
                     .padding(.bottom, Metrics.signupButtonBottomPadding)
 
-                    NavigationLink {
-                        LoginView()
-                    } label: {
+                    Button(action: onLogin) {
                         LoginRegistrationButtonContent(title: "Log in", kind: .login)
                     }
                     .buttonStyle(.plain)
