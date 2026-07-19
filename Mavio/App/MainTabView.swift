@@ -165,9 +165,8 @@ struct MainTabView: View {
                                     onRecordingTips: startProfileRecording,
                                     onLogout: performLogout,
                                     onRequestDeleteAccount: {
-                                        accountDeletionConfirmation.present(
-                                            identity: sessionState.currentIdentity
-                                        )
+                                        guard let identity = sessionState.currentIdentity else { return }
+                                        accountDeletionConfirmation.present(identity: identity)
                                     }
                                 )
                                 .navigationDestination(for: ProfileRoute.self) { route in
@@ -1437,8 +1436,15 @@ struct ProfileView: View {
     }
 
     private var deleteAccountButton: some View {
-        Button(role: .destructive) {
-            guard !sessionState.isDeletingAccount, !sessionState.isLoggingOut else { return }
+        let canRequestAccountDeletion = Self.canRequestAccountDeletion(
+            identity: sessionState.currentIdentity,
+            isDeletingAccount: sessionState.isDeletingAccount,
+            isLoggingOut: sessionState.isLoggingOut,
+            isLocallyLoggingOut: isLoggingOut
+        )
+
+        return Button(role: .destructive) {
+            guard canRequestAccountDeletion else { return }
             onRequestDeleteAccount()
         } label: {
             Text(Copy.deleteAccount)
@@ -1455,7 +1461,17 @@ struct ProfileView: View {
                 )
         }
         .buttonStyle(.plain)
-        .disabled(sessionState.isDeletingAccount || sessionState.isLoggingOut || isLoggingOut)
+        .opacity(canRequestAccountDeletion ? 1 : 0.5)
+        .disabled(!canRequestAccountDeletion)
+    }
+
+    static func canRequestAccountDeletion(
+        identity: UserSessionIdentity?,
+        isDeletingAccount: Bool,
+        isLoggingOut: Bool,
+        isLocallyLoggingOut: Bool
+    ) -> Bool {
+        identity != nil && !isDeletingAccount && !isLoggingOut && !isLocallyLoggingOut
     }
 }
 

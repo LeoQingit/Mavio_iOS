@@ -1318,6 +1318,51 @@ final class MavioUITests: XCTestCase {
     }
 
     @MainActor
+    func testAccountDeletionConfirmationHidesTabBar() {
+        XCTAssertFalse(MainTabAccountDeletionConfirmation.shouldShowTabBar(
+            selectedTab: .profile,
+            homePathIsEmpty: true,
+            profilePathIsEmpty: true,
+            isPresented: true
+        ))
+    }
+
+    func testAccountDeletionEligibilityRequiresIdentityAndNoAccountActionsInProgress() {
+        let identity = UserSessionIdentity(userID: "account", generation: 1)
+
+        XCTAssertFalse(ProfileView.canRequestAccountDeletion(
+            identity: nil,
+            isDeletingAccount: false,
+            isLoggingOut: false,
+            isLocallyLoggingOut: false
+        ))
+        XCTAssertTrue(ProfileView.canRequestAccountDeletion(
+            identity: identity,
+            isDeletingAccount: false,
+            isLoggingOut: false,
+            isLocallyLoggingOut: false
+        ))
+        XCTAssertFalse(ProfileView.canRequestAccountDeletion(
+            identity: identity,
+            isDeletingAccount: true,
+            isLoggingOut: false,
+            isLocallyLoggingOut: false
+        ))
+        XCTAssertFalse(ProfileView.canRequestAccountDeletion(
+            identity: identity,
+            isDeletingAccount: false,
+            isLoggingOut: true,
+            isLocallyLoggingOut: false
+        ))
+        XCTAssertFalse(ProfileView.canRequestAccountDeletion(
+            identity: identity,
+            isDeletingAccount: false,
+            isLoggingOut: false,
+            isLocallyLoggingOut: true
+        ))
+    }
+
+    @MainActor
     func testAccountDeletionConfirmationDismissesForIdentityReplacement() {
         let confirmation = MainTabAccountDeletionConfirmation()
         let accountA = UserSessionIdentity(userID: "account-a", generation: 1)
