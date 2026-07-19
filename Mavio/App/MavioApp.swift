@@ -60,6 +60,13 @@ struct MavioApp: App {
                 ContentView()
                 #endif
             }
+            .task {
+                await AccountCleanupJournal.shared.retryPending { target in
+                    try await AnalysisSessionStore.accountCleanupAdapter.deleteAccountData(
+                        target: target
+                    )
+                }
+            }
         }
     }
 }

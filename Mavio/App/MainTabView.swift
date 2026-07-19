@@ -146,7 +146,8 @@ struct MainTabView: View {
                                 sessionState: sessionState,
                                 coordinator: coordinator,
                                 onRecordingTips: startProfileRecording,
-                                onLogout: performLogout
+                                onLogout: performLogout,
+                                onDeleteAccount: performDeleteAccount
                             )
                             .navigationDestination(for: ProfileRoute.self) { route in
                                 switch route {
@@ -383,6 +384,7 @@ struct MainTabView: View {
         tab: Tab,
         homePath: [HomeRoute]? = nil,
         profilePath: [ProfileRoute]? = nil,
+        requiresWrite: Bool = true,
         _ action: @escaping @MainActor () async -> Void
     ) {
         let context = MainTabAccountActionContext(
@@ -392,7 +394,7 @@ struct MainTabView: View {
             profilePath: profilePath
         )
         Task { @MainActor in
-            let identity = await sessionState.admitAccountAction {
+            let identity = await sessionState.admitAccountAction(requiresWrite: requiresWrite) {
                 context.isCurrent(
                     generation: accountActionGeneration,
                     selectedTab: selectedTab,
@@ -456,8 +458,33 @@ struct MainTabView: View {
         )
     }
 
+    private func performDeleteAccount() async {
+        let capturedIdentity = sessionState.currentIdentity
+        let flow = flow
+        let recordingTaskOwner = recordingTaskOwner
+        let analysisCompletionTask = analysisCompletionTask
+        let recordingIntegration = recordingIntegration
+        let coordinator = coordinator
+        await sessionState.deleteAccount(
+            confirmed: true,
+            completeAccountExit: {
+                flow.showHome()
+                recordingTaskOwner.cancel()
+                analysisCompletionTask?.cancel()
+                await recordingIntegration.cancel()
+                if let capturedIdentity {
+                    await coordinator.pauseForRetiredLogout(
+                        capturedIdentity: capturedIdentity
+                    )
+                } else {
+                    await coordinator.pauseForLogout()
+                }
+            }
+        )
+    }
+
     private func openSession(_ session: AnalysisSession) {
-        runOwnedAction(tab: .home, homePath: flow.path) {
+        runOwnedAction(tab: .home, homePath: flow.path, requiresWrite: false) {
             guard coordinator.session(id: session.id) != nil else { return }
             flow.showSession(
                 session.id,
@@ -767,13 +794,15 @@ private struct ProfileRootView: View {
     let coordinator: AnalysisSessionCoordinator
     let onRecordingTips: () -> Void
     let onLogout: @MainActor () async -> Void
+    let onDeleteAccount: @MainActor () async -> Void
 
     var body: some View {
         ProfileView(
             sessionState: sessionState,
             coordinator: coordinator,
             onRecordingTips: onRecordingTips,
-            onLogout: onLogout
+            onLogout: onLogout,
+            onDeleteAccount: onDeleteAccount
         )
     }
 }
@@ -783,31 +812,37 @@ struct ProfileView: View {
     private let coordinator: AnalysisSessionCoordinator
     private let onRecordingTips: () -> Void
     private let onLogout: @MainActor () async -> Void
+    private let onDeleteAccount: @MainActor () async -> Void
     @State private var isLoggingOut = false
+    @State private var showsDeleteConfirmation = false
 
     @MainActor
     init(
         sessionState: AppSessionViewState,
         coordinator: AnalysisSessionCoordinator,
         onRecordingTips: @escaping () -> Void = {},
-        onLogout: @escaping @MainActor () async -> Void = {}
+        onLogout: @escaping @MainActor () async -> Void = {},
+        onDeleteAccount: @escaping @MainActor () async -> Void = {}
     ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
         self.coordinator = coordinator
         self.onRecordingTips = onRecordingTips
         self.onLogout = onLogout
+        self.onDeleteAccount = onDeleteAccount
     }
 
     @MainActor
     init(
         onRecordingTips: @escaping () -> Void = {},
-        onLogout: @escaping @MainActor () async -> Void = {}
+        onLogout: @escaping @MainActor () async -> Void = {},
+        onDeleteAccount: @escaping @MainActor () async -> Void = {}
     ) {
         let sessionState = AppSessionViewState()
         _sessionState = ObservedObject(wrappedValue: sessionState)
         coordinator = AnalysisSessionCoordinator()
         self.onRecordingTips = onRecordingTips
         self.onLogout = onLogout
+        self.onDeleteAccount = onDeleteAccount
     }
 
     enum Metrics {
@@ -889,6 +924,10 @@ struct ProfileView: View {
         static let about = "About Volosophy"
         static let version = "v0.1"
         static let logout = "Log out"
+        static let deleteAccount = "Delete Account"
+        static let deleteConfirmationTitle = "Delete Account?"
+        static let deleteConfirmationMessage =
+            "This permanently deletes your account and app-owned account data."
     }
 
     var body: some View {
@@ -909,6 +948,9 @@ struct ProfileView: View {
 
                     logoutButton
                         .padding(.top, Metrics.cardSpacing)
+
+                    deleteAccountButton
+                        .padding(.top, Metrics.cardSpacing)
                         .padding(
                             .bottom,
                             MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: geometry.safeAreaInsets.bottom)
@@ -920,6 +962,15 @@ struct ProfileView: View {
             .background(MavioUI.Colors.background.ignoresSafeArea())
         }
         .toolbar(.hidden, for: .navigationBar)
+        .alert(Copy.deleteConfirmationTitle, isPresented: $showsDeleteConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button(Copy.deleteAccount, role: .destructive) {
+                Task { @MainActor in await onDeleteAccount() }
+            }
+            .disabled(sessionState.isDeletingAccount)
+        } message: {
+            Text(Copy.deleteConfirmationMessage)
+        }
     }
 
     private var header: some View {
@@ -1274,6 +1325,28 @@ struct ProfileView: View {
         }
         .buttonStyle(.plain)
         .disabled(isLoggingOut || sessionState.isLoggingOut)
+    }
+
+    private var deleteAccountButton: some View {
+        Button(role: .destructive) {
+            guard !sessionState.isDeletingAccount, !sessionState.isLoggingOut else { return }
+            showsDeleteConfirmation = true
+        } label: {
+            Text(Copy.deleteAccount)
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
+                .foregroundStyle(Color.red)
+                .frame(maxWidth: .infinity)
+                .frame(height: Metrics.logoutButtonHeight)
+                .background {
+                    RoundedRectangle(cornerRadius: Metrics.logoutButtonCornerRadius)
+                        .fill(Color(red: 0.07, green: 0.07, blue: 0.08).opacity(0.5))
+                }
+                .contentShape(
+                    RoundedRectangle(cornerRadius: Metrics.logoutButtonCornerRadius)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(sessionState.isDeletingAccount || sessionState.isLoggingOut || isLoggingOut)
     }
 }
 

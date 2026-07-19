@@ -1,4 +1,192 @@
 import Foundation
+import Security
+
+protocol AccountCredentialRestoreSuppressing: Sendable {
+    func isRestoreSuppressed() throws -> Bool
+    func suppressRestore() throws
+    func clearRestoreSuppression() throws
+}
+
+enum AccountCredentialRestoreSuppressionError: Error {
+    case unavailable
+}
+
+final class RedundantAccountCredentialRestoreSuppression:
+    AccountCredentialRestoreSuppressing, @unchecked Sendable {
+    private let primary: any AccountCredentialRestoreSuppressing
+    private let fallback: any AccountCredentialRestoreSuppressing
+
+    init(
+        primary: any AccountCredentialRestoreSuppressing,
+        fallback: any AccountCredentialRestoreSuppressing
+    ) {
+        self.primary = primary
+        self.fallback = fallback
+    }
+
+    func isRestoreSuppressed() throws -> Bool {
+        let primaryResult = Result { try primary.isRestoreSuppressed() }
+        let fallbackResult = Result { try fallback.isRestoreSuppressed() }
+        if primaryResult.value == true || fallbackResult.value == true {
+            return true
+        }
+        guard primaryResult.value != nil, fallbackResult.value != nil else {
+            throw AccountCredentialRestoreSuppressionError.unavailable
+        }
+        return false
+    }
+
+    func suppressRestore() throws {
+        let primaryResult = Result { try primary.suppressRestore() }
+        let fallbackResult = Result { try fallback.suppressRestore() }
+        guard primaryResult.isSuccess || fallbackResult.isSuccess else {
+            throw AccountCredentialRestoreSuppressionError.unavailable
+        }
+    }
+
+    func clearRestoreSuppression() throws {
+        let primaryResult = Result { try primary.clearRestoreSuppression() }
+        let fallbackResult = Result { try fallback.clearRestoreSuppression() }
+        guard primaryResult.isSuccess, fallbackResult.isSuccess else {
+            throw AccountCredentialRestoreSuppressionError.unavailable
+        }
+    }
+}
+
+final class KeychainAccountCredentialRestoreSuppression:
+    AccountCredentialRestoreSuppressing, @unchecked Sendable {
+    typealias CopyMatching = (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    typealias Update = (CFDictionary, CFDictionary) -> OSStatus
+    typealias Add = (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    typealias Delete = (CFDictionary) -> OSStatus
+
+    private let service: String
+    private let copyMatching: CopyMatching
+    private let updateItem: Update
+    private let addItem: Add
+    private let deleteItem: Delete
+
+    init(
+        service: String = "com.mavio.account-credential-retirement-fence",
+        copyMatching: @escaping CopyMatching = SecItemCopyMatching,
+        updateItem: @escaping Update = SecItemUpdate,
+        addItem: @escaping Add = SecItemAdd,
+        deleteItem: @escaping Delete = SecItemDelete
+    ) {
+        self.service = service
+        self.copyMatching = copyMatching
+        self.updateItem = updateItem
+        self.addItem = addItem
+        self.deleteItem = deleteItem
+    }
+
+    func isRestoreSuppressed() throws -> Bool {
+        let status = copyMatching(itemQuery as CFDictionary, nil)
+        if status == errSecItemNotFound { return false }
+        guard status == errSecSuccess else {
+            throw AccountCredentialStoreError.keychain(status)
+        }
+        return true
+    }
+
+    func suppressRestore() throws {
+        let value = [kSecValueData as String: Data([1])]
+        let updateStatus = updateItem(itemQuery as CFDictionary, value as CFDictionary)
+        if updateStatus == errSecSuccess { return }
+        guard updateStatus == errSecItemNotFound else {
+            throw AccountCredentialStoreError.keychain(updateStatus)
+        }
+        var query = itemQuery
+        value.forEach { query[$0.key] = $0.value }
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let addStatus = addItem(query as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            throw AccountCredentialStoreError.keychain(addStatus)
+        }
+    }
+
+    func clearRestoreSuppression() throws {
+        let status = deleteItem(itemQuery as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw AccountCredentialStoreError.keychain(status)
+        }
+    }
+
+    private var itemQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "pending",
+            kSecAttrSynchronizable as String: false
+        ]
+    }
+}
+
+private extension Result {
+    var value: Success? {
+        guard case .success(let value) = self else { return nil }
+        return value
+    }
+
+    var isSuccess: Bool { value != nil }
+}
+
+final class InMemoryAccountCredentialRestoreSuppression: AccountCredentialRestoreSuppressing,
+    @unchecked Sendable {
+    private let lock = NSLock()
+    private var isSuppressed = false
+
+    func isRestoreSuppressed() -> Bool {
+        lock.withLock { isSuppressed }
+    }
+
+    func suppressRestore() {
+        lock.withLock { isSuppressed = true }
+    }
+
+    func clearRestoreSuppression() {
+        lock.withLock { isSuppressed = false }
+    }
+}
+
+final class FileAccountCredentialRestoreSuppression: AccountCredentialRestoreSuppressing,
+    @unchecked Sendable {
+    private let fileURL: URL
+    private let fileManager: FileManager
+    private let lock = NSLock()
+
+    init(fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+        let support = fileManager.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        )[0]
+        fileURL = support
+            .appendingPathComponent("Mavio", isDirectory: true)
+            .appendingPathComponent("credential-retirement-pending")
+    }
+
+    func isRestoreSuppressed() -> Bool {
+        lock.withLock { fileManager.fileExists(atPath: fileURL.path) }
+    }
+
+    func suppressRestore() throws {
+        try lock.withLock {
+            try fileManager.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try Data().write(to: fileURL, options: .atomic)
+        }
+    }
+
+    func clearRestoreSuppression() throws {
+        try lock.withLock {
+            guard fileManager.fileExists(atPath: fileURL.path) else { return }
+            try fileManager.removeItem(at: fileURL)
+        }
+    }
+}
 
 public struct User: Codable, Equatable, Sendable {
     public let id: String
@@ -8,7 +196,7 @@ public struct User: Codable, Equatable, Sendable {
     }
 }
 
-struct UserSessionIdentity: Equatable, Sendable {
+struct UserSessionIdentity: Equatable, Hashable, Sendable {
     let userID: String
     let generation: UInt64
 }
@@ -50,6 +238,12 @@ enum UserSessionChangeReason: String, Sendable {
     case superseded
 }
 
+enum DeletedSessionRetirementResult: Equatable, Sendable {
+    case stale
+    case complete
+    case durabilityPending
+}
+
 extension Token: CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String {
         "Token(tokenPresent=\(!token.isEmpty), expiresAt=\(expiresAt.map { String(describing: $0) } ?? "nil"))"
@@ -59,7 +253,13 @@ extension Token: CustomStringConvertible, CustomDebugStringConvertible {
 }
 
 actor UserCore {
-    public static let shared = UserCore(credentialStore: KeychainAccountCredentialStore())
+    public static let shared = UserCore(
+        credentialStore: KeychainAccountCredentialStore(),
+        restoreSuppression: RedundantAccountCredentialRestoreSuppression(
+            primary: FileAccountCredentialRestoreSuppression(),
+            fallback: KeychainAccountCredentialRestoreSuppression()
+        )
+    )
     public static let loginRequiredNotification = Notification.Name("Mavio.UserCore.loginRequired")
     public static let credentialIntegrityFailureNotification = Notification.Name(
         "Mavio.UserCore.credentialIntegrityFailure"
@@ -70,6 +270,7 @@ actor UserCore {
         "accountLifecycleGeneration"
 
     private let credentialStore: any AccountCredentialStore
+    private let restoreSuppression: any AccountCredentialRestoreSuppressing
     private var token: Token?
     private var tokenIsDurable = false
     private var snapshot: CurrentUserSnapshot?
@@ -77,14 +278,37 @@ actor UserCore {
     private var sessionGenerationValue: UInt64 = 0
     private var loginRequiredValue = false
     private var accountLifecycleGenerationValue: UInt64 = 0
+    private var accountDeletionIdentity: UserSessionIdentity?
+    private var credentialRetirementPendingValue = false
     private var credentialIntegrityFailureValue: AccountCredentialStoreError?
 
-    init(credentialStore: any AccountCredentialStore = InMemoryAccountCredentialStore()) {
+    init(
+        credentialStore: any AccountCredentialStore = InMemoryAccountCredentialStore(),
+        restoreSuppression: any AccountCredentialRestoreSuppressing =
+            InMemoryAccountCredentialRestoreSuppression()
+    ) {
         self.credentialStore = credentialStore
+        self.restoreSuppression = restoreSuppression
     }
 
     @discardableResult
     func restoreCredential() throws -> Token? {
+        let mustRetireCredential: Bool
+        if credentialRetirementPendingValue {
+            mustRetireCredential = true
+        } else {
+            mustRetireCredential = try restoreSuppression.isRestoreSuppressed()
+        }
+        if mustRetireCredential {
+            do {
+                try credentialStore.delete()
+                try restoreSuppression.clearRestoreSuppression()
+                credentialRetirementPendingValue = false
+            } catch {
+                transitionToSignedOut(requiringLogin: true)
+                throw error
+            }
+        }
         let restoredToken = try credentialStore.load()
         sessionGenerationValue &+= 1
         accountLifecycleGenerationValue &+= 1
@@ -92,6 +316,7 @@ actor UserCore {
         tokenIsDurable = restoredToken != nil
         snapshot = nil
         fixtureUser = nil
+        accountDeletionIdentity = nil
         credentialIntegrityFailureValue = nil
         setLoginRequired(false)
         return restoredToken
@@ -118,6 +343,95 @@ actor UserCore {
         return UserSessionIdentity(userID: user.id, generation: accountLifecycleGenerationValue)
     }
 
+    func currentAccountWriteIdentity() -> UserSessionIdentity? {
+        guard let identity = currentIdentity() else { return nil }
+        return accountDeletionIdentity == identity ? nil : identity
+    }
+
+    func beginAccountDeletion() -> UserSessionIdentity? {
+        guard let identity = currentIdentity(), token != nil, !loginRequiredValue else {
+            return nil
+        }
+        guard accountDeletionIdentity != identity else { return nil }
+        accountDeletionIdentity = identity
+        return identity
+    }
+
+    func cancelAccountDeletionIfCurrent(_ identity: UserSessionIdentity) -> Bool {
+        guard currentIdentity() == identity, accountDeletionIdentity == identity else {
+            return false
+        }
+        accountDeletionIdentity = nil
+        return true
+    }
+
+    func retireDeletedSessionIfCurrent(
+        _ identity: UserSessionIdentity
+    ) -> DeletedSessionRetirementResult {
+        guard currentIdentity() == identity, accountDeletionIdentity == identity else {
+            return .stale
+        }
+
+        let suppressionWasRecorded: Bool
+        do {
+            try restoreSuppression.suppressRestore()
+            suppressionWasRecorded = true
+        } catch {
+            suppressionWasRecorded = false
+        }
+
+        let credentialWasRetired: Bool
+        do {
+            try retireDurableCredential()
+            credentialWasRetired = true
+        } catch {
+            credentialWasRetired = false
+        }
+        if credentialWasRetired, suppressionWasRecorded {
+            do {
+                try restoreSuppression.clearRestoreSuppression()
+            } catch {
+                // A fence left behind is fail-closed and will re-retire the empty slot.
+            }
+        }
+
+        credentialRetirementPendingValue = !suppressionWasRecorded && !credentialWasRetired
+        transitionToSignedOut(requiringLogin: true, reason: .deletion)
+        return credentialRetirementPendingValue ? .durabilityPending : .complete
+    }
+
+    func retryPendingDeletedCredentialRetirement() -> Bool {
+        guard credentialRetirementPendingValue else { return true }
+
+        let suppressionWasRecorded: Bool
+        do {
+            try restoreSuppression.suppressRestore()
+            suppressionWasRecorded = true
+        } catch {
+            suppressionWasRecorded = false
+        }
+
+        let credentialWasRetired: Bool
+        do {
+            try credentialStore.delete()
+            credentialIntegrityFailureValue = nil
+            credentialWasRetired = true
+        } catch {
+            credentialWasRetired = false
+        }
+        guard suppressionWasRecorded || credentialWasRetired else { return false }
+
+        if suppressionWasRecorded, credentialWasRetired {
+            do {
+                try restoreSuppression.clearRestoreSuppression()
+            } catch {
+                // The redundant fence remains durable and fail-closed.
+            }
+        }
+        credentialRetirementPendingValue = false
+        return true
+    }
+
     public func isTokenNearlyExpired() -> Bool {
         token?.nearlyExpired() ?? false
     }
@@ -132,6 +446,7 @@ actor UserCore {
     public func update(user: User?) {
         if currentUser()?.id != user?.id {
             accountLifecycleGenerationValue &+= 1
+            accountDeletionIdentity = nil
         }
         snapshot = nil
         fixtureUser = user
@@ -275,7 +590,18 @@ actor UserCore {
             return false
         }
 
+        let mustRetireCredential: Bool
+        if credentialRetirementPendingValue {
+            mustRetireCredential = true
+        } else {
+            mustRetireCredential = try restoreSuppression.isRestoreSuppressed()
+        }
+        if mustRetireCredential {
+            try credentialStore.delete()
+        }
         try credentialStore.save(token)
+        try restoreSuppression.clearRestoreSuppression()
+        credentialRetirementPendingValue = false
         credentialIntegrityFailureValue = nil
         sessionGenerationValue &+= 1
         self.token = token
@@ -344,6 +670,7 @@ actor UserCore {
         tokenIsDurable = false
         snapshot = nil
         fixtureUser = nil
+        accountDeletionIdentity = nil
         setLoginRequired(requiringLogin, reason: reason)
     }
 

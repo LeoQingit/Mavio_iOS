@@ -6,6 +6,43 @@ import XCTest
 
 @MainActor
 final class RecordingIntegrationTests: XCTestCase {
+    func testDeletionFreezeRejectsNewRecordingButKeepsAlreadyAdmittedIdentityReadable() async throws {
+        let userCore = UserCore()
+        await userCore.update(token: Token(token: "account-token"))
+        await userCore.update(user: User(id: "user-a"))
+        let identityValue = await userCore.currentIdentity()
+        let identity = try XCTUnwrap(identityValue)
+        let gate = RecordingIntegrationEntryGate(
+            decision: .enterCamera,
+            configuration: integrationConfiguration(.hevc1080p30CBR)
+        )
+        let flow = RecordingFlow(
+            userIDProvider: { await userCore.currentIdentity()?.userID },
+            identityProvider: { await userCore.currentIdentity() },
+            writeIdentityProvider: { await userCore.currentAccountWriteIdentity() },
+            gateFactory: { _ in gate },
+            guideMarker: RecordingIntegrationGuideMarker(),
+            orientationController: RecordingIntegrationOrientation(),
+            sleeper: RecordingIntegrationSleeper()
+        )
+
+        await flow.start(source: .home)
+        XCTAssertEqual(flow.cameraIdentity, identity)
+        let deletionAdmission = await userCore.beginAccountDeletion()
+        let readableIdentity = await userCore.currentIdentity()
+        let writeIdentity = await userCore.currentAccountWriteIdentity()
+        XCTAssertEqual(deletionAdmission, identity)
+        XCTAssertEqual(flow.cameraIdentity, identity, "already-admitted work keeps its capture")
+        XCTAssertEqual(readableIdentity, identity)
+        XCTAssertNil(writeIdentity)
+
+        await flow.teardown()
+        await flow.start(source: .home)
+
+        XCTAssertNil(flow.cameraIdentity)
+        XCTAssertEqual(flow.output, .entryFailed(.home))
+    }
+
     func testEntryGateProbesOnceAndCameraReceivesExactSelectedConfiguration() async throws {
         let configuration = integrationConfiguration(.hevc1080p30VBR)
         let capability = RecordingIntegrationCapabilityChecker(configuration: configuration)
@@ -1033,9 +1070,11 @@ final class RecordingIntegrationTests: XCTestCase {
         let persisted = try await store.load(id: session.id, ownerUserID: identity.userID)
         XCTAssertEqual(persisted.id, session.id)
 
-        try await coordinator.deleteAccountData(userID: identity.userID)
-        let deletedGuide = await guideStore.hasSeenGuide(userID: identity.userID)
-        XCTAssertFalse(deletedGuide)
+        try await coordinator.deleteAccountData(
+            target: AnalysisSessionStore.accountCleanupTarget(ownerUserID: identity.userID)
+        )
+        let retainedGuideAfterDeletion = await guideStore.hasSeenGuide(userID: identity.userID)
+        XCTAssertTrue(retainedGuideAfterDeletion)
         XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.path))
     }
 

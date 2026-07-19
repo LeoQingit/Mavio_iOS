@@ -512,7 +512,7 @@ final class AnalysisSessionCoordinator {
 
     func createSession(from importedURL: URL, captureDate: Date?) async throws -> UUID {
         defer { try? FileManager.default.removeItem(at: importedURL) }
-        guard let identity = await userCore.currentIdentity() else {
+        guard let identity = await userCore.currentAccountWriteIdentity() else {
             throw AnalysisSessionCoordinatorError.missingUser
         }
 
@@ -594,7 +594,7 @@ final class AnalysisSessionCoordinator {
         asset: PhotoLibraryVideo,
         thumbnailData: Data?
     ) async throws -> UUID {
-        guard let identity = await userCore.currentIdentity() else {
+        guard let identity = await userCore.currentAccountWriteIdentity() else {
             throw AnalysisSessionCoordinatorError.missingUser
         }
 
@@ -820,7 +820,7 @@ final class AnalysisSessionCoordinator {
     }
 
     func beginCameraReservation() async -> AnalysisCameraReservation? {
-        guard let identity = await userCore.currentIdentity() else { return nil }
+        guard let identity = await userCore.currentAccountWriteIdentity() else { return nil }
         return await beginCameraReservation(
             requestID: implicitCameraRequestID,
             expectedIdentity: identity
@@ -972,6 +972,10 @@ final class AnalysisSessionCoordinator {
                 return
             }
             coordinator.pendingSessionVisibility[id] = nil
+            guard let writeIdentity = await coordinator.userCore.currentAccountWriteIdentity(),
+                  writeIdentity.userID == session.ownerUserID else {
+                return
+            }
             let directives = session.state == .failed
                 ? await coordinator.scheduler.enterFailedPriority(id)
                 : await coordinator.scheduler.enter(id)
@@ -981,7 +985,9 @@ final class AnalysisSessionCoordinator {
 
     func retrySession(_ id: UUID) {
         enqueueSchedulerOperation { coordinator in
-            guard coordinator.session(id: id)?.state == .failed else { return }
+            guard let identity = await coordinator.userCore.currentAccountWriteIdentity(),
+                  coordinator.session(id: id)?.ownerUserID == identity.userID,
+                  coordinator.session(id: id)?.state == .failed else { return }
             await coordinator.apply(await coordinator.scheduler.retryFailedPriority(id))
         }
     }
@@ -1128,14 +1134,15 @@ final class AnalysisSessionCoordinator {
         clearPublishedAccountState()
     }
 
-    func deleteAccountData(userID: String) async throws {
+    func deleteAccountData(target: AnalysisAccountCleanupTarget) async throws {
         await schedulerCommandTask?.value
         await prepareForLogout()
-        try await store.deleteAll(ownerUserID: userID)
-        sessions.removeAll { $0.ownerUserID == userID }
+        try await store.deleteAccountData(target: target)
+        sessions.removeAll {
+            AnalysisSessionStore.accountCleanupTarget(ownerUserID: $0.ownerUserID) == target
+        }
         let remainingIDs = Set(sessions.map(\.id))
         pathsBySessionID = pathsBySessionID.filter { remainingIDs.contains($0.key) }
-        await guideStateClearing(userID)
     }
 
     @discardableResult
@@ -2597,7 +2604,7 @@ final class AnalysisSessionCoordinator {
     }
 
     func saveSession(_ session: AnalysisSession) async throws {
-        guard let identity = await userCore.currentIdentity(),
+        guard let identity = await userCore.currentAccountWriteIdentity(),
               identity.userID == session.ownerUserID,
               let previous = self.session(id: session.id),
               previous.ownerUserID == identity.userID else {
@@ -2630,7 +2637,7 @@ final class AnalysisSessionCoordinator {
         selectedPlaybackPosition: PersistedMediaTime?
     ) async throws {
         for _ in 0..<4 {
-            guard let identity = await userCore.currentIdentity(),
+            guard let identity = await userCore.currentAccountWriteIdentity(),
                   let previous = session(id: sessionID),
                   previous.ownerUserID == identity.userID else {
                 throw AnalysisSessionCoordinatorError.staleUser
@@ -2669,7 +2676,7 @@ final class AnalysisSessionCoordinator {
     }
 
     func deleteClip(sessionID: UUID, clipID: UUID) async throws -> AnalysisSession {
-        guard let identity = await userCore.currentIdentity(),
+        guard let identity = await userCore.currentAccountWriteIdentity(),
               var session = session(id: sessionID),
               session.ownerUserID == identity.userID,
               let paths = pathsBySessionID[sessionID],

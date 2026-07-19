@@ -142,6 +142,7 @@ final class RecordingFlow {
     private static let contentFadeDuration = Duration.milliseconds(200)
     private let userIDProvider: UserIDProvider
     private let identityProvider: IdentityProvider?
+    private let writeIdentityProvider: IdentityProvider?
     private let gateFactory: GateFactory
     private let guideMarker: any RecordingGuideMarking
     private let orientationController: any RecordingOrientationControlling
@@ -203,6 +204,7 @@ final class RecordingFlow {
     init(
         userIDProvider: @escaping UserIDProvider,
         identityProvider: IdentityProvider? = nil,
+        writeIdentityProvider: IdentityProvider? = nil,
         gateFactory: @escaping GateFactory,
         guideMarker: any RecordingGuideMarking,
         orientationController: any RecordingOrientationControlling,
@@ -210,6 +212,7 @@ final class RecordingFlow {
     ) {
         self.userIDProvider = userIDProvider
         self.identityProvider = identityProvider
+        self.writeIdentityProvider = writeIdentityProvider
         self.gateFactory = gateFactory
         self.guideMarker = guideMarker
         self.orientationController = orientationController
@@ -224,6 +227,9 @@ final class RecordingFlow {
             },
             identityProvider: {
                 return await UserCore.shared.currentIdentity()
+            },
+            writeIdentityProvider: {
+                return await UserCore.shared.currentAccountWriteIdentity()
             },
             gateFactory: { userID in
                 RecordingEntryGate(
@@ -262,7 +268,8 @@ final class RecordingFlow {
 
         let userID: String?
         if let identityProvider {
-            guard let identity = await identityProvider() else {
+            let admissionProvider = writeIdentityProvider ?? identityProvider
+            guard let identity = await admissionProvider() else {
                 await finishPortrait(with: .entryFailed(source), generation: generation)
                 return
             }

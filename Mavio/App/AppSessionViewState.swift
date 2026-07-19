@@ -33,6 +33,11 @@ final class AppSessionViewState: ObservableObject {
     typealias AuthenticatedRoutePublicationPreparation = @Sendable () async -> Void
     typealias LogoutRetirement = @Sendable () async throws -> LogoutRetirementResult?
     typealias LogoutTransport = @Sendable (RetiredSessionAuthorization) async throws -> Void
+    typealias DeleteAccountRequest = @Sendable () async throws -> Void
+    typealias AccountCleanupTargetCapture = @Sendable (String) -> AnalysisAccountCleanupTarget
+    typealias AccountCleanupMarkerAppend = @Sendable (AnalysisAccountCleanupTarget) throws -> Void
+    typealias AccountDataPurge = @Sendable (AnalysisAccountCleanupTarget) async throws -> Void
+    typealias AccountCleanupMarkerRemove = @Sendable (AnalysisAccountCleanupTarget) throws -> Void
 
     static let toastVisibleDuration = Duration.seconds(2)
     static let toastDuration = MavioToastMotion.fadeDelay + toastVisibleDuration
@@ -44,6 +49,7 @@ final class AppSessionViewState: ObservableObject {
     @Published private(set) var toast: Toast?
     @Published private(set) var authenticationResetGeneration: UInt64 = 0
     @Published private(set) var isLoggingOut = false
+    @Published private(set) var isDeletingAccount = false
     let creditsNoticeCoordinator: CreditsNoticeCoordinator
 
     var loginRequired: Bool {
@@ -73,6 +79,11 @@ final class AppSessionViewState: ObservableObject {
     private let prepareAuthenticatedRoutePublication: AuthenticatedRoutePublicationPreparation
     private let retireSessionForLogout: LogoutRetirement
     private let sendRetiredSessionSignOut: LogoutTransport
+    private let deleteAccountRequest: DeleteAccountRequest
+    private let accountCleanupTarget: AccountCleanupTargetCapture
+    private let appendAccountCleanup: AccountCleanupMarkerAppend
+    private let purgeAccountData: AccountDataPurge
+    private let removeAccountCleanup: AccountCleanupMarkerRemove
     private var observer: NSObjectProtocol?
     private var loadTask: Task<Void, Never>?
     private var backgroundRefreshTask: Task<Void, Never>?
@@ -87,10 +98,12 @@ final class AppSessionViewState: ObservableObject {
     private var routeIntentGeneration: UInt64 = 0
     private var terminalInvalidationHandled = false
     private var accountWorkIsFrozen = false
+    private var deletingAccountIdentity: UserSessionIdentity?
     private var suppressedLogoutLifecycleGeneration: UInt64?
     private var pendingLogoutNotificationGenerations: Set<UInt64> = []
     private var accountExitTaskSequence: UInt64 = 0
     private var accountExitTasks: [UInt64: Task<Void, Never>] = [:]
+    private var accountExitBarriers: [UserSessionIdentity: AccountExitBarrier] = [:]
 
     init(
         notificationCenter: NotificationCenter = .default,
@@ -107,6 +120,23 @@ final class AppSessionViewState: ObservableObject {
         sendRetiredSessionSignOut: @escaping LogoutTransport = { authorization in
             try await MavioAPIClient.sendRetiredSessionSignOut(authorization)
         },
+        deleteAccountRequest: @escaping DeleteAccountRequest = {
+            _ = try await MavioAPIClient.send(MavioUserAPI.deleteAccount())
+        },
+        accountCleanupTarget: @escaping AccountCleanupTargetCapture = { userID in
+            AnalysisSessionStore.accountCleanupTarget(ownerUserID: userID)
+        },
+        appendAccountCleanup: @escaping AccountCleanupMarkerAppend = { target in
+            try AccountCleanupJournal.shared.append(target)
+        },
+        purgeAccountData: @escaping AccountDataPurge = { target in
+            try await AnalysisSessionStore.accountCleanupAdapter.deleteAccountData(
+                target: target
+            )
+        },
+        removeAccountCleanup: @escaping AccountCleanupMarkerRemove = { target in
+            try AccountCleanupJournal.shared.remove(target)
+        },
         sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
     ) {
         let noticeRefreshRelay = CreditsNoticeRefreshRelay()
@@ -119,6 +149,11 @@ final class AppSessionViewState: ObservableObject {
         self.prepareAuthenticatedRoutePublication = prepareAuthenticatedRoutePublication
         self.retireSessionForLogout = retireSessionForLogout
         self.sendRetiredSessionSignOut = sendRetiredSessionSignOut
+        self.deleteAccountRequest = deleteAccountRequest
+        self.accountCleanupTarget = accountCleanupTarget
+        self.appendAccountCleanup = appendAccountCleanup
+        self.purgeAccountData = purgeAccountData
+        self.removeAccountCleanup = removeAccountCleanup
         self.sleep = sleep
         observer = notificationCenter.addObserver(
             forName: UserCore.loginRequiredNotification,
@@ -231,11 +266,14 @@ final class AppSessionViewState: ObservableObject {
     }
 
     func admitAccountAction(
+        requiresWrite: Bool = true,
         isCurrent: @escaping @MainActor () -> Bool
     ) async -> UserSessionIdentity? {
         guard !accountWorkIsFrozen, !Task.isCancelled, isCurrent() else { return nil }
         if let candidate = currentIdentity {
-            let authoritative = await userCore.currentIdentity()
+            let authoritative = requiresWrite
+                ? await userCore.currentAccountWriteIdentity()
+                : await userCore.currentIdentity()
             guard !Task.isCancelled,
                   isCurrent(),
                   currentIdentity == candidate,
@@ -251,7 +289,9 @@ final class AppSessionViewState: ObservableObject {
               let candidate = currentIdentity else {
             return nil
         }
-        let authoritative = await userCore.currentIdentity()
+        let authoritative = requiresWrite
+            ? await userCore.currentAccountWriteIdentity()
+            : await userCore.currentIdentity()
         guard !Task.isCancelled,
               isCurrent(),
               currentIdentity == candidate,
@@ -265,6 +305,12 @@ final class AppSessionViewState: ObservableObject {
         completeAccountExit: @escaping @MainActor () async -> Void = {}
     ) async {
         guard !isLoggingOut, displayState == .networkWiring else { return }
+        let exitingIdentity = currentIdentity
+        let exitBarrier = exitingIdentity.map { identity in
+            let barrier = AccountExitBarrier()
+            accountExitBarriers[identity] = barrier
+            return barrier
+        }
         isLoggingOut = true
         accountWorkIsFrozen = true
         routeIntentGeneration &+= 1
@@ -282,6 +328,12 @@ final class AppSessionViewState: ObservableObject {
             }
             retirement = result
         } catch {
+            if let exitingIdentity, let exitBarrier {
+                await exitBarrier.release()
+                if accountExitBarriers[exitingIdentity] === exitBarrier {
+                    accountExitBarriers[exitingIdentity] = nil
+                }
+            }
             isLoggingOut = false
             accountWorkIsFrozen = false
             await applyPendingLogoutNotifications()
@@ -303,7 +355,80 @@ final class AppSessionViewState: ObservableObject {
         Task {
             try? await sendRetiredSessionSignOut(retirement.authorization)
         }
-        startAccountExitTask(completeAccountExit)
+        startAccountExitTask(
+            completeAccountExit,
+            identity: exitingIdentity,
+            barrier: exitBarrier
+        )
+    }
+
+    func deleteAccount(
+        confirmed: Bool,
+        completeAccountExit: @escaping @MainActor () async -> Void = {}
+    ) async {
+        guard confirmed,
+              !isDeletingAccount,
+              !isLoggingOut,
+              displayState == .networkWiring,
+              let identity = await userCore.beginAccountDeletion() else {
+            return
+        }
+        let cleanupTarget = accountCleanupTarget(identity.userID)
+        deletingAccountIdentity = identity
+        isDeletingAccount = true
+        creditsNoticeCoordinator.setPollingSuspended(true, for: identity)
+
+        do {
+            try await deleteAccountRequest()
+        } catch {
+            let remainsCurrent = await userCore.cancelAccountDeletionIfCurrent(identity)
+            guard remainsCurrent else {
+                finishDeletingAccountPresentation(if: identity)
+                return
+            }
+            creditsNoticeCoordinator.setPollingSuspended(false, for: identity)
+            finishDeletingAccountPresentation(if: identity)
+            presentToast(
+                text: AuthenticationSupport.failureMessage(for: error),
+                style: .warning
+            )
+            return
+        }
+
+        let markerWasAppended: Bool
+        do {
+            try appendAccountCleanup(cleanupTarget)
+            markerWasAppended = true
+        } catch {
+            markerWasAppended = false
+        }
+
+        let retirement = await userCore.retireDeletedSessionIfCurrent(identity)
+
+        finishDeletingAccountPresentation(if: identity)
+        switch retirement {
+        case .complete:
+            enterAuthentication(reason: .deletion)
+            startDeletionExitAndCleanup(
+                cleanupTarget,
+                markerWasAppended: markerWasAppended,
+                completeAccountExit: completeAccountExit
+            )
+        case .durabilityPending:
+            enterAuthentication(reason: .deletion)
+            startDeletionExitAndCleanup(
+                cleanupTarget,
+                markerWasAppended: markerWasAppended,
+                requiresCredentialRetirementRetry: true,
+                completeAccountExit: completeAccountExit
+            )
+        case .stale:
+            startAccountCleanup(
+                cleanupTarget,
+                markerWasAppended: markerWasAppended,
+                barrier: accountExitBarriers[identity]
+            )
+        }
     }
 
     func accountPresentation(sessions: [AnalysisSession]) -> CurrentUserPresentation {
@@ -433,14 +558,103 @@ final class AppSessionViewState: ObservableObject {
     }
 
     private func startAccountExitTask(
-        _ operation: @escaping @MainActor () async -> Void
+        _ operation: @escaping @MainActor () async -> Void,
+        identity: UserSessionIdentity? = nil,
+        barrier: AccountExitBarrier? = nil
     ) {
         accountExitTaskSequence &+= 1
         let taskID = accountExitTaskSequence
         accountExitTasks[taskID] = Task { @MainActor [weak self] in
             await operation()
+            if let identity, let barrier {
+                await barrier.release()
+                if self?.accountExitBarriers[identity] === barrier {
+                    self?.accountExitBarriers[identity] = nil
+                }
+            }
             self?.accountExitTasks[taskID] = nil
         }
+    }
+
+    private func startAccountCleanup(
+        _ target: AnalysisAccountCleanupTarget,
+        markerWasAppended: Bool,
+        barrier: AccountExitBarrier? = nil
+    ) {
+        let purgeAccountData = self.purgeAccountData
+        let appendAccountCleanup = self.appendAccountCleanup
+        let removeAccountCleanup = self.removeAccountCleanup
+        Task {
+            await barrier?.wait()
+            do {
+                try await purgeAccountData(target)
+                if markerWasAppended {
+                    try? removeAccountCleanup(target)
+                }
+            } catch {
+                if !markerWasAppended {
+                    try? appendAccountCleanup(target)
+                }
+            }
+        }
+    }
+
+    private func startDeletionExitAndCleanup(
+        _ target: AnalysisAccountCleanupTarget,
+        markerWasAppended: Bool,
+        requiresCredentialRetirementRetry: Bool = false,
+        completeAccountExit: @escaping @MainActor () async -> Void
+    ) {
+        let purgeAccountData = self.purgeAccountData
+        let appendAccountCleanup = self.appendAccountCleanup
+        let removeAccountCleanup = self.removeAccountCleanup
+        let userCore = self.userCore
+        let sleep = self.sleep
+        accountExitTaskSequence &+= 1
+        let taskID = accountExitTaskSequence
+        accountExitTasks[taskID] = Task { @MainActor [weak self] in
+            await withTaskCancellationHandler {
+                await completeAccountExit()
+                guard !Task.isCancelled else { return }
+                if requiresCredentialRetirementRetry {
+                    var becameDurable = false
+                    for attempt in 0..<3 {
+                        if await userCore.retryPendingDeletedCredentialRetirement() {
+                            becameDurable = true
+                            break
+                        }
+                        guard attempt < 2 else { break }
+                        do {
+                            try await sleep(.seconds(1 << attempt))
+                        } catch {
+                            return
+                        }
+                    }
+                    guard becameDurable else { return }
+                }
+                do {
+                    try await purgeAccountData(target)
+                    if markerWasAppended {
+                        try? removeAccountCleanup(target)
+                    }
+                } catch {
+                    if !markerWasAppended {
+                        try? appendAccountCleanup(target)
+                    }
+                }
+            } onCancel: {
+                if !markerWasAppended {
+                    try? appendAccountCleanup(target)
+                }
+            }
+            self?.accountExitTasks[taskID] = nil
+        }
+    }
+
+    private func finishDeletingAccountPresentation(if identity: UserSessionIdentity) {
+        guard deletingAccountIdentity == identity else { return }
+        deletingAccountIdentity = nil
+        isDeletingAccount = false
     }
 
     private nonisolated static func notificationLifecycleGeneration(
@@ -550,6 +764,8 @@ final class AppSessionViewState: ObservableObject {
         backgroundRefreshTask = nil
         activeAccountLifecycleGeneration = nil
         accountWorkIsFrozen = true
+        deletingAccountIdentity = nil
+        isDeletingAccount = false
         creditsNoticeCoordinator.setIdentity(nil)
         isHoldingRegistrationSuccess = false
         if shouldResetAuthentication {
@@ -583,5 +799,22 @@ private final class CreditsNoticeRefreshRelay {
 
     func refresh() async {
         _ = await state?.refreshCurrentUser(feedback: .silent)
+    }
+}
+
+private actor AccountExitBarrier {
+    private var isReleased = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isReleased else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        guard !isReleased else { return }
+        isReleased = true
+        waiters.forEach { $0.resume() }
+        waiters.removeAll()
     }
 }

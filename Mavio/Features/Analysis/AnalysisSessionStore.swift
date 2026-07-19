@@ -9,6 +9,35 @@ enum AnalysisSessionStoreError: Error, Equatable {
     case invalidRecordedSourceLocation
 }
 
+struct AnalysisAccountCleanupTarget: RawRepresentable, Hashable, Sendable, Codable {
+    let rawValue: String
+
+    init?(rawValue: String) {
+        guard rawValue.utf8.count == 64,
+              rawValue.utf8.allSatisfy({
+                  (48...57).contains($0) || (97...102).contains($0)
+              }) else {
+            return nil
+        }
+        self.rawValue = rawValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(String.self)
+        guard let target = Self(rawValue: rawValue) else {
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "Invalid cleanup target")
+            )
+        }
+        self = target
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 struct AnalysisSessionPaths: Sendable {
     let directory: URL
     let manifest: URL
@@ -19,6 +48,8 @@ struct AnalysisSessionPaths: Sendable {
 }
 
 actor AnalysisSessionStore {
+    static let accountCleanupAdapter = AnalysisSessionStore()
+
     typealias SourceReplacement = @Sendable (
         FileManager,
         URL,
@@ -96,6 +127,15 @@ actor AnalysisSessionStore {
                 .appendingPathComponent("Mavio", isDirectory: true)
                 .appendingPathComponent("AnalysisSessions", isDirectory: true)
         }
+    }
+
+    nonisolated static func accountCleanupTarget(
+        ownerUserID: String
+    ) -> AnalysisAccountCleanupTarget {
+        let digest = SHA256.hash(data: Data(ownerUserID.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return AnalysisAccountCleanupTarget(rawValue: digest)!
     }
 
     func create(_ session: AnalysisSession, sourceURL: URL) throws -> AnalysisSessionPaths {
@@ -638,8 +678,9 @@ actor AnalysisSessionStore {
         try fileManager.removeItem(at: sessionDirectory(id: id, ownerUserID: ownerUserID))
     }
 
-    func deleteAll(ownerUserID: String) throws {
-        let directory = userDirectory(ownerUserID: ownerUserID)
+    func deleteAccountData(target: AnalysisAccountCleanupTarget) async throws {
+        await Task.yield()
+        let directory = rootURL.appendingPathComponent(target.rawValue, isDirectory: true)
         if fileManager.fileExists(atPath: directory.path) {
             try fileManager.removeItem(at: directory)
         }
@@ -756,10 +797,10 @@ actor AnalysisSessionStore {
     }
 
     private func userDirectory(ownerUserID: String) -> URL {
-        let digest = SHA256.hash(data: Data(ownerUserID.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        return rootURL.appendingPathComponent(digest, isDirectory: true)
+        rootURL.appendingPathComponent(
+            Self.accountCleanupTarget(ownerUserID: ownerUserID).rawValue,
+            isDirectory: true
+        )
     }
 
     private func sessionDirectory(id: UUID, ownerUserID: String) -> URL {

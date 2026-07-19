@@ -3,6 +3,62 @@ import XCTest
 @testable import Mavio
 
 final class AnalysisSessionStoreTests: XCTestCase {
+    func testAccountCleanupTargetIsOpaqueStableLowercaseSHA256() {
+        let target = AnalysisSessionStore.accountCleanupTarget(ownerUserID: "user-a")
+
+        XCTAssertEqual(
+            target.rawValue,
+            "fc95297aa4f56781f0decb7d4bf59b1447f09b3611039b80188b1c6beb03ee6a"
+        )
+        XCTAssertEqual(target.rawValue.count, 64)
+        XCTAssertNotNil(AnalysisAccountCleanupTarget(rawValue: target.rawValue))
+        XCTAssertNil(AnalysisAccountCleanupTarget(rawValue: "../user-a"))
+        XCTAssertNil(AnalysisAccountCleanupTarget(rawValue: String(repeating: "A", count: 64)))
+        XCTAssertNil(AnalysisAccountCleanupTarget(rawValue: String(repeating: "a", count: 63)))
+    }
+
+    func testAccountCleanupDeletesOnlyValidatedCapturedDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AccountCleanup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let target = AnalysisSessionStore.accountCleanupTarget(ownerUserID: "user-a")
+        let otherTarget = AnalysisSessionStore.accountCleanupTarget(ownerUserID: "user-b")
+        let capturedDirectory = root.appendingPathComponent(target.rawValue, isDirectory: true)
+        let otherDirectory = root.appendingPathComponent(otherTarget.rawValue, isDirectory: true)
+        let external = root.deletingLastPathComponent()
+            .appendingPathComponent("external-\(UUID().uuidString).mov")
+        let deviceSettings = root.deletingLastPathComponent()
+            .appendingPathComponent("device-settings-\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: external)
+            try? FileManager.default.removeItem(at: deviceSettings)
+        }
+        for component in [
+            "sessions/source.mov", "clips/clip.mov", "thumbnails/card.png",
+            "exports/export.mov", "drafts/draft.json", "checkpoints/state.json",
+            "staging/upload.partial", "temp/work.tmp", "cache/result.bin"
+        ] {
+            let url = capturedDirectory.appendingPathComponent(component)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try Data([1]).write(to: url)
+        }
+        try FileManager.default.createDirectory(at: otherDirectory, withIntermediateDirectories: true)
+        try Data([2]).write(to: otherDirectory.appendingPathComponent("sentinel"))
+        try Data([3]).write(to: external)
+        try Data([4]).write(to: deviceSettings)
+
+        try await store.deleteAccountData(target: target)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: capturedDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: external.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: deviceSettings.path))
+    }
+
     func testPersistedMediaTimeRoundTripsExactly() {
         let time = CMTime(value: 1001, timescale: 30_000)
         XCTAssertEqual(PersistedMediaTime(time).cmTime, time)

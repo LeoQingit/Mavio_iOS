@@ -27,6 +27,7 @@ final class CreditsNoticeCoordinator: ObservableObject {
     private let sleepUntil: SleepUntil
     private var identity: UserSessionIdentity?
     private var sceneActivity = SceneActivity.inactive
+    private var pollingSuspendedIdentity: UserSessionIdentity?
     private var loopTask: Task<Void, Never>?
     private var fetchTask: Task<Result<CreditNoticeView?, Error>, Never>?
     private var fetchFlightID: UInt64 = 0
@@ -93,11 +94,29 @@ final class CreditsNoticeCoordinator: ObservableObject {
         refreshTasks.values.forEach { $0.cancel() }
         refreshTasks.removeAll()
         self.identity = identity
+        pollingSuspendedIdentity = nil
         seenIDs.removeAll()
         fullyVisibleIDs.removeAll()
         pendingAcknowledgementIDs.removeAll()
         banner = nil
         pendingBanner = nil
+        restartLoopIfPossible()
+    }
+
+    func setPollingSuspended(
+        _ isSuspended: Bool,
+        for identity: UserSessionIdentity
+    ) {
+        guard self.identity == identity else { return }
+        if isSuspended {
+            pollingSuspendedIdentity = identity
+            fetchFlightID &+= 1
+            fetchTask?.cancel()
+            fetchTask = nil
+        } else {
+            guard pollingSuspendedIdentity == identity else { return }
+            pollingSuspendedIdentity = nil
+        }
         restartLoopIfPossible()
     }
 
@@ -141,7 +160,9 @@ final class CreditsNoticeCoordinator: ObservableObject {
     private func restartLoopIfPossible() {
         loopTask?.cancel()
         loopTask = nil
-        guard sceneActivity == .active, identity != nil else { return }
+        guard sceneActivity == .active,
+              let identity,
+              pollingSuspendedIdentity != identity else { return }
         let now = self.now
         let sleepUntil = self.sleepUntil
         let capturedIdentity = identity
@@ -164,7 +185,8 @@ final class CreditsNoticeCoordinator: ObservableObject {
         guard let identity,
               self.identity == identity,
               accountEpoch == epoch,
-              sceneActivity == .active else { return }
+              sceneActivity == .active,
+              pollingSuspendedIdentity != identity else { return }
 
         let task: Task<Result<CreditNoticeView?, Error>, Never>
         let flightID: UInt64
@@ -189,6 +211,7 @@ final class CreditsNoticeCoordinator: ObservableObject {
               self.identity == identity,
               accountEpoch == epoch,
               sceneActivity == .active,
+              pollingSuspendedIdentity != identity,
               case .success(let notice) = result,
               let notice,
               !seenIDs.contains(notice.id),

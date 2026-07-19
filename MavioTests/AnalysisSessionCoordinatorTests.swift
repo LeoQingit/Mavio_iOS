@@ -2595,7 +2595,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await fixture.coordinator.waitForAnalysisWorker(sessionID: fixture.session.id)
     }
 
-    func testDeleteAccountDataClearsPersistedGuideState() async throws {
+    func testDeleteAccountDataRetainsPersistedGuideState() async throws {
         let suiteName = "AnalysisSessionCoordinatorTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
@@ -2606,27 +2606,28 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         ) { _, _, _, _ in }
         addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
 
-        try await fixture.coordinator.deleteAccountData(userID: "user-a")
+        try await fixture.coordinator.deleteAccountData(
+            target: AnalysisSessionStore.accountCleanupTarget(ownerUserID: "user-a")
+        )
 
         let hasSeenGuide = await guideStore.hasSeenGuide(userID: "user-a")
-        XCTAssertFalse(hasSeenGuide)
+        XCTAssertTrue(hasSeenGuide)
         XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
     }
 
-    func testDeleteAccountDataRemovesVisibleSessionBeforeAwaitingGuideClear() async throws {
-        let guideClear = BlockingGuideStateClear()
+    func testDeleteAccountDataRemovesVisibleSessionWithoutCallingGuideClear() async throws {
+        let guideClear = GuideStateClearingProbe()
         let fixture = try await makeFixture(
             guideStateClearing: { await guideClear.clear(userID: $0) }
         ) { _, _, _, _ in }
 
-        let deletion = Task {
-            try await fixture.coordinator.deleteAccountData(userID: "user-a")
-        }
-        await guideClear.waitUntilStarted()
+        try await fixture.coordinator.deleteAccountData(
+            target: AnalysisSessionStore.accountCleanupTarget(ownerUserID: "user-a")
+        )
 
         XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
-        await guideClear.release()
-        try await deletion.value
+        let clearedUserIDs = await guideClear.clearedUserIDs
+        XCTAssertEqual(clearedUserIDs, [])
     }
 
     func testDeleteAccountDataFailureKeepsSessionAndDoesNotClearGuide() async throws {
@@ -2645,7 +2646,9 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
 
         do {
-            try await fixture.coordinator.deleteAccountData(userID: "user-a")
+            try await fixture.coordinator.deleteAccountData(
+                target: AnalysisSessionStore.accountCleanupTarget(ownerUserID: "user-a")
+            )
             XCTFail("Expected persistent account-data deletion to fail")
         } catch {
             XCTAssertEqual(error as? AccountDataDeletionFailure, .expected)

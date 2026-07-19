@@ -286,6 +286,38 @@ final class CreditsNoticeCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testGenerationBoundDeletionSuspensionPausesPollingWithoutClearingNoticeMemory() async {
+        let clock = CreditsNoticeManualClock()
+        let fetch = CreditsNoticeFetchProbe()
+        let coordinator = makeCoordinator(clock: clock, fetch: fetch)
+        let identity = UserSessionIdentity(userID: "player", generation: 4)
+        let notice = CreditNoticeView(id: "notice", detail: "Credits arrived")
+
+        coordinator.setSceneActivity(.active)
+        coordinator.setIdentity(identity)
+        await fetch.waitForInvocationCount(1)
+        await fetch.succeed(with: notice)
+        await coordinator.waitForFetchForTesting()
+        coordinator.dismissBanner(id: notice.id)
+        await clock.waitForSleeperCount(1)
+
+        coordinator.setPollingSuspended(true, for: identity)
+        await clock.waitForSleeperCount(0)
+        coordinator.setSceneActivity(.active)
+        clock.advance(to: .seconds(90))
+        for _ in 0..<30 { await Task.yield() }
+        let suspendedCount = await fetch.invocationCount
+        XCTAssertEqual(suspendedCount, 1)
+        XCTAssertNil(coordinator.banner)
+
+        coordinator.setPollingSuspended(false, for: identity)
+        await fetch.waitForInvocationCount(2)
+        await fetch.succeed(with: notice)
+        await coordinator.waitForFetchForTesting()
+        XCTAssertNil(coordinator.banner, "seen IDs survive a deletion attempt")
+    }
+
+    @MainActor
     private func makeCoordinator(
         clock: CreditsNoticeManualClock,
         fetch: CreditsNoticeFetchProbe,
