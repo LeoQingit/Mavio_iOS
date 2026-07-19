@@ -4,7 +4,6 @@ struct VerificationCodeView: View {
     enum Metrics {
         static let codeBoxCount = 6
         static let horizontalPadding: CGFloat = 32
-        static let backButtonTopPadding: CGFloat = 24
         static let backButtonSize: CGFloat = 44
         static let backIconSize: CGFloat = 18
         static let titleTopPadding: CGFloat = 32
@@ -39,7 +38,10 @@ struct VerificationCodeView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         backButton
-                            .padding(.top, geometry.safeAreaInsets.top + Metrics.backButtonTopPadding)
+                            .padding(
+                                .top,
+                                MavioUI.Layout.topPadding(safeAreaTop: geometry.safeAreaInsets.top)
+                            )
 
                         Text(Copy.title)
                             .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.title))

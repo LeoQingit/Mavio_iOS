@@ -17,6 +17,7 @@ struct FullScreenPlaybackView: View {
     let sourceURL: URL
     let onDismiss: () -> Void
     let onFailure: () -> Void
+    private let preparesPlayback: Bool
     private let currentTimeWidth: CGFloat
 
     @State private var controller: ClipPlaybackController
@@ -27,13 +28,15 @@ struct FullScreenPlaybackView: View {
         session: AnalysisSession,
         sourceURL: URL,
         onDismiss: @escaping () -> Void,
-        onFailure: @escaping () -> Void
+        onFailure: @escaping () -> Void,
+        preparesPlayback: Bool = true
     ) {
         self.request = request
         self.session = session
         self.sourceURL = sourceURL
         self.onDismiss = onDismiss
         self.onFailure = onFailure
+        self.preparesPlayback = preparesPlayback
         currentTimeWidth = ClipsMetrics.maximumTimestampWidth(duration: session.originalDuration.cmTime)
         _controller = State(initialValue: ClipPlaybackController(sourceURL: sourceURL))
     }
@@ -81,7 +84,9 @@ struct FullScreenPlaybackView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea()
-        .task { await preparePlayback() }
+        .task {
+            if preparesPlayback { await preparePlayback() }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 controller.pause(showControls: true)

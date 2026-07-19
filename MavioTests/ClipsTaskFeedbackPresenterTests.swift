@@ -34,6 +34,33 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.toast?.copy, "Delete Failed")
     }
 
+    func testSuccessArrivingDuringToastCooldownIsDiscardedAtAdmission() async throws {
+        let clock = ManualFeedbackClock()
+        let presenter = ClipsTaskFeedbackPresenter(clock: clock)
+        let batch = Self.batch(operation: .download)
+        defer { presenter.clear() }
+
+        presenter.showToast(.failure("Delete Failed"))
+        try await advance(clock, by: MavioToastMotion.fadeDelay)
+        try await advance(clock, by: .seconds(2))
+        try await advance(clock, by: MavioToastMotion.fadeDelay)
+        XCTAssertNil(presenter.toast)
+        XCTAssertTrue(presenter.isToastCoolingDown)
+
+        presenter.consume(.batchStarted(batch, Self.item()))
+        presenter.consume(.batchSucceeded(batch))
+        await Task.yield()
+        try await clock.waitUntilPendingSleepCount(3)
+        try await advance(clock, by: .milliseconds(200))
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+        try await advance(clock, by: .milliseconds(600))
+        XCTAssertEqual(presenter.cardVisibility, .disappearing)
+        try await advance(clock, by: .milliseconds(200))
+        XCTAssertNil(presenter.card)
+
+        XCTAssertNil(presenter.toast)
+    }
+
     func testKeyboardVisibleDiscardsToastArrivals() {
         let presenter = ClipsTaskFeedbackPresenter(clock: ManualFeedbackClock())
         presenter.setKeyboardVisible(true)
@@ -63,6 +90,35 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         XCTAssertNil(presenter.toast)
     }
 
+    func testKeyboardVisibleSuccessJustBeforeMinimumHoldStillFinishesProgressBeforeHiding() async throws {
+        let clock = ManualFeedbackClock()
+        let presenter = ClipsTaskFeedbackPresenter(clock: clock)
+        let batch = Self.batch(operation: .download)
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, Self.item()))
+        try await advance(clock, by: .milliseconds(200))
+        try await waitUntil { presenter.cardVisibility == .visible }
+        try await advance(clock, by: .milliseconds(550))
+
+        presenter.setKeyboardVisible(true)
+        presenter.consume(.progress(batch.id, 0.42))
+        presenter.consume(.batchSucceeded(batch))
+        presenter.setKeyboardVisible(false)
+        try await clock.waitUntilPendingSleepCount(2)
+        try await advance(clock, by: .milliseconds(50))
+
+        XCTAssertEqual(presenter.card?.progress, 1)
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+
+        try await advance(clock, by: .milliseconds(49))
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+
+        try await advance(clock, by: .milliseconds(1))
+        try await waitUntil { presenter.cardVisibility == .disappearing }
+        XCTAssertNil(presenter.toast)
+    }
+
     func testSuccessKeepsCardFullyVisibleForSixTenthsAfterAppearance() async throws {
         let clock = ManualFeedbackClock()
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)
@@ -87,6 +143,55 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.toastVisibility, .appearing)
     }
 
+    func testSuccessPublishesOneHundredPercentBeforeCardStartsHiding() async throws {
+        let clock = ManualFeedbackClock()
+        let presenter = ClipsTaskFeedbackPresenter(clock: clock)
+        let batch = Self.batch(operation: .download)
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, Self.item()))
+        try await advance(clock, by: .milliseconds(200))
+        try await waitUntil { presenter.cardVisibility == .visible }
+        try await advance(clock, by: .milliseconds(600))
+        presenter.consume(.progress(batch.id, 0.42))
+        presenter.consume(.batchSucceeded(batch))
+
+        XCTAssertEqual(presenter.card?.progress, 1)
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+
+        try await advance(clock, by: .milliseconds(99))
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+
+        try await advance(clock, by: .milliseconds(1))
+        try await waitUntil { presenter.cardVisibility == .disappearing }
+    }
+
+    func testSuccessJustBeforeMinimumHoldStillFinishesProgressBeforeHiding() async throws {
+        let clock = ManualFeedbackClock()
+        let presenter = ClipsTaskFeedbackPresenter(clock: clock)
+        let batch = Self.batch(operation: .download)
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, Self.item()))
+        try await advance(clock, by: .milliseconds(200))
+        try await waitUntil { presenter.cardVisibility == .visible }
+        try await advance(clock, by: .milliseconds(550))
+
+        presenter.consume(.progress(batch.id, 0.42))
+        presenter.consume(.batchSucceeded(batch))
+        try await clock.waitUntilPendingSleepCount(2)
+        try await advance(clock, by: .milliseconds(50))
+
+        XCTAssertEqual(presenter.card?.progress, 1)
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+
+        try await advance(clock, by: .milliseconds(49))
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+
+        try await advance(clock, by: .milliseconds(1))
+        try await waitUntil { presenter.cardVisibility == .disappearing }
+    }
+
     func testQueuedBatchKeepsCardMountedAndShowsPriorSuccessToast() async throws {
         let clock = ManualFeedbackClock()
         let presenter = ClipsTaskFeedbackPresenter(clock: clock)
@@ -98,7 +203,7 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         presenter.consume(.batchSucceeded(first))
         presenter.consume(.batchStarted(second, Self.item(title: "Clip 02")))
 
-        try await clock.waitUntilPendingSleepCount(2)
+        try await clock.waitUntilPendingSleepCount(1)
         try await advance(clock, by: .milliseconds(200))
         try await waitUntil { presenter.cardVisibility == .visible }
         try await advance(clock, by: .milliseconds(600))
@@ -123,8 +228,94 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         presenter.consume(.batchSucceeded(first))
         presenter.consume(.batchStarted(second, Self.item(title: "Clip 02")))
 
+        try await advance(clock, by: .milliseconds(100))
         try await waitUntil { presenter.toast?.copy == "Saved to Photos" }
         XCTAssertEqual(presenter.card?.batch.id, second.id)
+    }
+
+    func testRapidSuccessorSuccessKeepsThePriorOutcomeToast() async throws {
+        let clock = ManualFeedbackClock()
+        let presenter = ClipsTaskFeedbackPresenter(clock: clock)
+        let first = Self.batch(operation: .download)
+        let second = Self.batch(operation: .delete)
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(first, Self.item(title: "Clip 01")))
+        try await advance(clock, by: .milliseconds(200))
+        try await waitUntil { presenter.cardVisibility == .visible }
+        try await advance(clock, by: .milliseconds(600))
+
+        presenter.consume(.batchSucceeded(first))
+        presenter.consume(.batchStarted(second, Self.item(title: "Clip 02")))
+        try await advance(clock, by: .milliseconds(50))
+        presenter.consume(.batchSucceeded(second))
+        await Task.yield()
+        try await clock.waitUntilPendingSleepCount(2)
+
+        try await advance(clock, by: .milliseconds(50))
+        XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
+        XCTAssertEqual(presenter.card?.batch.id, second.id)
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+
+        try await advance(clock, by: .milliseconds(49))
+        XCTAssertEqual(presenter.cardVisibility, .visible)
+
+        try await advance(clock, by: .milliseconds(1))
+        XCTAssertEqual(presenter.cardVisibility, .disappearing)
+        try await advance(clock, by: .milliseconds(200))
+        XCTAssertNil(presenter.card)
+
+        XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
+    }
+
+    func testReservedPriorSuccessToastWinsOverRapidSuccessorFailure() async throws {
+        let clock = ManualFeedbackClock()
+        let presenter = ClipsTaskFeedbackPresenter(clock: clock)
+        let first = Self.batch(operation: .download)
+        let second = Self.batch(operation: .delete)
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(first, Self.item(title: "Clip 01")))
+        try await advance(clock, by: .milliseconds(200))
+        try await waitUntil { presenter.cardVisibility == .visible }
+        try await advance(clock, by: .milliseconds(600))
+
+        presenter.consume(.batchSucceeded(first))
+        presenter.consume(.batchStarted(second, Self.item(title: "Clip 02")))
+        try await clock.waitUntilPendingSleepCount(2)
+        try await advance(clock, by: .milliseconds(99))
+        presenter.consume(.batchFailed(second, failedIDs: second.clipIDs))
+
+        XCTAssertNil(presenter.toast)
+        XCTAssertEqual(presenter.card?.phase, .failed)
+
+        try await advance(clock, by: .milliseconds(1))
+        XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
+    }
+
+    func testAcceptedSuccessToastWaitsForKeyboardToHide() async throws {
+        let clock = ManualFeedbackClock()
+        let presenter = ClipsTaskFeedbackPresenter(clock: clock)
+        let first = Self.batch(operation: .download)
+        let second = Self.batch(operation: .delete)
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(first, Self.item(title: "Clip 01")))
+        try await advance(clock, by: .milliseconds(200))
+        try await waitUntil { presenter.cardVisibility == .visible }
+        try await advance(clock, by: .milliseconds(600))
+
+        presenter.consume(.batchSucceeded(first))
+        presenter.consume(.batchStarted(second, Self.item(title: "Clip 02")))
+        try await clock.waitUntilPendingSleepCount(2)
+        try await advance(clock, by: .milliseconds(99))
+        presenter.setKeyboardVisible(true)
+
+        try await advance(clock, by: .milliseconds(1))
+        XCTAssertNil(presenter.toast)
+
+        presenter.setKeyboardVisible(false)
+        XCTAssertEqual(presenter.toast?.copy, "Saved to Photos")
     }
 
     func testFailedSubBatchUsesOriginalIdentityAndBecomesRetryBatch() {
@@ -146,6 +337,19 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.card?.batch, failed)
         XCTAssertEqual(presenter.card?.phase, .failed)
         XCTAssertEqual(presenter.toast?.copy, "Download Failed")
+    }
+
+    func testFailureRetainsInterruptedProgress() {
+        let presenter = ClipsTaskFeedbackPresenter(clock: ManualFeedbackClock())
+        let batch = Self.batch(operation: .download)
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, Self.item()))
+        presenter.consume(.progress(batch.id, 0.42))
+        presenter.consume(.batchFailed(batch, failedIDs: batch.clipIDs))
+
+        XCTAssertEqual(presenter.card?.phase, .failed)
+        XCTAssertEqual(presenter.card?.progress, 0.42)
     }
 
     func testFailedSubBatchDisplaysItsFirstFailedItemInsteadOfLastProcessedItem() {
@@ -184,7 +388,7 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         presenter.consume(.batchFailed(batch, failedIDs: batch.clipIDs))
         presenter.consume(.idle)
 
-        try await clock.waitUntilPendingSleepCount(3)
+        try await clock.waitUntilPendingSleepCount(2)
         try await advance(clock, by: .milliseconds(200))
         try await waitUntil { presenter.cardVisibility == .visible }
         try await advance(clock, by: .milliseconds(600))
@@ -221,6 +425,32 @@ final class ClipsTaskFeedbackPresenterTests: XCTestCase {
         presenter.consume(.itemChanged(batch, second, 0.5))
         XCTAssertEqual(presenter.card?.item, second)
         XCTAssertEqual(presenter.card?.progress, 0.5)
+    }
+
+    func testProgressEventsNeverMoveActiveCardBackward() {
+        let presenter = ClipsTaskFeedbackPresenter(clock: ManualFeedbackClock())
+        let batch = ClipTaskBatch(operation: .download, clipIDs: [UUID(), UUID()])
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, Self.item()))
+        presenter.consume(.progress(batch.id, 0.34))
+        presenter.consume(.progress(batch.id, 0.25))
+
+        XCTAssertEqual(presenter.card?.progress, 0.34)
+    }
+
+    func testItemChangeNeverMovesOverallProgressBackward() {
+        let presenter = ClipsTaskFeedbackPresenter(clock: ManualFeedbackClock())
+        let batch = ClipTaskBatch(operation: .download, clipIDs: [UUID(), UUID()])
+        let second = Self.item(title: "Clip 02")
+        defer { presenter.clear() }
+
+        presenter.consume(.batchStarted(batch, Self.item()))
+        presenter.consume(.progress(batch.id, 0.34))
+        presenter.consume(.itemChanged(batch, second, 0.25))
+
+        XCTAssertEqual(presenter.card?.item, second)
+        XCTAssertEqual(presenter.card?.progress, 0.34)
     }
 
     func testStitchCardCarriesFirstThumbnailCountAndAggregateDuration() {

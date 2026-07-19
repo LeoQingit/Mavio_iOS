@@ -8,14 +8,40 @@ struct AnalysisStageList: View {
         let id: Int
         let title: String
         let icon: String
+        let completedIcon: String
     }
 
     private static let rows = [
-        StageRow(id: 0, title: "Preparing video", icon: MavioUI.Assets.iconAnalysisStepPreparing),
-        StageRow(id: 1, title: "Detecting ball hits", icon: MavioUI.Assets.iconAnalysisStepDetectingBallHits),
-        StageRow(id: 2, title: "Creating clips", icon: MavioUI.Assets.iconAnalysisStepCreatingClips),
-        StageRow(id: 3, title: "Generating session summary", icon: MavioUI.Assets.iconAnalysisStepGeneratingSummary),
-        StageRow(id: 4, title: "Finalizing results", icon: MavioUI.Assets.iconAnalysisStepFinalizingResults)
+        StageRow(
+            id: 0,
+            title: "Preparing video",
+            icon: MavioUI.Assets.iconAnalysisStepPreparing,
+            completedIcon: MavioUI.Assets.iconAnalysisStepPreparing
+        ),
+        StageRow(
+            id: 1,
+            title: "Detecting ball hits",
+            icon: MavioUI.Assets.iconAnalysisStepDetectingBallHits,
+            completedIcon: MavioUI.Assets.iconAnalysisStepDetectingBallHitsComplete
+        ),
+        StageRow(
+            id: 2,
+            title: "Creating clips",
+            icon: MavioUI.Assets.iconAnalysisStepCreatingClips,
+            completedIcon: MavioUI.Assets.iconAnalysisStepCreatingClipsComplete
+        ),
+        StageRow(
+            id: 3,
+            title: "Generating session summary",
+            icon: MavioUI.Assets.iconAnalysisStepGeneratingSummary,
+            completedIcon: MavioUI.Assets.iconAnalysisStepGeneratingSummaryComplete
+        ),
+        StageRow(
+            id: 4,
+            title: "Finalizing results",
+            icon: MavioUI.Assets.iconAnalysisStepFinalizingResults,
+            completedIcon: MavioUI.Assets.iconAnalysisStepFinalizingResultsComplete
+        )
     ]
 
     private let states: [AnalysisProgressPresentation.StageState]
@@ -29,6 +55,21 @@ struct AnalysisStageList: View {
 
     init(state: AnalysisSessionState, phase: AnalysisPhase) {
         states = AnalysisProgressPresentation.stageStates(state: state, phase: phase)
+    }
+
+    static func leadingIconName(
+        at index: Int,
+        for state: AnalysisProgressPresentation.StageState
+    ) -> String {
+        let row = rows[index]
+        return state == .completed ? row.completedIcon : row.icon
+    }
+
+    static func leadingIconUsesTemplate(
+        at index: Int,
+        for state: AnalysisProgressPresentation.StageState
+    ) -> Bool {
+        index == 0 && state != .completed
     }
 
     var body: some View {
@@ -51,11 +92,23 @@ struct AnalysisStageList: View {
                                 .fill(Color(red: 0.07, green: 0.07, blue: 0.09))
                                 .frame(width: 28, height: 28)
 
-                            Image(row.icon)
+                            Image(Self.leadingIconName(at: row.id, for: state))
+                                .renderingMode(
+                                    Self.leadingIconUsesTemplate(at: row.id, for: state)
+                                        ? .template
+                                        : .original
+                                )
                                 .resizable()
                                 .scaledToFit()
+                                .foregroundStyle(MavioUI.Colors.textSecondary)
                                 .frame(width: 18, height: 18)
                                 .opacity(state == .inactive ? 0.35 : 1)
+                                .id(state)
+                                .transition(.opacity)
+                                .animation(
+                                    .easeInOut(duration: AnalysisSessionCard.Metrics.transitionDuration),
+                                    value: state
+                                )
                         }
 
                         Text(row.title)

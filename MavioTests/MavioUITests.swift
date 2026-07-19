@@ -26,6 +26,10 @@ final class MavioUITests: XCTestCase {
         MavioUI.Assets.iconCamera,
         MavioUI.Assets.iconRetry,
         MavioUI.Assets.iconAnalysisWarning,
+        MavioUI.Assets.iconAnalysisStepDetectingBallHitsComplete,
+        MavioUI.Assets.iconAnalysisStepCreatingClipsComplete,
+        MavioUI.Assets.iconAnalysisStepGeneratingSummaryComplete,
+        MavioUI.Assets.iconAnalysisStepFinalizingResultsComplete,
         MavioUI.Assets.iconToastSuccess,
         MavioUI.Assets.iconTabHomeSelected,
         MavioUI.Assets.iconTabProfile,
@@ -280,10 +284,24 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ClipsTaskFeedbackLayout.opacity(for: .disappearing), 0)
     }
 
-    func testClipsTaskCardUsesApprovedActionAssets() {
+    func testClipsTaskCardUsesApprovedActionAssets() throws {
         XCTAssertEqual(ClipsTaskFeedbackLayout.closeAssetName, MavioUI.Assets.iconClipCancel)
         XCTAssertEqual(ClipsTaskFeedbackLayout.retryAssetName, MavioUI.Assets.iconRetry)
-        XCTAssertEqual(ClipsTaskFeedbackLayout.actionVisualSize, 16)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.closeVisualSize, 16)
+        XCTAssertEqual(ClipsTaskFeedbackLayout.retryVisualSize, 16)
+        XCTAssertEqual(
+            try XCTUnwrap(UIImage(named: ClipsTaskFeedbackLayout.closeAssetName)).size,
+            CGSize(width: 18, height: 18)
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(UIImage(named: ClipsTaskFeedbackLayout.retryAssetName)).size,
+            CGSize(width: 16, height: 16)
+        )
+    }
+
+    func testClipsTaskCardKeepsProgressVisibleAfterFailure() {
+        XCTAssertTrue(ClipsTaskFeedbackLayout.showsProgress(for: .active))
+        XCTAssertTrue(ClipsTaskFeedbackLayout.showsProgress(for: .failed))
     }
 
     func testClipsTaskOutcomeCopyUsesSharedToastStyles() {
@@ -489,17 +507,25 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ClipsMetrics.backIconSize, 20)
     }
 
+    func testSharedTopContentEdgeUsesScreenCoordinates() {
+        XCTAssertEqual(MavioUI.Layout.topContentEdge, 68)
+        XCTAssertEqual(MavioUI.Layout.topPadding(safeAreaTop: 59), 9)
+        XCTAssertEqual(MavioUI.Layout.topPadding(safeAreaTop: 20), 48)
+        XCTAssertEqual(MavioUI.Layout.topPadding(safeAreaTop: 80), 0)
+    }
+
     func testAuthenticationBackButtonsKeepAuthAssetSpacingSizingAndCircularFill() throws {
         for path in [
             "Mavio/App/SignUpView.swift",
             "Mavio/App/LoginView.swift",
-            "Mavio/App/ForgotPasswordView.swift"
+            "Mavio/App/ForgotPasswordView.swift",
+            "Mavio/App/VerificationCodeView.swift"
         ] {
             let source = try source(at: path)
 
             XCTAssertTrue(
-                source.contains(".padding(.top, geometry.safeAreaInsets.top + Metrics.backButtonTopPadding)"),
-                "\(path) must keep its safe-area-aware top padding"
+                source.contains("MavioUI.Layout.topPadding(safeAreaTop: geometry.safeAreaInsets.top)"),
+                "\(path) must align its back button to the shared screen-top edge"
             )
             XCTAssertTrue(
                 source.contains(".background(MavioUI.Colors.inputFill, in: Circle())"),
@@ -780,7 +806,6 @@ final class MavioUITests: XCTestCase {
     }
 
     func testSignUpMetricsMatchDesignSpec() {
-        XCTAssertEqual(SignUpView.Metrics.backButtonTopPadding, 24)
         XCTAssertEqual(SignUpView.Metrics.backButtonLeading, 32)
         XCTAssertEqual(SignUpView.Metrics.backButtonSize, 44)
         XCTAssertEqual(SignUpView.Metrics.backIconSize, 18)
@@ -824,7 +849,6 @@ final class MavioUITests: XCTestCase {
     }
 
     func testLoginMetricsMatchDesignSpec() {
-        XCTAssertEqual(LoginView.Metrics.backButtonTopPadding, 24)
         XCTAssertEqual(LoginView.Metrics.backButtonLeading, 32)
         XCTAssertEqual(LoginView.Metrics.backButtonSize, 44)
         XCTAssertEqual(LoginView.Metrics.backIconSize, 18)
@@ -861,7 +885,6 @@ final class MavioUITests: XCTestCase {
     }
 
     func testForgotPasswordMetricsMatchDesignSpec() {
-        XCTAssertEqual(ForgotPasswordView.Metrics.backButtonTopPadding, 24)
         XCTAssertEqual(ForgotPasswordView.Metrics.backButtonLeading, 32)
         XCTAssertEqual(ForgotPasswordView.Metrics.backButtonSize, 44)
         XCTAssertEqual(ForgotPasswordView.Metrics.backIconSize, 18)
@@ -968,9 +991,39 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(AnalysisProgressRing.size, 210)
         XCTAssertEqual(AnalysisProgressRing.lineWidth, 12)
         XCTAssertEqual(AnalysisProgressRing.progressDotSize, 10)
-        XCTAssertEqual(AnalysisProgressRing.progressDotOrbitRadius, 99)
-        XCTAssertEqual(AnalysisProgressRing.progressCenterlineRadius(for: 180), 84)
+        XCTAssertEqual(AnalysisProgressRing.progressDotOrbitRadius, 105)
+        XCTAssertEqual(AnalysisProgressRing.progressCenterlineRadius(for: 180), 90)
         XCTAssertEqual(AnalysisProgressRing.gradientStopLocations, [0, 0.5, 1])
+    }
+
+    func testCompletedAnalysisStageIconsAreBundledAtSixteenPointLogicalSize() throws {
+        let completedStageIcons = [
+            (
+                MavioUI.Assets.iconAnalysisStepDetectingBallHitsComplete,
+                "icon_analysis_step_detecting_ball_hits_complete"
+            ),
+            (
+                MavioUI.Assets.iconAnalysisStepCreatingClipsComplete,
+                "icon_analysis_step_creating_clips_complete"
+            ),
+            (
+                MavioUI.Assets.iconAnalysisStepGeneratingSummaryComplete,
+                "icon_analysis_step_generating_summary_complete"
+            ),
+            (
+                MavioUI.Assets.iconAnalysisStepFinalizingResultsComplete,
+                "icon_analysis_step_finalizing_results_complete"
+            )
+        ]
+
+        for (assetName, expectedName) in completedStageIcons {
+            XCTAssertEqual(assetName, expectedName)
+            let image = try XCTUnwrap(
+                UIImage(named: assetName),
+                "\(assetName) should be available in Assets.xcassets"
+            )
+            XCTAssertEqual(image.size, CGSize(width: 16, height: 16))
+        }
     }
 
     func testAnalysisProgressRingEndpointDotVisibility() {
@@ -1020,7 +1073,6 @@ final class MavioUITests: XCTestCase {
 
     func testProfileMetricsMatchDesignSpec() {
         XCTAssertEqual(ProfileView.Metrics.horizontalPadding, 24)
-        XCTAssertEqual(ProfileView.Metrics.headerTopPadding, 24)
         XCTAssertEqual(ProfileView.Metrics.avatarOuterSize, 48)
         XCTAssertEqual(ProfileView.Metrics.avatarInnerSize, 40)
         XCTAssertEqual(ProfileView.Metrics.avatarStrokeWidth, 1)

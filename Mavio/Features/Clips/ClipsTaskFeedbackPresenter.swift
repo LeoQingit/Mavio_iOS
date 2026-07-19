@@ -8,11 +8,6 @@ enum ClipsTaskFeedbackVisibility: Equatable, Sendable {
     case disappearing
 }
 
-enum ClipsTaskCardContentTransition: Equatable, Sendable {
-    case stable
-    case crossfading
-}
-
 struct ClipsTaskCardState: Equatable, Identifiable, Sendable {
     enum Phase: Equatable, Sendable {
         case active
@@ -94,32 +89,32 @@ struct ContinuousClipsFeedbackClock: ClipsFeedbackClock {
 @Observable
 final class ClipsTaskFeedbackPresenter {
     private enum PendingCardTerminal {
-        case success(batchID: UUID, toast: ClipsToastState)
+        case success(batchID: UUID)
         case silentRemoval(batchID: UUID)
     }
 
     private static let cardFadeDelay = Duration.milliseconds(200)
-    private static let cardContentFadeDelay = Duration.milliseconds(100)
     private static let cardMinimumVisibleDelay = Duration.milliseconds(600)
+    private static let cardProgressCompletionDelay = Duration.milliseconds(100)
     private static let toastVisibleDelay = Duration.seconds(2)
 
     private let clock: any ClipsFeedbackClock
     @ObservationIgnored private var toastTask: Task<Void, Never>?
-    @ObservationIgnored private var cardContentTask: Task<Void, Never>?
     @ObservationIgnored private var cardHoldTask: Task<Void, Never>?
     @ObservationIgnored private var cardRemovalTask: Task<Void, Never>?
     @ObservationIgnored private var terminalResolutionTask: Task<Void, Never>?
+    @ObservationIgnored private var successToastGateTask: Task<Void, Never>?
     @ObservationIgnored private var generation: UInt = 0
     @ObservationIgnored private var cardGeneration: UInt = 0
     @ObservationIgnored private var minimumCardHoldSatisfied = false
     @ObservationIgnored private var pendingTerminal: PendingCardTerminal?
+    @ObservationIgnored private var reservedSuccessToast: (batchID: UUID, toast: ClipsToastState)?
     @ObservationIgnored private var itemsByOriginalBatchID: [UUID: [UUID: ClipTaskItem]] = [:]
 
     private(set) var card: ClipsTaskCardState?
     private(set) var toast: ClipsToastState?
     private(set) var cardVisibility: ClipsTaskFeedbackVisibility = .hidden
     private(set) var toastVisibility: ClipsTaskFeedbackVisibility = .hidden
-    private(set) var cardContentTransition: ClipsTaskCardContentTransition = .stable
     private(set) var isToastCoolingDown = false
     private(set) var isKeyboardVisible = false
     private(set) var isContentObscured = false
@@ -154,7 +149,8 @@ final class ClipsTaskFeedbackPresenter {
     func showToast(_ toast: ClipsToastState) {
         guard !isKeyboardVisible,
               self.toast == nil,
-              !isToastCoolingDown
+              !isToastCoolingDown,
+              reservedSuccessToast == nil
         else { return }
 
         self.toast = toast
@@ -189,6 +185,9 @@ final class ClipsTaskFeedbackPresenter {
 
     func setKeyboardVisible(_ visible: Bool) {
         isKeyboardVisible = visible
+        if !visible {
+            presentReservedSuccessToastIfReady()
+        }
     }
 
     func setContentObscured(_ obscured: Bool) {
@@ -198,25 +197,25 @@ final class ClipsTaskFeedbackPresenter {
     func clear() {
         generation &+= 1
         toastTask?.cancel()
-        cardContentTask?.cancel()
         cardHoldTask?.cancel()
         cardRemovalTask?.cancel()
         terminalResolutionTask?.cancel()
+        successToastGateTask?.cancel()
         toastTask = nil
-        cardContentTask = nil
         cardHoldTask = nil
         cardRemovalTask = nil
         terminalResolutionTask = nil
+        successToastGateTask = nil
         card = nil
         toast = nil
         cardVisibility = .hidden
         toastVisibility = .hidden
-        cardContentTransition = .stable
         isToastCoolingDown = false
         isKeyboardVisible = false
         isContentObscured = false
         minimumCardHoldSatisfied = false
         pendingTerminal = nil
+        reservedSuccessToast = nil
         itemsByOriginalBatchID.removeAll()
     }
 
@@ -238,13 +237,13 @@ final class ClipsTaskFeedbackPresenter {
             if cardVisibility == .disappearing {
                 cardVisibility = .visible
             }
-            beginCardContentCrossfade()
         }
 
         if case let .silentRemoval(batchID) = pendingTerminal, batchID != batch.id {
             pendingTerminal = nil
         }
         resolvePendingTerminalIfReady()
+        presentReservedSuccessToastIfReady()
     }
 
     private func updateCard(for batch: ClipTaskBatch, item: ClipTaskItem, progress: Double) {
@@ -254,8 +253,8 @@ final class ClipsTaskFeedbackPresenter {
         else { return }
 
         remember(item, for: batch)
-        card = makeCard(batch: batch, item: item, progress: progress, phase: .active)
-        beginCardContentCrossfade()
+        let displayedProgress = max(currentCard.progress, min(max(progress, 0), 1))
+        card = makeCard(batch: batch, item: item, progress: displayedProgress, phase: .active)
     }
 
     private func updateProgress(for batchID: UUID, progress: Double) {
@@ -265,7 +264,7 @@ final class ClipsTaskFeedbackPresenter {
         else { return }
 
         let normalizedProgress = min(max(progress, 0), 1)
-        guard currentCard.progress != normalizedProgress else { return }
+        guard normalizedProgress > currentCard.progress else { return }
 
         card = ClipsTaskCardState(
             id: currentCard.id,
@@ -278,18 +277,21 @@ final class ClipsTaskFeedbackPresenter {
             progress: normalizedProgress,
             phase: currentCard.phase
         )
-        beginCardContentCrossfade()
     }
 
     private func handleSuccess(for batch: ClipTaskBatch) {
-        guard card?.batch.id == batch.id else { return }
+        guard let currentCard = card,
+              currentCard.batch.id == batch.id,
+              currentCard.phase == .active
+        else { return }
+
+        updateProgress(for: batch.id, progress: 1)
         itemsByOriginalBatchID[batch.originalBatchID] = nil
-        pendingTerminal = isKeyboardVisible
-            ? .silentRemoval(batchID: batch.id)
-            : .success(
-                batchID: batch.id,
-                toast: .success(ClipsTaskCopy.success(for: batch.operation))
-            )
+        reserveSuccessToastIfPossible(
+            .success(ClipsTaskCopy.success(for: batch.operation)),
+            batchID: batch.id
+        )
+        pendingTerminal = .success(batchID: batch.id)
         scheduleTerminalResolution()
     }
 
@@ -299,13 +301,17 @@ final class ClipsTaskFeedbackPresenter {
         else { return }
 
         pendingTerminal = nil
+        if reservedSuccessToast?.batchID == batch.id {
+            successToastGateTask?.cancel()
+            successToastGateTask = nil
+            reservedSuccessToast = nil
+        }
         cardRemovalTask?.cancel()
         cardRemovalTask = nil
         let failedItem = batch.clipIDs.lazy.compactMap {
             self.itemsByOriginalBatchID[batch.originalBatchID]?[$0]
         }.first ?? currentCard.item
         card = makeCard(batch: batch, item: failedItem, progress: currentCard.progress, phase: .failed)
-        beginCardContentCrossfade()
         showToast(.failure(ClipsTaskCopy.failure(for: batch.operation)))
     }
 
@@ -329,7 +335,6 @@ final class ClipsTaskFeedbackPresenter {
         minimumCardHoldSatisfied = false
         card = nextCard
         cardVisibility = .appearing
-        cardContentTransition = .stable
         let lifecycleGeneration = generation
         let displayedCardGeneration = cardGeneration
 
@@ -358,60 +363,79 @@ final class ClipsTaskFeedbackPresenter {
         }
     }
 
-    private func beginCardContentCrossfade() {
-        cardContentTransition = .crossfading
-        let lifecycleGeneration = generation
-        let displayedCardGeneration = cardGeneration
-        cardContentTask?.cancel()
-        cardContentTask = Task { @MainActor [weak self, clock] in
-            do {
-                try await clock.sleep(for: Self.cardContentFadeDelay)
-                guard let self,
-                      self.isCurrent(lifecycleGeneration),
-                      self.cardGeneration == displayedCardGeneration,
-                      self.card != nil
-                else { return }
-                self.cardContentTransition = .stable
-                self.cardContentTask = nil
-            } catch {
-                return
-            }
-        }
-    }
-
     private func resolvePendingTerminalIfReady() {
         guard minimumCardHoldSatisfied, let pendingTerminal else { return }
 
         switch pendingTerminal {
-        case let .success(batchID, toast):
+        case let .success(batchID):
+            guard terminalResolutionTask == nil else { return }
             guard card?.batch.id == batchID else {
                 self.pendingTerminal = nil
-                showToast(toast)
+                presentReservedSuccessToastIfReady()
                 return
             }
             self.pendingTerminal = nil
             removeCurrentCard { [weak self] in
-                self?.showToast(toast)
+                self?.presentReservedSuccessToastIfReady()
             }
         case let .silentRemoval(batchID):
             guard card?.batch.id == batchID else {
                 self.pendingTerminal = nil
+                presentReservedSuccessToastIfReady()
                 return
             }
             self.pendingTerminal = nil
-            removeCurrentCard()
+            removeCurrentCard { [weak self] in
+                self?.presentReservedSuccessToastIfReady()
+            }
         }
     }
 
     private func scheduleTerminalResolution() {
         let lifecycleGeneration = generation
         terminalResolutionTask?.cancel()
-        terminalResolutionTask = Task { @MainActor [weak self] in
-            await Task.yield()
+        terminalResolutionTask = Task { @MainActor [weak self, clock] in
+            do {
+                try await clock.sleep(for: Self.cardProgressCompletionDelay)
+            } catch {
+                return
+            }
             guard let self, self.isCurrent(lifecycleGeneration) else { return }
             self.terminalResolutionTask = nil
             self.resolvePendingTerminalIfReady()
         }
+    }
+
+    private func reserveSuccessToastIfPossible(_ toast: ClipsToastState, batchID: UUID) {
+        guard !isKeyboardVisible,
+              self.toast == nil,
+              !isToastCoolingDown,
+              reservedSuccessToast == nil
+        else { return }
+        reservedSuccessToast = (batchID, toast)
+
+        let lifecycleGeneration = generation
+        successToastGateTask = Task { @MainActor [weak self, clock] in
+            do {
+                try await clock.sleep(for: Self.cardProgressCompletionDelay)
+            } catch {
+                return
+            }
+            guard let self, self.isCurrent(lifecycleGeneration) else { return }
+            self.successToastGateTask = nil
+            self.presentReservedSuccessToastIfReady()
+        }
+    }
+
+    private func presentReservedSuccessToastIfReady() {
+        guard successToastGateTask == nil,
+              !isKeyboardVisible,
+              let reservation = reservedSuccessToast,
+              card?.batch.id != reservation.batchID
+        else { return }
+
+        reservedSuccessToast = nil
+        showToast(reservation.toast)
     }
 
     private func removeCurrentCard(afterRemoval: (@MainActor () -> Void)? = nil) {
@@ -433,7 +457,6 @@ final class ClipsTaskFeedbackPresenter {
                 else { return }
                 self.card = nil
                 self.cardVisibility = .hidden
-                self.cardContentTransition = .stable
                 self.minimumCardHoldSatisfied = false
                 self.cardRemovalTask = nil
                 afterRemoval?()
