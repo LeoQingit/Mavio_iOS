@@ -504,6 +504,21 @@ final class AnalysisSessionCoordinator {
             guard await userCore.currentIdentity() == identity else { return }
             sessions = recovered.sorted { $0.createdAt > $1.createdAt }
             pathsBySessionID = paths
+            let previousThumbnailRevisions = thumbnailRevisions
+            let restoredThumbnailRevisions: [UUID: UInt64] = sessions.reduce(into: [:]) {
+                revisions, session in
+                guard let fileName = session.cardThumbnailFileName,
+                      let sessionPaths = paths[session.id],
+                      fileManager.fileExists(
+                          atPath: sessionPaths.thumbnails.appendingPathComponent(fileName).path
+                      ) else {
+                    return
+                }
+                revisions[session.id] = previousThumbnailRevisions[session.id] ?? 1
+            }
+            if thumbnailRevisions != restoredThumbnailRevisions {
+                thumbnailRevisions = restoredThumbnailRevisions
+            }
         } catch {
             guard await userCore.currentIdentity() == identity else { return }
             sessions = []

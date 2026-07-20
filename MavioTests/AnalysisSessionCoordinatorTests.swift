@@ -2,6 +2,7 @@ import CoreMedia
 import Foundation
 import MavioVideoClipper
 import Observation
+import UIKit
 import XCTest
 @testable import Mavio
 
@@ -25,6 +26,55 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.sessions.isEmpty)
         let persisted = try await store.load(id: session.id, ownerUserID: "user-a")
         XCTAssertEqual(persisted.id, session.id)
+    }
+
+    func testColdStartReloadPublishesPersistedThumbnailRevisionToPreexistingHomeObservation()
+        async throws
+    {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        let initialIdentity = await userCore.currentIdentity()
+        XCTAssertNil(initialIdentity)
+        let session = makeSession(owner: "user-a", cardThumbnailFileName: "session.png")
+        let source = root.appendingPathComponent("source.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([1]).write(to: source)
+        let paths = try await store.create(session, sourceURL: source)
+        let thumbnailData = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { context in
+                UIColor.red.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+            }.pngData()
+        )
+        try thumbnailData.write(
+            to: paths.thumbnails.appendingPathComponent("session.png"),
+            options: .atomic
+        )
+        let coordinator = AnalysisSessionCoordinator(store: store, userCore: userCore)
+        let revisionChanged = expectation(description: "persisted thumbnail revision changed")
+        withObservationTracking {
+            _ = coordinator.thumbnailRevision(for: session.id)
+        } onChange: {
+            revisionChanged.fulfill()
+        }
+
+        await userCore.update(user: User(id: "user-a"))
+        await coordinator.reload()
+
+        XCTAssertEqual(coordinator.sessions.map(\.id), [session.id])
+        let loadedPaths = try XCTUnwrap(coordinator.pathsBySessionID[session.id])
+        let loadedThumbnail = loadedPaths.thumbnails.appendingPathComponent("session.png")
+        XCTAssertNotNil(UIImage(contentsOfFile: loadedThumbnail.path))
+        let identity = await userCore.currentIdentity()
+        XCTAssertEqual(identity?.userID, "user-a")
+        await fulfillment(of: [revisionChanged], timeout: 0.2)
+        XCTAssertEqual(coordinator.thumbnailRevision(for: session.id), 1)
+
+        await coordinator.reload()
+
+        XCTAssertEqual(coordinator.thumbnailRevision(for: session.id), 1)
     }
 
     func testRestoredCredentialPlaceholderCannotSelectAnAccountDirectoryOnReload() async throws {
@@ -4545,14 +4595,17 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(persisted, visible)
     }
 
-    private func makeSession(owner: String) -> AnalysisSession {
+    private func makeSession(
+        owner: String,
+        cardThumbnailFileName: String? = nil
+    ) -> AnalysisSession {
         AnalysisSession(
             id: UUID(),
             ownerUserID: owner,
             title: "Morning Session",
             createdAt: Date(timeIntervalSince1970: 1_000),
             sourceFileName: "source.mov",
-            cardThumbnailFileName: nil,
+            cardThumbnailFileName: cardThumbnailFileName,
             sourceByteCount: 3,
             sourceModificationDate: Date(timeIntervalSince1970: 1_000),
             originalDuration: PersistedMediaTime(CMTime(seconds: 10, preferredTimescale: 600)),
