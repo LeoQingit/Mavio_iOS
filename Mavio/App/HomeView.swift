@@ -319,6 +319,7 @@ struct HomeView: View {
                     SessionRow(
                         session: session,
                         thumbnailURL: thumbnailURL(for: session),
+                        thumbnailRevision: coordinator.thumbnailRevision(for: session.id),
                         action: { onOpenSession(session) }
                     )
                 }
@@ -369,6 +370,7 @@ struct HomeView: View {
 private struct SessionRow: View {
     let session: AnalysisSession
     let thumbnailURL: URL?
+    let thumbnailRevision: UInt64
     let action: () -> Void
 
     var body: some View {
@@ -430,6 +432,7 @@ private struct SessionRow: View {
             } placeholder: {
                 MavioUI.Colors.cardBackground
             }
+            .id(thumbnailRevision)
         } else {
             MavioUI.Colors.cardBackground
         }

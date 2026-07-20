@@ -56,6 +56,7 @@ struct UploadAnalysisView: View {
                         AnalysisSessionCard(
                             session: session,
                             thumbnailURL: thumbnailURL(for: session),
+                            thumbnailRevision: coordinator.thumbnailRevision(for: session.id),
                             onRetry: { retry(session: session) }
                         )
                         .frame(height: Metrics.sessionHeight)

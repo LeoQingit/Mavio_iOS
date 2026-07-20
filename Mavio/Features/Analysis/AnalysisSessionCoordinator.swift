@@ -289,6 +289,7 @@ final class AnalysisSessionCoordinator {
     private(set) var sessions: [AnalysisSession] = []
     private(set) var pathsBySessionID: [UUID: AnalysisSessionPaths] = [:]
     private(set) var completedSessionID: UUID?
+    private var thumbnailRevisions: [UUID: UInt64] = [:]
 
     @ObservationIgnored private let store: AnalysisSessionStore
     @ObservationIgnored private let userCore: UserCore
@@ -661,7 +662,12 @@ final class AnalysisSessionCoordinator {
                   let current = self.session(id: id),
                   current.ownerUserID == identity.userID else { return }
             let destination = paths.thumbnails.appendingPathComponent(thumbnailFileName)
-            try? preparedData.write(to: destination, options: .atomic)
+            do {
+                try preparedData.write(to: destination, options: .atomic)
+            } catch {
+                return
+            }
+            self.thumbnailRevisions[id, default: 0] &+= 1
         }
         thumbnailTasks[id] = thumbnailTask
         return id
@@ -961,6 +967,7 @@ final class AnalysisSessionCoordinator {
         thumbnailTasks.removeValue(forKey: session.id)?.cancel()
         sessions.removeAll { $0.id == session.id }
         pathsBySessionID[session.id] = nil
+        thumbnailRevisions[session.id] = nil
         clearSessionVisibilityState(for: session.id)
     }
 
@@ -1086,6 +1093,10 @@ final class AnalysisSessionCoordinator {
         sessions.first { $0.id == id }
     }
 
+    func thumbnailRevision(for sessionID: UUID) -> UInt64 {
+        thumbnailRevisions[sessionID, default: 0]
+    }
+
     #if DEBUG
     func installUIValidationFixture(
         session: AnalysisSession,
@@ -1153,6 +1164,7 @@ final class AnalysisSessionCoordinator {
         }
         let remainingIDs = Set(sessions.map(\.id))
         pathsBySessionID = pathsBySessionID.filter { remainingIDs.contains($0.key) }
+        thumbnailRevisions = thumbnailRevisions.filter { remainingIDs.contains($0.key) }
     }
 
     @discardableResult
@@ -1260,6 +1272,7 @@ final class AnalysisSessionCoordinator {
     private func clearPublishedAccountState() {
         sessions = []
         pathsBySessionID = [:]
+        thumbnailRevisions = [:]
         visibleSessionID = nil
         pendingSessionVisibility.removeAll()
         completedSessionID = nil
@@ -1734,11 +1747,20 @@ final class AnalysisSessionCoordinator {
                   self.session(id: session.id)?.ownerUserID == identity.userID else {
                 return
             }
-            try? await generate(
-                paths.source,
-                paths.thumbnails.appendingPathComponent(fileName),
-                requestedTime
-            )
+            do {
+                try await generate(
+                    paths.source,
+                    paths.thumbnails.appendingPathComponent(fileName),
+                    requestedTime
+                )
+            } catch {
+                return
+            }
+            guard await self.userCore.currentIdentity() == identity,
+                  self.session(id: session.id)?.ownerUserID == identity.userID else {
+                return
+            }
+            self.thumbnailRevisions[session.id, default: 0] &+= 1
         }
         thumbnailTasks[session.id] = task
     }
@@ -1813,6 +1835,7 @@ final class AnalysisSessionCoordinator {
         thumbnailTasks.removeValue(forKey: sessionID)?.cancel()
         sessions.removeAll { $0.id == sessionID }
         pathsBySessionID[sessionID] = nil
+        thumbnailRevisions[sessionID] = nil
         clearSessionVisibilityState(for: sessionID)
         recordingPresentationToast = .recordingFailed
         recordingPresentationIdentity = capturedIdentity

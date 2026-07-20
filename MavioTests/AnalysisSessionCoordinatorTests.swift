@@ -1,6 +1,7 @@
 import CoreMedia
 import Foundation
 import MavioVideoClipper
+import Observation
 import XCTest
 @testable import Mavio
 
@@ -573,6 +574,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await finalization.succeed()
         await thumbnail.waitUntilStarted()
         await runner.waitUntilStarted()
+        XCTAssertEqual(fixture.coordinator.thumbnailRevision(for: sessionID), 0)
 
         let paths = try await fixture.store.paths(id: sessionID, ownerUserID: "user-a")
         let persisted = try await fixture.store.load(id: sessionID, ownerUserID: "user-a")
@@ -599,6 +601,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         await thumbnail.release()
         await fixture.coordinator.waitForThumbnailPersistence(sessionID: sessionID)
+        XCTAssertEqual(fixture.coordinator.thumbnailRevision(for: sessionID), 1)
         XCTAssertTrue(
             FileManager.default.fileExists(
                 atPath: paths.thumbnails.appendingPathComponent("session.png").path
@@ -606,6 +609,33 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
         await runner.release()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
+    }
+
+    func testLiveThumbnailRevisionRestartsUploadAndHomeImages() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let upload = try String(
+            contentsOf: root.appendingPathComponent(
+                "Mavio/Features/Analysis/UploadAnalysisView.swift"
+            ),
+            encoding: .utf8
+        )
+        let card = try String(
+            contentsOf: root.appendingPathComponent(
+                "Mavio/Features/Analysis/AnalysisSessionCard.swift"
+            ),
+            encoding: .utf8
+        )
+        let home = try String(
+            contentsOf: root.appendingPathComponent("Mavio/App/HomeView.swift"),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(upload.contains("coordinator.thumbnailRevision(for: session.id)"))
+        XCTAssertTrue(card.contains(".id(thumbnailRevision)"))
+        XCTAssertTrue(home.contains("coordinator.thumbnailRevision(for: session.id)"))
+        XCTAssertTrue(home.contains(".id(thumbnailRevision)"))
     }
 
     func testRecordedJournalRemainsUntilDurableAnalysisCompletion() async throws {
@@ -2911,6 +2941,13 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
         let paths = try await fixture.store.paths(id: id, ownerUserID: "user-a")
         await gate.waitUntilStarted()
+        XCTAssertEqual(fixture.coordinator.thumbnailRevision(for: id), 0)
+        let revisionChanged = expectation(description: "thumbnail revision is observable")
+        withObservationTracking {
+            _ = fixture.coordinator.thumbnailRevision(for: id)
+        } onChange: {
+            revisionChanged.fulfill()
+        }
 
         let persisted = try await fixture.store.load(id: id, ownerUserID: "user-a")
         XCTAssertEqual(persisted.id, id)
@@ -2922,6 +2959,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
         await gate.release()
         await fixture.coordinator.waitForThumbnailPersistence(sessionID: id)
+        await fulfillment(of: [revisionChanged], timeout: 1)
+        XCTAssertEqual(fixture.coordinator.thumbnailRevision(for: id), 1)
         XCTAssertTrue(
             FileManager.default.fileExists(
                 atPath: paths.thumbnails.appendingPathComponent("session.png").path
@@ -2945,6 +2984,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         await gate.release()
         await fixture.coordinator.waitForThumbnailPersistence(sessionID: id)
 
+        XCTAssertEqual(fixture.coordinator.thumbnailRevision(for: id), 0)
         XCTAssertFalse(
             FileManager.default.fileExists(
                 atPath: paths.thumbnails.appendingPathComponent("session.png").path

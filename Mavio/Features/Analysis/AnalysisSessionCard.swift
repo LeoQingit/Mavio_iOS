@@ -13,6 +13,7 @@ struct AnalysisSessionCard: View {
 
     let session: AnalysisSession
     let thumbnailURL: URL?
+    let thumbnailRevision: UInt64
     let onRetry: () -> Void
 
     var body: some View {
@@ -64,6 +65,7 @@ struct AnalysisSessionCard: View {
             } placeholder: {
                 MavioUI.Colors.cardBackground
             }
+            .id(thumbnailRevision)
         } else {
             MavioUI.Colors.cardBackground
         }
