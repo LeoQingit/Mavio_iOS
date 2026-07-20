@@ -2,6 +2,7 @@ import CoreMedia
 import Foundation
 import MavioVideoClipper
 import Observation
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Mavio
@@ -48,16 +49,28 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
                 context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
             }.pngData()
         )
-        try thumbnailData.write(
-            to: paths.thumbnails.appendingPathComponent("session.png"),
-            options: .atomic
+        let persistedThumbnailURL = paths.thumbnails.appendingPathComponent("session.png")
+        try thumbnailData.write(to: persistedThumbnailURL, options: .atomic)
+        let thumbnailCache = AnalysisSessionThumbnailCache()
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            thumbnailImageCache: thumbnailCache
         )
-        let coordinator = AnalysisSessionCoordinator(store: store, userCore: userCore)
         let revisionChanged = expectation(description: "persisted thumbnail revision changed")
+        let sessionPublished = expectation(description: "session published after thumbnail prewarm")
+        let thumbnailKey = AnalysisSessionThumbnailKey(url: persistedThumbnailURL, revision: 1)
         withObservationTracking {
             _ = coordinator.thumbnailRevision(for: session.id)
         } onChange: {
+            XCTAssertNotNil(thumbnailCache.image(for: thumbnailKey))
             revisionChanged.fulfill()
+        }
+        withObservationTracking {
+            _ = coordinator.sessions
+        } onChange: {
+            XCTAssertNotNil(thumbnailCache.image(for: thumbnailKey))
+            sessionPublished.fulfill()
         }
 
         await userCore.update(user: User(id: "user-a"))
@@ -69,8 +82,25 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertNotNil(UIImage(contentsOfFile: loadedThumbnail.path))
         let identity = await userCore.currentIdentity()
         XCTAssertEqual(identity?.userID, "user-a")
-        await fulfillment(of: [revisionChanged], timeout: 0.2)
+        await fulfillment(of: [revisionChanged, sessionPublished], timeout: 0.2)
         XCTAssertEqual(coordinator.thumbnailRevision(for: session.id), 1)
+        XCTAssertNotNil(thumbnailCache.image(for: thumbnailKey))
+        let size = CGSize(width: 68, height: 50)
+        let render: (URL?) throws -> Data = { url in
+            let renderer = ImageRenderer(
+                content: AnalysisSessionThumbnailImage(
+                    thumbnailURL: url,
+                    thumbnailRevision: 1,
+                    cache: thumbnailCache
+                )
+                .frame(width: size.width, height: size.height)
+            )
+            renderer.proposedSize = ProposedViewSize(size)
+            renderer.scale = 1
+            renderer.isOpaque = true
+            return try XCTUnwrap(renderer.uiImage?.pngData())
+        }
+        XCTAssertNotEqual(try render(loadedThumbnail), try render(nil))
 
         await coordinator.reload()
 
@@ -589,7 +619,14 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
     func testRecordedPreparationMovesSourceCorrectsManifestAndStartsThumbnailAsynchronously() async throws {
         let runner = AnalysisStartProbe()
-        let thumbnail = RecordedThumbnailGenerationProbe()
+        let thumbnailData = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 68, height: 50)).image { context in
+                UIColor.red.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 68, height: 50))
+            }.jpegData(compressionQuality: 0.9)
+        )
+        let thumbnail = RecordedThumbnailGenerationProbe(data: thumbnailData)
+        let thumbnailCache = AnalysisSessionThumbnailCache()
         let modificationDate = Date(timeIntervalSince1970: 5_000)
         let fixture = try await makeRecordedPreparationFixture(
             inspection: RecordedSourceInspection(
@@ -598,6 +635,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
                 byteCount: 4,
                 modificationDate: modificationDate
             ),
+            thumbnailImageCache: thumbnailCache,
             thumbnailGeneration: { source, destination, requestedTime in
                 try await thumbnail.generate(
                     sourceURL: source,
@@ -648,44 +686,141 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
                 atPath: paths.thumbnails.appendingPathComponent("session.png").path
             )
         )
+        let thumbnailURL = paths.thumbnails.appendingPathComponent("session.png")
+        let thumbnailKey = AnalysisSessionThumbnailKey(url: thumbnailURL, revision: 1)
+        let revisionChanged = expectation(description: "recorded thumbnail revision published")
+        withObservationTracking {
+            _ = fixture.coordinator.thumbnailRevision(for: sessionID)
+        } onChange: {
+            XCTAssertNotNil(thumbnailCache.image(for: thumbnailKey))
+            revisionChanged.fulfill()
+        }
 
         await thumbnail.release()
         await fixture.coordinator.waitForThumbnailPersistence(sessionID: sessionID)
+        await fulfillment(of: [revisionChanged], timeout: 1)
         XCTAssertEqual(fixture.coordinator.thumbnailRevision(for: sessionID), 1)
         XCTAssertTrue(
             FileManager.default.fileExists(
                 atPath: paths.thumbnails.appendingPathComponent("session.png").path
             )
         )
+        XCTAssertNotNil(
+            thumbnailCache.image(for: thumbnailKey)
+        )
         await runner.release()
         await fixture.coordinator.waitForAnalysisWorker(sessionID: sessionID)
     }
 
-    func testLiveThumbnailRevisionRestartsUploadAndHomeImages() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let upload = try String(
-            contentsOf: root.appendingPathComponent(
-                "Mavio/Features/Analysis/UploadAnalysisView.swift"
-            ),
-            encoding: .utf8
-        )
-        let card = try String(
-            contentsOf: root.appendingPathComponent(
-                "Mavio/Features/Analysis/AnalysisSessionCard.swift"
-            ),
-            encoding: .utf8
-        )
-        let home = try String(
-            contentsOf: root.appendingPathComponent("Mavio/App/HomeView.swift"),
-            encoding: .utf8
+    func testSessionThumbnailLoaderDownsamplesJPEGStoredWithPNGExtension() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let thumbnailURL = root.appendingPathComponent("session.png")
+        let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 1_024, height: 768)).image {
+            context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1_024, height: 768))
+        }
+        try XCTUnwrap(thumbnail.jpegData(compressionQuality: 0.9)).write(
+            to: thumbnailURL,
+            options: .atomic
         )
 
-        XCTAssertTrue(upload.contains("coordinator.thumbnailRevision(for: session.id)"))
-        XCTAssertTrue(card.contains(".id(thumbnailRevision)"))
-        XCTAssertTrue(home.contains("coordinator.thumbnailRevision(for: session.id)"))
-        XCTAssertTrue(home.contains(".id(thumbnailRevision)"))
+        let loaded = await AnalysisSessionThumbnailLoader(maximumPixelDimension: 64)
+            .prepare(thumbnailURL)
+        let prepared = try XCTUnwrap(loaded)
+        let image = try XCTUnwrap(prepared.image.cgImage)
+
+        XCTAssertLessThanOrEqual(max(image.width, image.height), 64)
+    }
+
+    func testCancelledStaleThumbnailLoadCannotReplaceNewRevision() {
+        let url = URL(fileURLWithPath: "/tmp/session.png")
+        let staleKey = AnalysisSessionThumbnailKey(url: url, revision: 0)
+        let currentKey = AnalysisSessionThumbnailKey(url: url, revision: 1)
+        let staleImage = UIImage()
+        let currentImage = UIImage()
+        var state = AnalysisSessionThumbnailLoadState()
+
+        XCTAssertTrue(state.begin(currentKey, isCancelled: false))
+        state.finish(currentImage, for: currentKey, isCancelled: false)
+        XCTAssertFalse(state.begin(staleKey, isCancelled: true))
+        state.finish(staleImage, for: staleKey, isCancelled: false)
+
+        XCTAssertTrue(state.activeKey == currentKey)
+        XCTAssertTrue(state.image(for: currentKey) === currentImage)
+    }
+
+    func testSessionThumbnailViewLoadsPersistedImageAndReloadsForRevision() async throws {
+        let size = CGSize(width: 68, height: 50)
+        let image: (UIColor) -> UIImage = { color in
+            UIGraphicsImageRenderer(size: size).image { context in
+                color.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+        }
+        let probe = SessionThumbnailViewLoaderProbe(images: [
+            image(.red),
+            image(.blue)
+        ])
+        let load: AnalysisSessionThumbnailLoader.Load = { url in
+            probe.load(url)
+        }
+        let loader = AnalysisSessionThumbnailLoader(load: load)
+        let cache = AnalysisSessionThumbnailCache(loader: loader)
+        let thumbnailURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("session.png")
+        let content: (URL?, UInt64) -> AnyView = { url, revision in
+            AnyView(
+                AnalysisSessionThumbnailImage(
+                    thumbnailURL: url,
+                    thumbnailRevision: revision,
+                    cache: cache
+                )
+                .frame(width: size.width, height: size.height)
+            )
+        }
+
+        let placeholder = UIHostingController(rootView: content(nil, 0))
+        placeholder.view.frame = CGRect(origin: .zero, size: size)
+        placeholder.view.layoutIfNeeded()
+        let placeholderData = try thumbnailSnapshot(of: placeholder.view, size: size)
+
+        let controller = UIHostingController(rootView: content(thumbnailURL, 0))
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        controller.view.frame = window.bounds
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+
+        let loadedFirstRevision = await probe.waitForInvocationCount(1)
+        XCTAssertTrue(loadedFirstRevision)
+        let firstImageData = try await waitForThumbnailSnapshot(
+            of: controller.view,
+            size: size,
+            differentFrom: placeholderData
+        )
+
+        controller.rootView = content(thumbnailURL, 1)
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+        let loadedSecondRevision = await probe.waitForInvocationCount(2)
+        XCTAssertTrue(loadedSecondRevision)
+        let refreshedImageData = try await waitForThumbnailSnapshot(
+            of: controller.view,
+            size: size,
+            differentFrom: firstImageData
+        )
+
+        XCTAssertNotEqual(refreshedImageData, placeholderData)
+        XCTAssertEqual(probe.invocationCount, 2)
+        XCTAssertFalse(probe.loadedOnMainThread)
     }
 
     func testRecordedJournalRemainsUntilDurableAnalysisCompletion() async throws {
@@ -2981,21 +3116,32 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
     func testCreateProvisionalSessionReturnsBeforeThumbnailPreparationCompletes() async throws {
         let gate = ThumbnailDataGate()
+        let thumbnailData = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 68, height: 50)).image { context in
+                UIColor.red.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 68, height: 50))
+            }.jpegData(compressionQuality: 0.9)
+        )
+        let thumbnailCache = AnalysisSessionThumbnailCache()
         let fixture = try await makeProvisionalFixture(
+            thumbnailImageCache: thumbnailCache,
             thumbnailDataPreparation: { data in await gate.prepare(data) }
         )
 
         let id = try await fixture.coordinator.createProvisionalSession(
             asset: PhotoLibraryVideo(id: "asset", creationDate: nil, duration: 10),
-            thumbnailData: Data([7, 8, 9])
+            thumbnailData: thumbnailData
         )
         let paths = try await fixture.store.paths(id: id, ownerUserID: "user-a")
         await gate.waitUntilStarted()
         XCTAssertEqual(fixture.coordinator.thumbnailRevision(for: id), 0)
         let revisionChanged = expectation(description: "thumbnail revision is observable")
+        let thumbnailURL = paths.thumbnails.appendingPathComponent("session.png")
+        let thumbnailKey = AnalysisSessionThumbnailKey(url: thumbnailURL, revision: 1)
         withObservationTracking {
             _ = fixture.coordinator.thumbnailRevision(for: id)
         } onChange: {
+            XCTAssertNotNil(thumbnailCache.image(for: thumbnailKey))
             revisionChanged.fulfill()
         }
 
@@ -3015,6 +3161,9 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             FileManager.default.fileExists(
                 atPath: paths.thumbnails.appendingPathComponent("session.png").path
             )
+        )
+        XCTAssertNotNil(
+            thumbnailCache.image(for: thumbnailKey)
         )
     }
 
@@ -4319,6 +4468,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         finalizationBackgroundTasks: RecordingFinalizationBackgroundTasks = .live,
         recordedAnalysisStartPreparation: @escaping
             AnalysisSessionCoordinator.RecordedAnalysisStartPreparation = {},
+        thumbnailImageCache: AnalysisSessionThumbnailCache = AnalysisSessionThumbnailCache(),
         recordedSourceMove: @escaping AnalysisSessionStore.RecordedSourceMove = {
             fileManager, input, source in
             try fileManager.moveItem(at: input, to: source)
@@ -4352,6 +4502,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             recordedAnalysisStartPreparation: recordedAnalysisStartPreparation,
             recordedThumbnailGeneration: thumbnailGeneration,
             fileManager: fileManager,
+            thumbnailImageCache: thumbnailImageCache,
             analysisRunner: runner
         )
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -4466,6 +4617,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         source: any PhotoLibraryVideoServing = SuccessfulCoordinatorPhotoSource(),
         validator: any VideoValidating = CoordinatorVideoValidator(),
         fileManager: FileManager = .default,
+        thumbnailImageCache: AnalysisSessionThumbnailCache = AnalysisSessionThumbnailCache(),
         thumbnailDataPreparation: @escaping AnalysisSessionCoordinator.ThumbnailDataPreparation = { $0 },
         runner: @escaping AnalysisSessionCoordinator.AnalysisRunner = { _, _, _, _ in }
     ) async throws -> (
@@ -4487,6 +4639,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             ),
             thumbnailDataPreparation: thumbnailDataPreparation,
             fileManager: fileManager,
+            thumbnailImageCache: thumbnailImageCache,
             analysisRunner: runner
         )
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -4643,6 +4796,75 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         return blocker
     }
 
+    private func thumbnailSnapshot(of view: UIView, size: CGSize) throws -> Data {
+        view.frame = CGRect(origin: .zero, size: size)
+        view.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+        }
+        return try XCTUnwrap(image.pngData())
+    }
+
+    private func waitForThumbnailSnapshot(
+        of view: UIView,
+        size: CGSize,
+        differentFrom baseline: Data
+    ) async throws -> Data {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        var snapshot = try thumbnailSnapshot(of: view, size: size)
+        while snapshot == baseline, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            snapshot = try thumbnailSnapshot(of: view, size: size)
+        }
+        XCTAssertNotEqual(snapshot, baseline)
+        return snapshot
+    }
+
+}
+
+private final class SessionThumbnailViewLoaderProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let images: [UIImage]
+    private var count = 0
+    private var didLoadOnMainThread = false
+
+    init(images: [UIImage]) {
+        precondition(!images.isEmpty)
+        self.images = images
+    }
+
+    var invocationCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    var loadedOnMainThread: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return didLoadOnMainThread
+    }
+
+    func load(_ _: URL) -> AnalysisSessionThumbnailPreparedImage? {
+        lock.lock()
+        count += 1
+        didLoadOnMainThread = didLoadOnMainThread || Thread.isMainThread
+        let invocation = count
+        let image = images[min(invocation - 1, images.count - 1)]
+        lock.unlock()
+        return AnalysisSessionThumbnailPreparedImage(image: image)
+    }
+
+    func waitForInvocationCount(_ expected: Int) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while invocationCount < expected, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return invocationCount >= expected
+    }
 }
 
 private actor ControlledPriorityAnalysisRunner {
@@ -5258,9 +5480,14 @@ private actor NonblockingAnalysisProbe {
 }
 
 private actor RecordedThumbnailGenerationProbe {
+    private let data: Data
     private(set) var requestedTimes: [CMTime] = []
     private var startWaiters: [CheckedContinuation<Void, Never>] = []
     private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    init(data: Data) {
+        self.data = data
+    }
 
     func generate(sourceURL: URL, destinationURL: URL, requestedTime: CMTime) async throws {
         requestedTimes.append(requestedTime)
@@ -5268,7 +5495,7 @@ private actor RecordedThumbnailGenerationProbe {
         startWaiters.removeAll()
         waiters.forEach { $0.resume() }
         await withCheckedContinuation { releaseContinuation = $0 }
-        try Data([9, 8, 7]).write(to: destinationURL, options: .atomic)
+        try data.write(to: destinationURL, options: .atomic)
     }
 
     func waitUntilStarted() async {

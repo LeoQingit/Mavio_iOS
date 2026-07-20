@@ -1,5 +1,232 @@
+import ImageIO
 import SwiftUI
 import UIKit
+
+struct AnalysisSessionThumbnailKey: Hashable, Sendable {
+    let url: URL
+    let revision: UInt64
+}
+
+struct AnalysisSessionThumbnailPreparedImage: @unchecked Sendable {
+    // UIImage is immutable and fully decoded before it crosses back to the main actor.
+    let image: UIImage
+}
+
+struct AnalysisSessionThumbnailLoader: Sendable {
+    typealias Load = @Sendable (URL) -> AnalysisSessionThumbnailPreparedImage?
+
+    private let load: Load
+
+    init(
+        maximumPixelDimension: CGFloat = AnalysisSessionThumbnailPolicy.maximumPixelDimension
+    ) {
+        let maximumPixelDimension = max(maximumPixelDimension, 1)
+        load = { url in
+            guard !Task.isCancelled else { return nil }
+            let sourceOptions = [
+                kCGImageSourceShouldCache: false
+            ] as CFDictionary
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
+                return nil
+            }
+            let thumbnailOptions = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maximumPixelDimension,
+                kCGImageSourceShouldCacheImmediately: true
+            ] as CFDictionary
+            guard !Task.isCancelled,
+                  let cgImage = CGImageSourceCreateThumbnailAtIndex(
+                      source,
+                      0,
+                      thumbnailOptions
+                  ) else {
+                return nil
+            }
+            let image = UIImage(cgImage: cgImage)
+            return AnalysisSessionThumbnailPreparedImage(
+                image: image.preparingForDisplay() ?? image
+            )
+        }
+    }
+
+    init(load: @escaping Load) {
+        self.load = load
+    }
+
+    func prepare(_ url: URL) async -> AnalysisSessionThumbnailPreparedImage? {
+        let load = load
+        let task: Task<AnalysisSessionThumbnailPreparedImage?, Never> = Task.detached(
+            priority: .userInitiated
+        ) {
+            autoreleasepool {
+                guard !Task.isCancelled else { return nil }
+                return load(url)
+            }
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+}
+
+final class AnalysisSessionThumbnailCache: @unchecked Sendable {
+    static let shared = AnalysisSessionThumbnailCache()
+
+    private let images = NSCache<NSString, UIImage>()
+    private let loader: AnalysisSessionThumbnailLoader
+
+    init(loader: AnalysisSessionThumbnailLoader = AnalysisSessionThumbnailLoader()) {
+        self.loader = loader
+        images.countLimit = 32
+    }
+
+    func image(for key: AnalysisSessionThumbnailKey) -> UIImage? {
+        images.object(forKey: cacheKey(for: key))
+    }
+
+    @discardableResult
+    func prepare(_ key: AnalysisSessionThumbnailKey) async -> UIImage? {
+        if let image = image(for: key) { return image }
+        guard let prepared = await loader.prepare(key.url), !Task.isCancelled else {
+            return nil
+        }
+        store(prepared, for: key)
+        return prepared.image
+    }
+
+    func prepare(
+        _ keys: [AnalysisSessionThumbnailKey],
+        maximumConcurrentTasks: Int = 4
+    ) async {
+        guard !keys.isEmpty else { return }
+        let concurrency = min(max(maximumConcurrentTasks, 1), keys.count)
+        await withTaskGroup(of: Void.self) { group in
+            var nextIndex = 0
+            for _ in 0..<concurrency {
+                let key = keys[nextIndex]
+                nextIndex += 1
+                group.addTask { [self] in _ = await prepare(key) }
+            }
+            while await group.next() != nil {
+                guard !Task.isCancelled else {
+                    group.cancelAll()
+                    return
+                }
+                guard nextIndex < keys.count else { continue }
+                let key = keys[nextIndex]
+                nextIndex += 1
+                group.addTask { [self] in _ = await prepare(key) }
+            }
+        }
+    }
+
+    func store(
+        _ prepared: AnalysisSessionThumbnailPreparedImage,
+        for key: AnalysisSessionThumbnailKey
+    ) {
+        images.setObject(prepared.image, forKey: cacheKey(for: key))
+    }
+
+    private func cacheKey(for key: AnalysisSessionThumbnailKey) -> NSString {
+        "\(key.url.standardizedFileURL.path)\u{0}\(key.revision)" as NSString
+    }
+}
+
+struct AnalysisSessionThumbnailLoadState {
+    private(set) var activeKey: AnalysisSessionThumbnailKey?
+    private(set) var image: UIImage?
+
+    mutating func begin(
+        _ key: AnalysisSessionThumbnailKey?,
+        isCancelled: Bool
+    ) -> Bool {
+        guard !isCancelled else { return false }
+        activeKey = key
+        image = nil
+        return true
+    }
+
+    mutating func finish(
+        _ image: UIImage?,
+        for key: AnalysisSessionThumbnailKey,
+        isCancelled: Bool
+    ) {
+        guard !isCancelled, activeKey == key else { return }
+        self.image = image
+    }
+
+    func image(for key: AnalysisSessionThumbnailKey?) -> UIImage? {
+        activeKey == key ? image : nil
+    }
+}
+
+struct AnalysisSessionThumbnailImage: View {
+    let thumbnailURL: URL?
+    let thumbnailRevision: UInt64
+    let cache: AnalysisSessionThumbnailCache
+
+    @State private var loadState = AnalysisSessionThumbnailLoadState()
+
+    init(
+        thumbnailURL: URL?,
+        thumbnailRevision: UInt64,
+        cache: AnalysisSessionThumbnailCache = .shared
+    ) {
+        self.thumbnailURL = thumbnailURL
+        self.thumbnailRevision = thumbnailRevision
+        self.cache = cache
+    }
+
+    private var requestKey: AnalysisSessionThumbnailKey? {
+        thumbnailURL.map {
+            AnalysisSessionThumbnailKey(url: $0, revision: thumbnailRevision)
+        }
+    }
+
+    var body: some View {
+        let key = requestKey
+        Group {
+            if let image = displayedImage(for: key) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                MavioUI.Colors.cardBackground
+            }
+        }
+        .task(id: key) {
+            await load(key)
+        }
+    }
+
+    @MainActor
+    private func load(_ key: AnalysisSessionThumbnailKey?) async {
+        var didBegin = false
+        withTransaction(Transaction(animation: nil)) {
+            didBegin = loadState.begin(key, isCancelled: Task.isCancelled)
+        }
+        guard didBegin else { return }
+        guard let key else { return }
+        if let cached = cache.image(for: key) {
+            loadState.finish(cached, for: key, isCancelled: Task.isCancelled)
+            return
+        }
+        let prepared = await cache.prepare(key)
+        withTransaction(Transaction(animation: nil)) {
+            loadState.finish(prepared, for: key, isCancelled: Task.isCancelled)
+        }
+    }
+
+    @MainActor
+    private func displayedImage(for key: AnalysisSessionThumbnailKey?) -> UIImage? {
+        guard let key else { return nil }
+        if let image = loadState.image(for: key) { return image }
+        return cache.image(for: key)
+    }
+}
 
 struct AnalysisSessionCard: View {
     enum Metrics {
@@ -59,16 +286,10 @@ struct AnalysisSessionCard: View {
 
     @ViewBuilder
     private var thumbnail: some View {
-        if let thumbnailURL {
-            AsyncImage(url: thumbnailURL) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                MavioUI.Colors.cardBackground
-            }
-            .id(thumbnailRevision)
-        } else {
-            MavioUI.Colors.cardBackground
-        }
+        AnalysisSessionThumbnailImage(
+            thumbnailURL: thumbnailURL,
+            thumbnailRevision: thumbnailRevision
+        )
     }
 
     private var statusCopy: String {

@@ -314,7 +314,7 @@ struct HomeView: View {
                 .foregroundStyle(MavioUI.Colors.textPrimary)
                 .padding(.bottom, Metrics.sessionsTitleBottomPadding)
 
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(sessions) { session in
                     SessionRow(
                         session: session,
@@ -426,16 +426,10 @@ private struct SessionRow: View {
 
     @ViewBuilder
     private var thumbnail: some View {
-        if let thumbnailURL {
-            AsyncImage(url: thumbnailURL) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                MavioUI.Colors.cardBackground
-            }
-            .id(thumbnailRevision)
-        } else {
-            MavioUI.Colors.cardBackground
-        }
+        AnalysisSessionThumbnailImage(
+            thumbnailURL: thumbnailURL,
+            thumbnailRevision: thumbnailRevision
+        )
     }
 
     private var durationCopy: String {

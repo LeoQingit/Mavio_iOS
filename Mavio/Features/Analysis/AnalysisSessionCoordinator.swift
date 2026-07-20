@@ -309,6 +309,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
     @ObservationIgnored private let guideStateClearing: GuideStateClearing
     @ObservationIgnored private let fileManager: FileManager
+    @ObservationIgnored private let thumbnailImageCache: AnalysisSessionThumbnailCache
     @ObservationIgnored private let analysisRunner: AnalysisRunner
     @ObservationIgnored private let photoLibraryAuthorization: PhotoLibraryAuthorizationLookup
     @ObservationIgnored private let settingsURLOpener: SettingsURLOpener
@@ -366,6 +367,7 @@ final class AnalysisSessionCoordinator {
             RecordingGuideStore().clear(userID: userID)
         },
         fileManager: FileManager = .default,
+        thumbnailImageCache: AnalysisSessionThumbnailCache = .shared,
         scheduler: AnalysisExecutionScheduler = AnalysisExecutionScheduler(),
         analysisRunner: @escaping AnalysisRunner = { source, checkpoint, artifacts, callbacks in
             _ = try await TennisVideoAnalyzer().analyze(
@@ -396,6 +398,7 @@ final class AnalysisSessionCoordinator {
         self.persistencePreparation = persistencePreparation
         self.guideStateClearing = guideStateClearing
         self.fileManager = fileManager
+        self.thumbnailImageCache = thumbnailImageCache
         self.scheduler = scheduler
         self.analysisRunner = analysisRunner
         self.photoLibraryAuthorization = photoLibraryAuthorization
@@ -502,10 +505,9 @@ final class AnalysisSessionCoordinator {
                 }
             }
             guard await userCore.currentIdentity() == identity else { return }
-            sessions = recovered.sorted { $0.createdAt > $1.createdAt }
-            pathsBySessionID = paths
+            let restoredSessions = recovered.sorted { $0.createdAt > $1.createdAt }
             let previousThumbnailRevisions = thumbnailRevisions
-            let restoredThumbnailRevisions: [UUID: UInt64] = sessions.reduce(into: [:]) {
+            let restoredThumbnailRevisions: [UUID: UInt64] = restoredSessions.reduce(into: [:]) {
                 revisions, session in
                 guard let fileName = session.cardThumbnailFileName,
                       let sessionPaths = paths[session.id],
@@ -516,6 +518,24 @@ final class AnalysisSessionCoordinator {
                 }
                 revisions[session.id] = previousThumbnailRevisions[session.id] ?? 1
             }
+            let prewarmKeys: [AnalysisSessionThumbnailKey] = restoredSessions.compactMap {
+                session in
+                guard let revision = restoredThumbnailRevisions[session.id],
+                      let fileName = session.cardThumbnailFileName,
+                      let sessionPaths = paths[session.id] else {
+                    return nil
+                }
+                return AnalysisSessionThumbnailKey(
+                    url: sessionPaths.thumbnails.appendingPathComponent(fileName),
+                    revision: revision
+                )
+            }
+            await thumbnailImageCache.prepare(
+                Array(prewarmKeys.prefix(AnalysisSessionThumbnailPolicy.coldStartPrewarmLimit))
+            )
+            guard await userCore.currentIdentity() == identity else { return }
+            sessions = restoredSessions
+            pathsBySessionID = paths
             if thumbnailRevisions != restoredThumbnailRevisions {
                 thumbnailRevisions = restoredThumbnailRevisions
             }
@@ -682,7 +702,16 @@ final class AnalysisSessionCoordinator {
             } catch {
                 return
             }
-            self.thumbnailRevisions[id, default: 0] &+= 1
+            let revision = (self.thumbnailRevisions[id] ?? 0) &+ 1
+            _ = await self.thumbnailImageCache.prepare(
+                AnalysisSessionThumbnailKey(url: destination, revision: revision)
+            )
+            guard !Task.isCancelled,
+                  await self.userCore.currentIdentity() == identity,
+                  self.session(id: id)?.ownerUserID == identity.userID else {
+                return
+            }
+            self.thumbnailRevisions[id] = revision
         }
         thumbnailTasks[id] = thumbnailTask
         return id
@@ -1775,7 +1804,17 @@ final class AnalysisSessionCoordinator {
                   self.session(id: session.id)?.ownerUserID == identity.userID else {
                 return
             }
-            self.thumbnailRevisions[session.id, default: 0] &+= 1
+            let destination = paths.thumbnails.appendingPathComponent(fileName)
+            let revision = (self.thumbnailRevisions[session.id] ?? 0) &+ 1
+            _ = await self.thumbnailImageCache.prepare(
+                AnalysisSessionThumbnailKey(url: destination, revision: revision)
+            )
+            guard !Task.isCancelled,
+                  await self.userCore.currentIdentity() == identity,
+                  self.session(id: session.id)?.ownerUserID == identity.userID else {
+                return
+            }
+            self.thumbnailRevisions[session.id] = revision
         }
         thumbnailTasks[session.id] = task
     }

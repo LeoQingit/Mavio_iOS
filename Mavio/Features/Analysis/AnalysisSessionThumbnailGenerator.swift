@@ -3,6 +3,16 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+enum AnalysisSessionThumbnailPolicy {
+    // Covers the 68 x 50 pt card at 3x, including portrait and landscape crops.
+    static let maximumPixelDimension: CGFloat = 512
+    static let coldStartPrewarmLimit = 12
+    static let maximumSize = CGSize(
+        width: maximumPixelDimension,
+        height: maximumPixelDimension
+    )
+}
+
 struct AnalysisSessionThumbnailGenerator {
     typealias DataGeneration = @Sendable (URL, CMTime) async throws -> Data
 
@@ -33,6 +43,7 @@ struct AnalysisSessionThumbnailGenerator {
         let asset = AVURLAsset(url: sourceURL)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = AnalysisSessionThumbnailPolicy.maximumSize
         let image = try await generator.image(at: requestedTime).image
 
         let data = NSMutableData()
