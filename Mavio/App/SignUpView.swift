@@ -34,6 +34,7 @@ struct SignUpView: View {
         static let passwordPlaceholder = "Password"
         static let privacy = "By continuing you agree to our Terms & Conditions and Privacy Policy."
         static let terms = "Terms & Conditions"
+        static let termsURL = URL(string: "https://volosophy.ai/terms-of-service")!
         static let privacyPolicy = "Privacy Policy"
         static let createAccount = "Create account"
     }
@@ -156,6 +157,10 @@ struct SignUpView: View {
                 text[range].foregroundColor = highlight
                 text[range].underlineStyle = Text.LineStyle(pattern: .solid, color: highlight)
             }
+        }
+
+        if let range = text.range(of: Copy.terms) {
+            text[range].link = Copy.termsURL
         }
 
         return text

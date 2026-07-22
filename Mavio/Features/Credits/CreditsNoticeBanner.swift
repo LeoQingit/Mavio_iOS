@@ -3,13 +3,25 @@ import UIKit
 import MavioNetwork
 
 enum CreditsNoticeBannerLayout {
-    static let horizontalInset: CGFloat = 16
+    static let horizontalInset: CGFloat = 24
     static let topSpacing: CGFloat = 8
-    static let bannerHeight: CGFloat = 76
-    static let cornerRadius: CGFloat = 16
+    static let bannerHeight: CGFloat = 64
+    static let cornerRadius: CGFloat = 12
+    static let iconSize: CGFloat = 24
+    static let iconLeadingInset: CGFloat = 16
+    static let iconTextSpacing: CGFloat = 12
+    static let textTrailingInset: CGFloat = 16
+    static let titleDetailSpacing: CGFloat = 8
+    static let titleLineHeight: CGFloat = 13
     static let maximumDetailLines = 2
     static let visibleDuration = Duration.seconds(5)
     static let upwardDismissThreshold: CGFloat = -24
+    static let fillColor = Color(red: 0.08, green: 0.09, blue: 0.11)
+    static let strokeGradient = LinearGradient(
+        colors: [Color.white.opacity(0.05), Color.white.opacity(0)],
+        startPoint: UnitPoint(x: 0.5, y: 0),
+        endPoint: UnitPoint(x: 1, y: 1)
+    )
 
     struct Frames: Equatable {
         let content: CGRect
@@ -144,30 +156,46 @@ struct CreditsNoticeBanner: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Mavio")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.72))
+        HStack(spacing: CreditsNoticeBannerLayout.iconTextSpacing) {
+            Image(MavioUI.Assets.iconCreditsNotice)
+                .resizable()
+                .scaledToFit()
+                .frame(
+                    width: CreditsNoticeBannerLayout.iconSize,
+                    height: CreditsNoticeBannerLayout.iconSize
+                )
 
-            Text(notice.detail)
-                .font(.subheadline)
-                .foregroundStyle(.white)
-                .lineLimit(CreditsNoticeBannerLayout.maximumDetailLines)
-                .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: CreditsNoticeBannerLayout.titleDetailSpacing) {
+                Text("Volosophy")
+                    .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.caption))
+                    .foregroundStyle(MavioUI.Colors.textPrimaryMuted)
+                    .frame(height: CreditsNoticeBannerLayout.titleLineHeight)
+
+                Text(notice.detail)
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                    .foregroundStyle(.white)
+                    .lineLimit(CreditsNoticeBannerLayout.maximumDetailLines)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(
-            cornerRadius: CreditsNoticeBannerLayout.cornerRadius,
-            style: .continuous
-        ))
+        .padding(.leading, CreditsNoticeBannerLayout.iconLeadingInset)
+        .padding(.trailing, CreditsNoticeBannerLayout.textTrailingInset)
+        .frame(maxWidth: .infinity)
+        .frame(height: CreditsNoticeBannerLayout.bannerHeight)
+        .background(
+            RoundedRectangle(
+                cornerRadius: CreditsNoticeBannerLayout.cornerRadius,
+                style: .continuous
+            )
+            .fill(CreditsNoticeBannerLayout.fillColor)
+        )
         .overlay {
             RoundedRectangle(
                 cornerRadius: CreditsNoticeBannerLayout.cornerRadius,
                 style: .continuous
             )
-            .stroke(.white.opacity(0.12), lineWidth: 1)
+            .stroke(CreditsNoticeBannerLayout.strokeGradient, lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.32), radius: 14, y: 8)
         .padding(.horizontal, CreditsNoticeBannerLayout.horizontalInset)

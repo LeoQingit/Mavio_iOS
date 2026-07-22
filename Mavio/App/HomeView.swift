@@ -382,6 +382,8 @@ private struct SessionRow: View {
                         height: HomeView.Metrics.sessionThumbnailHeight
                     )
                     .clipShape(RoundedRectangle(cornerRadius: HomeView.Metrics.sessionThumbnailCornerRadius))
+                    // Clip the cover's hit area to its frame; scaledToFill overflow must not receive taps.
+                    .contentShape(Rectangle())
 
                 VStack(alignment: .leading, spacing: HomeView.Metrics.sessionTextSpacing) {
                     Text(session.title)
@@ -420,6 +422,8 @@ private struct SessionRow: View {
             }
             .padding(HomeView.Metrics.sessionRowPadding)
             .frame(height: HomeView.Metrics.sessionRowHeight)
+            // The whole row is the single tap target for this session.
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -435,7 +439,7 @@ private struct SessionRow: View {
     private var durationCopy: String {
         let seconds = max(Int(session.originalDuration.cmTime.seconds.rounded(.down)), 0)
         if seconds >= 3_600 {
-            return String(format: "%dh%02dm", seconds / 3_600, (seconds % 3_600) / 60)
+            return String(format: "%dh %02dm", seconds / 3_600, (seconds % 3_600) / 60)
         }
         return "\(seconds / 60) min"
     }

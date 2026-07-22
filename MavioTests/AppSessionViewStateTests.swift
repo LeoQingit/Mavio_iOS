@@ -717,6 +717,7 @@ final class AppSessionViewStateTests: XCTestCase {
         for _ in 0..<20 where state.toast != nil { await Task.yield() }
 
         XCTAssertNil(state.toast)
+        await sleeper.waitForCancellationCount(1)
         let exitCancellationCount = await sleeper.cancellationCount
         XCTAssertEqual(exitCancellationCount, 1)
     }
@@ -820,6 +821,10 @@ private actor ToastSleepProbe {
         while durations.count < count {
             await withCheckedContinuation { waiters.append($0) }
         }
+    }
+
+    func waitForCancellationCount(_ count: Int) async {
+        while cancellationCount < count { await Task.yield() }
     }
 
     func duration(at index: Int) -> Duration { durations[index] }

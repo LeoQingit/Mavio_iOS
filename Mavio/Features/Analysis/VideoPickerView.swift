@@ -106,14 +106,23 @@ struct VideoPickerView: View {
                 }
             }
         }
-        .alert("Photos Access Required", isPresented: permissionBinding) {
-            Button("Cancel", role: .cancel) { flow.showHome() }
-            Button("Open Settings") {
-                model.openSettings()
-                UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+        .overlay {
+            if model.showsPermissionAlert {
+                MavioDialogView(
+                    title: "Photos Access Required",
+                    message: "Allow photo library access in Settings to choose videos.",
+                    primaryTitle: "Open Settings",
+                    onPrimary: {
+                        model.openSettings()
+                        UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+                    },
+                    secondaryTitle: "Cancel",
+                    onSecondary: {
+                        _ = model.cancelPermissionAlert()
+                        flow.showHome()
+                    }
+                )
             }
-        } message: {
-            Text("Allow photo library access in Settings to choose videos.")
         }
     }
 
@@ -224,14 +233,4 @@ struct VideoPickerView: View {
         .shadow(color: MavioUI.Colors.primary.opacity(0.14), radius: 32, y: 10)
     }
 
-    private var permissionBinding: Binding<Bool> {
-        Binding(
-            get: { model.showsPermissionAlert },
-            set: { isPresented in
-                if !isPresented {
-                    _ = model.cancelPermissionAlert()
-                }
-            }
-        )
-    }
 }

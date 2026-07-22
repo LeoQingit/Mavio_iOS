@@ -153,7 +153,12 @@ public struct VideoCompositionExporter: Sendable {
         let progressTask = Task {
             while !Task.isCancelled {
                 progress(Double(exportSession.progress))
-                if exportSession.status != .exporting { return }
+                switch exportSession.status {
+                case .completed, .failed, .cancelled:
+                    return
+                default:
+                    break
+                }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }

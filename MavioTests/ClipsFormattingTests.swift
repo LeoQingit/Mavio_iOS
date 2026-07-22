@@ -13,7 +13,7 @@ final class ClipsFormattingTests: XCTestCase {
         )
         XCTAssertEqual(
             ClipsFormatting.compactDuration(CMTime(seconds: 3_605, preferredTimescale: 600)),
-            "1h5s"
+            "1h 5s"
         )
     }
 

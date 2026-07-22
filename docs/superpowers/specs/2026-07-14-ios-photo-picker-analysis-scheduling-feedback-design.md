@@ -179,12 +179,12 @@ Show all videos visible to the app.
 ### Limited
 
 Show only the videos currently authorized by the user. Selection and upload
-work normally. Do not add a manage-access banner, repeated prompt, or custom
-permission UI.
+work normally. Do not add a manage-access banner or repeated prompt. Permission
+recovery uses only the shared in-app dialog defined below.
 
 ### Denied or restricted on Album entry
 
-Show a system Alert with:
+Show the shared in-app dialog with:
 
 - title: `Photos Access Required`
 - message: `Allow photo library access in Settings to choose videos.`
@@ -194,21 +194,27 @@ Show a system Alert with:
 When the app returns from Settings:
 
 - authorized or Limited: remain on Album and load videos;
-- denied or restricted: return directly to Home without showing the Alert
+- denied or restricted: return directly to Home without showing the dialog
   again during that return.
 
 ### Permission revoked before Session retry
 
-The same Alert is used from an Upload failure page:
+The same dialog is used from an Upload failure page:
 
 - `Cancel` leaves the user on the failure page;
 - `Open Settings` opens Settings;
 - returning with restored permission still leaves the Session failed and
   requires another explicit Retry tap;
-- returning without permission does not immediately repeat the Alert.
+- returning without permission does not immediately repeat the dialog.
 
-When the permission Alert appears, Retry UI immediately returns to its complete
-failure state; no spinner remains active behind the Alert.
+When the permission dialog appears, Retry UI immediately returns to its complete
+failure state; no spinner remains active behind the dialog.
+
+The dialog uses the approved shared `283 x 226pt` card, `24pt` corner radius,
+`235 x 52pt` primary button, `0.6` maximum backdrop opacity, `0.96` initial
+scale, and `0.20s` ease-in/out presentation. It consumes backdrop interaction,
+uses `Open Settings` as the emphasized primary action, and uses `Cancel` as the
+secondary text action.
 
 ## Custom Album Page
 
@@ -799,7 +805,7 @@ the current asset catalog. Do not retain remote Lanhu URLs in the app.
 
 ## Error Handling
 
-- PhotoKit permission denial uses only the specified permission Alert.
+- PhotoKit permission denial uses only the specified shared permission dialog.
 - Network loss, iCloud failure, local-copy failure, validation failure, and
   analyzer failure use Upload's in-page failure state.
 - A failed Retry never loops automatically.

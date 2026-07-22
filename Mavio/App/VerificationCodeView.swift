@@ -8,14 +8,14 @@ struct VerificationCodeView: View {
         static let backIconSize: CGFloat = 18
         static let titleTopPadding: CGFloat = 32
         static let subtitleTopPadding: CGFloat = 12
-        static let codeTopPadding: CGFloat = 36
-        static let codeSpacing: CGFloat = 8
-        static let codeBoxHeight: CGFloat = 56
-        static let codeBoxCornerRadius: CGFloat = 16
+        static let codeTopPadding: CGFloat = 32
+        static let codeBoxWidth: CGFloat = 44
+        static let codeBoxHeight: CGFloat = 48
+        static let codeBoxCornerRadius: CGFloat = 8
         static let submitTopPadding: CGFloat = 32
         static let submitHeight: CGFloat = 56
         static let submitCornerRadius: CGFloat = 30
-        static let resendTopPadding: CGFloat = 20
+        static let resendTopPadding: CGFloat = 34
     }
 
     enum Copy {
@@ -50,7 +50,7 @@ struct VerificationCodeView: View {
 
                         Text(Copy.subtitle)
                             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
-                            .foregroundStyle(MavioUI.Colors.textSecondary)
+                            .foregroundStyle(MavioUI.Colors.textPrimaryMuted)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, Metrics.subtitleTopPadding)
 
@@ -92,7 +92,7 @@ struct VerificationCodeView: View {
             } label: {
                 Text(seconds > 0 ? "Resend in \(seconds)s" : Copy.resend)
                     .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout))
-                    .foregroundStyle(MavioUI.Colors.textSecondary)
+                    .foregroundStyle(seconds > 0 ? MavioUI.Colors.textSecondary : MavioUI.Colors.textPrimaryMuted)
             }
             .buttonStyle(.plain)
             .disabled(seconds > 0 || flowModel.registrationIsRequestingCode)
@@ -142,16 +142,23 @@ struct VerificationCodeInput: View {
                 .accessibilityHint("Six digits")
                 .zIndex(1)
 
-            HStack(spacing: VerificationCodeView.Metrics.codeSpacing) {
+            HStack(spacing: 0) {
                 ForEach(0..<VerificationCodeView.Metrics.codeBoxCount, id: \.self) { index in
                     Text(digit(at: index))
                         .font(MavioUI.Typography.inter(MavioUI.Typography.Size.title))
                         .foregroundStyle(MavioUI.Colors.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: VerificationCodeView.Metrics.codeBoxHeight)
+                        .frame(
+                            width: VerificationCodeView.Metrics.codeBoxWidth,
+                            height: VerificationCodeView.Metrics.codeBoxHeight
+                        )
                         .background(codeBoxBackground)
+
+                    if index < VerificationCodeView.Metrics.codeBoxCount - 1 {
+                        Spacer(minLength: 0)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }

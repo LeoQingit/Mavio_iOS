@@ -463,7 +463,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
     }
 
     @MainActor
-    func testFailedRegistrationResendKeepsPriorDeadlineAndMapsKnownWaitOnlyToToast() async {
+    func testFailedRegistrationResendKeepsPriorDeadlineAndSurfacesBackendMessage() async {
         let clock = RegistrationTestClock()
         let probe = RegistrationProbe(jwt: jwt())
         var toasts: [(String, MavioToastStyle)] = []
@@ -489,7 +489,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
                         "retry_after": .int(12),
                         "raw": .string("must-not-leak")
                     ]),
-                    msg: "must-not-leak"
+                    msg: "Please wait before requesting another code."
                 ),
                 statusCode: 429,
                 data: Data()
@@ -499,7 +499,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
 
         XCTAssertEqual(model.registrationResendDeadline, firstDeadline)
-        XCTAssertEqual(toasts.map(\.0), ["Please try again in 12 seconds."])
+        XCTAssertEqual(toasts.map(\.0), ["Please wait before requesting another code."])
         XCTAssertEqual(toasts.map(\.1), [.warning])
     }
 
@@ -805,6 +805,43 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertFalse(model.registrationIsSubmitting)
     }
 
+    @MainActor
+    func testRegistrationDurableCommitSuccessDoesNotRouteWhenPageDisappearsDuringCommit() async {
+        let gate = RegistrationCommitResultGate(jwt: jwt())
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { 92 },
+                signIn: { try await gate.signIn($0) },
+                requestCode: { _, purpose in XCTAssertEqual(purpose, .register) },
+                resetPassword: { _, _, _ in },
+                commitAuthSession: { await gate.commit($0, generation: $1) },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { _ in XCTFail("Committed JWT must not be revoked") }
+            ),
+            onToast: { _, _ in XCTFail("Committed success must not show a Toast") },
+            onRegistrationCommitted: {
+                XCTFail("Late committed success must not mutate registration UI")
+                return false
+            },
+            onAuthenticated: {}
+        )
+        model.registrationUsername = "player"
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.requestRegistrationCode()
+        for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
+        model.registrationCode = "123456"
+        model.submitRegistration()
+        await gate.waitUntilCommitStarts()
+
+        model.registrationNavigationDismissed()
+        await gate.releaseCommit(result: true)
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertNil(model.registrationDestination)
+        XCTAssertEqual(model.registrationPassword, "password")
+    }
+
     func testAuthenticationSupportProducesLowercaseSHA256HexFromUTF8() {
         let hash = AuthenticationSupport.sha256Hex("password")
 
@@ -816,26 +853,27 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertNotNil(hash.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression))
     }
 
-    func testAuthenticationSupportMapsStableFailuresWithoutRawBackendText() {
-        let secret = "server-controlled-secret"
+    func testAuthenticationSupportPrefersBackendMessageWithLocalFallback() {
+        let serverMessage = "server-controlled-message"
         let unknownBackend = NetworkError.backend(
-            BackendError(code: "Unrecognized", detail: .string(secret), msg: secret),
+            BackendError(code: "Unrecognized", detail: .string("detail"), msg: serverMessage),
             statusCode: 400,
-            data: Data(secret.utf8)
+            data: Data()
         )
         let limited = NetworkError.backend(
             BackendError(
                 code: "TooManyRequests",
-                detail: .object(["retry_after": .int(12), "raw": .string(secret)]),
-                msg: secret
+                detail: .object(["retry_after": .int(12)]),
+                msg: serverMessage
             ),
             statusCode: 429,
-            data: Data(secret.utf8)
+            data: Data()
         )
 
+        // Non-backend errors keep their local strings.
         XCTAssertEqual(
             AuthenticationSupport.failureMessage(
-                for: NetworkError.httpStatus(statusCode: 401, data: Data(secret.utf8))
+                for: NetworkError.httpStatus(statusCode: 401, data: Data())
             ),
             "Incorrect email or password."
         )
@@ -845,20 +883,34 @@ final class AuthenticationFlowModelTests: XCTestCase {
             ),
             "You appear to be offline. Please try again."
         )
+
+        // Any BackendError surfaces the server-provided message verbatim.
+        XCTAssertEqual(AuthenticationSupport.failureMessage(for: limited), serverMessage)
+        XCTAssertEqual(AuthenticationSupport.failureMessage(for: unknownBackend), serverMessage)
+
+        // A blank msg falls back to the local mapping.
+        let limitedBlank = NetworkError.backend(
+            BackendError(
+                code: "TooManyRequests",
+                detail: .object(["retry_after": .int(12)]),
+                msg: "   "
+            ),
+            statusCode: 429,
+            data: Data()
+        )
+        let unknownBlank = NetworkError.backend(
+            BackendError(code: "Unrecognized", detail: nil, msg: ""),
+            statusCode: 400,
+            data: Data()
+        )
         XCTAssertEqual(
-            AuthenticationSupport.failureMessage(for: limited),
+            AuthenticationSupport.failureMessage(for: limitedBlank),
             "Please try again in 12 seconds."
         )
         XCTAssertEqual(
-            AuthenticationSupport.failureMessage(for: unknownBackend),
+            AuthenticationSupport.failureMessage(for: unknownBlank),
             "Something went wrong. Please try again."
         )
-        for result in [
-            AuthenticationSupport.failureMessage(for: limited),
-            AuthenticationSupport.failureMessage(for: unknownBackend)
-        ] {
-            XCTAssertFalse(result.contains(secret))
-        }
     }
 
     @MainActor
@@ -883,8 +935,8 @@ final class AuthenticationFlowModelTests: XCTestCase {
     }
 
     @MainActor
-    func testAppleSignupRequiredBackendVariantsUseOneStableMessageAndRemainInitial() async {
-        let expected = "This Apple account isn’t registered. Please sign up with email."
+    func testAppleSignupRequiredBackendVariantsSurfaceBackendMessageAndRemainInitial() async {
+        let expected = "secret"
         let failures: [NetworkError] = [
             .backend(
                 BackendError(code: "UsernameRequired", detail: .string("Username"), msg: "secret"),
@@ -996,7 +1048,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
     }
 
     @MainActor
-    func testAppleBackendFailureUsesMappedWarningWithoutLeakingDetail() async {
+    func testAppleBackendFailureSurfacesBackendMessage() async {
         let secret = "apple-backend-secret"
         var toasts: [(String, MavioToastStyle)] = []
         let model = AuthenticationFlowModel(
@@ -1023,9 +1075,8 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.submitApple()
         await waitForAppleToFinish(model)
 
-        XCTAssertEqual(toasts.map(\.0), [AuthenticationSupport.unknownFailureMessage])
+        XCTAssertEqual(toasts.map(\.0), [secret])
         XCTAssertEqual(toasts.map(\.1), [.warning])
-        XCTAssertFalse(toasts[0].0.contains(secret))
         XCTAssertEqual(
             AuthenticationSupport.appleFailureMessage(
                 for: NetworkError.unauthorized(
@@ -1037,7 +1088,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
                     data: Data(secret.utf8)
                 )
             ),
-            AuthenticationSupport.unknownFailureMessage
+            secret
         )
     }
 
@@ -1450,7 +1501,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
     }
 
     @MainActor
-    func testRequestFailureShowsOneMappedWarningToastAndClearsPassword() async {
+    func testRequestFailureShowsBackendMessageToastAndClearsPassword() async {
         var toasts: [(String, MavioToastStyle)] = []
         let model = AuthenticationFlowModel(
             network: AuthenticationNetworkAdapter(
@@ -1483,7 +1534,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.submitLogin()
         for _ in 0..<100 where model.loginIsSubmitting { await Task.yield() }
 
-        XCTAssertEqual(toasts.map(\.0), ["Incorrect email or password."])
+        XCTAssertEqual(toasts.map(\.0), ["raw message"])
         XCTAssertEqual(toasts.map(\.1), [.warning])
         XCTAssertEqual(model.loginPassword, "")
     }
@@ -1840,6 +1891,42 @@ private actor CommitResultGate {
     func commit(_ jwt: JwtDetail, generation: UInt64) async -> Bool {
         XCTAssertEqual(jwt, self.jwt)
         XCTAssertEqual(generation, 91)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { commitContinuation = $0 }
+        } onCancel: {
+            // Explicit release proves durable success wins the page-exit race.
+        }
+    }
+
+    func waitUntilCommitStarts() async {
+        while commitContinuation == nil { await Task.yield() }
+    }
+
+    func releaseCommit(result: Bool) {
+        commitContinuation?.resume(returning: result)
+        commitContinuation = nil
+    }
+}
+
+private actor RegistrationCommitResultGate {
+    let jwt: JwtDetail
+    private var commitContinuation: CheckedContinuation<Bool, Never>?
+
+    init(jwt: JwtDetail) {
+        self.jwt = jwt
+    }
+
+    func signIn(_ payload: AuthPayload) throws -> JwtDetail {
+        guard case .emailRegister = payload else {
+            XCTFail("Expected email registration payload")
+            throw CancellationError()
+        }
+        return jwt
+    }
+
+    func commit(_ jwt: JwtDetail, generation: UInt64) async -> Bool {
+        XCTAssertEqual(jwt, self.jwt)
+        XCTAssertEqual(generation, 92)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { commitContinuation = $0 }
         } onCancel: {

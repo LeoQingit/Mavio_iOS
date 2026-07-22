@@ -528,16 +528,11 @@ The unselected marker is a transparent 24pt circle with 1pt white stroke; select
 
 Maintain scroll position when returning from Settings by preserving the same `VideoPickerView`/scroll identity. Normal Back destroys the route; a later Album entry constructs a new model and resets both scroll and selection.
 
-Use the exact Alert:
-
-```swift
-.alert("Photos Access Required", isPresented: permissionBinding) {
-    Button("Cancel", role: .cancel) { flow.showHome() }
-    Button("Open Settings") { model.openSettings() }
-} message: {
-    Text("Allow photo library access in Settings to choose videos.")
-}
-```
+Use the shared `MavioDialogView` with `Photos Access Required` / `Allow photo
+library access in Settings to choose videos.`, emphasized `Open Settings`, and
+secondary `Cancel`. Cancel returns Home; Open Settings records the transition
+and opens the app Settings page. Use the approved shared dialog geometry and
+motion rather than a UIKit system alert.
 
 Submission creates the provisional Session, immediately calls `flow.showAnalysis(id)`, then `coordinator.enterSession(id)`. It does not await a local source.
 
@@ -867,7 +862,7 @@ git commit -m "feat(ios): integrate priority session execution"
 
 **Interfaces:**
 - Consumes: persisted Session state and coordinator Retry.
-- Produces: exact status, stage rows, reliable statistics, endpoint-correct ring, and permission Alert.
+- Produces: exact status, stage rows, reliable statistics, endpoint-correct ring, and shared permission dialog.
 
 - [ ] **Step 1: Write failing presentation tests**
 
@@ -918,16 +913,10 @@ The status mapper must cover every exact value: active download `downloading`; a
 
 - [ ] **Step 5: Remove old failure Alert**
 
-Processing errors remain in Upload state. Only permission retry uses:
-
-```swift
-.alert("Photos Access Required", isPresented: permissionBinding) {
-    Button("Cancel", role: .cancel) {}
-    Button("Open Settings") { coordinator.openSettingsForRetry(sessionID) }
-} message: {
-    Text("Allow photo library access in Settings to choose videos.")
-}
-```
+Processing errors remain in Upload state. Only permission retry uses the shared
+`MavioDialogView` with `Photos Access Required` / `Allow photo library access in
+Settings to choose videos.`, emphasized `Open Settings`, and secondary `Cancel`.
+Cancel leaves the user on Upload; Open Settings delegates to the coordinator.
 
 Settings return does not retry. Only the 22pt Retry target calls `retrySession`.
 

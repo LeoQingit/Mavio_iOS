@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct ResetPasswordView: View {
+    enum Metrics {
+        static let codeToPasswordSpacing: CGFloat = 24
+        static let passwordFieldSpacing: CGFloat = 16
+    }
+
     enum Copy {
         static let title = "Create a new password"
         static let subtitle = "Enter the six-digit code sent to your email."
@@ -35,7 +40,7 @@ struct ResetPasswordView: View {
 
                         Text(Copy.subtitle)
                             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
-                            .foregroundStyle(MavioUI.Colors.textSecondary)
+                            .foregroundStyle(MavioUI.Colors.textPrimaryMuted)
                             .padding(.top, VerificationCodeView.Metrics.subtitleTopPadding)
 
                         VerificationCodeInput(code: $flowModel.resetCode)
@@ -45,13 +50,13 @@ struct ResetPasswordView: View {
                             password: $flowModel.resetNewPassword,
                             placeholder: Copy.newPassword
                         )
-                        .padding(.top, LoginView.Metrics.fieldSpacing)
+                        .padding(.top, Metrics.codeToPasswordSpacing)
 
                         ResetPasswordField(
                             password: $flowModel.resetPasswordConfirmation,
                             placeholder: Copy.confirmPassword
                         )
-                        .padding(.top, LoginView.Metrics.fieldSpacing)
+                        .padding(.top, Metrics.passwordFieldSpacing)
 
                         MavioPrimaryButton(
                             title: Copy.submit,
@@ -105,7 +110,7 @@ struct ResetPasswordView: View {
             Button(action: flowModel.requestPasswordResetCode) {
                 Text(seconds > 0 ? "Resend in \(seconds)s" : Copy.resend)
                     .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout))
-                    .foregroundStyle(MavioUI.Colors.textSecondary)
+                    .foregroundStyle(seconds > 0 ? MavioUI.Colors.textSecondary : MavioUI.Colors.textPrimaryMuted)
             }
             .buttonStyle(.plain)
             .disabled(seconds > 0 || flowModel.resetIsRequestingCode || flowModel.resetIsSubmitting)
@@ -116,31 +121,55 @@ struct ResetPasswordView: View {
 private struct ResetPasswordField: View {
     @Binding var password: String
     let placeholder: String
+    @State private var isPasswordVisible = false
 
     var body: some View {
-        HStack(spacing: LoginView.Metrics.fieldIconTextSpacing) {
+        HStack(spacing: SignUpView.Metrics.fieldIconTextSpacing) {
             Image(MavioUI.Assets.iconInputPassword)
                 .resizable()
                 .scaledToFit()
-                .frame(width: LoginView.Metrics.fieldIconSize, height: LoginView.Metrics.fieldIconSize)
+                .frame(
+                    width: SignUpView.Metrics.fieldIconSize,
+                    height: SignUpView.Metrics.fieldIconSize
+                )
 
-            SecureField(
-                "",
-                text: $password,
-                prompt: Text(placeholder).foregroundStyle(MavioUI.Colors.textSecondary)
-            )
+            Group {
+                if isPasswordVisible {
+                    TextField("", text: $password, prompt: passwordPrompt)
+                } else {
+                    SecureField("", text: $password, prompt: passwordPrompt)
+                }
+            }
             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
             .foregroundStyle(MavioUI.Colors.textPrimary)
+
+            Button {
+                isPasswordVisible.toggle()
+            } label: {
+                Image(isPasswordVisible ? MavioUI.Assets.iconPasswordVisible : MavioUI.Assets.iconPasswordHidden)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(
+                        width: SignUpView.Metrics.passwordToggleSize,
+                        height: SignUpView.Metrics.passwordToggleSize
+                    )
+            }
+            .buttonStyle(.plain)
         }
-        .padding(.horizontal, LoginView.Metrics.fieldLeadingPadding)
-        .frame(height: LoginView.Metrics.fieldHeight)
+        .padding(.leading, SignUpView.Metrics.fieldLeadingPadding)
+        .padding(.trailing, SignUpView.Metrics.passwordToggleTrailingPadding)
+        .frame(height: SignUpView.Metrics.fieldHeight)
         .background {
-            RoundedRectangle(cornerRadius: LoginView.Metrics.fieldCornerRadius)
+            RoundedRectangle(cornerRadius: SignUpView.Metrics.fieldCornerRadius)
                 .fill(MavioUI.Colors.inputFill)
                 .overlay {
-                    RoundedRectangle(cornerRadius: LoginView.Metrics.fieldCornerRadius)
+                    RoundedRectangle(cornerRadius: SignUpView.Metrics.fieldCornerRadius)
                         .stroke(MavioUI.Colors.inputStroke, lineWidth: 1)
                 }
         }
+    }
+
+    private var passwordPrompt: Text {
+        Text(placeholder).foregroundStyle(MavioUI.Colors.textSecondary)
     }
 }

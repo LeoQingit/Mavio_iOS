@@ -99,7 +99,7 @@ Both variants use `Delete` and `Cancel` actions.
 
 `ClipsFeatureModel` owns an optional pending deletion request. The request carries either one clip ID or the captured ordered bulk IDs and exposes the correct copy variant. Delete button taps only create this request. Separate cancel and confirm methods clear the request; confirm dispatches to the existing single or bulk deletion methods after capturing the request.
 
-`ClipsView` renders one custom SwiftUI confirmation overlay from that model state. A focused confirmation-card view owns the exact visual geometry and actions. Existing system alerts remain responsible only for permission, export, playback, and deletion failure states.
+`ClipsView` renders one custom SwiftUI confirmation overlay from that model state. A focused confirmation-card view owns the exact visual geometry and actions. Photos-permission and playback-failure prompts reuse the shared in-app dialog with the same approved card geometry; export and deletion retry behavior remains owned by its existing feedback path.
 
 ## Verification
 

@@ -5,6 +5,49 @@ enum ProfileRoute: Hashable {
     case credits
 }
 
+@MainActor
+private final class MainTabRuntime: ObservableObject {
+    let coordinator: AnalysisSessionCoordinator
+    let flow: HomeAnalysisFlow
+    let recordingFlow: RecordingFlow
+    let recordingIntegration: RecordingIntegrationController
+    let recordingTaskOwner = MainTabRecordingTaskOwner()
+
+    init() {
+        let coordinator = AnalysisSessionCoordinator()
+        let flow = HomeAnalysisFlow()
+        let recordingFlow = RecordingFlow()
+        let cameraFactory = ProductionCameraViewModelFactory(
+            coordinator: coordinator,
+            releaseIdleTimer: { recordingFlow.releaseIdleTimer() }
+        )
+        self.coordinator = coordinator
+        self.flow = flow
+        self.recordingFlow = recordingFlow
+        recordingIntegration = RecordingIntegrationController(
+            flow: recordingFlow,
+            identityProvider: {
+                await UserCore.shared.currentIdentity()
+            },
+            cameraFactory: { configuration, orientation, identity in
+                cameraFactory.make(
+                    configuration: configuration,
+                    orientation: orientation,
+                    identity: identity
+                )
+            },
+            beginRecordedPreparation: { preparation in
+                try await coordinator.beginRecordedSourcePreparation(preparation)
+            },
+            showHome: { flow.showHome() },
+            showUpload: { flow.showAnalysis($0) },
+            presentToast: { _ in },
+            coordinatorDidEnterBackground: { coordinator.pauseForBackground() },
+            coordinatorDidBecomeActive: { coordinator.resumeAfterBackground() }
+        )
+    }
+}
+
 struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
 
@@ -40,17 +83,21 @@ struct MainTabView: View {
 
     @State private var selectedTab: Tab = .home
     @ObservedObject private var sessionState: AppSessionViewState
-    @State private var coordinator = AnalysisSessionCoordinator()
-    @State private var flow = HomeAnalysisFlow()
-    @State private var recordingFlow = RecordingFlow()
-    @State private var recordingIntegration: RecordingIntegrationController
-    @State private var recordingTaskOwner = MainTabRecordingTaskOwner()
+    @StateObject private var runtime: MainTabRuntime
     @State private var analysisCompletionTask: Task<Void, Never>?
     @State private var accountActionGeneration: UInt64 = 0
     @State private var profilePath: [ProfileRoute] = []
     @State private var creditsIsPresented = false
     @ObservedObject private var accountDeletionConfirmation: MainTabAccountDeletionConfirmation
     private let creditsNoticePresentationRequestGeneration: UInt64
+
+    private var coordinator: AnalysisSessionCoordinator { runtime.coordinator }
+    private var flow: HomeAnalysisFlow { runtime.flow }
+    private var recordingFlow: RecordingFlow { runtime.recordingFlow }
+    private var recordingIntegration: RecordingIntegrationController {
+        runtime.recordingIntegration
+    }
+    private var recordingTaskOwner: MainTabRecordingTaskOwner { runtime.recordingTaskOwner }
 
     static func shouldShowTabBar(
         selectedTab: Tab,
@@ -109,38 +156,7 @@ struct MainTabView: View {
         )
         self.creditsNoticePresentationRequestGeneration =
             creditsNoticePresentationRequestGeneration
-        let coordinator = AnalysisSessionCoordinator()
-        let flow = HomeAnalysisFlow()
-        let recordingFlow = RecordingFlow()
-        let cameraFactory = ProductionCameraViewModelFactory(
-            coordinator: coordinator,
-            releaseIdleTimer: { recordingFlow.releaseIdleTimer() }
-        )
-        let integration = RecordingIntegrationController(
-            flow: recordingFlow,
-            identityProvider: {
-                return await UserCore.shared.currentIdentity()
-            },
-            cameraFactory: { configuration, orientation, identity in
-                cameraFactory.make(
-                    configuration: configuration,
-                    orientation: orientation,
-                    identity: identity
-                )
-            },
-            beginRecordedPreparation: { preparation in
-                try await coordinator.beginRecordedSourcePreparation(preparation)
-            },
-            showHome: { flow.showHome() },
-            showUpload: { flow.showAnalysis($0) },
-            presentToast: { _ in },
-            coordinatorDidEnterBackground: { coordinator.pauseForBackground() },
-            coordinatorDidBecomeActive: { coordinator.resumeAfterBackground() }
-        )
-        _coordinator = State(initialValue: coordinator)
-        _flow = State(initialValue: flow)
-        _recordingFlow = State(initialValue: recordingFlow)
-        _recordingIntegration = State(initialValue: integration)
+        _runtime = StateObject(wrappedValue: MainTabRuntime())
     }
 
     var body: some View {
@@ -148,7 +164,8 @@ struct MainTabView: View {
     }
 
     private var mainContent: some View {
-        AccountDeletionConfirmationLayer(
+        @Bindable var flow = flow
+        return AccountDeletionConfirmationLayer(
             isPresented: accountDeletionConfirmation.isPresented,
             onConfirm: {
                 accountDeletionConfirmation.confirm(
@@ -176,6 +193,7 @@ struct MainTabView: View {
                                     onCredits: presentCreditsIfNeeded,
                                     onOpenSession: openSession
                                 )
+                                .interactiveSwipeBack()
                                 .navigationDestination(for: HomeRoute.self) { route in
                                     switch route {
                                     case .videoPicker:
@@ -210,6 +228,7 @@ struct MainTabView: View {
                                         accountDeletionConfirmation.present(identity: identity)
                                     }
                                 )
+                                .interactiveSwipeBack()
                                 .navigationDestination(for: ProfileRoute.self) { route in
                                     switch route {
                                     case .credits:
@@ -221,6 +240,7 @@ struct MainTabView: View {
                                 }
                             }
                             .tag(Tab.profile)
+                            .preferredColorScheme(.dark)
                             .toolbar(.hidden, for: .tabBar)
                         }
                         if MainTabAccountDeletionConfirmation.shouldShowTabBar(
@@ -392,26 +412,25 @@ struct MainTabView: View {
             accountActionGeneration &+= 1
             Task { @MainActor in await recordingIntegration.cancel() }
         }
-        .alert(
-            recordingFlow.permissionAlert?.title ?? "",
-            isPresented: Binding(
-                get: { recordingFlow.permissionAlert != nil },
-                set: { _ in }
-            ),
-            presenting: recordingFlow.permissionAlert
-        ) { alert in
-            Button(alert.cancelButtonTitle, role: .cancel) {
-                runRecordingAction {
-                    await recordingFlow.respondToPermissionAlert(.cancel)
-                }
+        .overlay {
+            if let alert = recordingFlow.permissionAlert {
+                MavioDialogView(
+                    title: alert.title,
+                    message: alert.message,
+                    primaryTitle: alert.settingsButtonTitle,
+                    onPrimary: {
+                        runRecordingAction {
+                            await recordingFlow.respondToPermissionAlert(.openSettings)
+                        }
+                    },
+                    secondaryTitle: alert.cancelButtonTitle,
+                    onSecondary: {
+                        runRecordingAction {
+                            await recordingFlow.respondToPermissionAlert(.cancel)
+                        }
+                    }
+                )
             }
-            Button(alert.settingsButtonTitle) {
-                runRecordingAction {
-                    await recordingFlow.respondToPermissionAlert(.openSettings)
-                }
-            }
-        } message: { alert in
-            Text(alert.message)
         }
     }
 
@@ -536,7 +555,6 @@ struct MainTabView: View {
         let capturedIdentity = sessionState.currentIdentity
         let flow = flow
         let recordingTaskOwner = recordingTaskOwner
-        let analysisCompletionTask = analysisCompletionTask
         let recordingIntegration = recordingIntegration
         let coordinator = coordinator
         await MainTabLogoutAction.perform(
@@ -545,6 +563,7 @@ struct MainTabView: View {
                 flow.showHome()
                 recordingTaskOwner.cancel()
                 analysisCompletionTask?.cancel()
+                analysisCompletionTask = nil
                 await recordingIntegration.cancel()
                 if let capturedIdentity {
                     await coordinator.pauseForRetiredLogout(
@@ -560,7 +579,6 @@ struct MainTabView: View {
     private func performDeleteAccount(expectedIdentity: UserSessionIdentity) async {
         let flow = flow
         let recordingTaskOwner = recordingTaskOwner
-        let analysisCompletionTask = analysisCompletionTask
         let recordingIntegration = recordingIntegration
         let coordinator = coordinator
         await sessionState.deleteAccount(
@@ -570,6 +588,7 @@ struct MainTabView: View {
                 flow.showHome()
                 recordingTaskOwner.cancel()
                 analysisCompletionTask?.cancel()
+                analysisCompletionTask = nil
                 await recordingIntegration.cancel()
                 await coordinator.pauseForRetiredLogout(capturedIdentity: expectedIdentity)
             }
@@ -1094,6 +1113,9 @@ struct ProfileView: View {
         static let logoutButtonCornerRadius: CGFloat = 12
         static let logoutIconSize: CGFloat = 16
         static let logoutIconTextSpacing: CGFloat = 6
+        static let deleteAccountTitleLineHeight: CGFloat = 16
+        static let deleteAccountHitPadding: CGFloat = 8
+        static let deleteAccountTopSpacing: CGFloat = 24
         static let tabBarBottomPadding: CGFloat = 56
     }
 
@@ -1148,7 +1170,7 @@ struct ProfileView: View {
                             .padding(.top, Metrics.cardSpacing)
 
                         deleteAccountButton
-                            .padding(.top, Metrics.cardSpacing)
+                            .padding(.top, Metrics.deleteAccountTopSpacing - Metrics.deleteAccountHitPadding)
                             .padding(
                                 .bottom,
                                 MainTabView.Metrics.tabBarTotalHeight(safeAreaBottom: geometry.safeAreaInsets.bottom)
@@ -1535,16 +1557,10 @@ struct ProfileView: View {
         } label: {
             Text(Copy.deleteAccount)
                 .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
-                .foregroundStyle(Color.red)
-                .frame(maxWidth: .infinity)
-                .frame(height: Metrics.logoutButtonHeight)
-                .background {
-                    RoundedRectangle(cornerRadius: Metrics.logoutButtonCornerRadius)
-                        .fill(Color(red: 0.07, green: 0.07, blue: 0.08).opacity(0.5))
-                }
-                .contentShape(
-                    RoundedRectangle(cornerRadius: Metrics.logoutButtonCornerRadius)
-                )
+                .foregroundStyle(Color(red: 74 / 255, green: 74 / 255, blue: 87 / 255).opacity(0.6))
+                .frame(height: Metrics.deleteAccountTitleLineHeight)
+                .padding(Metrics.deleteAccountHitPadding)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .opacity(canRequestAccountDeletion ? 1 : 0.5)
@@ -1614,20 +1630,21 @@ private struct ProfileSettingsRow: View {
 
             Spacer(minLength: 0)
 
-            if let trailingText {
-                Text(trailingText)
-                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
-                    .foregroundStyle(MavioUI.Colors.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(height: 16)
-                    .padding(.trailing, 4)
-            }
+            HStack(spacing: 4) {
+                if let trailingText {
+                    Text(trailingText)
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
+                        .foregroundStyle(MavioUI.Colors.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(height: 16)
+                }
 
-            Image(MavioUI.Assets.iconRowDisclosure)
-                .resizable()
-                .scaledToFit()
-                .frame(width: ProfileView.Metrics.disclosureSize, height: ProfileView.Metrics.disclosureSize)
+                Image(MavioUI.Assets.iconRowDisclosure)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: ProfileView.Metrics.disclosureSize, height: ProfileView.Metrics.disclosureSize)
+            }
         }
         .padding(.horizontal, ProfileView.Metrics.creditsHorizontalContentPadding)
         .frame(height: ProfileView.Metrics.settingsRowHeight)

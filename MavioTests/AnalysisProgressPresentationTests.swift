@@ -259,7 +259,7 @@ final class AnalysisProgressPresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testDeniedPhotoAssetRetryPresentsExactAlertWithoutStartingRetry() async throws {
+    func testDeniedPhotoAssetRetryGatesBehindPermissionDialogWithoutStartingRetry() async throws {
         let fixture = try await makeUploadFixture(
             sourceAvailability: .photoAsset,
             authorization: .denied
@@ -275,18 +275,23 @@ final class AnalysisProgressPresentationTests: XCTestCase {
 
         let retry = try hosted.button(label: "Retry analysis")
         retry.sendActions(for: .touchUpInside)
-        let alert = try await hosted.alert()
-        XCTAssertEqual(alert.title, "Photos Access Required")
-        XCTAssertEqual(alert.message, "Allow photo library access in Settings to choose videos.")
-        XCTAssertEqual(alert.actions.count, 2)
-        XCTAssertEqual(alert.actions.first { $0.title == "Cancel" }?.style, .cancel)
-        XCTAssertEqual(alert.actions.first { $0.title == "Open Settings" }?.style, .default)
+        await hosted.refresh()
 
+        // The custom in-app dialog replaces the system alert, so nothing is
+        // presented as a UIAlertController and retry stays gated.
+        XCTAssertNil(hosted.controller.presentedViewController)
         await fixture.coordinator.waitForScheduling()
-        let invocationCount = fixture.runner.invocationCount
-        XCTAssertEqual(invocationCount, 0)
+        XCTAssertEqual(fixture.runner.invocationCount, 0)
         XCTAssertEqual(fixture.settingsOpener.openedURLs, [])
-        alert.dismiss(animated: false)
+
+        // Dialog copy is locked by the source contract.
+        XCTAssertEqual(UploadAnalysisView.Copy.permissionTitle, "Photos Access Required")
+        XCTAssertEqual(
+            UploadAnalysisView.Copy.permissionMessage,
+            "Allow photo library access in Settings to choose videos."
+        )
+        XCTAssertEqual(UploadAnalysisView.Copy.permissionOpenSettings, "Open Settings")
+        XCTAssertEqual(UploadAnalysisView.Copy.permissionCancel, "Cancel")
     }
 
     @MainActor
@@ -574,26 +579,6 @@ private final class HostedView {
                 continuation.resume()
             }
         }
-    }
-
-    func alert() async throws -> UIAlertController {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { [self] in
-                layout()
-                continuation.resume()
-            }
-        }
-        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
-        if let transitionCoordinator = alert.transitionCoordinator {
-            await withCheckedContinuation { continuation in
-                let registered = transitionCoordinator.animate(alongsideTransition: nil) { _ in
-                    continuation.resume()
-                }
-                if !registered { continuation.resume() }
-            }
-        }
-        alert.view.layoutIfNeeded()
-        return alert
     }
 
     func button(label: String) throws -> UIButton {

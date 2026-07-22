@@ -31,7 +31,7 @@
 - The custom tab bar remains unchanged on root tabs and is hidden for picker, Upload, Clips, and playback overlays.
 - Photos access requests `.readWrite` because the approved workflow needs full-library selection plus export.
 - Batch download and deletion allow partial success. Batch progress advances by completed-item count and does not expose per-item fractional progress.
-- The Clips shared toast and blocking-HUD visuals are deferred to the separately approved feedback-system pass. Keep operation state and actionable system Alerts, but do not invent those visuals in this batch.
+- The Clips shared toast and blocking-HUD visuals are deferred to the separately approved feedback-system pass. Photos-permission and playback-failure prompts use the shared in-app dialog; keep other operation state and actionable feedback paths unchanged.
 
 ## Target File Structure
 
@@ -1263,11 +1263,11 @@ xcodebuild test -project Mavio.xcodeproj -scheme Mavio \
 
 - [ ] **Step 4: Implement Photos save and permissions**
 
-Request `.readWrite` authorization, then use `PHPhotoLibrary.performChanges` with `PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL:)`. Treat denied/restricted access as an actual export error shown by the existing system Alert.
+Request `.readWrite` authorization, then use `PHPhotoLibrary.performChanges` with `PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL:)`. Treat denied/restricted access as an actual export error shown by the shared in-app dialog.
 
 - [ ] **Step 5: Implement download, stitch, and completion feedback**
 
-For a normal review download, pass only `selectedClipID`. For a multi-select download, call `TennisClipExporter` once per selected source range, cache successful files, continue after individual failures, and advance batch progress only when each item reaches a terminal state. For stitch, sort ranges by source start and call the exporter once. Preflight temporary capacity against source byte count. Cancel cancels the active task and exporter. Keep the operation state needed by the future shared HUD/toast system, but do not render unconfirmed feedback visuals in this batch. Preserve the current multi-selection after failure and use the approved system Alert only for actionable errors.
+For a normal review download, pass only `selectedClipID`. For a multi-select download, call `TennisClipExporter` once per selected source range, cache successful files, continue after individual failures, and advance batch progress only when each item reaches a terminal state. For stitch, sort ranges by source start and call the exporter once. Preflight temporary capacity against source byte count. Cancel cancels the active task and exporter. Keep the operation state needed by the future shared HUD/toast system, but do not render unconfirmed feedback visuals in this batch. Preserve the current multi-selection after failure and use the approved shared dialog or existing actionable feedback path for recovery.
 
 - [ ] **Step 6: Implement partial sequential deletion and derived metrics**
 

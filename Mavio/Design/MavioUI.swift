@@ -54,6 +54,7 @@ enum MavioUI {
         static let avatarDefault = "avatar_default"
         static let iconInfoMuted = "icon_info_muted"
         static let iconCreditsSparkles = "icon_credits_sparkles"
+        static let iconCreditsNotice = "icon_credits_notice"
         static let creditBalanceSparkles = "icon_credit_balance_sparkles"
         static let iconCreditUnlockAICoach = "icon_credit_unlock_ai_coach"
         static let iconCreditUnlockHighlightReels = "icon_credit_unlock_highlight_reels"
@@ -120,12 +121,14 @@ enum MavioUI {
         static let inputStrokeOpacity = 0.05
         static let toastBorderOpacity = 0.05
         static let toastShadowOpacity = 0.16
+        static let textPrimaryMutedOpacity = 0.5
 
         static let primary = Color(hex: primaryHex)
         static let background = Color(hex: backgroundHex)
         static let inputFill = Color(hex: inputFillHex)
         static let inputStroke = Color(hex: textPrimaryHex, opacity: inputStrokeOpacity)
         static let textPrimary = Color(hex: textPrimaryHex)
+        static let textPrimaryMuted = Color(hex: textPrimaryHex, opacity: textPrimaryMutedOpacity)
         static let textSecondary = Color(hex: textSecondaryHex)
         static let buttonText = Color(hex: buttonTextHex)
         static let cardBackground = Color(hex: cardBackgroundHex)

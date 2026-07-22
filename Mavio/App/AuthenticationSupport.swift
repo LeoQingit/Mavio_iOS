@@ -130,24 +130,13 @@ enum AuthenticationSupport {
             return unknownFailureMessage
         }
         switch networkError {
-        case .unauthorized:
-            return "Incorrect email or password."
+        case .unauthorized(let backend, _):
+            return backendMessage(backend, fallback: "Incorrect email or password.")
         case .backend(let backend, let statusCode, _):
-            if statusCode == 429 {
-                return rateLimitMessage(detail: backend.detail)
-            }
-            switch backend.code {
-            case "InvalidCredentials", "Unauthorized":
-                return "Incorrect email or password."
-            case "EmailTaken":
-                return "An account with this email already exists."
-            case "UsernameTaken":
-                return "This username is already taken."
-            case "InvalidVerificationCode":
-                return "The verification code is invalid."
-            default:
-                return unknownFailureMessage
-            }
+            return backendMessage(
+                backend,
+                fallback: localBackendMessage(backend, statusCode: statusCode)
+            )
         case .httpStatus(let statusCode, _):
             if statusCode == 401 {
                 return "Incorrect email or password."
@@ -173,6 +162,9 @@ enum AuthenticationSupport {
         default:
             backend = nil
         }
+        if let message = backendProvidedMessage(backend) {
+            return message
+        }
         if backend?.code == "UsernameRequired"
             || backend?.code == "MissingRequiredSignUpItem" {
             return appleSignupRequiredMessage
@@ -181,6 +173,41 @@ enum AuthenticationSupport {
             return unknownFailureMessage
         }
         return failureMessage(for: error)
+    }
+
+    /// Prefer the server-provided message when present; the backend owns whether
+    /// its `msg` is safe to display. Returns nil when there is no usable message.
+    private static func backendProvidedMessage(_ backend: BackendError?) -> String? {
+        guard let trimmed = backend?.msg.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func backendMessage(
+        _ backend: BackendError?,
+        fallback: @autoclosure () -> String
+    ) -> String {
+        backendProvidedMessage(backend) ?? fallback()
+    }
+
+    private static func localBackendMessage(_ backend: BackendError, statusCode: Int) -> String {
+        if statusCode == 429 {
+            return rateLimitMessage(detail: backend.detail)
+        }
+        switch backend.code {
+        case "InvalidCredentials", "Unauthorized":
+            return "Incorrect email or password."
+        case "EmailTaken":
+            return "An account with this email already exists."
+        case "UsernameTaken":
+            return "This username is already taken."
+        case "InvalidVerificationCode":
+            return "The verification code is invalid."
+        default:
+            return unknownFailureMessage
+        }
     }
 
     private static func rateLimitMessage(detail: JSONValue?) -> String {

@@ -4,7 +4,7 @@
 
 **Goal:** Match the authentication back buttons to the approved Lanhu layout while moving every implemented non-authentication back navigation control to the separately supplied 20 pt/dp asset on iOS and Android.
 
-**Architecture:** Keep the existing `icon_nav_back` resource exclusively for sign-up, login, and forgot-password. Add a distinct `icon_nav_back_navigation` resource for non-authentication navigation; authentication controls receive their circular treatment locally, while existing non-auth navigation hit areas and placement remain unchanged.
+**Architecture:** Keep the existing `icon_nav_back` resource exclusively for sign-up, login, and forgot-password. Add a distinct `icon_nav_back_navigation` resource for non-authentication navigation; authentication controls receive their circular treatment locally, while existing non-auth navigation hit areas and placement remain unchanged. On iOS, one shared stack-root installer restores the native interactive-pop gesture for hidden navigation bars.
 
 **Tech Stack:** SwiftUI/XCTest/Xcode asset catalogs; Kotlin/Jetpack Compose/AndroidX Compose Test/Android drawable resources
 
@@ -19,6 +19,9 @@
 - Existing non-authentication hit areas, navigation placement, and background treatment remain unchanged.
 - Do not overwrite, rename, or repurpose the existing `icon_nav_back` asset.
 - Preserve all unrelated and pre-existing worktree changes.
+- Install the shared iOS interactive-back behavior on the Authentication, Home,
+  and Profile `NavigationStack` roots; begin only when the UIKit stack depth is
+  greater than one and preserve feature-specific pop gates.
 
 ---
 
@@ -33,6 +36,9 @@
 - Modify: `Mavio/App/SignUpView.swift`
 - Modify: `Mavio/App/LoginView.swift`
 - Modify: `Mavio/App/ForgotPasswordView.swift`
+- Create: `Mavio/App/InteractiveSwipeBack.swift`
+- Modify: `Mavio/App/ContentView.swift`
+- Modify: `Mavio/App/MainTabView.swift`
 - Modify: `Mavio/Features/Analysis/VideoPickerView.swift`
 - Modify: `Mavio/Features/Analysis/UploadAnalysisView.swift`
 - Modify: `Mavio/Features/Clips/ClipsView.swift`
@@ -124,6 +130,10 @@ RecordingGuideView
 Introduce `RecordingGuideLayout.backIconSize = 20` for only the back button. Do not change `RecordingGuideLayout.navigationIconSize`, because it also sizes forward/primary recording controls.
 
 - [ ] **Step 6: Verify GREEN and commit**
+
+Before the focused run, add a source/host regression proving the three stack
+roots install `interactiveSwipeBack()` and that the installer refuses to begin
+at root depth.
 
 Run the focused command from Step 2 and then:
 

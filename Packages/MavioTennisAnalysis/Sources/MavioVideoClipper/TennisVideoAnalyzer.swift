@@ -73,6 +73,15 @@ public struct TennisVideoAnalyzer: Sendable {
                 keepRanges: checkpoint.keepRanges.map(\.value),
                 removedRanges: checkpoint.removedRanges.map(\.value)
             )
+            publish(.creatingClips, 0, deduplicatedHits.count, 0, to: progress)
+            try await ensureThumbnails(
+                sourceURL: sourceURL,
+                ranges: plan.keepRanges,
+                artifactDirectoryURL: artifactDirectoryURL,
+                hitCount: deduplicatedHits.count,
+                reuseExisting: true,
+                progress: progress
+            )
             publish(.creatingClips, 1, deduplicatedHits.count, plan.keepRanges.count, to: progress)
         } else {
             plan = try await createClips(
@@ -182,31 +191,48 @@ public struct TennisVideoAnalyzer: Sendable {
             assetDuration: duration,
             options: options.clipping
         )
-        let workCount = max(plan.keepRanges.count + 1, 1)
-        publish(.creatingClips, 1 / Double(workCount), hits.count, 0, to: progress)
+        try await ensureThumbnails(
+            sourceURL: sourceURL,
+            ranges: plan.keepRanges,
+            artifactDirectoryURL: artifactDirectoryURL,
+            hitCount: hits.count,
+            reuseExisting: false,
+            progress: progress
+        )
 
+        publish(.creatingClips, 1, hits.count, plan.keepRanges.count, to: progress)
+        return plan
+    }
+
+    private func ensureThumbnails(
+        sourceURL: URL,
+        ranges: [CMTimeRange],
+        artifactDirectoryURL: URL,
+        hitCount: Int,
+        reuseExisting: Bool,
+        progress: @escaping TennisVideoAnalysisProgressHandler
+    ) async throws {
+        let workCount = max(ranges.count + 1, 1)
+        publish(.creatingClips, 1 / Double(workCount), hitCount, 0, to: progress)
         let generator = TennisThumbnailGenerator()
-        for (index, range) in plan.keepRanges.enumerated() {
+        for (index, range) in ranges.enumerated() {
             try Task.checkCancellation()
-            let url = artifactDirectoryURL.appendingPathComponent(
-                String(format: "clip-%04d.png", index + 1)
-            )
-            try await generator.generateThumbnail(
-                sourceURL: sourceURL,
-                timeRange: range,
-                destinationURL: url
-            )
+            let url = thumbnailURL(index: index, artifactDirectoryURL: artifactDirectoryURL)
+            if !reuseExisting || !generator.isValidThumbnail(at: url) {
+                try await generator.generateThumbnail(
+                    sourceURL: sourceURL,
+                    timeRange: range,
+                    destinationURL: url
+                )
+            }
             publish(
                 .creatingClips,
                 Double(index + 2) / Double(workCount),
-                hits.count,
+                hitCount,
                 index + 1,
                 to: progress
             )
         }
-
-        publish(.creatingClips, 1, hits.count, plan.keepRanges.count, to: progress)
-        return plan
     }
 
     private func makeResult(
@@ -232,8 +258,9 @@ public struct TennisVideoAnalyzer: Sendable {
                 displayOrder: index + 1,
                 sourceRange: range,
                 memberHitIDs: hits.filter { hit in rangesIntersect(hit.timeRange, range) }.map(\.id),
-                thumbnailURL: artifactDirectoryURL.appendingPathComponent(
-                    String(format: "clip-%04d.png", index + 1)
+                thumbnailURL: thumbnailURL(
+                    index: index,
+                    artifactDirectoryURL: artifactDirectoryURL
                 )
             )
         }
@@ -259,6 +286,10 @@ public struct TennisVideoAnalyzer: Sendable {
             reviewReductionFraction: reduction,
             detectionReport: report
         )
+    }
+
+    private func thumbnailURL(index: Int, artifactDirectoryURL: URL) -> URL {
+        artifactDirectoryURL.appendingPathComponent(String(format: "clip-%04d.png", index + 1))
     }
 
     private func saveCheckpoint(

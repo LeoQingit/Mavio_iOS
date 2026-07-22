@@ -204,6 +204,11 @@ struct ClipsView: View {
                     .zIndex(ClipsLayer.confirmation.rawValue)
                 }
 
+                if let alert = model.alert {
+                    clipsDialog(alert, model: model)
+                        .zIndex(ClipsLayer.confirmation.rawValue)
+                }
+
             }
             .animation(.easeInOut(duration: 0.2), value: model.overlayRequest?.id)
             .animation(
@@ -212,9 +217,6 @@ struct ClipsView: View {
             )
         }
         .task { await model.start() }
-        .alert(item: alertBinding(model)) { alert in
-            alertView(alert, model: model)
-        }
     }
 
     private func speedMenuOverlay(
@@ -473,24 +475,26 @@ struct ClipsView: View {
         )
     }
 
-    private func alertBinding(_ model: ClipsFeatureModel) -> Binding<ClipsAlertKind?> {
-        Binding(get: { model.alert }, set: { model.alert = $0 })
-    }
-
-    private func alertView(_ alert: ClipsAlertKind, model: ClipsFeatureModel) -> Alert {
+    private func clipsDialog(_ alert: ClipsAlertKind, model: ClipsFeatureModel) -> MavioDialogView {
         switch alert {
         case .photosPermission:
-            Alert(
-                title: Text("Photos Access Required"),
-                message: Text("Allow photo library access in Settings to save clips."),
-                primaryButton: .default(Text("Open Settings"), action: model.openSettings),
-                secondaryButton: .cancel(Text("Cancel"))
+            MavioDialogView(
+                title: "Photos Access Required",
+                message: "Allow photo library access in Settings to save clips.",
+                primaryTitle: "Open Settings",
+                onPrimary: {
+                    model.openSettings()
+                    model.alert = nil
+                },
+                secondaryTitle: "Cancel",
+                onSecondary: { model.alert = nil }
             )
         case .unableToPlay:
-            Alert(
-                title: Text("Unable to Play Video"),
-                message: Text("The original video is unavailable."),
-                dismissButton: .default(Text("OK"))
+            MavioDialogView(
+                title: "Unable to Play Video",
+                message: "The original video is unavailable.",
+                primaryTitle: "OK",
+                onPrimary: { model.alert = nil }
             )
         }
     }

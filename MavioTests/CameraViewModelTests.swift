@@ -475,6 +475,29 @@ final class CameraViewModelTests: XCTestCase {
         XCTAssertEqual(fixture.haptics.lightCount, 1)
     }
 
+    func testFailedDurableDiscardRestoresRecordingStopAndStoragePolling() async throws {
+        let fixture = CameraViewModelFixture()
+        fixture.analysis.discardResult = false
+        await fixture.enterRecording()
+        await fixture.waitForStorageSleepCount(1)
+
+        fixture.model.close()
+        await fixture.waitForState(.recording)
+        await fixture.waitForStorageSleepCount(2)
+
+        XCTAssertNil(fixture.capture.recordingBoundaryState.terminalEvent)
+        XCTAssertEqual(fixture.analysis.discardedDrafts.count, 1)
+        XCTAssertEqual(fixture.capture.discardCount, 0)
+
+        fixture.model.recordButtonTapped()
+        await fixture.waitForExitSleep()
+        fixture.timing.resume(duration: .milliseconds(200))
+        await fixture.waitForState(.terminal)
+
+        _ = try assertUpload(fixture.model.output, toast: nil)
+        XCTAssertEqual(fixture.capture.stopBoundaries.count, 1)
+    }
+
     func testCriticalThermalInPreviewReturnsHomeWithDeviceTooHot() async {
         let fixture = CameraViewModelFixture()
         await fixture.enterPreview()
@@ -1144,6 +1167,13 @@ private final class CameraCaptureFake: CameraCaptureControlling {
         return recordingBoundaryState
     }
 
+    func clearTerminalEvent(_ expected: RecordingTerminalEvent) {
+        guard recordingBoundaryState.terminalEvent == expected else { return }
+        recordingBoundaryState = RecordingCaptureBoundaryState(
+            commonStartHostTime: recordingBoundaryState.commonStartHostTime
+        )
+    }
+
     func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
         let candidate = RecordingTerminalEvent(reason: .userStop)
         guard recordingBoundaryState.commonStartHostTime != nil else {
@@ -1224,6 +1254,7 @@ private final class CameraAnalysisFake {
     var suspendReservation = false
     var suspendDraft = false
     var suspendDiscard = false
+    var discardResult = true
     private(set) var beginReservationCount = 0
     private(set) var cancelledReservations: [AnalysisCameraReservation] = []
     private(set) var createdDrafts: [RecordingDraftPaths] = []
@@ -1286,7 +1317,7 @@ private final class CameraAnalysisFake {
                 if suspendDiscard {
                     await withCheckedContinuation { discardContinuation = $0 }
                 }
-                return true
+                return discardResult
             }
         )
     }

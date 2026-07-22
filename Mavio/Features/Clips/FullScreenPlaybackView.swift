@@ -206,6 +206,7 @@ struct FullScreenPlaybackView: View {
                 onFailure()
                 return
             }
+            guard scenePhase == .active else { return }
             controller.play()
         } catch is CancellationError {
             return

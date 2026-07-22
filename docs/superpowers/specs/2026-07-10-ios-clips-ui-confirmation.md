@@ -29,7 +29,9 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 
 - This Clips batch does not define the visual design of `Saved to Photos`, other non-actionable outcome toasts, or blocking progress HUDs. Those components will be handled together in a later shared feedback-system pass.
 - Non-actionable final outcomes use the future shared toast semantics with outcome-specific copy only. No one-off Clips toast style is implemented from the standalone Lanhu `Saved to Photos` image in this batch.
-- Outcomes requiring a user decision or recovery action retain their already confirmed system Alerts, including `Try Again`, `Retry Failed`, and `Open Settings` paths.
+- Photos-permission and playback-failure recovery use the shared in-app dialog;
+  operation-specific retry and partial-result decisions retain their existing
+  feedback paths.
 - Active export/stitch progress retains the already confirmed blocking HUD semantics and cancellation behavior; only that HUD's visual parameters are deferred.
 
 ### Primary Clips Page
@@ -115,7 +117,7 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - Current-clip download exports exact `clipStart...clipEnd` from the persisted original at normal 1x timing, preserving video orientation and original audio. It contains no UI overlay, saves exactly one video to Photos, and does not mutate the Session source or clip.
 - On the first download attempt with undetermined authorization, the app requests `PHAccessLevel.readWrite`, not add-only access. Existing sufficient authorization proceeds directly; denied or restricted authorization prevents export and routes to the separately confirmed permission-error handling.
 - Both `.authorized` and `.limited` Photos read/write states permit export and save. `.denied` and `.restricted` prevent export, and Limited does not trigger another forced authorization picker.
-- Denied or restricted Photos access presents a system Alert titled `Photos Access Required` with message `Allow photo library access in Settings to save clips.`, actions `Cancel` and `Open Settings`, and the latter opens this app's Settings page. Dismissal keeps Clips visible and playback paused at its preserved position.
+- Denied or restricted Photos access presents the shared in-app dialog titled `Photos Access Required` with message `Allow photo library access in Settings to save clips.`, actions `Cancel` and `Open Settings`, and the latter opens this app's Settings page. Dismissal keeps Clips visible and playback paused at its preserved position.
 - After authorization and export start, a blocking HUD shows truthful progress, prevents all Clips taps, scrolling, back-button, and edge-swipe navigation, and keeps playback paused. Cancel stops export, cleans temporary files, and dismisses the HUD. Successful Photos save dismisses the HUD before presenting `Saved to Photos`.
 - Export or Photos-save failure dismisses the HUD and presents a system Alert titled `Unable to Save Video` with message `The clip couldn't be saved to Photos. Please try again.`, actions `Cancel` and `Try Again`. Retry repeats complete export/save for the same clip; Cancel only dismisses. Both preserve selected clip and paused position.
 - Current-clip delete is immediate. Tapping its 24pt button presents no confirmation Alert and directly starts the persisted deletion operation.
@@ -216,7 +218,7 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - Final feedback remains relative to the original selected set: eventual complete success shows `Saved to Photos`; another partial result reports the updated cumulative `<savedCount> of <originalSelectedCount>` and permits retrying only the remaining failures.
 - Stitch combines selected clips into one output in source-time order, using every exact effective range at normal 1x duration. Adjacent inputs meet directly with no transition, black frame, silent interval, or application UI overlay.
 - The stitched output preserves the source video's orientation, resolution, and audio, creates exactly one new Photos video, and never creates a Session or clip row or modifies existing Session/clip data.
-- Stitch reuses the single-clip `PHAccessLevel.readWrite` authorization path and exact permission Alert. Its full-page blocking progress HUD permits only task cancellation.
+- Stitch reuses the single-clip `PHAccessLevel.readWrite` authorization path and exact shared permission dialog. Its full-page blocking progress HUD permits only task cancellation.
 - Cancelling stitch removes temporary output and silently dismisses the HUD without a toast or Alert. Success shows the existing `Saved to Photos` toast. Failure reuses `Unable to Save Video` / `The clip couldn't be saved to Photos. Please try again.` with `Cancel` and `Try Again`.
 - Stitch success, cancellation, and failure all preserve multi-select mode, its temporary selection set, and the current scroll position.
 - Bulk delete starts immediately without a confirmation Alert. It deletes all selected persisted clip records and their derived thumbnails but never deletes the persisted original video source.
@@ -398,7 +400,7 @@ This document is the implementation gate for the iOS Clips experience. Clips UI 
 - Phone/Siri-style audio interruptions and wired/Bluetooth output disconnections pause full-original playback, preserve its position and overlay, and show controls. Playback never auto-resumes when the interruption ends or a route returns; the user must explicitly press play.
 - Full-original playback uses the source video's audio track with `AVAudioSession.Category.playback` and `.moviePlayback`, does not mix with other-app audio, and remains audible when the hardware silent switch is enabled. The app still pauses on background entry and does not provide background playback.
 - The full-original overlay exposes only play/pause, current time, the draggable full-source segmented track, total duration, and the below-player close button. It provides no speed, mute, volume, download, delete, stitch, AirPlay, Picture in Picture, or system-full-screen control.
-- If original-video failure is known before presentation, the overlay does not open. If failure arrives after presentation, the overlay closes with its confirmed 0.20-second animation. Both paths preserve and restore the prior selected clip and paused position, then show a system Alert on Clips with title `Unable to Play Video`, message `The original video is unavailable.`, and one `OK` action. No custom failure view or automatic retry is added.
+- If original-video failure is known before presentation, the overlay does not open. If failure arrives after presentation, the overlay closes with its confirmed 0.20-second animation. Both paths preserve and restore the prior selected clip and paused position, then show the shared in-app dialog on Clips with title `Unable to Play Video`, message `The original video is unavailable.`, and one `OK` action. No automatic retry is added.
 - All full-original-overlay typography uses the confirmed fixed point sizes and weights. Dynamic Type and the system Bold Text setting do not alter typography or layout. This implementation batch adds no VoiceOver-specific semantics.
 - Player controls are not permanently visible. A single tap on the video image hides the visible controls.
 - A subsequent single tap on the video image restores all controls. Video-image taps toggle the complete control set; taps on individual controls do not toggle control visibility.

@@ -153,7 +153,7 @@ final class AuthenticationViewTests: XCTestCase {
         XCTAssertTrue(source.contains(".focused($isCodeFocused)"))
         let fieldStart = try XCTUnwrap(source.range(of: "TextField("))
         let boxesStart = try XCTUnwrap(source.range(
-            of: "HStack(spacing: VerificationCodeView.Metrics.codeSpacing)",
+            of: "HStack(spacing: 0)",
             range: fieldStart.upperBound..<source.endIndex
         ))
         let fieldSource = String(source[fieldStart.lowerBound..<boxesStart.lowerBound])

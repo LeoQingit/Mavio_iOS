@@ -176,7 +176,7 @@ Assert recent valid landscape orientation wins, default landscapeRight, 180-degr
 
 - [x] **Step 3: Implement full-screen routing**
 
-Use one full-screen recording presentation above tabs. Keep permission alerts portrait. Rotate before guide/Camera, show `#0C0C10`, then fade `0.2s`. Wire Home `Record now` and Profile `Recording tips`; leave existing upload and Clips routes intact.
+Use one full-screen recording presentation above tabs. Keep the shared in-app permission dialog portrait. Rotate before guide/Camera, show `#0C0C10`, then fade `0.2s`. Wire Home `Record now` and Profile `Recording tips`; leave existing upload and Clips routes intact.
 
 - [x] **Step 4: Preserve dirty composition-root edits**
 
@@ -310,11 +310,11 @@ Cover audio-first/video-first arrival, unilateral sample discard, both tracks st
 
 - [x] **Step 2: Test stop and buffering behavior RED**
 
-Assert samples after the host boundary are rejected, B-frames at or before the boundary flush, tracks trim to a common endpoint, video may drop under backpressure, audio buffers no more than 500ms, and audio overflow/write failure becomes terminal.
+Assert samples after the host boundary are rejected, B-frames at or before the boundary flush, tracks trim to a common endpoint, video may drop under backpressure, audio buffers no more than 500ms, and audio overflow/write failure becomes terminal. A Close/discard terminal event remains provisional until durable draft deletion succeeds. If that deletion fails, clear only the matching Close/discard event, restore the previous Camera state and storage polling, and permit a later terminal event to win.
 
 - [x] **Step 3: Test first-event-wins RED**
 
-Race user stop, Close/discard, background, low storage, thermal, runtime reset, mic loss, writer failure, and startup failure. Assert only the first terminal outcome controls persistence, haptics, navigation, and toast intent.
+Race user stop, Close/discard, background, low storage, thermal, runtime reset, mic loss, writer failure, and startup failure. Assert only the first terminal outcome controls persistence, haptics, navigation, and toast intent, except that a matching Close/discard reservation is rolled back when durable deletion fails. After rollback, preserve common-start state and allow the next valid terminal event to become authoritative.
 
 - [x] **Step 4: Implement writer settings and lifecycle**
 
@@ -466,7 +466,7 @@ Valid Draft after kill becomes an unprocessed Home Session for its original acco
 
 - [x] **Step 3: Test app transitions RED**
 
-Cover permission alert portrait, guide orientation, both locked landscape choices in fakes, Camera-to-black-to-portrait Upload `0.2s`, auto-stop toast after transition, Profile completion return, and restoration of idle timer/orientation/audio session on every exit path.
+Cover the shared permission dialog in portrait, guide orientation, both locked landscape choices in fakes, Camera-to-black-to-portrait Upload `0.2s`, auto-stop toast after transition, Profile completion return, failed durable Close/discard recovery, and restoration of idle timer/orientation/audio session on every exit path.
 
 - [x] **Step 4: Implement composition-root integration**
 

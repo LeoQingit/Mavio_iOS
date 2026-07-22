@@ -237,9 +237,12 @@ All authentication forms follow these rules:
 - leave username and password policy enforcement to the backend;
 - display validation and request failures only through the warning Toast with
   the exclamation icon; do not add inline error text;
-- map known backend failures to short, one-line English copy;
-- map an unknown failure to `Something went wrong. Please try again.`;
-- never display raw backend details;
+- when a decoded backend failure contains a nonblank `msg`, display that message
+  after trimming surrounding whitespace; the backend owns whether `msg` is safe
+  for user-facing presentation;
+- when backend `msg` is absent or blank, map known failures to short, one-line
+  English copy and unknown failures to `Something went wrong. Please try again.`;
+- never display backend `detail`, retained response bytes, or other raw body data;
 - disable the submitting action while its request is in flight;
 - cancel the page-owned task when its page leaves the flow;
 - ignore any completion whose page task identity or session generation is stale;
@@ -302,10 +305,11 @@ identity token exists only long enough to create the auth request.
 
 - existing Apple account: commit the JWT and enter the main placeholder flow;
 - `UsernameRequired` or equivalent new-user result: do not present username
-  completion; show
+  completion; show the backend `msg` when nonblank, otherwise show
   `This Apple account isn’t registered. Please sign up with email.`;
 - user cancellation: remain on the page without a Toast;
-- actual authorization or backend failure: show the mapped warning Toast.
+- actual authorization failure uses local mapped copy; backend failure shows its
+  nonblank `msg` with the normal local fallback rules.
 
 ## Profile and Account-Owned Local Data
 

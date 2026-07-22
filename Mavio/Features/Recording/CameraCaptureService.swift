@@ -220,6 +220,10 @@ final class CameraCaptureService {
         graph.resolveTerminalEvent(candidate)
     }
 
+    func clearTerminalEvent(_ expected: RecordingTerminalEvent) {
+        graph.clearTerminalEvent(expected)
+    }
+
     func rebuildOnce() async throws {
         guard !startRequested, !isRecording else {
             throw CameraCaptureError.cameraUnavailable

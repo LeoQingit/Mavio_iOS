@@ -29,6 +29,10 @@ struct UploadAnalysisView: View {
         static let preparingVideo = "Preparing video"
         static let ballHits = "BALL HITS"
         static let clips = "CLIPS"
+        static let permissionTitle = "Photos Access Required"
+        static let permissionMessage = "Allow photo library access in Settings to choose videos."
+        static let permissionOpenSettings = "Open Settings"
+        static let permissionCancel = "Cancel"
     }
 
     let sessionID: UUID
@@ -92,14 +96,28 @@ struct UploadAnalysisView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MavioUI.Colors.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .alert("Photos Access Required", isPresented: $isPermissionAlertVisible) {
-            UploadPermissionAlertActions(
-                sessionID: sessionID,
-                coordinator: coordinator
-            )
-        } message: {
-            Text("Allow photo library access in Settings to choose videos.")
+        .overlay {
+            if isPermissionAlertVisible {
+                MavioDialogView(
+                    title: Copy.permissionTitle,
+                    message: Copy.permissionMessage,
+                    primaryTitle: Copy.permissionOpenSettings,
+                    onPrimary: {
+                        isPermissionAlertVisible = false
+                        permissionActions.perform(.openSettings)
+                    },
+                    secondaryTitle: Copy.permissionCancel,
+                    onSecondary: {
+                        isPermissionAlertVisible = false
+                        permissionActions.perform(.cancel)
+                    }
+                )
+            }
         }
+    }
+
+    private var permissionActions: UploadPermissionAlertActions {
+        UploadPermissionAlertActions(sessionID: sessionID, coordinator: coordinator)
     }
 
     private var preparingPlaceholder: some View {

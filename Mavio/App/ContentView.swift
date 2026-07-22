@@ -158,6 +158,7 @@ struct ContentView: View {
                 }
                 .onDisappear(perform: authenticationModel.initialChoicePageDisappeared)
                 .toolbar(.hidden, for: .navigationBar)
+                .interactiveSwipeBack()
                 .navigationDestination(for: AuthenticationFlowModel.Route.self) { route in
                     switch route {
                     case .login:

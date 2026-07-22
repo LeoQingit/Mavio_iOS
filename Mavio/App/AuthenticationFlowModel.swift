@@ -378,6 +378,8 @@ final class AuthenticationFlowModel: ObservableObject {
                     return
                 }
 
+                guard isCurrentRegistrationSubmit(taskID) else { return }
+
                 registrationPassword = ""
                 let held = await onRegistrationCommitted()
                 guard held else {

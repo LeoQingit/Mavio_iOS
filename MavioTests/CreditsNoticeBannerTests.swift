@@ -97,9 +97,10 @@ final class CreditsNoticeBannerTests: XCTestCase {
         )
 
         XCTAssertEqual(layout.content, container)
-        XCTAssertEqual(layout.banner.minX, 16)
+        XCTAssertEqual(layout.banner.minX, 24)
         XCTAssertEqual(layout.banner.minY, 67)
-        XCTAssertEqual(layout.banner.width, 398)
+        XCTAssertEqual(layout.banner.width, 382)
+        XCTAssertEqual(layout.banner.height, 64)
     }
 
     func testHostCapturesSafeAreaBeforeInnerOverlayIgnoresIt() throws {

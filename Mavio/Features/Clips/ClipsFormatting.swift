@@ -40,7 +40,7 @@ enum ClipsFormatting {
             seconds > 0 ? "\(seconds)s" : nil
         ]
         .compactMap { $0 }
-        .joined()
+        .joined(separator: " ")
     }
 
     static func ordinal(_ value: Int) -> String {

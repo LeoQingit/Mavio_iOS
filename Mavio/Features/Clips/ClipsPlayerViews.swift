@@ -36,10 +36,14 @@ enum ClipsMetrics {
     }
 
     static func ordinalWidth(maximum: Int) -> CGFloat {
-        let text = ClipsFormatting.ordinal(max(maximum, 1)) as NSString
         let font = UIFont(name: MavioUI.Typography.FontName.interRegular, size: 14)
             ?? .systemFont(ofSize: 14)
-        return ceil(text.size(withAttributes: [.font: font]).width)
+        // Zero-padded ordinals aren't monotonic in width with a proportional font
+        // (e.g. "08" is wider than "11"), so measure every label and use the widest.
+        return (1...max(maximum, 1)).reduce(CGFloat.zero) { widest, value in
+            let text = ClipsFormatting.ordinal(value) as NSString
+            return max(widest, ceil(text.size(withAttributes: [.font: font]).width))
+        }
     }
 
     static func maximumTimestampWidth(duration: CMTime) -> CGFloat {

@@ -189,6 +189,12 @@ final class RecordingTerminalEventArbiter: @unchecked Sendable {
         }
     }
 
+    func clear(_ expected: RecordingTerminalEvent) {
+        lock.withLock {
+            if event == expected { event = nil }
+        }
+    }
+
     @discardableResult
     func establishCommonStart(at hostTime: CMTime) -> Bool {
         lock.withLock {

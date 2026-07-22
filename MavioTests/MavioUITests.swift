@@ -1130,6 +1130,9 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ProfileView.Metrics.logoutButtonCornerRadius, 12)
         XCTAssertEqual(ProfileView.Metrics.logoutIconSize, 16)
         XCTAssertEqual(ProfileView.Metrics.logoutIconTextSpacing, 6)
+        XCTAssertEqual(ProfileView.Metrics.deleteAccountTitleLineHeight, 16)
+        XCTAssertEqual(ProfileView.Metrics.deleteAccountHitPadding, 8)
+        XCTAssertEqual(ProfileView.Metrics.deleteAccountTopSpacing, 24)
         XCTAssertEqual(ProfileView.Metrics.tabBarBottomPadding, 56)
     }
 

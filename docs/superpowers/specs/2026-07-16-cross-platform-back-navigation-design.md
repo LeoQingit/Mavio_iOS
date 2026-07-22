@@ -26,9 +26,20 @@ Every implemented non-authentication screen with a back navigation control uses 
 - Preserve each screen's existing button hit area, navigation-bar placement, and background treatment unless required to render the icon at 20 pt/dp.
 - Do not overwrite or rename the existing authentication back-icon asset.
 
+## iOS Interactive Back Gesture
+
+Every iOS `NavigationStack` whose navigation bar or native back button is hidden
+restores the standard left-edge interactive-pop gesture at the stack root. The
+gesture begins only when the underlying navigation controller contains a page to
+pop. Authentication, Home, and Profile navigation stacks share this behavior;
+feature-specific interaction gates may still prevent a pop while a blocking
+operation or confirmation is active.
+
 ## Verification
 
 - Add or update tests first for authentication dimensions, container color, safe-area-relative placement metrics, separate asset identity, and 20 pt/dp non-auth rendering metrics.
+- Verify the iOS authentication, Home, and Profile stack roots install the shared
+  interactive-back behavior without enabling a pop at root depth.
 - Verify the tests fail against the old implementation before changing production code.
 - Run the relevant iOS and Android UI/design-token test suites after implementation.
 - Review each platform independently for specification compliance and code quality, followed by a cross-platform review.

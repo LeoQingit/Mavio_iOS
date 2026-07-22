@@ -30,6 +30,13 @@ final class ClipPlaybackController {
         installObservers()
     }
 
+    deinit {
+        if let periodicObserver { player.removeTimeObserver(periodicObserver) }
+        if let boundaryObserver { player.removeTimeObserver(boundaryObserver) }
+        statusObservation = nil
+        notificationTokens.forEach(NotificationCenter.default.removeObserver)
+    }
+
     var progress: Double {
         let duration = range.duration.seconds
         guard duration > 0 else { return 0 }
@@ -135,6 +142,7 @@ final class ClipPlaybackController {
     }
 
     func invalidate() {
+        seekGeneration += 1
         pause()
         removeBoundaryObserver()
         if let periodicObserver {

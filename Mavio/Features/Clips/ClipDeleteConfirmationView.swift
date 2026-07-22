@@ -1,55 +1,45 @@
 import SwiftUI
 
+/// Delete-confirmation geometry, motion, and palette.
+///
+/// A thin alias over ``MavioDialogLayout`` — the single source of truth for the
+/// approved confirmation-card values — exposing the delete/cancel member names
+/// this feature (and its spec tests) reference. Keeping the names local means
+/// call sites and `ClipDeleteConfirmationTests` stay unchanged while the values
+/// live in one place.
 enum ClipDeleteConfirmationLayout {
-    static let cardSize = CGSize(width: 283, height: 226)
-    static let cardCornerRadius: CGFloat = 24
-    static let cardBorderWidth: CGFloat = 1
-    static let contentInset: CGFloat = 24
+    static let cardSize = MavioDialogLayout.cardSize
+    static let cardCornerRadius = MavioDialogLayout.cardCornerRadius
+    static let cardBorderWidth = MavioDialogLayout.cardBorderWidth
+    static let contentInset = MavioDialogLayout.contentInset
 
-    static let titleFontSize: CGFloat = 16
-    static let titleHeight: CGFloat = 19
-    static let titleMessageGap: CGFloat = 12
-    static let messageFontSize: CGFloat = 12
-    static let messageLineHeight: CGFloat = 15
-    static let messageHeight = messageLineHeight * 2
-    static let messageDeleteGap: CGFloat = 24
+    static let titleFontSize = MavioDialogLayout.titleFontSize
+    static let titleHeight = MavioDialogLayout.titleHeight
+    static let titleMessageGap = MavioDialogLayout.titleMessageGap
+    static let messageFontSize = MavioDialogLayout.messageFontSize
+    static let messageLineHeight = MavioDialogLayout.messageLineHeight
+    static let messageHeight = MavioDialogLayout.messageHeight
+    static let messageDeleteGap = MavioDialogLayout.messagePrimaryButtonGap
 
-    static let deleteButtonSize = CGSize(width: 235, height: 52)
-    static let deleteButtonCornerRadius: CGFloat = 26
-    static let deleteLabelFontSize: CGFloat = 16
-    static let deleteLabelHeight: CGFloat = 20
-    static let cancelLabelTopGap: CGFloat = 24
-    static let cancelLabelFontSize: CGFloat = 14
-    static let cancelLabelHeight: CGFloat = 17
-    static let cancelHitExpansion: CGFloat = 12
+    static let deleteButtonSize = MavioDialogLayout.primaryButtonSize
+    static let deleteButtonCornerRadius = MavioDialogLayout.primaryButtonCornerRadius
+    static let deleteLabelFontSize = MavioDialogLayout.primaryLabelFontSize
+    static let deleteLabelHeight = MavioDialogLayout.primaryLabelHeight
+    static let cancelLabelTopGap = MavioDialogLayout.secondaryLabelTopGap
+    static let cancelLabelFontSize = MavioDialogLayout.secondaryLabelFontSize
+    static let cancelLabelHeight = MavioDialogLayout.secondaryLabelHeight
+    static let cancelHitExpansion = MavioDialogLayout.secondaryHitExpansion
 
-    static let backgroundBlurRadius: CGFloat = 8
-    static let backdropOpacity = 0.6
-    static let initialScale: CGFloat = 0.96
-    static let animationDuration: TimeInterval = 0.2
+    static let backgroundBlurRadius = MavioDialogLayout.backgroundBlurRadius
+    static let backdropOpacity = MavioDialogLayout.maximumBackdropOpacity
+    static let initialScale = MavioDialogLayout.initialScale
+    static let animationDuration = MavioDialogLayout.animationDuration
 
-    static let cardFill = Color(
-        red: 18.0 / 255.0,
-        green: 18.0 / 255.0,
-        blue: 24.0 / 255.0,
-        opacity: 0.9
-    )
-    static let cardBorder = Color.white.opacity(0.05)
-    static let deleteFill = Color(
-        red: 203.0 / 255.0,
-        green: 1,
-        blue: 61.0 / 255.0
-    )
-    static let deleteLabel = Color(
-        red: 29.0 / 255.0,
-        green: 29.0 / 255.0,
-        blue: 29.0 / 255.0
-    )
-    static let secondaryLabel = Color(
-        red: 114.0 / 255.0,
-        green: 114.0 / 255.0,
-        blue: 133.0 / 255.0
-    )
+    static let cardFill = MavioDialogLayout.cardFill
+    static let cardBorder = MavioDialogLayout.cardBorder
+    static let deleteFill = MavioDialogLayout.primaryFill
+    static let deleteLabel = MavioDialogLayout.primaryLabel
+    static let secondaryLabel = MavioDialogLayout.secondaryLabel
 }
 
 struct DestructiveConfirmationView: View {

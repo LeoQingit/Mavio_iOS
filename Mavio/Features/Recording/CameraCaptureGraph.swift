@@ -456,6 +456,10 @@ final class CameraCaptureSamplePipeline: @unchecked Sendable {
         terminalEventArbiter.resolve(candidate)
     }
 
+    func clearTerminalEvent(_ expected: RecordingTerminalEvent) {
+        terminalEventArbiter.clear(expected)
+    }
+
     func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
         let candidate = RecordingTerminalEvent(reason: .userStop)
         let state = terminalEventArbiter.resolveUserStopAfterCommonStart(candidate)
@@ -929,6 +933,7 @@ protocol CameraCaptureGraphing: AnyObject {
     func startRecording(draft: RecordingDraft) throws
     func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent
     func resolveTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingCaptureBoundaryState
+    func clearTerminalEvent(_ expected: RecordingTerminalEvent)
     func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult
     func invalidateReadinessGeneration()
     func requestStop(boundary: CMTime) -> RecordingFinalizationHandle?
@@ -952,6 +957,8 @@ extension CameraCaptureGraphing {
     ) -> RecordingCaptureBoundaryState {
         RecordingCaptureBoundaryState(terminalEvent: candidate)
     }
+
+    func clearTerminalEvent(_ expected: RecordingTerminalEvent) {}
 
     func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
         let candidate = RecordingTerminalEvent(reason: .userStop)
@@ -1811,6 +1818,10 @@ final class CameraCaptureGraph: NSObject, CameraCaptureGraphing {
         _ candidate: RecordingTerminalEvent
     ) -> RecordingCaptureBoundaryState {
         samplePipeline.resolveTerminalEvent(candidate)
+    }
+
+    func clearTerminalEvent(_ expected: RecordingTerminalEvent) {
+        samplePipeline.clearTerminalEvent(expected)
     }
 
     func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {

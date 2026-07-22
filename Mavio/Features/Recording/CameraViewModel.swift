@@ -152,6 +152,7 @@ protocol CameraCaptureControlling: AnyObject {
     func startRecording(draft: RecordingDraft) throws -> Bool
     func acceptTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingTerminalEvent
     func resolveTerminalEvent(_ candidate: RecordingTerminalEvent) -> RecordingCaptureBoundaryState
+    func clearTerminalEvent(_ expected: RecordingTerminalEvent)
     func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult
     func stop(boundary: CMTime) -> RecordingFinalizationHandle?
     func discard()
@@ -175,6 +176,8 @@ extension CameraCaptureControlling {
     ) -> RecordingCaptureBoundaryState {
         RecordingCaptureBoundaryState(terminalEvent: candidate)
     }
+
+    func clearTerminalEvent(_ expected: RecordingTerminalEvent) {}
 
     func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
         let candidate = RecordingTerminalEvent(reason: .userStop)
@@ -244,6 +247,10 @@ final class CameraCaptureController: CameraCaptureControlling {
         _ candidate: RecordingTerminalEvent
     ) -> RecordingCaptureBoundaryState {
         service.resolveTerminalEvent(candidate)
+    }
+
+    func clearTerminalEvent(_ expected: RecordingTerminalEvent) {
+        service.clearTerminalEvent(expected)
     }
 
     func requestUserStop(boundary: CMTime) -> RecordingCaptureUserStopResult {
@@ -896,7 +903,9 @@ final class CameraViewModel {
         invalidateStart()
         discardTask = Task { @MainActor [self, analysis, identity] in
             guard await analysis.discardDraft(paths, identity) else {
+                capture.clearTerminalEvent(RecordingTerminalEvent(reason: .closeDiscard))
                 state = previousState
+                if previousState == .recording { startStoragePolling() }
                 discardTask = nil
                 return
             }

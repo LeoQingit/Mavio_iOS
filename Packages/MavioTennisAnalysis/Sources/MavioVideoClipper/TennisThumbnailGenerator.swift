@@ -5,6 +5,14 @@ import ImageIO
 import UniformTypeIdentifiers
 
 struct TennisThumbnailGenerator: Sendable {
+    func isValidThumbnail(at url: URL) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              CGImageSourceGetCount(source) > 0 else {
+            return false
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil) != nil
+    }
+
     func generateThumbnail(
         sourceURL: URL,
         timeRange: CMTimeRange,
