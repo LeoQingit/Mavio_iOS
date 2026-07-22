@@ -275,6 +275,10 @@ final class AnalysisSessionCoordinator {
     typealias WorkerHandoffPreparation = @MainActor @Sendable (
         AnalysisExecutionLease
     ) async -> Void
+    typealias WorkerStartValidation = @Sendable (
+        AnalysisExecutionScheduler,
+        AnalysisExecutionLease
+    ) async -> Bool
     typealias RecordedPromotionApplicationPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedAnalysisStartPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedDraftRecoveryPostCreatePreparation = @MainActor @Sendable () async -> Void
@@ -316,6 +320,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let recordedThumbnailGeneration: RecordedThumbnailGeneration
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
     @ObservationIgnored private let workerHandoffPreparation: WorkerHandoffPreparation
+    @ObservationIgnored private let workerStartValidation: WorkerStartValidation
     @ObservationIgnored private let guideStateClearing: GuideStateClearing
     @ObservationIgnored private let fileManager: FileManager
     @ObservationIgnored private let thumbnailImageCache: AnalysisSessionThumbnailCache
@@ -326,6 +331,11 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private var activeWorker: ActiveWorker?
     @ObservationIgnored private var drainingWorker: ActiveWorker?
     @ObservationIgnored private var pendingStartLease: AnalysisExecutionLease?
+    @ObservationIgnored private var startInstallationGenerations: [UUID: UInt64] = [:]
+    @ObservationIgnored private var startValidationCounts: [UUID: Int] = [:]
+    @ObservationIgnored private var startValidationWaiters:
+        [UUID: [CheckedContinuation<Void, Never>]] = [:]
+    @ObservationIgnored private var retiringSessionIDs: Set<UUID> = []
     @ObservationIgnored private var schedulerCommandTask: Task<Void, Never>?
     @ObservationIgnored private let implicitCameraRequestID = UUID()
     @ObservationIgnored private var cameraReservation: AnalysisCameraReservation?
@@ -374,6 +384,9 @@ final class AnalysisSessionCoordinator {
         },
         persistencePreparation: @escaping PersistencePreparation = { _, _ in },
         workerHandoffPreparation: @escaping WorkerHandoffPreparation = { _ in },
+        workerStartValidation: @escaping WorkerStartValidation = { scheduler, lease in
+            await scheduler.isCurrent(lease)
+        },
         guideStateClearing: @escaping GuideStateClearing = { userID in
             RecordingGuideStore().clear(userID: userID)
         },
@@ -408,6 +421,7 @@ final class AnalysisSessionCoordinator {
         self.recordedThumbnailGeneration = recordedThumbnailGeneration
         self.persistencePreparation = persistencePreparation
         self.workerHandoffPreparation = workerHandoffPreparation
+        self.workerStartValidation = workerStartValidation
         self.guideStateClearing = guideStateClearing
         self.fileManager = fileManager
         self.thumbnailImageCache = thumbnailImageCache
@@ -1274,13 +1288,32 @@ final class AnalysisSessionCoordinator {
             throw AnalysisSessionCoordinatorError.staleUser
         }
 
+        retiringSessionIDs.insert(request.id)
+        startInstallationGenerations[request.id, default: 0] &+= 1
+        var deletionCommitted = false
+        defer {
+            if !deletionCommitted {
+                startInstallationGenerations[request.id, default: 0] &+= 1
+                retiringSessionIDs.remove(request.id)
+            }
+        }
+
         let workerTasks = [activeWorker, drainingWorker].compactMap { worker in
             worker?.lease.sessionID == request.id ? worker?.task : nil
         }
         await apply(await scheduler.retire(request.id))
+        await waitForStartValidations(sessionID: request.id)
         for workerTask in workerTasks {
             await workerTask.value
         }
+        await waitForStartValidations(sessionID: request.id)
+        let workersCreatedDuringRetirement = [activeWorker, drainingWorker].compactMap { worker in
+            worker?.lease.sessionID == request.id ? worker?.task : nil
+        }
+        for workerTask in workersCreatedDuringRetirement {
+            await workerTask.value
+        }
+        await waitForStartValidations(sessionID: request.id)
 
         await recordingFinalizationRegistry.waitUntilSettled(
             sessionID: request.id,
@@ -1306,6 +1339,7 @@ final class AnalysisSessionCoordinator {
         }
 
         try await store.delete(id: request.id, ownerUserID: request.identity.userID)
+        deletionCommitted = true
 
         sessions.removeAll { $0.id == request.id }
         pathsBySessionID[request.id] = nil
@@ -1323,13 +1357,27 @@ final class AnalysisSessionCoordinator {
             case .cancel(let lease):
                 if pendingStartLease == lease {
                     pendingStartLease = nil
-                    await apply(await scheduler.workerStopped(lease))
+                    await apply(
+                        await scheduler.workerStopped(
+                            lease,
+                            discardingSession: retiringSessionIDs.contains(lease.sessionID)
+                        )
+                    )
                     continue
                 }
-                guard activeWorker?.lease == lease else { continue }
-                activeWorker?.task.cancel()
+                if activeWorker?.lease == lease {
+                    activeWorker?.task.cancel()
+                    continue
+                }
+                guard drainingWorker?.lease != lease else { continue }
+                await apply(
+                    await scheduler.workerStopped(
+                        lease,
+                        discardingSession: retiringSessionIDs.contains(lease.sessionID)
+                    )
+                )
             case .start(let lease):
-                guard await scheduler.isCurrent(lease) else { continue }
+                guard await validateStartInstallation(lease) else { continue }
                 guard activeWorker == nil, drainingWorker == nil else {
                     pendingStartLease = lease
                     continue
@@ -1353,7 +1401,7 @@ final class AnalysisSessionCoordinator {
         guard drainingWorker?.lease == drainingLease else { return }
         while activeWorker == nil, let lease = pendingStartLease {
             pendingStartLease = nil
-            let isCurrent = await scheduler.isCurrent(lease)
+            let isCurrent = await validateStartInstallation(lease)
             guard drainingWorker?.lease == drainingLease else { return }
             guard isCurrent, pendingStartLease == nil else { continue }
             drainingWorker = nil
@@ -1361,6 +1409,46 @@ final class AnalysisSessionCoordinator {
             return
         }
         drainingWorker = nil
+    }
+
+    private func validateStartInstallation(
+        _ lease: AnalysisExecutionLease
+    ) async -> Bool {
+        let sessionID = lease.sessionID
+        let generation = startInstallationGenerations[sessionID, default: 0]
+        startValidationCounts[sessionID, default: 0] += 1
+
+        let isCurrent = await workerStartValidation(scheduler, lease)
+        let isFenced = startInstallationGenerations[sessionID, default: 0] != generation
+            || retiringSessionIDs.contains(sessionID)
+        if isFenced {
+            await apply(
+                await scheduler.workerStopped(
+                    lease,
+                    discardingSession: retiringSessionIDs.contains(sessionID)
+                )
+            )
+        }
+
+        finishStartValidation(sessionID: sessionID)
+        return isCurrent && !isFenced
+    }
+
+    private func finishStartValidation(sessionID: UUID) {
+        let remaining = startValidationCounts[sessionID, default: 1] - 1
+        guard remaining == 0 else {
+            startValidationCounts[sessionID] = remaining
+            return
+        }
+        startValidationCounts[sessionID] = nil
+        startValidationWaiters.removeValue(forKey: sessionID)?.forEach { $0.resume() }
+    }
+
+    private func waitForStartValidations(sessionID: UUID) async {
+        guard startValidationCounts[sessionID, default: 0] > 0 else { return }
+        await withCheckedContinuation { continuation in
+            startValidationWaiters[sessionID, default: []].append(continuation)
+        }
     }
 
     private func prepareForLogout(
