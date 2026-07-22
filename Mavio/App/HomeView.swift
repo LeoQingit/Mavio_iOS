@@ -6,18 +6,14 @@ struct HomeSessionSwipePolicy {
     let actionTitle: String
     let systemImage: String
     let tint: Color
-    let tintHex: UInt32
 
     static let approved = HomeSessionSwipePolicy(
         edge: .trailing,
         allowsFullSwipe: true,
         actionTitle: "Delete",
         systemImage: "trash",
-        tint: MavioUI.Colors.primary,
-        tintHex: MavioUI.Colors.primaryHex
+        tint: MavioUI.Colors.primary
     )
-
-    static func isAvailable(for _: AnalysisSessionState) -> Bool { true }
 }
 
 enum HomeSessionStatus {

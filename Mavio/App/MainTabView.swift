@@ -12,6 +12,7 @@ private final class MainTabRuntime: ObservableObject {
     let recordingFlow: RecordingFlow
     let recordingIntegration: RecordingIntegrationController
     let recordingTaskOwner = MainTabRecordingTaskOwner()
+    let sessionDeletionFailureFeedback = MainTabSessionDeletionFailureFeedback()
 
     init() {
         let coordinator = AnalysisSessionCoordinator()
@@ -101,6 +102,9 @@ struct MainTabView: View {
         runtime.recordingIntegration
     }
     private var recordingTaskOwner: MainTabRecordingTaskOwner { runtime.recordingTaskOwner }
+    private var sessionDeletionFailureFeedback: MainTabSessionDeletionFailureFeedback {
+        runtime.sessionDeletionFailureFeedback
+    }
 
     static func shouldShowTabBar(
         selectedTab: Tab,
@@ -357,15 +361,18 @@ struct MainTabView: View {
                         analysisCompletionSessionID = nil
                     }
                 }
-                do {
-                    try await Task.sleep(for: Metrics.analysisCompletionHold)
-                } catch {
-                    return
-                }
-                guard let session = coordinator.session(id: sessionID),
-                      MainTabCompletionNavigation.canNavigate(to: session) else { return }
-                flow.showClipsAfterCompletion(sessionID)
+                await MainTabCompletionNavigation.perform(
+                    sessionID: sessionID,
+                    session: { coordinator.session(id: $0) },
+                    navigate: { flow.showClipsAfterCompletion($0) }
+                )
             }
+        }
+        .onChange(of: accountDeletionConfirmation.isPresented) { _, _ in
+            releaseSessionDeletionFailureFeedbackIfPossible()
+        }
+        .onChange(of: sessionDeletionConfirmation.isPresented) { _, _ in
+            releaseSessionDeletionFailureFeedbackIfPossible()
         }
         .onChange(of: coordinator.recordingPresentationSessionID) { _, _ in
             Task { @MainActor in
@@ -451,6 +458,7 @@ struct MainTabView: View {
             analysisCompletionGeneration &+= 1
             analysisCompletionTask = nil
             analysisCompletionSessionID = nil
+            sessionDeletionFailureFeedback.clear()
             recordingTaskOwner.cancel()
             accountActionGeneration &+= 1
             Task { @MainActor in await recordingIntegration.cancel() }
@@ -682,9 +690,30 @@ struct MainTabView: View {
             delete: { try await coordinator.deleteSession(request) },
             currentIdentity: { sessionState.currentIdentity },
             sessionExists: { coordinator.session(id: request.id) != nil },
-            presentWarning: {
-                sessionState.presentToast(text: $0, style: .warning)
+            presentWarning: { _ in
+                sessionDeletionFailureFeedback.deletionFailed(
+                    request,
+                    isBlocked: destructiveConfirmationIsPresented,
+                    currentIdentity: sessionState.currentIdentity,
+                    sessionExists: { coordinator.session(id: $0) != nil },
+                    presentWarning: {
+                        sessionState.presentToast(text: $0, style: .warning)
+                    }
+                )
             }
+        )
+    }
+
+    private var destructiveConfirmationIsPresented: Bool {
+        accountDeletionConfirmation.isPresented || sessionDeletionConfirmation.isPresented
+    }
+
+    private func releaseSessionDeletionFailureFeedbackIfPossible() {
+        sessionDeletionFailureFeedback.releaseIfPossible(
+            isBlocked: destructiveConfirmationIsPresented,
+            currentIdentity: sessionState.currentIdentity,
+            sessionExists: { coordinator.session(id: $0) != nil },
+            presentWarning: { sessionState.presentToast(text: $0, style: .warning) }
         )
     }
 
@@ -692,6 +721,7 @@ struct MainTabView: View {
         from previous: UserSessionIdentity?,
         to current: UserSessionIdentity?
     ) {
+        sessionDeletionFailureFeedback.identityDidChange(to: current)
         if current == nil || (previous != nil && previous != current) {
             accountActionGeneration &+= 1
             flow.showHome()
@@ -983,7 +1013,25 @@ enum MainTabOrientationPolicy {
     }
 }
 
+@MainActor
 enum MainTabCompletionNavigation {
+    typealias Hold = @MainActor (Duration) async throws -> Void
+
+    static func perform(
+        sessionID: UUID,
+        hold: Hold = { try await Task.sleep(for: $0) },
+        session: (UUID) -> AnalysisSession?,
+        navigate: (UUID) -> Void
+    ) async {
+        do {
+            try await hold(MainTabView.Metrics.analysisCompletionHold)
+        } catch {
+            return
+        }
+        guard let session = session(sessionID), canNavigate(to: session) else { return }
+        navigate(sessionID)
+    }
+
     static func canNavigate(to session: AnalysisSession) -> Bool {
         session.state == .completed && !session.clips.isEmpty
     }
@@ -1004,6 +1052,49 @@ enum MainTabSessionDeletionAction {
             guard currentIdentity() == request.identity, sessionExists() else { return }
             presentWarning(MainTabSessionDeletionConfirmation.Copy.failureToast)
         }
+    }
+}
+
+@MainActor
+final class MainTabSessionDeletionFailureFeedback {
+    private var pendingRequest: AnalysisSessionDeletionRequest?
+
+    func deletionFailed(
+        _ request: AnalysisSessionDeletionRequest,
+        isBlocked: Bool,
+        currentIdentity: UserSessionIdentity?,
+        sessionExists: (UUID) -> Bool,
+        presentWarning: (String) -> Void
+    ) {
+        pendingRequest = request
+        releaseIfPossible(
+            isBlocked: isBlocked,
+            currentIdentity: currentIdentity,
+            sessionExists: sessionExists,
+            presentWarning: presentWarning
+        )
+    }
+
+    func releaseIfPossible(
+        isBlocked: Bool,
+        currentIdentity: UserSessionIdentity?,
+        sessionExists: (UUID) -> Bool,
+        presentWarning: (String) -> Void
+    ) {
+        guard !isBlocked, let request = pendingRequest else { return }
+        pendingRequest = nil
+        guard request.identity == currentIdentity,
+              sessionExists(request.id) else { return }
+        presentWarning(MainTabSessionDeletionConfirmation.Copy.failureToast)
+    }
+
+    func identityDidChange(to identity: UserSessionIdentity?) {
+        guard pendingRequest?.identity != identity else { return }
+        clear()
+    }
+
+    func clear() {
+        pendingRequest = nil
     }
 }
 
