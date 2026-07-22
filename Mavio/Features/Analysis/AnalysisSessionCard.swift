@@ -130,6 +130,10 @@ final class AnalysisSessionThumbnailCache: @unchecked Sendable {
         images.setObject(prepared.image, forKey: cacheKey(for: key))
     }
 
+    func remove(_ key: AnalysisSessionThumbnailKey) {
+        images.removeObject(forKey: cacheKey(for: key))
+    }
+
     private func cacheKey(for key: AnalysisSessionThumbnailKey) -> NSString {
         "\(key.url.standardizedFileURL.path)\u{0}\(key.revision)" as NSString
     }

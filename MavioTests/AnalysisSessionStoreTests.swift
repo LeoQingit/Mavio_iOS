@@ -108,6 +108,176 @@ final class AnalysisSessionStoreTests: XCTestCase {
         }
     }
 
+    func testDeleteMoveFailureLeavesCompleteSessionLoadable() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            sessionDirectoryMove: { _, _, _ in throw SessionDeletionFailure.expected }
+        )
+        let fixture = try await makeStoredSession(in: root, store: store, owner: "user-a")
+
+        do {
+            try await store.delete(id: fixture.session.id, ownerUserID: fixture.session.ownerUserID)
+            XCTFail("A failed tombstone move must fail deletion")
+        } catch {
+            XCTAssertEqual(error as? SessionDeletionFailure, .expected)
+        }
+
+        let loaded = try await store.load(
+            id: fixture.session.id,
+            ownerUserID: fixture.session.ownerUserID
+        )
+        let listed = try await store.list(ownerUserID: fixture.session.ownerUserID)
+        XCTAssertEqual(loaded, fixture.session)
+        XCTAssertEqual(listed, [fixture.session])
+        for artifact in fixture.localArtifacts {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: artifact.path), artifact.path)
+        }
+    }
+
+    func testDeleteCommitHidesSessionWhenPhysicalCleanupFails() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            sessionDirectoryRemoval: { _, _ in throw SessionDeletionFailure.expected }
+        )
+        let fixture = try await makeStoredSession(in: root, store: store, owner: "user-a")
+        let retained = try await makeStoredSession(in: root, store: store, owner: "user-a")
+
+        try await store.delete(id: fixture.session.id, ownerUserID: fixture.session.ownerUserID)
+
+        do {
+            _ = try await store.load(
+                id: fixture.session.id,
+                ownerUserID: fixture.session.ownerUserID
+            )
+            XCTFail("A committed deletion must hide the live session")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .missingSession)
+        }
+        let listed = try await store.list(ownerUserID: fixture.session.ownerUserID)
+        XCTAssertEqual(listed, [retained.session])
+        let pending = try pendingSessionDeletions(beside: fixture.paths.directory)
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pending[0].path))
+    }
+
+    func testListRecoversPendingSessionDeletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let interruptedStore = AnalysisSessionStore(
+            rootURL: root,
+            sessionDirectoryRemoval: { _, _ in throw SessionDeletionFailure.expected }
+        )
+        let deleted = try await makeStoredSession(
+            in: root,
+            store: interruptedStore,
+            owner: "user-a"
+        )
+        let retained = try await makeStoredSession(
+            in: root,
+            store: interruptedStore,
+            owner: "user-a"
+        )
+        try await interruptedStore.delete(
+            id: deleted.session.id,
+            ownerUserID: deleted.session.ownerUserID
+        )
+        let pending = try XCTUnwrap(pendingSessionDeletions(beside: deleted.paths.directory).first)
+        let sessionsDirectory = deleted.paths.directory.deletingLastPathComponent()
+        let malformed = sessionsDirectory.appendingPathComponent(
+            ".session-delete-not-a-transaction.pending",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: malformed, withIntermediateDirectories: false)
+        let externalDirectory = root.appendingPathComponent("external-directory", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDirectory, withIntermediateDirectories: true)
+        let symlink = sessionsDirectory.appendingPathComponent(
+            ".session-delete-\(UUID().uuidString)_\(UUID().uuidString).pending"
+        )
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: externalDirectory)
+
+        let recovered = try await AnalysisSessionStore(rootURL: root).list(ownerUserID: "user-a")
+
+        XCTAssertEqual(recovered, [retained.session])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pending.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: malformed.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: symlink.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: externalDirectory.path))
+    }
+
+    func testDeleteRemovesOnlyExactOwnerAndSessionDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let sharedID = UUID()
+        let deleted = try await makeStoredSession(
+            in: root,
+            store: store,
+            owner: "user-a",
+            id: sharedID
+        )
+        let retainedForOwner = try await makeStoredSession(in: root, store: store, owner: "user-a")
+        let retainedForOtherOwner = try await makeStoredSession(
+            in: root,
+            store: store,
+            owner: "user-b",
+            id: sharedID
+        )
+
+        try await store.delete(id: deleted.session.id, ownerUserID: "user-a")
+
+        let ownerSessions = try await store.list(ownerUserID: "user-a")
+        let otherOwnerSessions = try await store.list(ownerUserID: "user-b")
+        XCTAssertEqual(ownerSessions, [retainedForOwner.session])
+        XCTAssertEqual(otherOwnerSessions, [retainedForOtherOwner.session])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: retainedForOwner.paths.directory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: retainedForOtherOwner.paths.directory.path))
+    }
+
+    func testDeleteRemovesLocalArtifactsButPreservesExternalMedia() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let fixture = try await makeStoredSession(in: root, store: store, owner: "user-a")
+        let exportedToPhotosSentinel = root.deletingLastPathComponent()
+            .appendingPathComponent("exported-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: exportedToPhotosSentinel) }
+        try Data([9, 8, 7]).write(to: exportedToPhotosSentinel)
+
+        try await store.delete(id: fixture.session.id, ownerUserID: fixture.session.ownerUserID)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.paths.directory.path))
+        for artifact in fixture.localArtifacts {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: artifact.path), artifact.path)
+        }
+        XCTAssertEqual(try Data(contentsOf: exportedToPhotosSentinel), Data([9, 8, 7]))
+    }
+
+    func testDeleteRejectsWrongOwnerAndPreservesSessions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let owned = try await makeStoredSession(in: root, store: store, owner: "user-a")
+        let other = try await makeStoredSession(in: root, store: store, owner: "user-b")
+
+        do {
+            try await store.delete(id: owned.session.id, ownerUserID: "user-b")
+            XCTFail("A different owner must not delete the session")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .missingSession)
+        }
+
+        let ownerSessions = try await store.list(ownerUserID: "user-a")
+        let otherOwnerSessions = try await store.list(ownerUserID: "user-b")
+        XCTAssertEqual(ownerSessions, [owned.session])
+        XCTAssertEqual(otherOwnerSessions, [other.session])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: owned.paths.directory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.paths.directory.path))
+    }
+
     func testProvisionalSessionExistsBeforeSource() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1298,6 +1468,43 @@ final class AnalysisSessionStoreTests: XCTestCase {
         )
     }
 
+    private func makeStoredSession(
+        in root: URL,
+        store: AnalysisSessionStore,
+        owner: String,
+        id: UUID = UUID()
+    ) async throws -> (
+        session: AnalysisSession,
+        paths: AnalysisSessionPaths,
+        localArtifacts: [URL]
+    ) {
+        let session = makeSession(owner: owner, id: id)
+        let input = root.appendingPathComponent("input-\(id.uuidString).mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([0, 1, 2]).write(to: input)
+        let paths = try await store.create(session, sourceURL: input)
+        let thumbnail = paths.thumbnails.appendingPathComponent("card.png")
+        let cachedExport = paths.exports.appendingPathComponent("clip.mov")
+        try Data([3]).write(to: thumbnail)
+        try Data([4]).write(to: paths.checkpoint)
+        try Data([5]).write(to: cachedExport)
+        return (
+            session,
+            paths,
+            [paths.manifest, paths.source, thumbnail, paths.checkpoint, cachedExport]
+        )
+    }
+
+    private func pendingSessionDeletions(beside sessionDirectory: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(
+            at: sessionDirectory.deletingLastPathComponent(),
+            includingPropertiesForKeys: nil
+        ).filter {
+            $0.lastPathComponent.hasPrefix(".session-delete")
+                && $0.lastPathComponent.hasSuffix(".pending")
+        }
+    }
+
     private func partialFiles(
         in directory: URL,
         fileManager: FileManager = .default
@@ -1325,6 +1532,10 @@ final class AnalysisSessionStoreTests: XCTestCase {
             .forEach { object.removeValue(forKey: $0) }
         return object as NSDictionary
     }
+}
+
+private enum SessionDeletionFailure: Error, Equatable {
+    case expected
 }
 
 private enum RecordingMoveFailure: Error, Equatable {

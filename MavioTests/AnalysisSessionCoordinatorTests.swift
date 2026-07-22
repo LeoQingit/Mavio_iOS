@@ -4409,12 +4409,755 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: staging.deletingLastPathComponent().path))
     }
 
+    func testSessionDeletionRequestCapturesExactIdentityAndRejectsStaleOrMissingRows() async throws {
+        let fixture = try await makeFixture { _, _, _, _ in }
+        let currentIdentity = await fixture.userCore.currentIdentity()
+        let identity = try XCTUnwrap(currentIdentity)
+
+        let request = await fixture.coordinator.deletionRequest(
+            for: fixture.session.id,
+            identity: identity
+        )
+        let missing = await fixture.coordinator.deletionRequest(
+            for: UUID(),
+            identity: identity
+        )
+        let replacement = UserSessionIdentity(
+            userID: identity.userID,
+            generation: identity.generation &+ 1
+        )
+        let stale = await fixture.coordinator.deletionRequest(
+            for: fixture.session.id,
+            identity: replacement
+        )
+
+        XCTAssertEqual(request?.id, fixture.session.id)
+        XCTAssertEqual(request?.identity, identity)
+        XCTAssertNil(missing)
+        XCTAssertNil(stale)
+    }
+
+    func testPausedSessionDeletionRemovesPublishedAndPersistedSession() async throws {
+        let fixture = try await makeFixture { _, _, _, _ in }
+        let currentIdentity = await fixture.userCore.currentIdentity()
+        let identity = try XCTUnwrap(currentIdentity)
+        let deletionRequest = await fixture.coordinator.deletionRequest(
+            for: fixture.session.id,
+            identity: identity
+        )
+        let request = try XCTUnwrap(deletionRequest)
+
+        try await fixture.coordinator.deleteSession(request)
+
+        XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
+        XCTAssertNil(fixture.coordinator.pathsBySessionID[fixture.session.id])
+        do {
+            _ = try await fixture.store.load(
+                id: fixture.session.id,
+                ownerUserID: identity.userID
+            )
+            XCTFail("A committed deletion must hide persisted data")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .missingSession)
+        }
+    }
+
+    func testReloadCannotRepublishSessionDeletedAfterItsSnapshot() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gate = ReloadThumbnailPrewarmGate()
+        defer { gate.release() }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let session = makeSession(owner: "user-a", cardThumbnailFileName: "session.png")
+        let source = root.appendingPathComponent("source.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([1]).write(to: source)
+        let paths = try await store.create(session, sourceURL: source)
+        try Data([2]).write(to: paths.thumbnails.appendingPathComponent("session.png"))
+        let cache = AnalysisSessionThumbnailCache(
+            loader: AnalysisSessionThumbnailLoader { _ in gate.load() }
+        )
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            thumbnailImageCache: cache
+        )
+        await coordinator.reload()
+        XCTAssertEqual(coordinator.sessions.map(\.id), [session.id])
+        gate.beginBlocking()
+        let reload = Task { await coordinator.reload() }
+        await gate.waitUntilBlocked()
+        let identity = try await currentIdentity(userCore)
+        let request = try await deletionRequest(
+            coordinator,
+            sessionID: session.id,
+            identity: identity
+        )
+
+        try await coordinator.deleteSession(request)
+
+        XCTAssertNil(coordinator.session(id: session.id))
+        do {
+            _ = try await store.load(id: session.id, ownerUserID: identity.userID)
+            XCTFail("Deletion must remain committed while reload is suspended")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .missingSession)
+        }
+        gate.release()
+        await reload.value
+
+        XCTAssertNil(coordinator.session(id: session.id))
+        XCTAssertNil(coordinator.pathsBySessionID[session.id])
+    }
+
+    func testReloadCannotCapturePublicationFenceAfterAdmittedDeletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let schedulerCapture = ReloadSchedulerCaptureGate()
+        let prewarm = ReloadThumbnailPrewarmGate()
+        defer { prewarm.release() }
+        let deletionBarrier = DeletionBarrierProbe()
+        let registry = RecordingFinalizationRegistry { _, _ in
+            await deletionBarrier.reach()
+        }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let identity = try await currentIdentity(userCore)
+        let session = makeSession(owner: identity.userID, cardThumbnailFileName: "session.png")
+        let source = root.appendingPathComponent("source.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([1]).write(to: source)
+        let paths = try await store.create(session, sourceURL: source)
+        try Data([2]).write(to: paths.thumbnails.appendingPathComponent("session.png"))
+        let cache = AnalysisSessionThumbnailCache(
+            loader: AnalysisSessionThumbnailLoader { _ in prewarm.load() }
+        )
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            recordingFinalizationRegistry: registry,
+            reloadSchedulerTaskCapturePreparation: {
+                await schedulerCapture.pauseIfNeeded()
+            },
+            thumbnailImageCache: cache
+        )
+        await coordinator.reload()
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        await registry.register(
+            finalization.handle,
+            sessionID: session.id,
+            identity: identity
+        )
+        let request = try await deletionRequest(
+            coordinator,
+            sessionID: session.id,
+            identity: identity
+        )
+        await schedulerCapture.beginBlocking()
+        prewarm.beginBlocking()
+        let reload = Task { await coordinator.reload() }
+        await schedulerCapture.waitUntilBlocked()
+        let deletion = Task { try await coordinator.deleteSession(request) }
+        await deletionBarrier.waitUntilReached()
+
+        await schedulerCapture.release()
+        await prewarm.waitUntilBlocked()
+        await finalization.succeed()
+        try await deletion.value
+        XCTAssertNil(coordinator.session(id: session.id))
+        prewarm.release()
+        await reload.value
+
+        XCTAssertNil(coordinator.session(id: session.id))
+        XCTAssertNil(coordinator.pathsBySessionID[session.id])
+    }
+
+    func testRecordingFinalizationSettlementWaitsAcrossUserGenerationsAndTreatsFailureAsTerminal()
+        async throws
+    {
+        let registry = RecordingFinalizationRegistry()
+        let sessionID = UUID()
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        await registry.register(
+            finalization.handle,
+            sessionID: sessionID,
+            identity: UserSessionIdentity(userID: "user-a", generation: 1)
+        )
+        let completion = CompletionProbe()
+        let wait = Task {
+            await registry.waitUntilSettled(sessionID: sessionID, ownerUserID: "user-a")
+            await completion.markCompleted()
+        }
+
+        await Task.yield()
+        let completedBeforeTerminalResult = await completion.isCompleted
+        XCTAssertFalse(completedBeforeTerminalResult)
+        await finalization.fail()
+        await wait.value
+
+        let completedAfterTerminalResult = await completion.isCompleted
+        XCTAssertTrue(completedAfterTerminalResult)
+    }
+
+    func testThumbnailCacheRemovesOnlyExactKey() async throws {
+        let cache = AnalysisSessionThumbnailCache()
+        let url = URL(fileURLWithPath: "/tmp/session-thumbnail.png")
+        let target = AnalysisSessionThumbnailKey(url: url, revision: 1)
+        let other = AnalysisSessionThumbnailKey(url: url, revision: 2)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+        let prepared = AnalysisSessionThumbnailPreparedImage(image: image)
+        cache.store(prepared, for: target)
+        cache.store(prepared, for: other)
+
+        cache.remove(target)
+
+        XCTAssertNil(cache.image(for: target))
+        XCTAssertNotNil(cache.image(for: other))
+    }
+
+    func testDeletingActiveAnalysisIgnoresCallerCancellationAndDrainsWorkerBeforeMove()
+        async throws
+    {
+        let runner = SuspendedAnalysisProbe()
+        let fixture = try await makeFixture { _, _, _, _ in try await runner.run() }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await runner.waitForInvocationCount(1)
+        let identity = try await currentIdentity(fixture.userCore)
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: fixture.session.id,
+            identity: identity
+        )
+        let completion = CompletionProbe()
+        let deletion = Task {
+            try await fixture.coordinator.deleteSession(request)
+            await completion.markCompleted()
+        }
+
+        await Task.yield()
+        deletion.cancel()
+        let persistedWhileWorkerBlocked = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: identity.userID
+        )
+        XCTAssertEqual(persistedWhileWorkerBlocked.id, fixture.session.id)
+        let completedWhileWorkerBlocked = await completion.value()
+        XCTAssertFalse(completedWhileWorkerBlocked)
+
+        await runner.release(index: 0)
+        try await deletion.value
+
+        let completedAfterWorkerDrain = await completion.value()
+        XCTAssertTrue(completedAfterWorkerDrain)
+        XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
+    }
+
+    func testLateAnalyzerCallbacksCannotRewriteOrRepublishCommittedDeletion() async throws {
+        let runner = SuspendedAnalysisProbe()
+        let callbacks = CapturedCallbacksProbe()
+        let fixture = try await makeFixture { _, _, _, captured in
+            await callbacks.capture(captured)
+            try await runner.run()
+        }
+        fixture.coordinator.enterSession(fixture.session.id)
+        await runner.waitForInvocationCount(1)
+        let identity = try await currentIdentity(fixture.userCore)
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: fixture.session.id,
+            identity: identity
+        )
+        let deletion = Task { try await fixture.coordinator.deleteSession(request) }
+        await runner.release(index: 0)
+        try await deletion.value
+
+        await callbacks.emit(Self.lateProgress)
+        try? await callbacks.commit(makeEmptyResult())
+        await Task.yield()
+
+        XCTAssertNil(fixture.coordinator.session(id: fixture.session.id))
+        do {
+            _ = try await fixture.store.load(
+                id: fixture.session.id,
+                ownerUserID: identity.userID
+            )
+            XCTFail("Late callbacks must not recreate persisted state")
+        } catch {
+            XCTAssertEqual(error as? AnalysisSessionStoreError, .missingSession)
+        }
+    }
+
+    func testDeletingQueuedSessionNeverRunsItAndDoesNotDisturbCurrentSession() async throws {
+        let fixture = try await makePriorityFixture(count: 2)
+        let current = fixture.sessions[0]
+        let queued = fixture.sessions[1]
+        fixture.coordinator.enterSession(current.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(queued.id)
+        await fixture.coordinator.waitForScheduling()
+        let identity = try await currentIdentity(fixture.userCore)
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: queued.id,
+            identity: identity
+        )
+
+        try await fixture.coordinator.deleteSession(request)
+
+        let invocationIDs = await fixture.runner.invocationIDs
+        XCTAssertFalse(invocationIDs.contains(queued.id))
+        XCTAssertNotNil(fixture.coordinator.session(id: current.id))
+        XCTAssertNil(fixture.coordinator.session(id: queued.id))
+    }
+
+    func testDeletionCannotMoveAlreadyCancellingSessionDuringWorkerHandoff() async throws {
+        let handoff = WorkerHandoffGate()
+        let move = RecordedMoveObservationProbe()
+        let moveStarted = expectation(description: "session directory move started")
+        moveStarted.isInverted = true
+        let fixture = try await makePriorityFixture(
+            sessions: [makeSession(owner: "user-a"), makeSession(owner: "user-a")],
+            sessionDirectoryMove: { fileManager, source, destination in
+                moveStarted.fulfill()
+                try move.move(fileManager: fileManager, input: source, source: destination)
+            },
+            workerHandoffPreparation: { lease in
+                await handoff.wait(lease: lease)
+            }
+        )
+        let target = fixture.sessions[0]
+        let higherPriority = fixture.sessions[1]
+        fixture.coordinator.enterSession(target.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(higherPriority.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(target.id, with: .failure)
+        await handoff.waitUntilBlocked(sessionID: target.id)
+        let identity = try await currentIdentity(fixture.userCore)
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: target.id,
+            identity: identity
+        )
+        let deletion = Task { try await fixture.coordinator.deleteSession(request) }
+
+        await fulfillment(of: [moveStarted], timeout: 0.1)
+        XCTAssertEqual(move.invocationCount, 0)
+
+        await handoff.release()
+        try await deletion.value
+        await fixture.runner.waitForInvocationCount(2)
+
+        XCTAssertEqual(move.invocationCount, 1)
+        let invocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocations, [target.id, higherPriority.id])
+    }
+
+    func testDeletingPendingHigherPrioritySessionWaitsForSuspendedStartValidation()
+        async throws
+    {
+        let current = makeSession(owner: "user-a")
+        let higherPriority = makeSession(owner: "user-a")
+        let validation = WorkerStartValidationGate(sessionID: higherPriority.id)
+        let move = RecordedMoveObservationProbe()
+        let moveStarted = expectation(description: "session directory move started")
+        moveStarted.isInverted = true
+        let fixture = try await makePriorityFixture(
+            sessions: [current, higherPriority],
+            sessionDirectoryMove: { fileManager, source, destination in
+                moveStarted.fulfill()
+                try move.move(fileManager: fileManager, input: source, source: destination)
+            },
+            workerStartValidation: { scheduler, lease in
+                await validation.validate(scheduler: scheduler, lease: lease)
+            }
+        )
+        fixture.coordinator.enterSession(current.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(higherPriority.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(current.id, with: .failure)
+        await validation.waitUntilBlocked()
+        let identity = try await currentIdentity(fixture.userCore)
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: higherPriority.id,
+            identity: identity
+        )
+        let deletion = Task { try await fixture.coordinator.deleteSession(request) }
+
+        await fulfillment(of: [moveStarted], timeout: 0.1)
+        XCTAssertEqual(move.invocationCount, 0)
+
+        await validation.release()
+        try await deletion.value
+        await fixture.runner.waitForInvocationCount(2)
+
+        XCTAssertEqual(move.invocationCount, 1)
+        let invocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocations, [current.id, current.id])
+    }
+
+    func testDeletingDownloadingSessionDrainsPreparationAndNeverInvokesAnalyzer() async throws {
+        let source = GatedCoordinatorPhotoSource()
+        let runner = NonblockingAnalysisProbe()
+        let fixture = try await makeProvisionalFixture(
+            source: source,
+            runner: { url, _, _, _ in await runner.run(sourceURL: url) }
+        )
+        let sessionID = try await fixture.coordinator.createProvisionalSession(
+            asset: PhotoLibraryVideo(
+                id: "asset-a",
+                creationDate: Date(timeIntervalSince1970: 1_000),
+                duration: 10
+            ),
+            thumbnailData: nil
+        )
+        fixture.coordinator.enterSession(sessionID)
+        await source.waitUntilStarted()
+        let identity = try await currentIdentity(fixture.userCore)
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: sessionID,
+            identity: identity
+        )
+        let deletion = Task { try await fixture.coordinator.deleteSession(request) }
+
+        await Task.yield()
+        _ = try await fixture.store.load(id: sessionID, ownerUserID: identity.userID)
+        await source.release()
+        try await deletion.value
+
+        let runnerInvocationCount = await runner.invocationCount
+        XCTAssertEqual(runnerInvocationCount, 0)
+        XCTAssertNil(fixture.coordinator.session(id: sessionID))
+    }
+
+    func testDeletingFailedPriorityAndCompletedSessions() async throws {
+        for state in [AnalysisSessionState.failed, .completed] {
+            let fixture = try await makeFixture { _, _, _, _ in }
+            var target = fixture.session
+            target.state = state
+            target.failureKind = state == .failed ? .analysis : nil
+            try await fixture.store.save(
+                target,
+                expectedOwnerUserID: target.ownerUserID
+            )
+            await fixture.coordinator.reload()
+            if state == .failed {
+                fixture.coordinator.enterSession(target.id)
+                await fixture.coordinator.waitForScheduling()
+            }
+            let identity = try await currentIdentity(fixture.userCore)
+            let request = try await deletionRequest(
+                fixture.coordinator,
+                sessionID: target.id,
+                identity: identity
+            )
+
+            try await fixture.coordinator.deleteSession(request)
+
+            XCTAssertNil(fixture.coordinator.session(id: target.id))
+        }
+    }
+
+    func testDeletingCompletedSessionClearsCompletionWithoutAffectingRestoredWorker()
+        async throws
+    {
+        let fixture = try await makePriorityFixture(count: 2)
+        let restored = fixture.sessions[0]
+        let completed = fixture.sessions[1]
+        fixture.coordinator.enterSession(restored.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(completed.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(restored.id, with: .failure)
+        await fixture.runner.waitForInvocationCount(2)
+        await fixture.runner.resolve(completed.id, with: .completed(makeResultWithClip()))
+        await fixture.runner.waitForInvocationCount(3)
+        XCTAssertEqual(fixture.coordinator.completedSessionID, completed.id)
+        let identity = try await currentIdentity(fixture.userCore)
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: completed.id,
+            identity: identity
+        )
+
+        try await fixture.coordinator.deleteSession(request)
+
+        XCTAssertNil(fixture.coordinator.completedSessionID)
+        XCTAssertNil(fixture.coordinator.session(id: completed.id))
+        XCTAssertNotNil(fixture.coordinator.session(id: restored.id))
+        let invocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocations, [restored.id, completed.id, restored.id])
+    }
+
+    func testDeletionWaitsForPriorGenerationRecordingFinalizerAndFailsClosedOnRelogin()
+        async throws
+    {
+        let events = SessionDeletionDrainEventProbe()
+        let completion = CompletionProbe()
+        let registry = RecordingFinalizationRegistry(waitObservation: { _, _, event in
+            switch event {
+            case .handlesCaptured(let count):
+                events.record(.writerHandlesCaptured(count))
+            case .handleWaitRegistered:
+                events.record(.writerHandleWaitRegistered)
+            case .completed:
+                events.record(.writerDrainCompleted)
+            }
+        })
+        let fixture = try await makeFixture(
+            sessionDirectoryMove: { fileManager, source, destination in
+                events.record(.storeMove)
+                try fileManager.moveItem(at: source, to: destination)
+            },
+            recordingFinalizationRegistry: registry,
+            runner: { _, _, _, _ in }
+        )
+        let identity = try await currentIdentity(fixture.userCore)
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        await registry.register(
+            finalization.handle,
+            sessionID: fixture.session.id,
+            identity: UserSessionIdentity(
+                userID: identity.userID,
+                generation: identity.generation &- 1
+            )
+        )
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: fixture.session.id,
+            identity: identity
+        )
+        let deletion = Task {
+            do {
+                try await fixture.coordinator.deleteSession(request)
+                XCTFail("A replacement identity must fence the destructive commit")
+            } catch {
+                XCTAssertEqual(error as? AnalysisSessionCoordinatorError, .staleUser)
+            }
+            await completion.markCompleted()
+        }
+
+        var eventIterator = events.stream.makeAsyncIterator()
+        let handlesCapturedEvent = await eventIterator.next()
+        XCTAssertEqual(handlesCapturedEvent, .writerHandlesCaptured(1))
+        let handleWaitRegisteredEvent = await eventIterator.next()
+        XCTAssertEqual(handleWaitRegisteredEvent, .writerHandleWaitRegistered)
+
+        XCTAssertEqual(
+            events.values,
+            [.writerHandlesCaptured(1), .writerHandleWaitRegistered]
+        )
+        let completedBeforeWriterRelease = await completion.value()
+        XCTAssertFalse(completedBeforeWriterRelease)
+        _ = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: identity.userID
+        )
+        await fixture.userCore.clearSession()
+        await fixture.userCore.update(user: User(id: identity.userID))
+        events.record(.writerTerminalReleased)
+        await finalization.succeed()
+        await deletion.value
+
+        let completedAfterWriterRelease = await completion.value()
+        XCTAssertTrue(completedAfterWriterRelease)
+        XCTAssertEqual(
+            events.values,
+            [
+                .writerHandlesCaptured(1),
+                .writerHandleWaitRegistered,
+                .writerTerminalReleased,
+                .writerDrainCompleted,
+            ]
+        )
+        XCTAssertNotNil(fixture.coordinator.session(id: fixture.session.id))
+        _ = try await fixture.store.load(
+            id: fixture.session.id,
+            ownerUserID: identity.userID
+        )
+    }
+
+    func testDeletionCancelsAndDrainsThumbnailTaskBeforeMovingSession() async throws {
+        let thumbnail = ThumbnailDataGate()
+        let events = SessionDeletionDrainEventProbe()
+        let completion = CompletionProbe()
+        let fixture = try await makeProvisionalFixture(
+            sessionDirectoryMove: { fileManager, source, destination in
+                events.record(.storeMove)
+                try fileManager.moveItem(at: source, to: destination)
+            },
+            thumbnailDataPreparation: { data in await thumbnail.prepare(data) },
+            thumbnailTaskWaitObservation: { event in
+                switch event {
+                case .beforeAwait:
+                    events.record(.thumbnailAwaitStarted)
+                case .afterAwait:
+                    events.record(.thumbnailAwaitCompleted)
+                }
+            }
+        )
+        let sessionID = try await fixture.coordinator.createProvisionalSession(
+            asset: PhotoLibraryVideo(
+                id: "asset-a",
+                creationDate: Date(timeIntervalSince1970: 1_000),
+                duration: 10
+            ),
+            thumbnailData: Data([1, 2, 3])
+        )
+        await thumbnail.waitUntilStarted()
+        let identity = try await currentIdentity(fixture.userCore)
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: sessionID,
+            identity: identity
+        )
+        let deletion = Task {
+            try await fixture.coordinator.deleteSession(request)
+            await completion.markCompleted()
+        }
+
+        await thumbnail.waitUntilCancelled()
+        var eventIterator = events.stream.makeAsyncIterator()
+        let thumbnailAwaitStartedEvent = await eventIterator.next()
+        XCTAssertEqual(thumbnailAwaitStartedEvent, .thumbnailAwaitStarted)
+
+        XCTAssertEqual(events.values, [.thumbnailAwaitStarted])
+        let completedBeforeThumbnailRelease = await completion.value()
+        XCTAssertFalse(completedBeforeThumbnailRelease)
+        _ = try await fixture.store.load(id: sessionID, ownerUserID: identity.userID)
+        events.record(.thumbnailTerminalReleased)
+        await thumbnail.release()
+        try await deletion.value
+
+        XCTAssertEqual(
+            events.values,
+            [
+                .thumbnailAwaitStarted,
+                .thumbnailTerminalReleased,
+                .thumbnailAwaitCompleted,
+                .storeMove,
+            ]
+        )
+        let completedAfterThumbnailRelease = await completion.value()
+        XCTAssertTrue(completedAfterThumbnailRelease)
+        XCTAssertNil(fixture.coordinator.session(id: sessionID))
+    }
+
+    func testStoreMoveFailureKeepsPublishedPathAndPersistedSession() async throws {
+        let runner = SuspendedAnalysisProbe()
+        let fixture = try await makeFixture(
+            sessionDirectoryMove: { _, _, _ in throw CoordinatorRunnerFailure.expected },
+            runner: { _, _, _, _ in try await runner.run() }
+        )
+        let identity = try await currentIdentity(fixture.userCore)
+        let originalPath = fixture.coordinator.pathsBySessionID[fixture.session.id]
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: fixture.session.id,
+            identity: identity
+        )
+
+        do {
+            try await fixture.coordinator.deleteSession(request)
+            XCTFail("A failed move must not publish deletion")
+        } catch {
+            XCTAssertNotNil(fixture.coordinator.session(id: fixture.session.id))
+            XCTAssertEqual(
+                fixture.coordinator.pathsBySessionID[fixture.session.id]?.directory,
+                originalPath?.directory
+            )
+            _ = try await fixture.store.load(
+                id: fixture.session.id,
+                ownerUserID: identity.userID
+            )
+        }
+        XCTAssertEqual(fixture.coordinator.pendingSessionDeletionFenceCount, 0)
+
+        fixture.coordinator.enterSession(fixture.session.id)
+        await runner.waitForInvocationCount(1)
+        XCTAssertNotNil(
+            fixture.coordinator.analysisTaskToken(sessionID: fixture.session.id)
+        )
+        await runner.release(index: 0)
+    }
+
+    func testSuccessfulDeletionEvictsMatchingThumbnailCacheWithoutEvictingOtherRevision()
+        async throws
+    {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let session = makeSession(owner: "user-a", cardThumbnailFileName: "session.png")
+        let source = root.appendingPathComponent("source.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([1]).write(to: source)
+        let paths = try await store.create(session, sourceURL: source)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }
+        try XCTUnwrap(image.pngData()).write(
+            to: paths.thumbnails.appendingPathComponent("session.png")
+        )
+        let cache = AnalysisSessionThumbnailCache()
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            thumbnailImageCache: cache
+        )
+        await coordinator.reload()
+        let targetKey = AnalysisSessionThumbnailKey(
+            url: paths.thumbnails.appendingPathComponent("session.png"),
+            revision: 1
+        )
+        let otherKey = AnalysisSessionThumbnailKey(url: targetKey.url, revision: 2)
+        let prepared = AnalysisSessionThumbnailPreparedImage(image: image)
+        cache.store(prepared, for: otherKey)
+        XCTAssertNotNil(cache.image(for: targetKey))
+        let identity = try await currentIdentity(userCore)
+        let request = try await deletionRequest(
+            coordinator,
+            sessionID: session.id,
+            identity: identity
+        )
+
+        try await coordinator.deleteSession(request)
+
+        XCTAssertNil(cache.image(for: targetKey))
+        XCTAssertNotNil(cache.image(for: otherKey))
+    }
+
+    private func currentIdentity(_ userCore: UserCore) async throws -> UserSessionIdentity {
+        let identity = await userCore.currentIdentity()
+        return try XCTUnwrap(identity)
+    }
+
+    private func deletionRequest(
+        _ coordinator: AnalysisSessionCoordinator,
+        sessionID: UUID,
+        identity: UserSessionIdentity
+    ) async throws -> AnalysisSessionDeletionRequest {
+        let request = await coordinator.deletionRequest(for: sessionID, identity: identity)
+        return try XCTUnwrap(request)
+    }
+
     private func makeFixture(
         fileManager: FileManager = .default,
         manifestReplacement: AnalysisSessionStore.ManifestReplacement? = nil,
+        sessionDirectoryMove: @escaping AnalysisSessionStore.SessionDirectoryMove = {
+            fileManager, source, destination in
+            try fileManager.moveItem(at: source, to: destination)
+        },
         persistencePreparation: @escaping AnalysisSessionCoordinator.PersistencePreparation = {
             _, _ in
         },
+        recordingFinalizationRegistry: RecordingFinalizationRegistry = RecordingFinalizationRegistry(),
+        thumbnailImageCache: AnalysisSessionThumbnailCache = AnalysisSessionThumbnailCache(),
         guideStateClearing: @escaping AnalysisSessionCoordinator.GuideStateClearing = { _ in },
         runner: @escaping AnalysisSessionCoordinator.AnalysisRunner
     ) async throws -> (
@@ -4430,10 +5173,15 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             store = AnalysisSessionStore(
                 rootURL: root,
                 fileManager: fileManager,
-                manifestReplacement: manifestReplacement
+                manifestReplacement: manifestReplacement,
+                sessionDirectoryMove: sessionDirectoryMove
             )
         } else {
-            store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+            store = AnalysisSessionStore(
+                rootURL: root,
+                fileManager: fileManager,
+                sessionDirectoryMove: sessionDirectoryMove
+            )
         }
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
@@ -4445,9 +5193,11 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
+            recordingFinalizationRegistry: recordingFinalizationRegistry,
             persistencePreparation: persistencePreparation,
             guideStateClearing: guideStateClearing,
             fileManager: fileManager,
+            thumbnailImageCache: thumbnailImageCache,
             analysisRunner: runner
         )
         await coordinator.reload()
@@ -4558,7 +5308,17 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
     private func makePriorityFixture(
         sessions: [AnalysisSession],
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        sessionDirectoryMove: @escaping AnalysisSessionStore.SessionDirectoryMove = {
+            fileManager, source, destination in
+            try fileManager.moveItem(at: source, to: destination)
+        },
+        workerHandoffPreparation: @escaping
+            AnalysisSessionCoordinator.WorkerHandoffPreparation = { _ in },
+        workerStartValidation: @escaping
+            AnalysisSessionCoordinator.WorkerStartValidation = { scheduler, lease in
+                await scheduler.isCurrent(lease)
+            }
     ) async throws -> (
         coordinator: AnalysisSessionCoordinator,
         store: AnalysisSessionStore,
@@ -4569,7 +5329,11 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         userCore: UserCore
     ) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            fileManager: fileManager,
+            sessionDirectoryMove: sessionDirectoryMove
+        )
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -4583,6 +5347,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
+            workerHandoffPreparation: workerHandoffPreparation,
+            workerStartValidation: workerStartValidation,
             fileManager: fileManager,
             scheduler: scheduler,
             analysisRunner: { source, _, _, callbacks in
@@ -4617,8 +5383,14 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         source: any PhotoLibraryVideoServing = SuccessfulCoordinatorPhotoSource(),
         validator: any VideoValidating = CoordinatorVideoValidator(),
         fileManager: FileManager = .default,
+        sessionDirectoryMove: @escaping AnalysisSessionStore.SessionDirectoryMove = {
+            fileManager, source, destination in
+            try fileManager.moveItem(at: source, to: destination)
+        },
         thumbnailImageCache: AnalysisSessionThumbnailCache = AnalysisSessionThumbnailCache(),
         thumbnailDataPreparation: @escaping AnalysisSessionCoordinator.ThumbnailDataPreparation = { $0 },
+        thumbnailTaskWaitObservation: @escaping
+            AnalysisSessionCoordinator.ThumbnailTaskWaitObservation = { _ in },
         runner: @escaping AnalysisSessionCoordinator.AnalysisRunner = { _, _, _, _ in }
     ) async throws -> (
         coordinator: AnalysisSessionCoordinator,
@@ -4627,7 +5399,11 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         userCore: UserCore
     ) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            fileManager: fileManager,
+            sessionDirectoryMove: sessionDirectoryMove
+        )
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
         let coordinator = AnalysisSessionCoordinator(
@@ -4638,6 +5414,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
                 validator: validator
             ),
             thumbnailDataPreparation: thumbnailDataPreparation,
+            thumbnailTaskWaitObservation: thumbnailTaskWaitObservation,
             fileManager: fileManager,
             thumbnailImageCache: thumbnailImageCache,
             analysisRunner: runner
@@ -5107,11 +5884,101 @@ private actor RecordedPromotionGate {
     }
 }
 
+private actor WorkerHandoffGate {
+    private var blockedSessionID: UUID?
+    private var blockedWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func wait(lease: AnalysisExecutionLease) async {
+        blockedSessionID = lease.sessionID
+        blockedWaiters.removeValue(forKey: lease.sessionID)?.forEach { $0.resume() }
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilBlocked(sessionID: UUID) async {
+        if blockedSessionID == sessionID { return }
+        await withCheckedContinuation { blockedWaiters[sessionID, default: []].append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
+private actor WorkerStartValidationGate {
+    private let sessionID: UUID
+    private var didBlock = false
+    private var blockedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    init(sessionID: UUID) {
+        self.sessionID = sessionID
+    }
+
+    func validate(
+        scheduler: AnalysisExecutionScheduler,
+        lease: AnalysisExecutionLease
+    ) async -> Bool {
+        let isCurrent = await scheduler.isCurrent(lease)
+        guard lease.sessionID == sessionID, !didBlock else { return isCurrent }
+        didBlock = true
+        blockedWaiters.forEach { $0.resume() }
+        blockedWaiters.removeAll()
+        await withCheckedContinuation { releaseContinuation = $0 }
+        return isCurrent
+    }
+
+    func waitUntilBlocked() async {
+        if didBlock { return }
+        await withCheckedContinuation { blockedWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
 private actor CompletionProbe {
     private(set) var isCompleted = false
 
     func markCompleted() {
         isCompleted = true
+    }
+
+    func value() -> Bool {
+        isCompleted
+    }
+}
+
+private enum SessionDeletionDrainEvent: Equatable, Sendable {
+    case writerHandlesCaptured(Int)
+    case writerHandleWaitRegistered
+    case writerTerminalReleased
+    case writerDrainCompleted
+    case thumbnailAwaitStarted
+    case thumbnailTerminalReleased
+    case thumbnailAwaitCompleted
+    case storeMove
+}
+
+private final class SessionDeletionDrainEventProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let eventStream = AsyncStream<SessionDeletionDrainEvent>.makeStream()
+    private var recordedEvents: [SessionDeletionDrainEvent] = []
+
+    var stream: AsyncStream<SessionDeletionDrainEvent> {
+        eventStream.stream
+    }
+
+    var values: [SessionDeletionDrainEvent] {
+        lock.withLock { recordedEvents }
+    }
+
+    func record(_ event: SessionDeletionDrainEvent) {
+        lock.withLock { recordedEvents.append(event) }
+        eventStream.continuation.yield(event)
     }
 }
 
@@ -5133,14 +6000,20 @@ private actor CapturedCallbacksProbe {
 
 private actor ThumbnailDataGate {
     private var started = false
+    private var cancelled = false
     private var startWaiter: CheckedContinuation<Void, Never>?
+    private var cancellationWaiter: CheckedContinuation<Void, Never>?
     private var releaseWaiter: CheckedContinuation<Void, Never>?
 
     func prepare(_ data: Data?) async -> Data? {
         started = true
         startWaiter?.resume()
         startWaiter = nil
-        await withCheckedContinuation { releaseWaiter = $0 }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { releaseWaiter = $0 }
+        } onCancel: {
+            Task { await self.markCancelled() }
+        }
         return data
     }
 
@@ -5152,6 +6025,89 @@ private actor ThumbnailDataGate {
     func release() {
         releaseWaiter?.resume()
         releaseWaiter = nil
+    }
+
+    func waitUntilCancelled() async {
+        if cancelled { return }
+        await withCheckedContinuation { cancellationWaiter = $0 }
+    }
+
+    private func markCancelled() {
+        cancelled = true
+        cancellationWaiter?.resume()
+        cancellationWaiter = nil
+    }
+}
+
+private actor DeletionBarrierProbe {
+    private var reached = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func reach() {
+        reached = true
+        waiter?.resume()
+        waiter = nil
+    }
+
+    func waitUntilReached() async {
+        if reached { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+}
+
+private actor ReloadSchedulerCaptureGate {
+    private var shouldBlock = false
+    private var blocked = false
+    private var blockedWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func beginBlocking() {
+        shouldBlock = true
+    }
+
+    func pauseIfNeeded() async {
+        guard shouldBlock else { return }
+        shouldBlock = false
+        blocked = true
+        blockedWaiter?.resume()
+        blockedWaiter = nil
+        await withCheckedContinuation { releaseWaiter = $0 }
+    }
+
+    func waitUntilBlocked() async {
+        if blocked { return }
+        await withCheckedContinuation { blockedWaiter = $0 }
+    }
+
+    func release() {
+        releaseWaiter?.resume()
+        releaseWaiter = nil
+    }
+}
+
+private final class ReloadThumbnailPrewarmGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let blocked = AsyncStream<Void>.makeStream()
+    private let releaseSemaphore = DispatchSemaphore(value: 0)
+    private var isBlocking = false
+
+    func beginBlocking() {
+        lock.withLock { isBlocking = true }
+    }
+
+    func load() -> AnalysisSessionThumbnailPreparedImage? {
+        guard lock.withLock({ isBlocking }) else { return nil }
+        blocked.continuation.yield()
+        releaseSemaphore.wait()
+        return nil
+    }
+
+    func waitUntilBlocked() async {
+        for await _ in blocked.stream { return }
+    }
+
+    func release() {
+        releaseSemaphore.signal()
     }
 }
 

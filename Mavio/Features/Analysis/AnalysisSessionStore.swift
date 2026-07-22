@@ -64,6 +64,8 @@ actor AnalysisSessionStore {
         URL,
         FileProtectionType
     ) throws -> Void
+    typealias SessionDirectoryMove = @Sendable (FileManager, URL, URL) throws -> Void
+    typealias SessionDirectoryRemoval = @Sendable (FileManager, URL) throws -> Void
 
     private let rootURL: URL
     private let fileManager: FileManager
@@ -72,6 +74,8 @@ actor AnalysisSessionStore {
     private let recordedSourceMove: RecordedSourceMove
     private let recordingDraftWrite: RecordingDraftWrite
     private let recordingOutputPolicy: RecordingOutputPolicy
+    private let sessionDirectoryMove: SessionDirectoryMove
+    private let sessionDirectoryRemoval: SessionDirectoryRemoval
 
     init(
         rootURL: URL? = nil,
@@ -108,6 +112,12 @@ actor AnalysisSessionStore {
                 [.protectionKey: protection],
                 ofItemAtPath: url.path
             )
+        },
+        sessionDirectoryMove: @escaping SessionDirectoryMove = { fileManager, source, destination in
+            try fileManager.moveItem(at: source, to: destination)
+        },
+        sessionDirectoryRemoval: @escaping SessionDirectoryRemoval = { fileManager, directory in
+            try fileManager.removeItem(at: directory)
         }
     ) {
         self.fileManager = fileManager
@@ -116,6 +126,8 @@ actor AnalysisSessionStore {
         self.recordedSourceMove = recordedSourceMove
         self.recordingDraftWrite = recordingDraftWrite
         self.recordingOutputPolicy = recordingOutputPolicy
+        self.sessionDirectoryMove = sessionDirectoryMove
+        self.sessionDirectoryRemoval = sessionDirectoryRemoval
         if let rootURL {
             self.rootURL = rootURL
         } else {
@@ -553,9 +565,14 @@ actor AnalysisSessionStore {
     }
 
     func list(ownerUserID: String) throws -> [AnalysisSession] {
-        let sessionsURL = userDirectory(ownerUserID: ownerUserID)
+        let ownerURL = userDirectory(ownerUserID: ownerUserID)
+        let sessionsURL = ownerURL
             .appendingPathComponent("sessions", isDirectory: true)
-        guard fileManager.fileExists(atPath: sessionsURL.path) else { return [] }
+        guard try fileType(at: ownerURL) == .typeDirectory,
+              try fileType(at: sessionsURL) == .typeDirectory else {
+            return []
+        }
+        purgePendingSessionDeletions(in: sessionsURL)
 
         return try fileManager.contentsOfDirectory(
             at: sessionsURL,
@@ -675,7 +692,24 @@ actor AnalysisSessionStore {
 
     func delete(id: UUID, ownerUserID: String) throws {
         _ = try load(id: id, ownerUserID: ownerUserID)
-        try fileManager.removeItem(at: sessionDirectory(id: id, ownerUserID: ownerUserID))
+        let ownerDirectory = userDirectory(ownerUserID: ownerUserID)
+        let sessionsDirectory = ownerDirectory.appendingPathComponent(
+            "sessions",
+            isDirectory: true
+        )
+        let liveDirectory = sessionDirectory(id: id, ownerUserID: ownerUserID)
+        guard try fileType(at: ownerDirectory) == .typeDirectory,
+              try fileType(at: sessionsDirectory) == .typeDirectory,
+              try fileType(at: liveDirectory) == .typeDirectory else {
+            throw AnalysisSessionStoreError.missingSession
+        }
+        let tombstone = sessionsDirectory.appendingPathComponent(
+            ".session-delete-\(id.uuidString.lowercased())_"
+                + "\(UUID().uuidString.lowercased()).pending",
+            isDirectory: true
+        )
+        try sessionDirectoryMove(fileManager, liveDirectory, tombstone)
+        try? sessionDirectoryRemoval(fileManager, tombstone)
     }
 
     func deleteAccountData(target: AnalysisAccountCleanupTarget) async throws {
@@ -807,6 +841,38 @@ actor AnalysisSessionStore {
         userDirectory(ownerUserID: ownerUserID)
             .appendingPathComponent("sessions", isDirectory: true)
             .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
+    }
+
+    private func purgePendingSessionDeletions(in sessionsDirectory: URL) {
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: sessionsDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+        ) else {
+            return
+        }
+        for entry in entries where Self.isPendingSessionDeletionName(entry.lastPathComponent) {
+            guard let values = try? entry.resourceValues(forKeys: [
+                .isDirectoryKey,
+                .isSymbolicLinkKey
+            ]),
+                  values.isDirectory == true,
+                  values.isSymbolicLink != true else {
+                continue
+            }
+            try? sessionDirectoryRemoval(fileManager, entry)
+        }
+    }
+
+    private static func isPendingSessionDeletionName(_ name: String) -> Bool {
+        let prefix = ".session-delete-"
+        let suffix = ".pending"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { return false }
+        let start = name.index(name.startIndex, offsetBy: prefix.count)
+        let end = name.index(name.endIndex, offsetBy: -suffix.count)
+        let components = name[start..<end].split(separator: "_", omittingEmptySubsequences: false)
+        return components.count == 2
+            && UUID(uuidString: String(components[0])) != nil
+            && UUID(uuidString: String(components[1])) != nil
     }
 
     private func writeRecordingDraft(_ draft: RecordingDraft, to url: URL) throws {

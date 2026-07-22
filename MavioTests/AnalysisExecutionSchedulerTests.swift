@@ -525,4 +525,69 @@ final class AnalysisExecutionSchedulerTests: XCTestCase {
         XCTAssertNil(activeLease)
         XCTAssertNil(prioritySessionID)
     }
+
+    func testRetiringQueuedSessionLeavesActiveWorkRunning() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let activeID = UUID()
+        let queuedID = UUID()
+        let activeStart = await scheduler.enter(activeID)
+        let activeLease = try XCTUnwrap(activeStart.startedLease)
+        _ = await scheduler.enter(queuedID)
+
+        let retirement = await scheduler.retire(queuedID)
+        let afterStop = await scheduler.workerStopped(activeLease)
+
+        XCTAssertEqual(retirement, [])
+        XCTAssertEqual(afterStop.startedSessionID, activeID)
+    }
+
+    func testRetiringActiveSessionCancelsExactlyOnceAndStartsNextAfterStop() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let nextID = UUID()
+        let activeID = UUID()
+        let nextStart = await scheduler.enter(nextID)
+        let nextLease = try XCTUnwrap(nextStart.startedLease)
+        _ = await scheduler.enter(activeID)
+        let activeStart = await scheduler.workerStopped(nextLease)
+        let activeLease = try XCTUnwrap(activeStart.startedLease)
+
+        let first = await scheduler.retire(activeID)
+        let duplicate = await scheduler.retire(activeID)
+        let afterStop = await scheduler.workerStopped(activeLease)
+        let afterNext = try XCTUnwrap(afterStop.startedLease)
+        let completedNext = await scheduler.completed(afterNext)
+
+        XCTAssertEqual(first, [.cancel(activeLease)])
+        XCTAssertEqual(duplicate, [])
+        XCTAssertEqual(afterStop.startedSessionID, nextID)
+        XCTAssertEqual(completedNext, [])
+    }
+
+    func testRetiringFailedPriorityHolderReleasesNextQueuedSession() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let nextID = UUID()
+        let failedID = UUID()
+        let nextStart = await scheduler.enter(nextID)
+        let nextLease = try XCTUnwrap(nextStart.startedLease)
+        _ = await scheduler.enterFailedPriority(failedID)
+        _ = await scheduler.workerStopped(nextLease)
+
+        let retirement = await scheduler.retire(failedID)
+
+        XCTAssertEqual(retirement.startedSessionID, nextID)
+    }
+
+    func testRetiringAbsentOrCompletedSessionIsNoOp() async throws {
+        let scheduler = AnalysisExecutionScheduler()
+        let completedID = UUID()
+        let completedStart = await scheduler.enter(completedID)
+        let completedLease = try XCTUnwrap(completedStart.startedLease)
+        _ = await scheduler.completed(completedLease)
+
+        let completed = await scheduler.retire(completedID)
+        let absent = await scheduler.retire(UUID())
+
+        XCTAssertEqual(completed, [])
+        XCTAssertEqual(absent, [])
+    }
 }

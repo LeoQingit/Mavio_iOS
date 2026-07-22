@@ -13,6 +13,7 @@ final class CreditsNoticeCoordinator: ObservableObject {
         case recording
         case clipsPlayback
         case accountDeletionConfirmation
+        case sessionDeletionConfirmation
     }
 
     typealias FetchNotice = @Sendable () async throws -> CreditNoticeView?
