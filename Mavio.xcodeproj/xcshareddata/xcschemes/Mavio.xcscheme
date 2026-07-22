@@ -29,6 +29,20 @@
             buildForAnalyzing = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "B40000000000000000000002"
+               BuildableName = "MavioInteractionUITests.xctest"
+               BlueprintName = "MavioInteractionUITests"
+               ReferencedContainer = "container:Mavio.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "A20000000000000000000002"
                BuildableName = "MavioTests.xctest"
                BlueprintName = "MavioTests"
@@ -51,6 +65,17 @@
                BlueprintIdentifier = "A20000000000000000000002"
                BuildableName = "MavioTests.xctest"
                BlueprintName = "MavioTests"
+               ReferencedContainer = "container:Mavio.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "B40000000000000000000002"
+               BuildableName = "MavioInteractionUITests.xctest"
+               BlueprintName = "MavioInteractionUITests"
                ReferencedContainer = "container:Mavio.xcodeproj">
             </BuildableReference>
          </TestableReference>

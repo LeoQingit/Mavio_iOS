@@ -48,13 +48,20 @@ struct MavioApp: App {
     private let uiValidationFixture = UIValidationDebugFixtureConfiguration(
         arguments: ProcessInfo.processInfo.arguments
     )
+    private let interactiveSwipeBackFixture = InteractiveSwipeBackDebugFixtureConfiguration(
+        arguments: ProcessInfo.processInfo.arguments
+    )
     #endif
 
     var body: some Scene {
         WindowGroup {
             LaunchRootView(launchGate: launchGate) {
                 #if DEBUG
-                if let uiValidationFixture {
+                if let interactiveSwipeBackFixture {
+                    InteractiveSwipeBackDebugFixtureView(
+                        configuration: interactiveSwipeBackFixture
+                    )
+                } else if let uiValidationFixture {
                     UIValidationDebugFixtureView(configuration: uiValidationFixture)
                 } else if let recordingGuideFixture {
                     RecordingGuideDebugFixtureView(configuration: recordingGuideFixture)
