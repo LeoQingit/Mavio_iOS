@@ -106,19 +106,19 @@ private struct SummaryMinuteChart: View {
             )
             let maximum = peak?.shotCount ?? 0
 
-            HStack(alignment: .bottom, spacing: 0) {
+            HStack(alignment: .bottom, spacing: layout.gap) {
                 ForEach(Array(counts.enumerated()), id: \.offset) { index, count in
                     RoundedRectangle(cornerRadius: layout.barCornerRadius)
                         .fill(index == peak?.bucketIndex ? ClipsSummaryMetrics.primary : ClipsSummaryMetrics.timelineNormal)
                         .frame(width: layout.barWidth, height: ClipsSummaryTimelineLayout.height(count: count, maximum: maximum))
-                        .frame(
-                            width: layout.slotWidth,
-                            height: ClipsSummaryMetrics.timelineChartMaximumHeight,
-                            alignment: .bottom
-                        )
+                        .frame(height: ClipsSummaryMetrics.timelineChartMaximumHeight, alignment: .bottom)
                 }
             }
-            .frame(width: geometry.size.width, height: ClipsSummaryMetrics.timelineChartMaximumHeight, alignment: .leading)
+            .frame(
+                width: geometry.size.width,
+                height: ClipsSummaryMetrics.timelineChartMaximumHeight,
+                alignment: counts.count == 1 ? .center : .leading
+            )
         }
         .frame(height: ClipsSummaryMetrics.timelineChartMaximumHeight)
     }

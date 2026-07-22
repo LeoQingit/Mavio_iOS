@@ -301,11 +301,12 @@ uses `m:ss` below one hour, and `h:mm:ss` at or above one hour.
 - Bar order is chronological.
 - The chart is fixed-width and never scrolls horizontally.
 - Chart leading and trailing insets: 12pt.
-- Every bucket owns an equal-width time slot and its bar is centered in that
-  slot. Bar width is `5/11` of the slot width, capped at `12pt`; when uncapped,
-  the inter-bar gap therefore preserves the original `5:6` ratio. Remaining
-  space becomes slot whitespace after the cap applies. Sub-1pt widths are
-  allowed and there is no minimum width.
+- With two or more buckets, the first bar's leading edge and final bar's
+  trailing edge align with the chart bounds; all inter-bar gaps are equal.
+  Bar width and gap preserve a `5:6` ratio until bar width reaches its `12pt`
+  maximum, after which the remaining width is distributed into the gaps. A
+  single bar is `12pt` or narrower and centered. Sub-1pt widths are allowed
+  and there is no minimum width.
 - Baseline: 201pt from card top.
 - Maximum available bar height: 128pt.
 - The maximum bucket maps to 128pt; every other nonzero bucket scales linearly.

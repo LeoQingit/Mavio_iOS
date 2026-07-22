@@ -69,12 +69,8 @@ enum ClipsSummaryFormatting {
 }
 
 struct ClipsSummaryTimelineLayout: Equatable {
-    let slotWidth: CGFloat
     let barWidth: CGFloat
-
-    var gap: CGFloat {
-        slotWidth - barWidth
-    }
+    let gap: CGFloat
 
     var barCornerRadius: CGFloat {
         barWidth / 2
@@ -82,13 +78,15 @@ struct ClipsSummaryTimelineLayout: Equatable {
 
     static func make(bucketCount: Int, availableWidth: CGFloat) -> Self {
         guard bucketCount > 0, availableWidth > 0 else {
-            return .init(slotWidth: 0, barWidth: 0)
+            return .init(barWidth: 0, gap: 0)
         }
-        let slotWidth = availableWidth / CGFloat(bucketCount)
-        return .init(
-            slotWidth: slotWidth,
-            barWidth: min(slotWidth * 5 / 11, 12)
-        )
+        let count = CGFloat(bucketCount)
+        let units = count * 5 + max(count - 1, 0) * 6
+        let barWidth = min(availableWidth / units * 5, 12)
+        let gap = bucketCount > 1
+            ? (availableWidth - count * barWidth) / (count - 1)
+            : 0
+        return .init(barWidth: barWidth, gap: gap)
     }
 
     static func height(count: Int, maximum: Int) -> CGFloat {
