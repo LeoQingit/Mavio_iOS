@@ -1304,6 +1304,13 @@ final class MavioUITests: XCTestCase {
                 in: host.view
             )
         )
+        let rowFrame = try XCTUnwrap(row.accessibilityFrame)
+        let windowPoint = host.view.convert(point, to: window)
+        let screenPoint = window.convert(windowPoint, to: nil)
+        XCTAssertTrue(
+            rowFrame.contains(screenPoint),
+            "row frame \(rowFrame) must contain screen point \(screenPoint)"
+        )
         XCTAssertTrue(row.accessibilityActivate())
         XCTAssertEqual(actions.openCount, 1)
         XCTAssertEqual(actions.deleteRequestCount, 0)
@@ -1591,6 +1598,13 @@ final class MavioUITests: XCTestCase {
         ))
         _ = backgroundHit.accessibilityActivate()
         XCTAssertEqual(actions.backgroundCount, 0)
+        let hiddenBackground = automationElement(
+            withIdentifier: "mavio.session-deletion.background",
+            in: host.view
+        )
+        if let hiddenBackground {
+            XCTAssertTrue(hiddenBackground.accessibilityElementsHidden)
+        }
 
         let title = try XCTUnwrap(automationElement(
             withIdentifier: "mavio.destructive-confirmation.title",
@@ -1613,6 +1627,7 @@ final class MavioUITests: XCTestCase {
             withIdentifier: "mavio.destructive-confirmation.cancel",
             in: host.view
         ))
+        XCTAssertEqual(cancel.accessibilityLabel, MainTabSessionDeletionConfirmation.Copy.cancel)
         XCTAssertTrue(cancel.accessibilityActivate())
         XCTAssertFalse(confirmation.isPresented)
         XCTAssertTrue(actions.deletedRequests.isEmpty)
