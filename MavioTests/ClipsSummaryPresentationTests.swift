@@ -27,16 +27,19 @@ final class ClipsSummaryPresentationTests: XCTestCase {
         XCTAssertEqual(ClipsSummaryFormatting.peakShots(2), "2 shots")
     }
 
-    func testTimelineLayoutPreservesFiveToSixBarGapRatioAndWidth() {
-        let layout = ClipsSummaryTimelineLayout.make(bucketCount: 35, availableWidth: 303)
+    func testTimelineLayoutUsesEqualWidthSlotsAndCapsSparseBarsAtTwelvePoints() {
+        let sparseLayout = ClipsSummaryTimelineLayout.make(bucketCount: 1, availableWidth: 303)
 
-        XCTAssertEqual(layout.barWidth / layout.gap, 5.0 / 6.0, accuracy: 0.0001)
-        XCTAssertEqual(layout.barCornerRadius, layout.barWidth / 2, accuracy: 0.0001)
-        XCTAssertEqual(
-            layout.barWidth * 35 + layout.gap * 34,
-            303,
-            accuracy: 0.0001
-        )
+        XCTAssertEqual(sparseLayout.slotWidth, 303)
+        XCTAssertEqual(sparseLayout.barWidth, 12)
+        XCTAssertEqual(sparseLayout.barWidth + sparseLayout.gap, sparseLayout.slotWidth)
+        XCTAssertEqual(sparseLayout.barCornerRadius, 6)
+
+        let denseLayout = ClipsSummaryTimelineLayout.make(bucketCount: 35, availableWidth: 303)
+        XCTAssertEqual(denseLayout.slotWidth * 35, 303, accuracy: 0.0001)
+        XCTAssertEqual(denseLayout.barWidth / denseLayout.gap, 5.0 / 6.0, accuracy: 0.0001)
+        XCTAssertEqual(denseLayout.barWidth + denseLayout.gap, denseLayout.slotWidth, accuracy: 0.0001)
+        XCTAssertEqual(denseLayout.barCornerRadius, denseLayout.barWidth / 2, accuracy: 0.0001)
         XCTAssertLessThan(
             ClipsSummaryTimelineLayout.make(bucketCount: 600, availableWidth: 303).barWidth,
             1

@@ -301,13 +301,16 @@ uses `m:ss` below one hour, and `h:mm:ss` at or above one hour.
 - Bar order is chronological.
 - The chart is fixed-width and never scrolls horizontally.
 - Chart leading and trailing insets: 12pt.
-- Bar width and inter-bar gap preserve a `5:6` ratio and scale together to fit
-  all buckets. Sub-1pt widths are allowed and there is no minimum width.
+- Every bucket owns an equal-width time slot and its bar is centered in that
+  slot. Bar width is `5/11` of the slot width, capped at `12pt`; when uncapped,
+  the inter-bar gap therefore preserves the original `5:6` ratio. Remaining
+  space becomes slot whitespace after the cap applies. Sub-1pt widths are
+  allowed and there is no minimum width.
 - Baseline: 201pt from card top.
 - Maximum available bar height: 128pt.
 - The maximum bucket maps to 128pt; every other nonzero bucket scales linearly.
   A zero bucket has 0pt height and no minimum visible height.
-- Bar radius: 2pt.
+- Bar radius: half the rendered bar width, producing a capsule.
 - Normal bar: `rgba(98,117,72,1)`.
 - Peak bar: `rgba(203,255,61,1)`.
 - If peaks tie, only the chronologically earliest peak is highlighted.
@@ -341,6 +344,8 @@ uses `m:ss` below one hour, and `h:mm:ss` at or above one hour.
 - Leading label: `0:00`, left-aligned.
 - Center label: 50% of original duration, centered on the chart.
 - Trailing label: original duration, right-aligned.
+- These three labels are fixed chart anchors and do not change with bucket
+  count or bar width.
 - Labels are 12pt above the card bottom, Inter Regular 10pt, exact 12pt line
   height, `rgba(114,114,133,1)`.
 - Label widths are content-driven and do not change chart geometry.
