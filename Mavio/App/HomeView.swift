@@ -1,11 +1,21 @@
 import SwiftUI
 
-enum HomeSessionSwipePolicy {
-    static let edge = HorizontalEdge.trailing
-    static let allowsFullSwipe = true
-    static let actionTitle = "Delete"
-    static let systemImage = "trash"
-    static let tintHex = MavioUI.Colors.primaryHex
+struct HomeSessionSwipePolicy {
+    let edge: HorizontalEdge
+    let allowsFullSwipe: Bool
+    let actionTitle: String
+    let systemImage: String
+    let tint: Color
+    let tintHex: UInt32
+
+    static let approved = HomeSessionSwipePolicy(
+        edge: .trailing,
+        allowsFullSwipe: true,
+        actionTitle: "Delete",
+        systemImage: "trash",
+        tint: MavioUI.Colors.primary,
+        tintHex: MavioUI.Colors.primaryHex
+    )
 
     static func isAvailable(for _: AnalysisSessionState) -> Bool { true }
 }
@@ -337,27 +347,13 @@ struct HomeView: View {
                 .foregroundStyle(MavioUI.Colors.textPrimary)
                 .padding(.bottom, Metrics.sessionsTitleBottomPadding)
 
-            List {
-                ForEach(sessions) { session in
-                    SessionRow(
-                        session: session,
-                        thumbnailURL: thumbnailURL(for: session),
-                        thumbnailRevision: coordinator.thumbnailRevision(for: session.id),
-                        action: { onOpenSession(session) },
-                        onRequestDelete: { onRequestDeleteSession(session) }
-                    )
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
-            }
-            .listStyle(.plain)
-            .scrollDisabled(true)
-            .scrollIndicators(.hidden)
-            .scrollContentBackground(.hidden)
-            .contentMargins(.all, 0, for: .scrollContent)
-            .environment(\.defaultMinListRowHeight, 0)
-            .frame(height: Metrics.sessionsListHeight(sessionCount: sessions.count))
+            HomeSessionsList(
+                sessions: sessions,
+                thumbnailURL: thumbnailURL,
+                thumbnailRevision: coordinator.thumbnailRevision,
+                onOpenSession: onOpenSession,
+                onRequestDeleteSession: onRequestDeleteSession
+            )
             .background(Color(red: 0.07, green: 0.07, blue: 0.09))
             .clipShape(RoundedRectangle(cornerRadius: Metrics.sessionsListCornerRadius))
         }
@@ -401,10 +397,61 @@ struct HomeView: View {
 
 }
 
+struct HomeSessionsList: View {
+    let sessions: [AnalysisSession]
+    let thumbnailURL: (AnalysisSession) -> URL?
+    let thumbnailRevision: (UUID) -> UInt64
+    let onOpenSession: (AnalysisSession) -> Void
+    let onRequestDeleteSession: (AnalysisSession) -> Void
+    let swipePolicy: HomeSessionSwipePolicy
+
+    init(
+        sessions: [AnalysisSession],
+        thumbnailURL: @escaping (AnalysisSession) -> URL?,
+        thumbnailRevision: @escaping (UUID) -> UInt64,
+        onOpenSession: @escaping (AnalysisSession) -> Void,
+        onRequestDeleteSession: @escaping (AnalysisSession) -> Void,
+        swipePolicy: HomeSessionSwipePolicy = .approved
+    ) {
+        self.sessions = sessions
+        self.thumbnailURL = thumbnailURL
+        self.thumbnailRevision = thumbnailRevision
+        self.onOpenSession = onOpenSession
+        self.onRequestDeleteSession = onRequestDeleteSession
+        self.swipePolicy = swipePolicy
+    }
+
+    var body: some View {
+        List {
+            ForEach(sessions) { session in
+                SessionRow(
+                    session: session,
+                    thumbnailURL: thumbnailURL(session),
+                    thumbnailRevision: thumbnailRevision(session.id),
+                    swipePolicy: swipePolicy,
+                    action: { onOpenSession(session) },
+                    onRequestDelete: { onRequestDeleteSession(session) }
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollDisabled(true)
+        .scrollIndicators(.hidden)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.all, 0, for: .scrollContent)
+        .environment(\.defaultMinListRowHeight, 0)
+        .frame(height: HomeView.Metrics.sessionsListHeight(sessionCount: sessions.count))
+    }
+}
+
 struct SessionRow: View {
     let session: AnalysisSession
     let thumbnailURL: URL?
     let thumbnailRevision: UInt64
+    let swipePolicy: HomeSessionSwipePolicy
     let action: () -> Void
     let onRequestDelete: () -> Void
 
@@ -464,17 +511,22 @@ struct SessionRow: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("mavio.home.session-row.\(session.id.uuidString)")
         .swipeActions(
-            edge: HomeSessionSwipePolicy.edge,
-            allowsFullSwipe: HomeSessionSwipePolicy.allowsFullSwipe
+            edge: swipePolicy.edge,
+            allowsFullSwipe: swipePolicy.allowsFullSwipe
         ) {
             Button(action: onRequestDelete) {
                 Label(
-                    HomeSessionSwipePolicy.actionTitle,
-                    systemImage: HomeSessionSwipePolicy.systemImage
+                    swipePolicy.actionTitle,
+                    systemImage: swipePolicy.systemImage
                 )
             }
-            .tint(MavioUI.Colors.primary)
+            .tint(swipePolicy.tint)
+            .accessibilityIdentifier("mavio.home.session-delete.\(session.id.uuidString)")
         }
+        .accessibilityAction(
+            named: Text(swipePolicy.actionTitle),
+            onRequestDelete
+        )
     }
 
     @ViewBuilder

@@ -1220,11 +1220,13 @@ final class MavioUITests: XCTestCase {
     }
 
     func testHomeSessionSwipeAndDeletionCopyMatchesApprovedPolicy() {
-        XCTAssertEqual(HomeSessionSwipePolicy.edge, .trailing)
-        XCTAssertTrue(HomeSessionSwipePolicy.allowsFullSwipe)
-        XCTAssertEqual(HomeSessionSwipePolicy.actionTitle, "Delete")
-        XCTAssertEqual(HomeSessionSwipePolicy.systemImage, "trash")
-        XCTAssertEqual(HomeSessionSwipePolicy.tintHex, MavioUI.Colors.primaryHex)
+        let policy = HomeSessionSwipePolicy.approved
+        XCTAssertEqual(policy.edge, .trailing)
+        XCTAssertTrue(policy.allowsFullSwipe)
+        XCTAssertEqual(policy.actionTitle, "Delete")
+        XCTAssertEqual(policy.systemImage, "trash")
+        XCTAssertEqual(policy.tintHex, MavioUI.Colors.primaryHex)
+        XCTAssertEqual(UIColor(policy.tint), UIColor(MavioUI.Colors.primary))
         XCTAssertEqual(MainTabSessionDeletionConfirmation.Copy.title, "Delete this session?")
         XCTAssertEqual(
             MainTabSessionDeletionConfirmation.Copy.message,
@@ -1253,29 +1255,35 @@ final class MavioUITests: XCTestCase {
         XCTAssertTrue(HomeView.shouldShowSessions(sessionCount: 1))
     }
 
-    func testHomeSessionUsesOneNativeSwipeRequestPath() throws {
-        let source = try source(at: "Mavio/App/HomeView.swift")
+    func testHomeSessionListRendersApprovedNativeSwipePolicy() {
+        let list = HomeSessionsList(
+            sessions: [],
+            thumbnailURL: { _ in nil },
+            thumbnailRevision: { _ in 0 },
+            onOpenSession: { _ in },
+            onRequestDeleteSession: { _ in }
+        )
 
-        XCTAssertTrue(source.contains(".swipeActions("))
-        XCTAssertTrue(source.contains("allowsFullSwipe: HomeSessionSwipePolicy.allowsFullSwipe"))
-        XCTAssertTrue(source.contains("Button(action: onRequestDelete)"))
-        XCTAssertTrue(source.contains(".tint(MavioUI.Colors.primary)"))
-        XCTAssertFalse(source.contains("Button(role: .destructive, action: onRequestDelete)"))
+        XCTAssertEqual(list.swipePolicy.edge, .trailing)
+        XCTAssertTrue(list.swipePolicy.allowsFullSwipe)
+        XCTAssertEqual(list.swipePolicy.actionTitle, "Delete")
+        XCTAssertEqual(list.swipePolicy.systemImage, "trash")
+        XCTAssertEqual(UIColor(list.swipePolicy.tint), UIColor(MavioUI.Colors.primary))
     }
 
     @MainActor
-    func testHostedHomeSessionRowTrailingBoundsOpenWithoutRequestingDeletion() async throws {
+    func testHostedHomeSessionRowAndDeleteAccessibilityActionWireRealListCallbacks() async throws {
         let session = makeHomeSession()
         let actions = SessionRowActionProbe()
-        let row = SessionRow(
-            session: session,
-            thumbnailURL: nil,
-            thumbnailRevision: 0,
-            action: { actions.openCount += 1 },
-            onRequestDelete: { actions.deleteRequestCount += 1 }
+        let list = HomeSessionsList(
+            sessions: [session],
+            thumbnailURL: { _ in nil },
+            thumbnailRevision: { _ in 0 },
+            onOpenSession: { _ in actions.openCount += 1 },
+            onRequestDeleteSession: { _ in actions.deleteRequestCount += 1 }
         )
         let host = UIHostingController(
-            rootView: row.frame(width: 342, height: HomeView.Metrics.sessionRowHeight)
+            rootView: list.frame(width: 342, height: HomeView.Metrics.sessionRowHeight)
         )
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 342, height: 70))
         window.rootViewController = host
@@ -1287,11 +1295,23 @@ final class MavioUITests: XCTestCase {
         host.view.layoutIfNeeded()
 
         let point = CGPoint(x: 335, y: 35)
-        XCTAssertNotNil(host.view.hitTest(point, with: nil))
-        row.action()
+        let hit = try XCTUnwrap(host.view.hitTest(point, with: nil))
+        XCTAssertNotNil(ancestor(of: hit, matching: { $0 is UICollectionViewCell }))
+
+        let row = try XCTUnwrap(
+            automationElement(
+                withIdentifier: "mavio.home.session-row.\(session.id.uuidString)",
+                in: host.view
+            )
+        )
+        XCTAssertTrue(row.accessibilityActivate())
         XCTAssertEqual(actions.openCount, 1)
         XCTAssertEqual(actions.deleteRequestCount, 0)
-        row.onRequestDelete()
+
+        let delete = try XCTUnwrap(
+            row.accessibilityCustomActions?.first { $0.name == "Delete" }
+        )
+        XCTAssertTrue(performAccessibilityAction(delete))
         XCTAssertEqual(actions.openCount, 1)
         XCTAssertEqual(actions.deleteRequestCount, 1)
     }
@@ -1544,18 +1564,17 @@ final class MavioUITests: XCTestCase {
     }
 
     @MainActor
-    func testHostedSessionDeletionModalBlocksBackgroundAndWiresActions() async throws {
-        let actions = AccountDeletionModalActionProbe()
-        let layer = SessionDeletionConfirmationLayer(
-            isPresented: true,
-            onConfirm: { actions.confirmCount += 1 },
-            onCancel: { actions.cancelCount += 1 }
-        ) {
-            Button("Background") { actions.backgroundCount += 1 }
-                .accessibilityIdentifier("mavio.session-deletion.background")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        let host = UIHostingController(rootView: layer)
+    func testHostedSessionDeletionModalRendersCopyAndWiresCancelThenDelete() async throws {
+        let identity = UserSessionIdentity(userID: "account", generation: 1)
+        let request = AnalysisSessionDeletionRequest(id: UUID(), identity: identity)
+        let confirmation = MainTabSessionDeletionConfirmation()
+        let actions = SessionDeletionModalActionProbe()
+        confirmation.present(request)
+        let host = UIHostingController(rootView: HostedSessionDeletionConfirmation(
+            confirmation: confirmation,
+            identity: identity,
+            actions: actions
+        ))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -1573,10 +1592,44 @@ final class MavioUITests: XCTestCase {
         _ = backgroundHit.accessibilityActivate()
         XCTAssertEqual(actions.backgroundCount, 0)
 
-        layer.onConfirm()
-        layer.onCancel()
-        XCTAssertEqual(actions.confirmCount, 1)
-        XCTAssertEqual(actions.cancelCount, 1)
+        let title = try XCTUnwrap(automationElement(
+            withIdentifier: "mavio.destructive-confirmation.title",
+            in: host.view
+        ))
+        let message = try XCTUnwrap(automationElement(
+            withIdentifier: "mavio.destructive-confirmation.message",
+            in: host.view
+        ))
+        XCTAssertEqual(
+            title.accessibilityLabel,
+            MainTabSessionDeletionConfirmation.Copy.title
+        )
+        XCTAssertEqual(
+            message.accessibilityLabel,
+            MainTabSessionDeletionConfirmation.Copy.message
+        )
+
+        let cancel = try XCTUnwrap(automationElement(
+            withIdentifier: "mavio.destructive-confirmation.cancel",
+            in: host.view
+        ))
+        XCTAssertTrue(cancel.accessibilityActivate())
+        XCTAssertFalse(confirmation.isPresented)
+        XCTAssertTrue(actions.deletedRequests.isEmpty)
+
+        confirmation.present(request)
+        await Task.yield()
+        host.view.layoutIfNeeded()
+        let confirm = try XCTUnwrap(automationElement(
+            withIdentifier: "mavio.destructive-confirmation.confirm",
+            in: host.view
+        ))
+        XCTAssertEqual(confirm.accessibilityLabel, MainTabSessionDeletionConfirmation.Copy.confirm)
+        XCTAssertTrue(confirm.accessibilityActivate())
+        XCTAssertFalse(confirmation.isPresented)
+        XCTAssertEqual(actions.deletedRequests, [request])
+        XCTAssertTrue(confirm.accessibilityActivate())
+        XCTAssertEqual(actions.deletedRequests, [request])
     }
 
     func testAccountDeletionEligibilityRequiresIdentityAndNoAccountActionsInProgress() {
@@ -1834,6 +1887,47 @@ final class MavioUITests: XCTestCase {
         return false
     }
 
+    private func ancestor(
+        of view: UIView,
+        matching predicate: (UIView) -> Bool
+    ) -> UIView? {
+        var candidate: UIView? = view
+        while let current = candidate {
+            if predicate(current) { return current }
+            candidate = current.superview
+        }
+        return nil
+    }
+
+    private func automationElement(
+        withIdentifier identifier: String,
+        in root: UIView
+    ) -> AnyObject? {
+        var visited: Set<ObjectIdentifier> = []
+
+        func find(_ object: AnyObject) -> AnyObject? {
+            guard visited.insert(ObjectIdentifier(object)).inserted else { return nil }
+            if object.accessibilityIdentifier == identifier { return object }
+
+            if let view = object as? UIView {
+                for child in view.subviews {
+                    if let match = find(child) { return match }
+                }
+            }
+            for child in object.automationElements ?? [] {
+                if let match = find(child as AnyObject) { return match }
+            }
+            return nil
+        }
+
+        return find(root)
+    }
+
+    private func performAccessibilityAction(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard let actionHandler = action.actionHandler else { return false }
+        return actionHandler(action)
+    }
+
     private func source(at relativePath: String) throws -> String {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -1936,6 +2030,35 @@ private final class AccountDeletionModalActionProbe {
 private final class SessionRowActionProbe {
     var openCount = 0
     var deleteRequestCount = 0
+}
+
+@MainActor
+private final class SessionDeletionModalActionProbe {
+    var backgroundCount = 0
+    var deletedRequests: [AnalysisSessionDeletionRequest] = []
+}
+
+@MainActor
+private struct HostedSessionDeletionConfirmation: View {
+    @ObservedObject var confirmation: MainTabSessionDeletionConfirmation
+    let identity: UserSessionIdentity
+    let actions: SessionDeletionModalActionProbe
+
+    var body: some View {
+        SessionDeletionConfirmationLayer(
+            isPresented: confirmation.isPresented,
+            onConfirm: {
+                confirmation.confirm(currentIdentity: identity) {
+                    actions.deletedRequests.append($0)
+                }
+            },
+            onCancel: { confirmation.cancel() }
+        ) {
+            Button("Background") { actions.backgroundCount += 1 }
+                .accessibilityIdentifier("mavio.session-deletion.background")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
 }
 
 private enum MavioUITestFailure: Error {

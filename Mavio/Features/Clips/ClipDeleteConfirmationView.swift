@@ -81,6 +81,7 @@ struct DestructiveConfirmationView: View {
                     alignment: .top
                 )
                 .padding(.top, ClipDeleteConfirmationLayout.titleMessageGap)
+                .accessibilityIdentifier("mavio.destructive-confirmation.message")
 
             Button(role: .destructive, action: onConfirm) {
                 Text(confirmTitle)
@@ -121,6 +122,7 @@ struct DestructiveConfirmationView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("mavio.destructive-confirmation.cancel")
             .padding(
                 .top,
                 ClipDeleteConfirmationLayout.cancelLabelTopGap
@@ -143,6 +145,7 @@ struct DestructiveConfirmationView: View {
                     lineWidth: ClipDeleteConfirmationLayout.cardBorderWidth
                 )
         }
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, onCancel)
         .accessibilityIdentifier("mavio.destructive-confirmation.modal")
