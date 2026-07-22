@@ -1,5 +1,15 @@
 import SwiftUI
 
+enum HomeSessionSwipePolicy {
+    static let edge = HorizontalEdge.trailing
+    static let allowsFullSwipe = true
+    static let actionTitle = "Delete"
+    static let systemImage = "trash"
+    static let tintHex = MavioUI.Colors.primaryHex
+
+    static func isAvailable(for _: AnalysisSessionState) -> Bool { true }
+}
+
 enum HomeSessionStatus {
     static func copy(
         state: AnalysisSessionState,
@@ -70,6 +80,10 @@ struct HomeView: View {
         static func footerTopPadding(hasSessions: Bool) -> CGFloat {
             hasSessions ? footerTopPaddingWithSessions : footerTopPaddingWithoutSessions
         }
+
+        static func sessionsListHeight(sessionCount: Int) -> CGFloat {
+            sessionRowHeight * CGFloat(sessionCount)
+        }
     }
 
     enum Copy {
@@ -94,6 +108,7 @@ struct HomeView: View {
     let onRecord: () -> Void
     let onCredits: () -> Void
     let onOpenSession: (AnalysisSession) -> Void
+    let onRequestDeleteSession: (AnalysisSession) -> Void
 
     @MainActor
     init(
@@ -102,7 +117,8 @@ struct HomeView: View {
         onUpload: @escaping () -> Void = {},
         onRecord: @escaping () -> Void = {},
         onCredits: @escaping () -> Void = {},
-        onOpenSession: @escaping (AnalysisSession) -> Void = { _ in }
+        onOpenSession: @escaping (AnalysisSession) -> Void = { _ in },
+        onRequestDeleteSession: @escaping (AnalysisSession) -> Void = { _ in }
     ) {
         self.init(
             sessionState: AppSessionViewState(),
@@ -111,7 +127,8 @@ struct HomeView: View {
             onUpload: onUpload,
             onRecord: onRecord,
             onCredits: onCredits,
-            onOpenSession: onOpenSession
+            onOpenSession: onOpenSession,
+            onRequestDeleteSession: onRequestDeleteSession
         )
     }
 
@@ -123,7 +140,8 @@ struct HomeView: View {
         onUpload: @escaping () -> Void = {},
         onRecord: @escaping () -> Void = {},
         onCredits: @escaping () -> Void = {},
-        onOpenSession: @escaping (AnalysisSession) -> Void = { _ in }
+        onOpenSession: @escaping (AnalysisSession) -> Void = { _ in },
+        onRequestDeleteSession: @escaping (AnalysisSession) -> Void = { _ in }
     ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
         self.coordinator = coordinator
@@ -132,6 +150,7 @@ struct HomeView: View {
         self.onRecord = onRecord
         self.onCredits = onCredits
         self.onOpenSession = onOpenSession
+        self.onRequestDeleteSession = onRequestDeleteSession
     }
 
     private var sessions: [AnalysisSession] {
@@ -140,6 +159,10 @@ struct HomeView: View {
 
     private var account: CurrentUserPresentation {
         sessionState.accountPresentation(sessions: sessions)
+    }
+
+    static func shouldShowSessions(sessionCount: Int) -> Bool {
+        sessionCount > 0
     }
 
     var body: some View {
@@ -191,7 +214,7 @@ struct HomeView: View {
                         .padding(.horizontal, Metrics.horizontalPadding)
                         .padding(.top, Metrics.buttonSpacing)
 
-                        if !sessions.isEmpty {
+                        if Self.shouldShowSessions(sessionCount: sessions.count) {
                             sessionsSection
                                 .padding(.top, Metrics.sessionsTopPadding)
                         }
@@ -314,16 +337,27 @@ struct HomeView: View {
                 .foregroundStyle(MavioUI.Colors.textPrimary)
                 .padding(.bottom, Metrics.sessionsTitleBottomPadding)
 
-            LazyVStack(spacing: 0) {
+            List {
                 ForEach(sessions) { session in
                     SessionRow(
                         session: session,
                         thumbnailURL: thumbnailURL(for: session),
                         thumbnailRevision: coordinator.thumbnailRevision(for: session.id),
-                        action: { onOpenSession(session) }
+                        action: { onOpenSession(session) },
+                        onRequestDelete: { onRequestDeleteSession(session) }
                     )
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
             }
+            .listStyle(.plain)
+            .scrollDisabled(true)
+            .scrollIndicators(.hidden)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.all, 0, for: .scrollContent)
+            .environment(\.defaultMinListRowHeight, 0)
+            .frame(height: Metrics.sessionsListHeight(sessionCount: sessions.count))
             .background(Color(red: 0.07, green: 0.07, blue: 0.09))
             .clipShape(RoundedRectangle(cornerRadius: Metrics.sessionsListCornerRadius))
         }
@@ -367,11 +401,12 @@ struct HomeView: View {
 
 }
 
-private struct SessionRow: View {
+struct SessionRow: View {
     let session: AnalysisSession
     let thumbnailURL: URL?
     let thumbnailRevision: UInt64
     let action: () -> Void
+    let onRequestDelete: () -> Void
 
     var body: some View {
         Button(action: action) {
@@ -421,11 +456,25 @@ private struct SessionRow: View {
                     .padding(.trailing, HomeView.Metrics.sessionDisclosureInset)
             }
             .padding(HomeView.Metrics.sessionRowPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: HomeView.Metrics.sessionRowHeight)
             // The whole row is the single tap target for this session.
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("mavio.home.session-row.\(session.id.uuidString)")
+        .swipeActions(
+            edge: HomeSessionSwipePolicy.edge,
+            allowsFullSwipe: HomeSessionSwipePolicy.allowsFullSwipe
+        ) {
+            Button(action: onRequestDelete) {
+                Label(
+                    HomeSessionSwipePolicy.actionTitle,
+                    systemImage: HomeSessionSwipePolicy.systemImage
+                )
+            }
+            .tint(MavioUI.Colors.primary)
+        }
     }
 
     @ViewBuilder

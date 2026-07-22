@@ -20,6 +20,7 @@ struct ContentView: View {
     @StateObject private var appleAuthorizationAdapter: AppleAuthorizationAdapter
     @State private var creditsNoticePresentationRequestGeneration: UInt64 = 0
     @StateObject private var accountDeletionConfirmation: MainTabAccountDeletionConfirmation
+    @StateObject private var sessionDeletionConfirmation: MainTabSessionDeletionConfirmation
     private let onRenderedBranchChange: ((Branch) -> Void)?
 
     init(onRenderedBranchChange: ((Branch) -> Void)? = nil) {
@@ -36,6 +37,9 @@ struct ContentView: View {
         _accountDeletionConfirmation = StateObject(
             wrappedValue: MainTabAccountDeletionConfirmation()
         )
+        _sessionDeletionConfirmation = StateObject(
+            wrappedValue: MainTabSessionDeletionConfirmation()
+        )
         self.onRenderedBranchChange = onRenderedBranchChange
     }
 
@@ -51,6 +55,9 @@ struct ContentView: View {
         )
         _accountDeletionConfirmation = StateObject(
             wrappedValue: MainTabAccountDeletionConfirmation()
+        )
+        _sessionDeletionConfirmation = StateObject(
+            wrappedValue: MainTabSessionDeletionConfirmation()
         )
         self.onRenderedBranchChange = onRenderedBranchChange
     }
@@ -70,6 +77,7 @@ struct ContentView: View {
                     MainTabView(
                         sessionState: sessionState,
                         accountDeletionConfirmation: accountDeletionConfirmation,
+                        sessionDeletionConfirmation: sessionDeletionConfirmation,
                         creditsNoticePresentationRequestGeneration:
                             creditsNoticePresentationRequestGeneration
                     )
@@ -78,7 +86,8 @@ struct ContentView: View {
 
             if let toast = sessionState.toast,
                Self.shouldShowExternalOverlays(
-                   isAccountDeletionPresented: accountDeletionConfirmation.isPresented
+                   isAccountDeletionPresented: accountDeletionConfirmation.isPresented,
+                   isSessionDeletionPresented: sessionDeletionConfirmation.isPresented
                ) {
                 MavioToastOverlay(text: toast.text, style: toast.style)
                     .transition(.opacity)
@@ -88,7 +97,8 @@ struct ContentView: View {
         .animation(.easeInOut(duration: MavioToastMotion.fadeDuration), value: sessionState.toast)
         .overlay {
             if Self.shouldShowExternalOverlays(
-                isAccountDeletionPresented: accountDeletionConfirmation.isPresented
+                isAccountDeletionPresented: accountDeletionConfirmation.isPresented,
+                isSessionDeletionPresented: sessionDeletionConfirmation.isPresented
             ) {
                 CreditsNoticeBannerHost(
                     coordinator: sessionState.creditsNoticeCoordinator,
@@ -103,6 +113,7 @@ struct ContentView: View {
                 Self.noticeSceneActivity(scenePhase, branch: branch)
             )
             updateAccountDeletionNoticeBlocker()
+            updateSessionDeletionNoticeBlocker()
         }
         .onChange(of: scenePhase) { _, phase in
             sessionState.creditsNoticeCoordinator.setSceneActivity(
@@ -112,23 +123,34 @@ struct ContentView: View {
         .onChange(of: branch) { _, newBranch in
             if newBranch != .networkWiring {
                 accountDeletionConfirmation.cancel()
+                sessionDeletionConfirmation.cancel()
             }
             onRenderedBranchChange?(newBranch)
             sessionState.creditsNoticeCoordinator.setSceneActivity(
                 Self.noticeSceneActivity(scenePhase, branch: newBranch)
             )
             updateAccountDeletionNoticeBlocker()
+            updateSessionDeletionNoticeBlocker()
         }
         .onChange(of: accountDeletionConfirmation.isPresented) { _, _ in
             updateAccountDeletionNoticeBlocker()
         }
+        .onChange(of: sessionDeletionConfirmation.isPresented) { _, _ in
+            updateSessionDeletionNoticeBlocker()
+        }
         .onChange(of: sessionState.currentIdentity) { _, identity in
             accountDeletionConfirmation.identityDidChange(to: identity)
+            sessionDeletionConfirmation.identityDidChange(to: identity)
         }
         .onDisappear {
             accountDeletionConfirmation.cancel()
+            sessionDeletionConfirmation.cancel()
             sessionState.creditsNoticeCoordinator.setBlocker(
                 .accountDeletionConfirmation,
+                isBlocked: false
+            )
+            sessionState.creditsNoticeCoordinator.setBlocker(
+                .sessionDeletionConfirmation,
                 isBlocked: false
             )
         }
@@ -240,14 +262,24 @@ struct ContentView: View {
         }
     }
 
-    static func shouldShowExternalOverlays(isAccountDeletionPresented: Bool) -> Bool {
-        !isAccountDeletionPresented
+    static func shouldShowExternalOverlays(
+        isAccountDeletionPresented: Bool,
+        isSessionDeletionPresented: Bool = false
+    ) -> Bool {
+        !isAccountDeletionPresented && !isSessionDeletionPresented
     }
 
     private func updateAccountDeletionNoticeBlocker() {
         sessionState.creditsNoticeCoordinator.setBlocker(
             .accountDeletionConfirmation,
             isBlocked: accountDeletionConfirmation.isPresented
+        )
+    }
+
+    private func updateSessionDeletionNoticeBlocker() {
+        sessionState.creditsNoticeCoordinator.setBlocker(
+            .sessionDeletionConfirmation,
+            isBlocked: sessionDeletionConfirmation.isPresented
         )
     }
 }
