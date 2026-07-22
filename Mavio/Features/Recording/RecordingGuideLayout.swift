@@ -127,8 +127,8 @@ enum RecordingGuideLayout {
     static let guidelineDescriptionLineHeight = RecordingDesign.Typography.bodyLineHeight
     static let guidelineDescriptionFontWeight = RecordingGuideFontWeight.regular
     static let guidelineDescriptionOpacity = RecordingDesign.Color.secondaryTextOpacity
-    static let heightDescriptionWidth: CGFloat = 377
-    static let zoomDescriptionWidth: CGFloat = 378
+    static let heightDescriptionWidth: CGFloat = 419
+    static let zoomDescriptionWidth: CGFloat = 441
     static let guidelineDescriptionMaximumLines = 2
 
     static let reminderCardSize = RecordingDesign.Size.reminderCard

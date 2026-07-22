@@ -109,9 +109,9 @@ struct FullScreenPlaybackView: View {
             Spacer(minLength: 0)
 
             Text(metadata)
-                .font(MavioUI.Typography.inter(isOriginal ? 11 : 13))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                 .foregroundStyle(ClipsPalette.secondary)
-                .frame(height: isOriginal ? 14 : 16)
+                .frame(height: 15)
                 .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 8)

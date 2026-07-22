@@ -44,12 +44,12 @@ struct VerificationCodeView: View {
                             )
 
                         Text(Copy.title)
-                            .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.title))
+                            .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.largeTitle))
                             .foregroundStyle(MavioUI.Colors.primary)
                             .padding(.top, Metrics.titleTopPadding)
 
                         Text(Copy.subtitle)
-                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                             .foregroundStyle(MavioUI.Colors.textPrimaryMuted)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, Metrics.subtitleTopPadding)
@@ -145,7 +145,7 @@ struct VerificationCodeInput: View {
             HStack(spacing: 0) {
                 ForEach(0..<VerificationCodeView.Metrics.codeBoxCount, id: \.self) { index in
                     Text(digit(at: index))
-                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.title))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.largeTitle))
                         .foregroundStyle(MavioUI.Colors.textPrimary)
                         .frame(
                             width: VerificationCodeView.Metrics.codeBoxWidth,

@@ -1202,11 +1202,11 @@ struct ProfileView: View {
 
             VStack(alignment: .leading, spacing: Metrics.headerTextVerticalSpacing) {
                 Text(account.username)
-                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.body, weight: .medium))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.title, weight: .medium))
                     .foregroundStyle(MavioUI.Colors.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .frame(height: 19)
+                    .frame(height: 24)
 
                 HStack(spacing: Metrics.betaIconTextSpacing) {
                     Image(MavioUI.Assets.iconBetaMember)
@@ -1215,7 +1215,7 @@ struct ProfileView: View {
                         .frame(width: Metrics.betaIconSize, height: Metrics.betaIconSize)
 
                     Text(Copy.betaMember)
-                        .font(MavioUI.Typography.inter(10))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                         .foregroundStyle(Color(red: 216 / 255, green: 255 / 255, blue: 61 / 255))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
@@ -1255,7 +1255,7 @@ struct ProfileView: View {
                 .frame(height: 22)
 
             Text(label)
-                .font(MavioUI.Typography.inter(11))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                 .foregroundStyle(MavioUI.Colors.textSecondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -1291,7 +1291,7 @@ struct ProfileView: View {
         HStack(spacing: 0) {
             Text(Copy.creditsTitle)
                 .font(MavioUI.Typography.inter(
-                    MavioUI.Typography.Size.caption,
+                    MavioUI.Typography.Size.subheadline,
                     weight: .medium
                 ))
                 .foregroundStyle(MavioUI.Colors.textSecondary)
@@ -1379,19 +1379,19 @@ struct ProfileView: View {
                         .frame(width: Metrics.inviteIconSize, height: Metrics.inviteIconSize)
 
                     Text(Copy.inviteLabel)
-                        .font(MavioUI.Typography.inter(11, weight: .medium))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption, weight: .medium))
                         .foregroundStyle(MavioUI.Colors.textSecondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .frame(height: 13)
+                        .frame(height: 14)
                 }
 
                 Text(account.inviteCode)
-                    .font(MavioUI.Typography.sansation(16, weight: .bold))
+                    .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.headline, weight: .bold))
                     .foregroundStyle(MavioUI.Colors.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .frame(height: 18)
+                    .frame(height: 20)
                     .padding(.top, Metrics.inviteCodeTopPadding)
             }
             .padding(.leading, Metrics.creditsHorizontalContentPadding)
@@ -1412,7 +1412,6 @@ struct ProfileView: View {
                             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption, weight: .semibold))
                             .foregroundStyle(MavioUI.Colors.buttonText)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
                             .frame(height: 15)
                     }
                     .frame(width: Metrics.inviteButtonWidth, height: Metrics.inviteButtonHeight)
@@ -1450,7 +1449,6 @@ struct ProfileView: View {
                     .font(MavioUI.Typography.inter(24, weight: .semibold))
                     .foregroundStyle(MavioUI.Colors.buttonText)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
             .frame(width: Metrics.avatarInnerSize, height: Metrics.avatarInnerSize)
             .clipShape(Circle())
@@ -1465,7 +1463,7 @@ struct ProfileView: View {
 
     private var creditsDescription: some View {
         Text(creditsDescriptionText)
-            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
             .foregroundStyle(MavioUI.Colors.textSecondary)
             .lineSpacing(Metrics.creditsDescriptionLineSpacing)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1487,6 +1485,7 @@ struct ProfileView: View {
                         iconName: MavioUI.Assets.iconRecordingTips,
                         title: Copy.recordingTips
                     )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -1528,7 +1527,6 @@ struct ProfileView: View {
                     .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                     .foregroundStyle(Color(red: 0.29, green: 0.29, blue: 0.34))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
                     .frame(height: 16)
             }
             .frame(maxWidth: .infinity)
@@ -1622,11 +1620,11 @@ private struct ProfileSettingsRow: View {
             }
 
             Text(title)
-                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                 .foregroundStyle(MavioUI.Colors.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .frame(height: 16)
+                .frame(height: 17)
 
             Spacer(minLength: 0)
 

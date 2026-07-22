@@ -151,10 +151,10 @@ final class CreditsViewTests: XCTestCase {
         XCTAssertEqual(CreditsView.Metrics.horizontalInset, 24)
         XCTAssertEqual(CreditsView.Metrics.letterSpacing, 0)
         XCTAssertEqual(CreditsView.Metrics.summaryTop, 16)
-        XCTAssertEqual(CreditsView.Metrics.summaryTitleHeight, 15)
+        XCTAssertEqual(CreditsView.Metrics.summaryTitleHeight, 17)
         XCTAssertEqual(
             CreditsView.Metrics.summaryFont,
-            .init(role: .interMedium, size: 12)
+            .init(role: .interMedium, size: 14)
         )
         XCTAssertEqual(CreditsView.Metrics.balanceTop, 12)
         XCTAssertEqual(CreditsView.Metrics.balanceRowHeight, 40)
@@ -165,10 +165,10 @@ final class CreditsViewTests: XCTestCase {
             .init(role: .sansationBold, size: 36)
         )
         XCTAssertEqual(CreditsView.Metrics.descriptionTop, 12)
-        XCTAssertEqual(CreditsView.Metrics.descriptionLineHeight, 16)
+        XCTAssertEqual(CreditsView.Metrics.descriptionLineHeight, 17)
         XCTAssertEqual(
             CreditsView.Metrics.descriptionFont,
-            .init(role: .interRegular, size: 12)
+            .init(role: .interRegular, size: 13)
         )
         XCTAssertEqual(CreditsView.Metrics.cardTop, 16)
         XCTAssertEqual(CreditsView.Metrics.cardHeight, 208)

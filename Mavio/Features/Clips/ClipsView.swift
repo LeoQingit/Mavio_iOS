@@ -344,6 +344,7 @@ struct ClipsView: View {
                         .scaledToFit()
                         .frame(width: ClipsMetrics.backIconSize, height: ClipsMetrics.backIconSize)
                         .frame(width: ClipsMetrics.backButtonSize, height: ClipsMetrics.backButtonSize)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 12)
@@ -386,7 +387,7 @@ struct ClipsView: View {
                     ClipsTimeDivider()
                     Text("-\(reviewReduction(session))% review time")
                 }
-                .font(MavioUI.Typography.inter(11))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                 .foregroundStyle(ClipsPalette.secondary)
                 .frame(height: 14)
             }

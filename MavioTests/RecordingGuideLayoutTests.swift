@@ -200,10 +200,10 @@ final class RecordingGuideLayoutTests: XCTestCase {
         XCTAssertEqual(image, CGRect(x: 256, y: 84.5, width: 300, height: 200))
         XCTAssertEqual(image.midX, viewport.size.width / 2)
         XCTAssertEqual(image.midY, viewport.size.height / 2 - 3)
-        XCTAssertEqual(caption, CGRect(x: 256, y: 308.5, width: 300, height: 15))
+        XCTAssertEqual(caption, CGRect(x: 256, y: 308.5, width: 300, height: 17))
         XCTAssertEqual(caption.minY - image.maxY, 24)
-        XCTAssertEqual(RecordingGuideLayout.tripodCaptionFontSize, 12)
-        XCTAssertEqual(RecordingGuideLayout.tripodCaptionLineHeight, 15)
+        XCTAssertEqual(RecordingGuideLayout.tripodCaptionFontSize, 14)
+        XCTAssertEqual(RecordingGuideLayout.tripodCaptionLineHeight, 17)
         XCTAssertEqual(RecordingGuideLayout.tripodCaptionFontWeight, .regular)
         XCTAssertEqual(RecordingGuideLayout.tripodCaptionOpacity, 0.8)
     }
@@ -231,11 +231,11 @@ final class RecordingGuideLayoutTests: XCTestCase {
         XCTAssertTrue(zip(labels, frames).allSatisfy { label, image in
             label.minY - image.maxY == 12 && label.height == 16
         })
-        XCTAssertEqual(RecordingGuideLayout.guidelineLabelFontSize, 12)
+        XCTAssertEqual(RecordingGuideLayout.guidelineLabelFontSize, 14)
         XCTAssertEqual(RecordingGuideLayout.guidelineLabelLineHeight, 16)
         XCTAssertEqual(RecordingGuideLayout.guidelineLabelFontWeight, .medium)
-        XCTAssertEqual(RecordingGuideLayout.guidelineDescriptionFontSize, 12)
-        XCTAssertEqual(RecordingGuideLayout.guidelineDescriptionLineHeight, 15)
+        XCTAssertEqual(RecordingGuideLayout.guidelineDescriptionFontSize, 14)
+        XCTAssertEqual(RecordingGuideLayout.guidelineDescriptionLineHeight, 17)
         XCTAssertEqual(RecordingGuideLayout.guidelineDescriptionFontWeight, .regular)
         XCTAssertEqual(RecordingGuideLayout.guidelineDescriptionOpacity, 0.8)
 
@@ -263,13 +263,13 @@ final class RecordingGuideLayoutTests: XCTestCase {
         let heightDescription = RecordingGuideLayout.guidelineDescriptionFrame(for: .height, in: viewport)
         XCTAssertEqual(
             heightDescription,
-            CGRect(x: 217.5, y: 290.6666666666667, width: 377, height: 30)
+            CGRect(x: 196.5, y: 290.6666666666667, width: 419, height: 34)
         )
         XCTAssertEqual(heightDescription.minY - labels[0].maxY, 23)
         let zoomDescription = RecordingGuideLayout.guidelineDescriptionFrame(for: .zoom, in: viewport)
         XCTAssertEqual(
             zoomDescription,
-            CGRect(x: 217, y: 290.6666666666667, width: 378, height: 30)
+            CGRect(x: 185.5, y: 290.6666666666667, width: 441, height: 34)
         )
     }
 
@@ -451,7 +451,7 @@ final class RecordingGuideLayoutTests: XCTestCase {
         XCTAssertEqual(icons[2].midY - icons[1].midY, 62)
         XCTAssertEqual(card.maxY - icons[2].maxY, 27)
         XCTAssertEqual(texts.map(\.midY), icons.map(\.midY))
-        XCTAssertTrue(texts.allSatisfy { $0.width == 248 && $0.height == 30 })
+        XCTAssertTrue(texts.allSatisfy { $0.width == 248 && $0.height == 34 })
         XCTAssertEqual(
             RecordingGuidelineSpec.reminderAssetNames,
             [
@@ -465,8 +465,8 @@ final class RecordingGuideLayoutTests: XCTestCase {
     @MainActor
     func testFixedBodyRendererFitsEveryApprovedCopyBlockInTwoExactLines() throws {
         let cases: [(text: String, width: CGFloat, alignment: NSTextAlignment)] = [
-            (RecordingGuideCopy.heightDescription, 377, .center),
-            (RecordingGuideCopy.zoomDescription, 378, .center)
+            (RecordingGuideCopy.heightDescription, 419, .center),
+            (RecordingGuideCopy.zoomDescription, 441, .center)
         ] + RecordingGuideCopy.reminders.map { ($0, 248, .left) }
 
         for textCase in cases {
@@ -479,7 +479,11 @@ final class RecordingGuideLayoutTests: XCTestCase {
             XCTAssertEqual(label.numberOfLines, 2)
             XCTAssertEqual(label.lineBreakMode, .byClipping)
             XCTAssertFalse(label.adjustsFontForContentSizeCategory)
-            XCTAssertEqual(label.renderedLines.count, 2)
+            XCTAssertEqual(
+                label.renderedLines.count,
+                2,
+                "Approved copy must fit two lines: \(textCase.text)"
+            )
             XCTAssertEqual(
                 label.renderedLines.map(\.string).joined(separator: " "),
                 textCase.text
@@ -498,9 +502,9 @@ final class RecordingGuideLayoutTests: XCTestCase {
                 )
                 let inkBounds = RecordingGuideFixedLineText.inkBounds(for: attributedLine)
 
-                XCTAssertEqual(font.pointSize, 12)
-                XCTAssertEqual(paragraph.minimumLineHeight, 15)
-                XCTAssertEqual(paragraph.maximumLineHeight, 15)
+                XCTAssertEqual(font.pointSize, 14)
+                XCTAssertEqual(paragraph.minimumLineHeight, 17)
+                XCTAssertEqual(paragraph.maximumLineHeight, 17)
                 XCTAssertEqual(paragraph.alignment, textCase.alignment)
                 XCTAssertLessThanOrEqual(
                     inkBounds.width,

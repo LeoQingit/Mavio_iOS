@@ -112,7 +112,7 @@ struct AnalysisStageList: View {
                         }
 
                         Text(row.title)
-                            .font(MavioUI.Typography.inter(13))
+                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                             .foregroundStyle(
                                 state == .inactive
                                     ? MavioUI.Colors.textSecondary

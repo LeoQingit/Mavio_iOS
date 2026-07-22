@@ -99,8 +99,8 @@ final class RecordingProjectConfigurationTests: XCTestCase {
         XCTAssertEqual(RecordingDesign.Typography.titleLineHeight, 19)
         XCTAssertEqual(RecordingDesign.Typography.skipSize, 14)
         XCTAssertEqual(RecordingDesign.Typography.skipLineHeight, 17)
-        XCTAssertEqual(RecordingDesign.Typography.bodySize, 12)
-        XCTAssertEqual(RecordingDesign.Typography.bodyLineHeight, 15)
+        XCTAssertEqual(RecordingDesign.Typography.bodySize, 14)
+        XCTAssertEqual(RecordingDesign.Typography.bodyLineHeight, 17)
         XCTAssertEqual(RecordingDesign.Typography.labelLineHeight, 16)
 
         XCTAssertEqual(RecordingDesign.Size.navigationControlDiameter, 56)

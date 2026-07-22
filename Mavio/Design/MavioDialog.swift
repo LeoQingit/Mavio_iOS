@@ -168,6 +168,7 @@ struct MavioDialogView: View {
                     .foregroundStyle(MavioDialogLayout.primaryLabel)
                     .frame(height: MavioDialogLayout.primaryLabelHeight)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(

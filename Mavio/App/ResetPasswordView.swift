@@ -34,12 +34,12 @@ struct ResetPasswordView: View {
                             )
 
                         Text(Copy.title)
-                            .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.title))
+                            .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.largeTitle))
                             .foregroundStyle(MavioUI.Colors.primary)
                             .padding(.top, VerificationCodeView.Metrics.titleTopPadding)
 
                         Text(Copy.subtitle)
-                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                             .foregroundStyle(MavioUI.Colors.textPrimaryMuted)
                             .padding(.top, VerificationCodeView.Metrics.subtitleTopPadding)
 

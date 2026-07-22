@@ -43,14 +43,14 @@ struct ForgotPasswordView: View {
                         .padding(.leading, Metrics.backButtonLeading)
 
                     Text(Copy.title)
-                        .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.title))
+                        .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.largeTitle))
                         .foregroundStyle(MavioUI.Colors.primary)
                         .frame(height: Metrics.titleHeight, alignment: .leading)
                         .padding(.top, Metrics.titleTopPadding)
                         .padding(.horizontal, Metrics.titleHorizontalPadding)
 
                     Text(Copy.subtitle)
-                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                         .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
                         .frame(height: Metrics.subtitleHeight, alignment: .leading)
                         .padding(.top, Metrics.subtitleTopPadding)

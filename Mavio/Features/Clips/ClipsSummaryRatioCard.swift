@@ -93,7 +93,7 @@ struct ClipsSummaryRatioCard: View {
                 SummaryRatioLegendItem(
                     color: ClipsSummaryMetrics.inactive,
                     value: ClipsSummaryFormatting.compact(snapshot.deadSeconds),
-                    title: "Dead time"
+                    title: "Waiting / dead time"
                 )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -222,13 +222,13 @@ private struct SummaryRatioRing: View {
                         .frame(height: ClipsSummaryMetrics.ratioPercentValueLineHeight)
 
                     Text("%")
-                        .font(MavioUI.Typography.inter(12))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                         .foregroundStyle(ClipsSummaryMetrics.secondaryText)
                         .frame(height: ClipsSummaryMetrics.ratioPercentSymbolLineHeight)
                 }
 
                 Text("ACTIVE PLAY")
-                    .font(MavioUI.Typography.inter(9))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.overline))
                     .foregroundStyle(ClipsSummaryMetrics.secondaryText)
                     .frame(height: ClipsSummaryMetrics.ratioPercentCaptionLineHeight)
                     .padding(.top, ClipsSummaryMetrics.ratioPercentCaptionTopGap)
@@ -266,7 +266,7 @@ private struct SummaryRatioLegendItem: View {
                     .frame(height: ClipsSummaryMetrics.ratioLegendValueLineHeight)
 
                 Text(title)
-                    .font(MavioUI.Typography.inter(11))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                     .foregroundStyle(ClipsSummaryMetrics.secondaryText)
                     .frame(height: ClipsSummaryMetrics.ratioLegendDescriptionLineHeight)
                     .padding(.top, ClipsSummaryMetrics.ratioLegendDescriptionTopGap)
@@ -356,7 +356,7 @@ private extension ClipsSummaryMetrics {
     static let progressTrackHeight: CGFloat = 9
     static let progressTrackCornerRadius: CGFloat = 4
     static let progressLabelTopGap: CGFloat = 6
-    static let progressLabelFontSize: CGFloat = 10
+    static let progressLabelFontSize: CGFloat = 12
     static let progressLabelLineHeight: CGFloat = 12
 
     static let reviewButtonTopInset: CGFloat = 318

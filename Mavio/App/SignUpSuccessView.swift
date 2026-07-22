@@ -60,7 +60,7 @@ struct SignUpSuccessView: View {
         static let verify = "Verify"
     }
 
-    @State private var isEmailOptInSelected = false
+    @State private var isEmailOptInSelected = true
     @State private var isReferralModalPresented = false
     @State private var referralCode = ""
     var onGetStarted: () -> Void = {}
@@ -138,7 +138,7 @@ struct SignUpSuccessView: View {
                 .padding(.top, Metrics.titleTopPadding)
 
             Text(Copy.subtitle)
-                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                 .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
                 .lineSpacing(Metrics.subtitleLineSpacing)
                 .multilineTextAlignment(.leading)
@@ -208,7 +208,7 @@ struct SignUpSuccessView: View {
             .buttonStyle(.plain)
 
             Text(Copy.emailOptIn)
-                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
                 .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
                 .lineSpacing(Metrics.emailOptInLineSpacing)
                 .multilineTextAlignment(.leading)
@@ -259,7 +259,7 @@ private struct ReferralCodeModal: View {
             header
 
             Text(SignUpSuccessView.Copy.referralModalSubtitle)
-                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                 .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
                 .lineSpacing(SignUpSuccessView.Metrics.referralModalSubtitleLineSpacing)
                 .multilineTextAlignment(.leading)

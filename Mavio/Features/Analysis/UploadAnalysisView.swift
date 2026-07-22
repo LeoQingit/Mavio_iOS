@@ -180,6 +180,7 @@ struct UploadAnalysisView: View {
                         .scaledToFit()
                         .frame(width: Metrics.backIconSize, height: Metrics.backIconSize)
                         .frame(width: Metrics.backButtonSize, height: Metrics.backButtonSize)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, Metrics.backVisualLeading - (Metrics.backButtonSize - Metrics.backIconSize) / 2)
@@ -199,7 +200,7 @@ struct UploadAnalysisView: View {
                 .minimumScaleFactor(0.7)
 
             Text(title)
-                .font(MavioUI.Typography.inter(12))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                 .foregroundStyle(MavioUI.Colors.textSecondary)
         }
         .frame(maxWidth: .infinity)

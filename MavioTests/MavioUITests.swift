@@ -144,13 +144,17 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioUI.Typography.FontName.interBold, "Inter-Regular_Bold")
         XCTAssertEqual(MavioUI.Typography.FontName.sansation, "Sansation")
         XCTAssertEqual(MavioUI.Typography.Size.display, 26)
-        XCTAssertEqual(MavioUI.Typography.Size.title, 24)
+        XCTAssertEqual(MavioUI.Typography.Size.largeTitle, 24)
+        XCTAssertEqual(MavioUI.Typography.Size.title, 20)
+        XCTAssertEqual(MavioUI.Typography.Size.headline, 18)
         XCTAssertEqual(MavioUI.Typography.Size.body, 16)
         XCTAssertEqual(MavioUI.Typography.Size.callout, 15)
         XCTAssertEqual(MavioUI.Typography.Size.subheadline, 14)
         XCTAssertEqual(MavioUI.Typography.Size.footnote, 13)
         XCTAssertEqual(MavioUI.Typography.Size.caption, 12)
-        XCTAssertEqual(MavioUI.Typography.Size.captionSmall, 11)
+        XCTAssertEqual(MavioUI.Typography.Size.overline, 11)
+        XCTAssertEqual(MavioUI.Typography.Size.micro, 10)
+        XCTAssertEqual(MavioUI.Typography.Size.nano, 9)
     }
 
     func testInterTypographyUsesPostScriptFontNames() {
@@ -229,7 +233,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(MavioToastLayout.iconSize, 16)
         XCTAssertEqual(MavioToastLayout.horizontalPadding, 12)
         XCTAssertEqual(MavioToastLayout.iconTextSpacing, 4)
-        XCTAssertEqual(MavioToastLayout.fontSize, 12)
+        XCTAssertEqual(MavioToastLayout.fontSize, 14)
         XCTAssertEqual(MavioToastLayout.lineHeight, 16)
         XCTAssertEqual(MavioToastLayout.width(for: 100), 144)
     }
@@ -598,6 +602,69 @@ final class MavioUITests: XCTestCase {
                     "\(path) must wire its 20-point back-icon metric to the image frame"
                 )
             }
+        }
+    }
+
+    // Regression guard for the "tap area only covered the text/icon" bug: every control
+    // fixed there must carry a .contentShape immediately after the frame that defines its
+    // visible bounds, so the whole button — not just its label — receives touches.
+    func testInteractiveControlsExtendHitAreaToVisualBounds() throws {
+        func compactSource(at path: String) throws -> String {
+            try source(at: path)
+                .components(separatedBy: .whitespacesAndNewlines)
+                .joined()
+        }
+
+        let hitAreaContracts: [(path: String, fragment: String, label: String)] = [
+            // Solid pill buttons: fill frame -> contentShape (previously only the text tapped).
+            ("Mavio/Design/MavioDialog.swift",
+             ".frame(maxWidth:.infinity,maxHeight:.infinity).contentShape(Rectangle())",
+             "dialog primary button"),
+            ("Mavio/Features/Clips/ClipDeleteConfirmationView.swift",
+             ".frame(maxWidth:.infinity,maxHeight:.infinity).contentShape(Rectangle())",
+             "delete confirmation button"),
+            ("Mavio/Features/Clips/ClipStopConfirmationView.swift",
+             ".frame(maxWidth:.infinity,maxHeight:.infinity).contentShape(Rectangle())",
+             "stop confirmation continue button"),
+            ("Mavio/Features/Analysis/VideoPickerView.swift",
+             ".frame(maxWidth:.infinity,maxHeight:.infinity).contentShape(Rectangle())",
+             "upload button"),
+            // Icon buttons: enlarged hit frame -> contentShape (previously only the glyph tapped).
+            ("Mavio/Features/Clips/ClipsView.swift",
+             ".frame(width:ClipsMetrics.backButtonSize,height:ClipsMetrics.backButtonSize).contentShape(Rectangle())",
+             "clips back button"),
+            ("Mavio/Features/Analysis/VideoPickerView.swift",
+             ".frame(width:Metrics.backButtonSize,height:Metrics.backButtonSize).contentShape(Rectangle())",
+             "video picker back button"),
+            ("Mavio/Features/Analysis/UploadAnalysisView.swift",
+             ".frame(width:Metrics.backButtonSize,height:Metrics.backButtonSize).contentShape(Rectangle())",
+             "upload analysis back button"),
+            ("Mavio/Features/Credits/CreditsView.swift",
+             ".frame(width:Metrics.backHitSize,height:Metrics.backHitSize).contentShape(Rectangle())",
+             "credits back button"),
+            ("Mavio/Features/Clips/ClipsTaskCardView.swift",
+             ".frame(width:ClipsTaskFeedbackLayout.closeHitSize,height:ClipsTaskFeedbackLayout.closeHitSize).contentShape(Rectangle())",
+             "task card close button"),
+            ("Mavio/Features/Clips/ClipsTaskCardView.swift",
+             ".frame(width:ClipsTaskFeedbackLayout.retryHitSize,height:ClipsTaskFeedbackLayout.retryHitSize).contentShape(Rectangle())",
+             "task card retry button"),
+            // Text-link / row controls that reserved a larger target than their label.
+            ("Mavio/Features/Clips/ClipsPlayerViews.swift",
+             ".frame(width:44,height:44,alignment:.trailing).contentShape(Rectangle())",
+             "playback speed control"),
+            ("Mavio/App/MainTabView.swift",
+             "title:Copy.recordingTips).contentShape(Rectangle())",
+             "recording tips settings row"),
+            ("Mavio/App/LoginView.swift",
+             ".frame(height:Metrics.forgotPasswordHeight).contentShape(Rectangle())",
+             "forgot password link"),
+        ]
+
+        for contract in hitAreaContracts {
+            XCTAssertTrue(
+                try compactSource(at: contract.path).contains(contract.fragment),
+                "\(contract.label) (\(contract.path)) must extend its hit area to the visible control via contentShape"
+            )
         }
     }
 

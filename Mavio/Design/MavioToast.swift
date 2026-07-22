@@ -85,7 +85,7 @@ enum MavioToastLayout {
     static let iconSize: CGFloat = 16
     static let horizontalPadding: CGFloat = 12
     static let iconTextSpacing: CGFloat = 4
-    static let fontSize: CGFloat = 12
+    static let fontSize: CGFloat = 14
     static let lineHeight: CGFloat = 16
     static let screenBottomSpacing: CGFloat = 34
     static let taskCardSpacing: CGFloat = 8

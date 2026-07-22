@@ -168,7 +168,7 @@ private struct SummaryStatCard: View {
                     .padding(.top, ClipsSummaryMetrics.statsLabelToValueGap)
 
                 Text(description)
-                    .font(MavioUI.Typography.inter(12))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
                     .foregroundStyle(ClipsSummaryMetrics.primaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(ClipsSummaryMetrics.minimumTextScale)

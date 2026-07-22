@@ -59,7 +59,7 @@ struct SignUpView: View {
                         .padding(.leading, Metrics.backButtonLeading)
 
                     Text(Copy.title)
-                        .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.title))
+                        .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.largeTitle))
                         .foregroundStyle(MavioUI.Colors.primary)
                         .frame(height: Metrics.titleHeight, alignment: .leading)
                         .padding(.top, Metrics.titleTopPadding)
@@ -91,7 +91,7 @@ struct SignUpView: View {
                     .padding(.horizontal, Metrics.fieldHorizontalPadding)
 
                     Text(privacyText)
-                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.captionSmall))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.overline))
                         .lineSpacing(Metrics.privacyLineSpacing)
                         .frame(maxWidth: .infinity, minHeight: Metrics.privacyHeight, alignment: .topLeading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -149,7 +149,7 @@ struct SignUpView: View {
     private var privacyText: AttributedString {
         var text = AttributedString(Copy.privacy)
         text.foregroundColor = MavioUI.Colors.textSecondary
-        text.font = MavioUI.Typography.inter(MavioUI.Typography.Size.captionSmall)
+        text.font = MavioUI.Typography.inter(MavioUI.Typography.Size.caption)
 
         let highlight = Color(red: 0.85, green: 1, blue: 0.24)
         for linkText in [Copy.terms, Copy.privacyPolicy] {

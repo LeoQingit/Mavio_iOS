@@ -123,14 +123,14 @@ struct ClipsSegmentedControl: View {
                 .animation(.easeInOut(duration: 0.2), value: selectedIndex)
 
             Text("Clips")
-                .font(MavioUI.Typography.inter(13, weight: .semibold))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline, weight: .semibold))
                 .foregroundStyle(selectedIndex == 0 ? ClipsPalette.background : ClipsPalette.secondary)
                 .frame(width: 96, height: 16)
                 .position(x: 50, y: 18)
                 .animation(.easeInOut(duration: 0.2), value: selectedIndex)
 
             Text("Summary")
-                .font(MavioUI.Typography.inter(13, weight: .semibold))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline, weight: .semibold))
                 .foregroundStyle(selectedIndex == 1 ? ClipsPalette.background : ClipsPalette.secondary)
                 .frame(width: 96, height: 16)
                 .position(x: 148, y: 18)
@@ -465,9 +465,10 @@ struct PlaybackSpeedMenu: View {
             ForEach([0.5, 0.75, 1.0], id: \.self) { rate in
                 Button { model.setPlaybackRate(Float(rate)) } label: {
                     Text(playbackRateText(Float(rate)))
-                        .font(MavioUI.Typography.inter(12))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
                         .foregroundStyle(ClipsPalette.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .frame(height: 27)
@@ -566,11 +567,10 @@ struct MainClipPlayerCard: View {
                     Text(rateText(model.mainPlayer.playbackRate))
                         .font(MavioUI.Typography.inter(16))
                         .foregroundStyle(ClipsPalette.secondary)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .frame(height: 19)
+                        .frame(width: 44, height: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .frame(width: 44, height: 44)
                 .anchorPreference(key: ClipsOverlayAnchorKey.self, value: .bounds) {
                     ClipsOverlayAnchors(speedControl: $0)
                 }
@@ -666,7 +666,7 @@ struct SelectionSummaryCard: View {
                     .scaledToFit()
                     .frame(width: 12, height: 12)
                 Text("\(selected.count) selected")
-                    .font(MavioUI.Typography.inter(12))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote))
                     .foregroundStyle(ClipsPalette.secondary)
                     .frame(height: 16)
                 Spacer()
@@ -722,7 +722,7 @@ struct SelectionSummaryCard: View {
                                 .frame(height: 17)
                             Spacer()
                             Text("\(ClipsFormatting.timestamp(clip.sourceRange.cmTimeRange.start))-\(ClipsFormatting.timestamp(clip.sourceRange.cmTimeRange.end))")
-                                .font(MavioUI.Typography.inter(11))
+                                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                                 .foregroundStyle(ClipsPalette.secondary)
                                 .frame(height: 14)
                                 .minimumScaleFactor(0.75)

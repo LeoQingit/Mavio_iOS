@@ -93,6 +93,7 @@ struct DestructiveConfirmationView: View {
                     .foregroundStyle(ClipDeleteConfirmationLayout.deleteLabel)
                     .frame(height: ClipDeleteConfirmationLayout.deleteLabelHeight)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("mavio.destructive-confirmation.confirm")

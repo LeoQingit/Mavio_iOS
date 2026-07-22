@@ -84,6 +84,7 @@ struct AllClipsToolbar: View {
                         height: 22,
                         alignment: .leading
                     )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -97,7 +98,7 @@ struct AllClipsToolbar: View {
                         .frame(width: Metrics.cancelIconSize, height: Metrics.cancelIconSize)
 
                     Text("Cancel")
-                        .font(MavioUI.Typography.inter(12))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                         .foregroundStyle(ClipsPalette.secondary)
                         .frame(height: 15)
                 }
@@ -106,6 +107,7 @@ struct AllClipsToolbar: View {
                     height: Metrics.cancelButtonSize.height,
                     alignment: .trailing
                 )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -168,7 +170,7 @@ struct ClipRowView: View {
             }
 
             Text(ClipsFormatting.ordinal(clip.displayOrder))
-                .font(MavioUI.Typography.inter(14))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                 .foregroundStyle(ordinalColor)
                 .frame(width: ordinalWidth, height: 17, alignment: .trailing)
 
@@ -188,9 +190,9 @@ struct ClipRowView: View {
 
             Spacer().frame(width: 8)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text("Clip \(ClipsFormatting.ordinal(clip.displayOrder)) • \(ClipsFormatting.shots(clip.memberHitIDs.count))")
-                    .font(MavioUI.Typography.inter(12, weight: .medium))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline, weight: .medium))
                     .foregroundStyle(titleColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: 15)
@@ -198,7 +200,7 @@ struct ClipRowView: View {
                     .truncationMode(.tail)
 
                 Text("\(ClipsFormatting.timestamp(clip.sourceRange.cmTimeRange.start))-\(ClipsFormatting.timestamp(clip.sourceRange.cmTimeRange.end))")
-                    .font(MavioUI.Typography.inter(10))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                     .foregroundStyle(ClipsPalette.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: 14)
@@ -210,7 +212,7 @@ struct ClipRowView: View {
             Spacer().frame(width: 16)
 
             Text(ClipsFormatting.compactDuration(clip.sourceRange.cmTimeRange.duration))
-                .font(MavioUI.Typography.inter(13))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                 .foregroundStyle(ClipsPalette.secondary)
                 .frame(height: 16)
                 .fixedSize(horizontal: true, vertical: false)

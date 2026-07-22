@@ -186,6 +186,7 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
                         width: ClipsTaskFeedbackLayout.closeHitSize,
                         height: ClipsTaskFeedbackLayout.closeHitSize
                     )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("mavio.clips.task-card.close")
@@ -202,6 +203,7 @@ struct ClipsTaskCardView<Thumbnail: View>: View {
                             width: ClipsTaskFeedbackLayout.retryHitSize,
                             height: ClipsTaskFeedbackLayout.retryHitSize
                         )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("mavio.clips.task-card.retry")

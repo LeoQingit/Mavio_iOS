@@ -55,7 +55,7 @@ struct MavioSecondaryIconButton: View {
                     .frame(width: iconSize, height: iconSize)
 
                 Text(title)
-                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout, weight: .semibold))
                     .foregroundStyle(MavioUI.Colors.textPrimary)
             }
             .frame(maxWidth: .infinity)

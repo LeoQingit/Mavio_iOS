@@ -73,7 +73,7 @@ struct LoginRegistrationView: View {
                             .padding(.bottom, Metrics.titleBottomPadding)
 
                         Text(Copy.subtitle)
-                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
+                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                             .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
                             .multilineTextAlignment(.leading)
                             .lineSpacing(Metrics.subtitleLineSpacing)

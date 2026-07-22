@@ -68,18 +68,18 @@ struct CreditsView: View {
         static let letterSpacing: CGFloat = 0
 
         static let summaryTop: CGFloat = 16
-        static let summaryTitleHeight: CGFloat = 15
-        static let summaryFont = FontSpec(role: .interMedium, size: 12)
+        static let summaryTitleHeight: CGFloat = 17
+        static let summaryFont = FontSpec(role: .interMedium, size: 14)
         static let balanceTop: CGFloat = 12
         static let balanceRowHeight: CGFloat = 40
         static let balanceIconSize: CGFloat = 16
         static let balanceSpacing: CGFloat = 6
         static let balanceFont = FontSpec(role: .sansationBold, size: 36)
         static let descriptionTop: CGFloat = 12
-        static let descriptionLineHeight: CGFloat = 16
+        static let descriptionLineHeight: CGFloat = 17
         static let descriptionFont = FontSpec(
             role: .interRegular,
-            size: 12
+            size: 13
         )
 
         static let cardTop: CGFloat = 16
@@ -288,6 +288,7 @@ struct CreditsView: View {
                                 width: Metrics.backHitSize,
                                 height: Metrics.backHitSize
                             )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(navigationControl.accessibilityLabel)

@@ -8,14 +8,14 @@ struct ClipsSummaryTimelineCard: View {
             SummaryCardSurface()
 
             Text("Activity timeline")
-                .font(MavioUI.Typography.inter(14))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                 .foregroundStyle(ClipsSummaryMetrics.primaryText)
                 .frame(height: ClipsSummaryMetrics.timelineTitleLineHeight)
                 .padding(.leading, ClipsSummaryMetrics.cardContentInset)
                 .padding(.top, ClipsSummaryMetrics.timelineTitleTopInset)
 
             Text("SHOTS PER MINUTE")
-                .font(MavioUI.Typography.inter(11))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                 .foregroundStyle(ClipsSummaryMetrics.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .frame(height: ClipsSummaryMetrics.timelineUnitLineHeight)
@@ -50,7 +50,7 @@ private struct SummaryPeakRow: View {
     var body: some View {
         HStack(alignment: .lastTextBaseline, spacing: 0) {
             Text(ClipsSummaryFormatting.peakRange(bucketIndex: peak.bucketIndex))
-                .font(MavioUI.Typography.inter(11))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                 .foregroundStyle(ClipsSummaryMetrics.secondaryText)
                 .lineLimit(1)
                 .minimumScaleFactor(ClipsSummaryMetrics.minimumTextScale)
@@ -58,7 +58,7 @@ private struct SummaryPeakRow: View {
                 .frame(height: ClipsSummaryMetrics.timelinePeakTextLineHeight)
 
             Text(ClipsSummaryFormatting.peakShots(peak.shotCount))
-                .font(MavioUI.Typography.sansation(12, weight: .bold))
+                .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.caption, weight: .bold))
                 .foregroundStyle(ClipsSummaryMetrics.primaryText)
                 .lineLimit(1)
                 .minimumScaleFactor(ClipsSummaryMetrics.minimumTextScale)
@@ -76,7 +76,7 @@ private struct SummaryPeakRow: View {
                     )
 
                 Text("PEAK INTENSITY")
-                    .font(MavioUI.Typography.inter(9))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.overline))
                     .foregroundStyle(ClipsSummaryMetrics.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(ClipsSummaryMetrics.minimumTextScale)
@@ -141,7 +141,7 @@ private struct SummaryTimelineAxis: View {
 
     private func axisLabel(_ value: String, alignment: Alignment) -> some View {
         Text(value)
-            .font(MavioUI.Typography.inter(10))
+            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
             .foregroundStyle(ClipsSummaryMetrics.secondaryText)
             .lineLimit(1)
             .minimumScaleFactor(ClipsSummaryMetrics.minimumTextScale)
@@ -168,13 +168,13 @@ private extension ClipsSummaryMetrics {
     static let timelinePeakBadgeIconSize: CGFloat = 14
     static let timelinePeakBadgeIconGap: CGFloat = 3
     static let timelinePeakBadgeTrailingInset: CGFloat = 5
-    static let timelinePeakBadgeTextLineHeight: CGFloat = 11
+    static let timelinePeakBadgeTextLineHeight: CGFloat = 13
 
     static let timelineBaseline: CGFloat = 201
     static let timelineChartMaximumHeight: CGFloat = 128
     static let timelineChartTopInset = timelineBaseline - timelineChartMaximumHeight
     static let timelineAxisBottomInset: CGFloat = 12
-    static let timelineAxisLineHeight: CGFloat = 12
+    static let timelineAxisLineHeight: CGFloat = 14
     static let timelineAxisTopInset = timelineCardHeight - timelineAxisBottomInset - timelineAxisLineHeight
     static let timelineAxisAnchorCount: CGFloat = 3
 }

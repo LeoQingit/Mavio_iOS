@@ -187,6 +187,7 @@ struct ClipStopConfirmationView: View {
                     .foregroundStyle(ClipStopConfirmationLayout.primaryLabel)
                     .frame(height: ClipStopConfirmationLayout.primaryLabelHeight)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(

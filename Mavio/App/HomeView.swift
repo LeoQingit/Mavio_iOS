@@ -162,7 +162,7 @@ struct HomeView: View {
                             .padding(.top, Metrics.taglineTopPadding)
 
                         Text(Copy.subtitle)
-                            .font(MavioUI.Typography.inter(10))
+                            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                             .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
                             .lineSpacing(Metrics.subtitleLineSpacing)
                             .multilineTextAlignment(.center)
@@ -217,7 +217,7 @@ struct HomeView: View {
                 .frame(width: Metrics.logoWidth, height: Metrics.logoHeight)
 
             Text(Copy.beta)
-                .font(MavioUI.Typography.inter(9))
+                .font(MavioUI.Typography.inter(MavioUI.Typography.Size.nano))
                 .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
                 .frame(width: Metrics.betaBadgeWidth, height: Metrics.betaBadgeHeight)
                 .overlay {
@@ -289,18 +289,18 @@ struct HomeView: View {
 
     private var tagline: some View {
         Text(taglineText)
-            .font(MavioUI.Typography.inter(10))
+            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
             .frame(maxWidth: .infinity)
             .multilineTextAlignment(.center)
     }
 
     private var taglineText: AttributedString {
         var text = AttributedString("\(Copy.taglinePrefix)  \(Copy.taglineHighlight)")
-        text.font = MavioUI.Typography.inter(10)
+        text.font = MavioUI.Typography.inter(MavioUI.Typography.Size.caption)
         text.foregroundColor = MavioUI.Colors.textSecondary
 
         if let range = text.range(of: Copy.taglineHighlight) {
-            text[range].font = MavioUI.Typography.inter(10, weight: .semibold)
+            text[range].font = MavioUI.Typography.inter(MavioUI.Typography.Size.caption, weight: .semibold)
             text[range].foregroundColor = MavioUI.Colors.primary
         }
 
@@ -332,7 +332,7 @@ struct HomeView: View {
 
     private var footer: some View {
         Text(footerText)
-            .font(MavioUI.Typography.inter(9))
+            .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
             .lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -340,7 +340,7 @@ struct HomeView: View {
 
     private var footerText: AttributedString {
         var text = AttributedString(Copy.footer)
-        text.font = MavioUI.Typography.inter(9)
+        text.font = MavioUI.Typography.inter(MavioUI.Typography.Size.caption)
         text.foregroundColor = MavioUI.Colors.textPrimary.opacity(0.5)
 
         for link in [Copy.contactUs, Copy.joinCommunity] {
@@ -387,7 +387,7 @@ private struct SessionRow: View {
 
                 VStack(alignment: .leading, spacing: HomeView.Metrics.sessionTextSpacing) {
                     Text(session.title)
-                        .font(MavioUI.Typography.inter(13, weight: .medium))
+                        .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline, weight: .medium))
                         .foregroundStyle(MavioUI.Colors.textPrimary)
                         .lineLimit(1)
 
@@ -406,7 +406,7 @@ private struct SessionRow: View {
                             Text("\(session.clipCount) clips")
                         }
                     }
-                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.captionSmall))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.overline))
                     .foregroundStyle(MavioUI.Colors.textSecondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

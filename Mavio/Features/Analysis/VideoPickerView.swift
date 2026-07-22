@@ -141,6 +141,7 @@ struct VideoPickerView: View {
                         .scaledToFit()
                         .frame(width: Metrics.backIconSize, height: Metrics.backIconSize)
                         .frame(width: Metrics.backButtonSize, height: Metrics.backButtonSize)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, Metrics.backVisualLeading - (Metrics.backButtonSize - Metrics.backIconSize) / 2)
@@ -225,6 +226,7 @@ struct VideoPickerView: View {
                 .font(MavioUI.Typography.inter(15, weight: .semibold))
                 .foregroundStyle(MavioUI.Colors.buttonText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .frame(height: Metrics.actionHeight)

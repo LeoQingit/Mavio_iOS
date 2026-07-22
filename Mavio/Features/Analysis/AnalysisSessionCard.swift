@@ -251,13 +251,13 @@ struct AnalysisSessionCard: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(session.title)
-                    .font(MavioUI.Typography.inter(15, weight: .medium))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.footnote, weight: .medium))
                     .foregroundStyle(MavioUI.Colors.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
 
                 Text("\(Self.duration(session.originalDuration.cmTime.seconds))  |  \(statusCopy)")
-                    .font(MavioUI.Typography.inter(12))
+                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                     .foregroundStyle(MavioUI.Colors.textSecondary)
                     .lineLimit(1)
                     .contentTransition(.opacity)

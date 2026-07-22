@@ -148,13 +148,17 @@ enum MavioUI {
 
         enum Size {
             static let display: CGFloat = 26
-            static let title: CGFloat = 24
+            static let largeTitle: CGFloat = 24
+            static let title: CGFloat = 20
+            static let headline: CGFloat = 18
             static let body: CGFloat = 16
             static let callout: CGFloat = 15
             static let subheadline: CGFloat = 14
             static let footnote: CGFloat = 13
             static let caption: CGFloat = 12
-            static let captionSmall: CGFloat = 11
+            static let overline: CGFloat = 11
+            static let micro: CGFloat = 10
+            static let nano: CGFloat = 9
         }
 
         static func inter(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
@@ -201,8 +205,8 @@ enum RecordingDesign {
         static let titleLineHeight: CGFloat = 19
         static let skipSize: CGFloat = 14
         static let skipLineHeight: CGFloat = 17
-        static let bodySize: CGFloat = 12
-        static let bodyLineHeight: CGFloat = 15
+        static let bodySize: CGFloat = 14
+        static let bodyLineHeight: CGFloat = 17
         static let labelLineHeight: CGFloat = 16
     }
 
