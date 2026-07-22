@@ -201,6 +201,78 @@ final class InteractiveSwipeBackAdapterTests: XCTestCase {
         XCTAssertTrue(profileGesture.delegate === profileOriginalDelegate)
     }
 
+    func testClipsGateSwitchesModesAndRestoresOwnedRecognizerState() throws {
+        let state = ClipsGateRenderState(mode: .confirmation)
+        let host = UIHostingController(rootView: AnyView(ClipsGateHarness(state: state)))
+        let root = UIViewController()
+        let navigation = UINavigationController(rootViewController: root)
+        let gesture = try XCTUnwrap(navigation.interactivePopGestureRecognizer)
+        gesture.isEnabled = false
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        settle(window)
+        let baselineEdgeRecognizerCount = customEdgeRecognizers(
+            in: navigation,
+            excluding: gesture
+        ).count
+        navigation.pushViewController(host, animated: false)
+        settle(window)
+
+        XCTAssertFalse(gesture.isEnabled)
+        XCTAssertEqual(
+            customEdgeRecognizers(in: navigation, excluding: gesture).count,
+            baselineEdgeRecognizerCount + 1
+        )
+
+        state.mode = .blocked
+        settle(window)
+        XCTAssertFalse(gesture.isEnabled)
+        XCTAssertEqual(
+            customEdgeRecognizers(in: navigation, excluding: gesture).count,
+            baselineEdgeRecognizerCount
+        )
+
+        state.mode = .interactive
+        settle(window)
+        XCTAssertTrue(gesture.isEnabled)
+        XCTAssertEqual(
+            customEdgeRecognizers(in: navigation, excluding: gesture).count,
+            baselineEdgeRecognizerCount
+        )
+
+        host.rootView = AnyView(Color.clear)
+        settle(window)
+        XCTAssertFalse(gesture.isEnabled)
+        XCTAssertEqual(
+            customEdgeRecognizers(in: navigation, excluding: gesture).count,
+            baselineEdgeRecognizerCount
+        )
+    }
+
+    func testClipsGateModeBlocksPresentationsAndConfirmsTaskWork() {
+        XCTAssertEqual(ClipsNavigationPopMode.resolve(
+            hasModel: false,
+            hasTaskWork: false,
+            hasBlockingPresentation: false
+        ), .blocked)
+        XCTAssertEqual(ClipsNavigationPopMode.resolve(
+            hasModel: true,
+            hasTaskWork: false,
+            hasBlockingPresentation: true
+        ), .blocked)
+        XCTAssertEqual(ClipsNavigationPopMode.resolve(
+            hasModel: true,
+            hasTaskWork: true,
+            hasBlockingPresentation: false
+        ), .confirmation)
+        XCTAssertEqual(ClipsNavigationPopMode.resolve(
+            hasModel: true,
+            hasTaskWork: false,
+            hasBlockingPresentation: false
+        ), .interactive)
+    }
+
     private func add(
         _ child: UIViewController,
         to parent: UIViewController,
@@ -216,10 +288,40 @@ final class InteractiveSwipeBackAdapterTests: XCTestCase {
         UIHostingController(rootView: AnyView(Color.clear.interactiveSwipeBack()))
     }
 
+    private func customEdgeRecognizers(
+        in navigation: UINavigationController,
+        excluding nativeRecognizer: UIGestureRecognizer
+    ) -> [UIScreenEdgePanGestureRecognizer] {
+        (navigation.view.gestureRecognizers ?? []).compactMap { recognizer in
+            guard recognizer !== nativeRecognizer else { return nil }
+            return recognizer as? UIScreenEdgePanGestureRecognizer
+        }
+    }
+
     private func settle(_ window: UIWindow) {
         window.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         window.layoutIfNeeded()
+    }
+}
+
+@MainActor
+@Observable
+private final class ClipsGateRenderState {
+    var mode: ClipsNavigationPopMode
+
+    init(mode: ClipsNavigationPopMode) {
+        self.mode = mode
+    }
+}
+
+private struct ClipsGateHarness: View {
+    @Bindable var state: ClipsGateRenderState
+
+    var body: some View {
+        Color.clear.background {
+            NavigationPopGestureGate(mode: state.mode, onAttempt: {})
+        }
     }
 }
 

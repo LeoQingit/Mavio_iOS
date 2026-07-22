@@ -89,12 +89,24 @@ final class ClipStopConfirmationTests: XCTestCase {
         XCTAssertEqual(fixture.model.stopRequest?.scope, .allAndLeave)
     }
 
+    func testTaskWorkStateTracksQueueActivity() async throws {
+        let fixture = try await makeFixture()
+        XCTAssertFalse(fixture.model.hasTaskWork)
+
+        _ = try await fixture.enqueueActive(operation: .download)
+        XCTAssertTrue(fixture.model.hasTaskWork)
+
+        await fixture.queue.stopAll()
+        XCTAssertFalse(fixture.model.hasTaskWork)
+    }
+
     func testAttemptLeaveUsesFailedOnlyAndPendingOnlyBatches() async throws {
         let failed = ClipTaskBatch(operation: .download, clipIDs: [UUID()])
         let pending = ClipTaskBatch(operation: .stitch, clipIDs: [UUID(), UUID()])
 
         let failedQueue = StopQueue(snapshot: .init(active: nil, pending: [], failed: failed))
         let failedModel = try await makeModel(queue: failedQueue)
+        XCTAssertTrue(failedModel.hasTaskWork)
         failedModel.attemptLeave()
 
         XCTAssertEqual(failedModel.stopRequest?.batchID, failed.id)
@@ -102,6 +114,7 @@ final class ClipStopConfirmationTests: XCTestCase {
 
         let pendingQueue = StopQueue(snapshot: .init(active: nil, pending: [pending], failed: nil))
         let pendingModel = try await makeModel(queue: pendingQueue)
+        XCTAssertTrue(pendingModel.hasTaskWork)
         pendingModel.attemptLeave()
 
         XCTAssertEqual(pendingModel.stopRequest?.batchID, pending.id)

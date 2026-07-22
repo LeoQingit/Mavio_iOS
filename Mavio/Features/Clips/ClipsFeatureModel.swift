@@ -94,6 +94,7 @@ final class ClipsFeatureModel {
     private(set) var pendingDeletionRequest: ClipDeletionRequest?
     private(set) var isDeletionConfirmationDismissing = false
     private(set) var stopRequest: ClipStopRequest?
+    private(set) var hasTaskWork: Bool
     var isSpeedMenuVisible = false
     var overlayRequest: ClipsOverlayRequest?
     var alert: ClipsAlertKind?
@@ -153,6 +154,7 @@ final class ClipsFeatureModel {
             }
         )
         taskQueue = resolvedQueue
+        hasTaskWork = resolvedQueue.hasWork
         let previousQueueEventHandler = resolvedQueue.onEvent
         self.onLeaveAfterStoppingAll = onLeaveAfterStoppingAll
         resolvedQueue.onEvent = { [weak self, previousQueueEventHandler] event in
@@ -160,6 +162,7 @@ final class ClipsFeatureModel {
             guard let self, self.acceptsQueueEvents else { return }
             self.feedbackPresenter.consume(event)
             self.consumeTaskQueueEvent(event)
+            self.hasTaskWork = self.taskQueue.hasWork
         }
     }
 

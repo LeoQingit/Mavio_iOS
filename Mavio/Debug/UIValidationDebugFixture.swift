@@ -6,6 +6,7 @@ struct UIValidationDebugFixtureConfiguration: Equatable, Sendable {
     enum Scenario: String, Equatable, Sendable {
         case toastTour = "toast-tour"
         case clipsTransactions = "clips-transactions"
+        case clipsSwipeBack = "clips-swipe-back"
         case uploadStates = "upload-states"
     }
 
@@ -38,6 +39,7 @@ struct UIValidationDebugFixtureView: View {
     @State private var taskQueue: ClipTaskQueue
     @State private var showsDeleteConfirmation = false
     @State private var showsFullScreenPlayback = false
+    @State private var hasSeededClipsSwipeBack = false
 
     private let paths: AnalysisSessionPaths
     private let completedSession: AnalysisSession
@@ -73,6 +75,8 @@ struct UIValidationDebugFixtureView: View {
                 toastTour
             case .clipsTransactions:
                 clipsTransactions
+            case .clipsSwipeBack:
+                clipsSwipeBack
             case .uploadStates:
                 uploadStates
             }
@@ -207,6 +211,29 @@ struct UIValidationDebugFixtureView: View {
         .animation(.easeInOut(duration: 0.2), value: showsFullScreenPlayback)
         .animation(.easeInOut(duration: 0.2), value: showsDeleteConfirmation)
         .task { await runClipsTransactions() }
+    }
+
+    private var clipsSwipeBack: some View {
+        @Bindable var flow = flow
+        return NavigationStack(path: $flow.path) {
+            Text("Clips swipe-back root")
+                .accessibilityIdentifier("clips-swipe-back-root")
+                .interactiveSwipeBack()
+                .navigationDestination(for: HomeRoute.self) { route in
+                    if case .clips(let sessionID) = route {
+                        ClipsView(
+                            sessionID: sessionID,
+                            coordinator: coordinator,
+                            flow: flow
+                        )
+                    }
+                }
+        }
+        .task {
+            guard !hasSeededClipsSwipeBack else { return }
+            hasSeededClipsSwipeBack = true
+            flow.showClips(completedSession.id)
+        }
     }
 
     private func runToastTour() async {

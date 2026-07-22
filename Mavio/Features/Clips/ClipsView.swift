@@ -13,6 +13,21 @@ enum ClipsLayer: Double {
     case confirmation = 30
 }
 
+enum ClipsNavigationPopMode: Equatable {
+    case interactive
+    case confirmation
+    case blocked
+
+    static func resolve(
+        hasModel: Bool,
+        hasTaskWork: Bool,
+        hasBlockingPresentation: Bool
+    ) -> Self {
+        guard hasModel, !hasBlockingPresentation else { return .blocked }
+        return hasTaskWork ? .confirmation : .interactive
+    }
+}
+
 struct ClipsSectionSelectionDecision: Equatable {
     let section: ClipsSection
     let pausesPlayback: Bool
@@ -78,11 +93,15 @@ struct ClipsView: View {
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(false)
         .background(NavigationPopGestureGate(
-            isAttemptEnabled: model.map {
-                $0.overlayRequest == nil
-                    && !$0.isDeletionConfirmationBlocking
-                    && $0.stopRequest == nil
-            } ?? false,
+            mode: ClipsNavigationPopMode.resolve(
+                hasModel: model != nil,
+                hasTaskWork: model?.hasTaskWork ?? false,
+                hasBlockingPresentation: model.map {
+                    $0.overlayRequest != nil
+                        || $0.isDeletionConfirmationBlocking
+                        || $0.stopRequest != nil
+                } ?? true
+            ),
             onAttempt: { model?.attemptLeave() }
         ))
         .onAppear {
@@ -618,24 +637,31 @@ private struct SpeedMenuDismissRecognizer: UIViewRepresentable {
     }
 }
 
-private struct NavigationPopGestureGate: UIViewControllerRepresentable {
-    let isAttemptEnabled: Bool
+struct NavigationPopGestureGate: UIViewControllerRepresentable {
+    let mode: ClipsNavigationPopMode
     let onAttempt: () -> Void
 
     func makeUIViewController(context: Context) -> Controller {
-        Controller(isAttemptEnabled: isAttemptEnabled, onAttempt: onAttempt)
+        Controller(mode: mode, onAttempt: onAttempt)
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.isAttemptEnabled = isAttemptEnabled
+        controller.mode = mode
         controller.onAttempt = onAttempt
         controller.apply()
     }
 
+    static func dismantleUIViewController(_ controller: Controller, coordinator: Void) {
+        controller.detach()
+    }
+
     final class Controller: UIViewController {
-        var isAttemptEnabled: Bool
+        var mode: ClipsNavigationPopMode
         var onAttempt: () -> Void
+        private weak var installedInteractivePopRecognizer: UIGestureRecognizer?
         private weak var installedNavigationView: UIView?
+        private var previousInteractivePopEnabled: Bool?
+        private var appliedInteractivePopEnabled: Bool?
         private lazy var edgeRecognizer: UIScreenEdgePanGestureRecognizer = {
             let recognizer = UIScreenEdgePanGestureRecognizer(
                 target: self,
@@ -646,8 +672,8 @@ private struct NavigationPopGestureGate: UIViewControllerRepresentable {
             return recognizer
         }()
 
-        init(isAttemptEnabled: Bool, onAttempt: @escaping () -> Void) {
-            self.isAttemptEnabled = isAttemptEnabled
+        init(mode: ClipsNavigationPopMode, onAttempt: @escaping () -> Void) {
+            self.mode = mode
             self.onAttempt = onAttempt
             super.init(nibName: nil, bundle: nil)
             view.isHidden = true
@@ -662,21 +688,44 @@ private struct NavigationPopGestureGate: UIViewControllerRepresentable {
             apply()
         }
 
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
-            detachEdgeRecognizer()
-        }
-
         func apply() {
-            navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+            guard let recognizer = navigationController?.interactivePopGestureRecognizer else {
+                return
+            }
+            if installedInteractivePopRecognizer !== recognizer {
+                detach()
+                installedInteractivePopRecognizer = recognizer
+                previousInteractivePopEnabled = recognizer.isEnabled
+            }
+
+            let enablesInteractivePop = mode == .interactive
+            recognizer.isEnabled = enablesInteractivePop
+            appliedInteractivePopEnabled = enablesInteractivePop
+
+            guard mode == .confirmation else {
+                detachEdgeRecognizer()
+                return
+            }
             guard let navigationView = navigationController?.view else { return }
             if installedNavigationView !== navigationView {
                 detachEdgeRecognizer()
                 navigationView.addGestureRecognizer(edgeRecognizer)
                 installedNavigationView = navigationView
             }
-            edgeRecognizer.isEnabled = isAttemptEnabled
+            edgeRecognizer.isEnabled = true
+        }
+
+        func detach() {
+            detachEdgeRecognizer()
+            if let recognizer = installedInteractivePopRecognizer,
+               let appliedInteractivePopEnabled,
+               recognizer.isEnabled == appliedInteractivePopEnabled,
+               let previousInteractivePopEnabled {
+                recognizer.isEnabled = previousInteractivePopEnabled
+            }
+            installedInteractivePopRecognizer = nil
+            previousInteractivePopEnabled = nil
+            appliedInteractivePopEnabled = nil
         }
 
         private func detachEdgeRecognizer() {
@@ -685,7 +734,7 @@ private struct NavigationPopGestureGate: UIViewControllerRepresentable {
         }
 
         @objc private func didAttemptPop(_ recognizer: UIScreenEdgePanGestureRecognizer) {
-            guard recognizer.state == .began, isAttemptEnabled else { return }
+            guard recognizer.state == .began, mode == .confirmation else { return }
             onAttempt()
         }
     }

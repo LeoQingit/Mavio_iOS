@@ -54,6 +54,23 @@ final class InteractiveSwipeBackTests: XCTestCase {
         assertState(depth: 1, completedPops: 2)
     }
 
+    func testShortLeadingEdgeDragStaysOnClipsSummary() {
+        launchClipsSummaryFixture()
+
+        drag(from: CGVector(dx: 0.01, dy: 0.5), to: CGVector(dx: 0.20, dy: 0.5))
+
+        XCTAssertTrue(app.staticTexts["Session summary"].exists)
+        XCTAssertFalse(app.staticTexts["clips-swipe-back-root"].exists)
+    }
+
+    func testCommittedLeadingEdgeDragLeavesClipsSummary() {
+        launchClipsSummaryFixture()
+
+        drag(from: CGVector(dx: 0.01, dy: 0.5), to: CGVector(dx: 0.75, dy: 0.5))
+
+        XCTAssertTrue(app.staticTexts["clips-swipe-back-root"].waitForExistence(timeout: 5))
+    }
+
     private var depth: XCUIElement {
         app.staticTexts["interactive-swipe-back-depth"]
     }
@@ -71,6 +88,19 @@ final class InteractiveSwipeBackTests: XCTestCase {
         app.launch()
         XCTAssertTrue(depth.waitForExistence(timeout: 5))
         assertState(depth: expectedDepth, completedPops: 0)
+    }
+
+    private func launchClipsSummaryFixture() {
+        app.launchArguments = [
+            "--ui-validation-fixture",
+            "--ui-validation-scenario",
+            "clips-swipe-back",
+        ]
+        app.launch()
+        let summary = app.staticTexts["Summary"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        summary.tap()
+        XCTAssertTrue(app.staticTexts["Session summary"].waitForExistence(timeout: 5))
     }
 
     private func assertState(depth expectedDepth: Int, completedPops: Int) {
