@@ -1,6 +1,6 @@
 # Retire every session runtime safely before local deletion
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -24,3 +24,9 @@ Expose one identity-fenced session-deletion operation that safely retires queued
 ## Blocked by
 
 - `docs/superpowers/issues/2026-07-22-01-ios-recoverable-session-deletion.md`
+
+## Verification
+
+- Implemented through `f3590a4` and approved by independent spec and quality reviews.
+- Selected scheduler/coordinator/store suites: 220/220 passed; low-level writer/preparation suites: 38/38 passed.
+- Final `MavioTests` gate: 1322 passed, 0 failed; generic iOS Simulator build succeeded.

@@ -1,6 +1,6 @@
 # Add full-row opening and confirmed swipe deletion to Home sessions
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -23,3 +23,9 @@ Make each Home session row open from its entire bounds and add native trailing s
 ## Blocked by
 
 - `docs/superpowers/issues/2026-07-22-02-ios-session-runtime-retirement.md`
+
+## Verification
+
+- Implemented through `3f5aebb` and approved by repeated independent spec and quality reviews.
+- Focused UI/coordinator/credits suites: 239/239 passed; generic iOS Simulator build succeeded.
+- Final `MavioTests` gate: 1322 passed, 0 failed; final two-axis review reported no blocking findings.

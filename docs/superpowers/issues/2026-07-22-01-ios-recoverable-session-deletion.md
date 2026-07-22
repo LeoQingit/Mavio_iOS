@@ -1,6 +1,6 @@
 # Recoverably delete one app-owned analysis session
 
-Status: ready-for-agent
+Status: complete
 Type: AFK
 Priority: P2
 
@@ -22,3 +22,9 @@ Provide a recoverable local deletion boundary for one owned analysis session. A 
 ## Blocked by
 
 None - can start immediately.
+
+## Verification
+
+- Implemented in `7fe3da9c` and approved by independent spec and quality reviews.
+- `AnalysisSessionStoreTests`: 48/48 passed.
+- Final `MavioTests` gate: 1322 passed, 0 failed; generic iOS Simulator build succeeded.
