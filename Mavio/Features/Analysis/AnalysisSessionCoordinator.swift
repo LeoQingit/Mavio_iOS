@@ -272,6 +272,9 @@ final class AnalysisSessionCoordinator {
         AnalysisSession,
         AnalysisSession
     ) async -> Void
+    typealias WorkerHandoffPreparation = @MainActor @Sendable (
+        AnalysisExecutionLease
+    ) async -> Void
     typealias RecordedPromotionApplicationPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedAnalysisStartPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedDraftRecoveryPostCreatePreparation = @MainActor @Sendable () async -> Void
@@ -312,6 +315,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
     @ObservationIgnored private let recordedThumbnailGeneration: RecordedThumbnailGeneration
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
+    @ObservationIgnored private let workerHandoffPreparation: WorkerHandoffPreparation
     @ObservationIgnored private let guideStateClearing: GuideStateClearing
     @ObservationIgnored private let fileManager: FileManager
     @ObservationIgnored private let thumbnailImageCache: AnalysisSessionThumbnailCache
@@ -320,6 +324,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let settingsURLOpener: SettingsURLOpener
     @ObservationIgnored private let scheduler: AnalysisExecutionScheduler
     @ObservationIgnored private var activeWorker: ActiveWorker?
+    @ObservationIgnored private var drainingWorker: ActiveWorker?
     @ObservationIgnored private var pendingStartLease: AnalysisExecutionLease?
     @ObservationIgnored private var schedulerCommandTask: Task<Void, Never>?
     @ObservationIgnored private let implicitCameraRequestID = UUID()
@@ -368,6 +373,7 @@ final class AnalysisSessionCoordinator {
             )
         },
         persistencePreparation: @escaping PersistencePreparation = { _, _ in },
+        workerHandoffPreparation: @escaping WorkerHandoffPreparation = { _ in },
         guideStateClearing: @escaping GuideStateClearing = { userID in
             RecordingGuideStore().clear(userID: userID)
         },
@@ -401,6 +407,7 @@ final class AnalysisSessionCoordinator {
         self.thumbnailDataPreparation = thumbnailDataPreparation
         self.recordedThumbnailGeneration = recordedThumbnailGeneration
         self.persistencePreparation = persistencePreparation
+        self.workerHandoffPreparation = workerHandoffPreparation
         self.guideStateClearing = guideStateClearing
         self.fileManager = fileManager
         self.thumbnailImageCache = thumbnailImageCache
@@ -1097,8 +1104,12 @@ final class AnalysisSessionCoordinator {
 
     func waitForAnalysisWorker(sessionID: UUID) async {
         await schedulerCommandTask?.value
-        guard let worker = activeWorker, worker.lease.sessionID == sessionID else { return }
-        await worker.task.value
+        let workerTasks = [activeWorker, drainingWorker].compactMap { worker in
+            worker?.lease.sessionID == sessionID ? worker?.task : nil
+        }
+        for workerTask in workerTasks {
+            await workerTask.value
+        }
     }
 
     func analysisTaskToken(sessionID: UUID) -> UUID? {
@@ -1263,11 +1274,13 @@ final class AnalysisSessionCoordinator {
             throw AnalysisSessionCoordinatorError.staleUser
         }
 
-        let workerTask = activeWorker?.lease.sessionID == request.id
-            ? activeWorker?.task
-            : nil
+        let workerTasks = [activeWorker, drainingWorker].compactMap { worker in
+            worker?.lease.sessionID == request.id ? worker?.task : nil
+        }
         await apply(await scheduler.retire(request.id))
-        await workerTask?.value
+        for workerTask in workerTasks {
+            await workerTask.value
+        }
 
         await recordingFinalizationRegistry.waitUntilSettled(
             sessionID: request.id,
@@ -1317,7 +1330,7 @@ final class AnalysisSessionCoordinator {
                 activeWorker?.task.cancel()
             case .start(let lease):
                 guard await scheduler.isCurrent(lease) else { continue }
-                guard activeWorker == nil else {
+                guard activeWorker == nil, drainingWorker == nil else {
                     pendingStartLease = lease
                     continue
                 }
@@ -1328,7 +1341,7 @@ final class AnalysisSessionCoordinator {
     }
 
     private func startWorker(_ lease: AnalysisExecutionLease) {
-        guard activeWorker == nil else { return }
+        guard activeWorker == nil, drainingWorker == nil else { return }
         let task = Task { [weak self] in
             guard let self else { return }
             await self.runSession(lease: lease)
@@ -1336,11 +1349,18 @@ final class AnalysisSessionCoordinator {
         activeWorker = ActiveWorker(lease: lease, task: task)
     }
 
-    private func startPendingWorkerIfPossible() async {
-        guard activeWorker == nil, let lease = pendingStartLease else { return }
-        pendingStartLease = nil
-        guard await scheduler.isCurrent(lease) else { return }
-        startWorker(lease)
+    private func completeWorkerHandoff(_ drainingLease: AnalysisExecutionLease) async {
+        guard drainingWorker?.lease == drainingLease else { return }
+        while activeWorker == nil, let lease = pendingStartLease {
+            pendingStartLease = nil
+            let isCurrent = await scheduler.isCurrent(lease)
+            guard drainingWorker?.lease == drainingLease else { return }
+            guard isCurrent, pendingStartLease == nil else { continue }
+            drainingWorker = nil
+            startWorker(lease)
+            return
+        }
+        drainingWorker = nil
     }
 
     private func prepareForLogout(
@@ -1623,8 +1643,10 @@ final class AnalysisSessionCoordinator {
         lease: AnalysisExecutionLease,
         outcome: WorkerOutcome
     ) async {
-        guard activeWorker?.lease == lease else { return }
+        guard let worker = activeWorker, worker.lease == lease else { return }
         activeWorker = nil
+        drainingWorker = worker
+        await workerHandoffPreparation(lease)
 
         let directives: [AnalysisSchedulerDirective]
         switch outcome {
@@ -1645,7 +1667,6 @@ final class AnalysisSessionCoordinator {
                 : failed
         }
         await apply(directives)
-        await startPendingWorkerIfPossible()
 
         if outcome == .completed,
            visibleSessionID == lease.sessionID,
@@ -1653,6 +1674,7 @@ final class AnalysisSessionCoordinator {
            !completed.clips.isEmpty {
             completedSessionID = lease.sessionID
         }
+        await completeWorkerHandoff(lease)
     }
 
     private func prepareRecordedSource(

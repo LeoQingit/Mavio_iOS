@@ -4600,6 +4600,49 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertNil(fixture.coordinator.session(id: queued.id))
     }
 
+    func testDeletionCannotMoveAlreadyCancellingSessionDuringWorkerHandoff() async throws {
+        let handoff = WorkerHandoffGate()
+        let move = RecordedMoveObservationProbe()
+        let moveStarted = expectation(description: "session directory move started")
+        moveStarted.isInverted = true
+        let fixture = try await makePriorityFixture(
+            sessions: [makeSession(owner: "user-a"), makeSession(owner: "user-a")],
+            sessionDirectoryMove: { fileManager, source, destination in
+                moveStarted.fulfill()
+                try move.move(fileManager: fileManager, input: source, source: destination)
+            },
+            workerHandoffPreparation: { lease in
+                await handoff.wait(lease: lease)
+            }
+        )
+        let target = fixture.sessions[0]
+        let higherPriority = fixture.sessions[1]
+        fixture.coordinator.enterSession(target.id)
+        await fixture.runner.waitForInvocationCount(1)
+        fixture.coordinator.enterSession(higherPriority.id)
+        await fixture.coordinator.waitForScheduling()
+        await fixture.runner.resolve(target.id, with: .failure)
+        await handoff.waitUntilBlocked(sessionID: target.id)
+        let identity = try await currentIdentity(fixture.userCore)
+        let request = try await deletionRequest(
+            fixture.coordinator,
+            sessionID: target.id,
+            identity: identity
+        )
+        let deletion = Task { try await fixture.coordinator.deleteSession(request) }
+
+        await fulfillment(of: [moveStarted], timeout: 0.1)
+        XCTAssertEqual(move.invocationCount, 0)
+
+        await handoff.release()
+        try await deletion.value
+        await fixture.runner.waitForInvocationCount(2)
+
+        XCTAssertEqual(move.invocationCount, 1)
+        let invocations = await fixture.runner.invocationIDs
+        XCTAssertEqual(invocations, [target.id, higherPriority.id])
+    }
+
     func testDeletingDownloadingSessionDrainsPreparationAndNeverInvokesAnalyzer() async throws {
         let source = GatedCoordinatorPhotoSource()
         let runner = NonblockingAnalysisProbe()
@@ -5021,7 +5064,13 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
     private func makePriorityFixture(
         sessions: [AnalysisSession],
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        sessionDirectoryMove: @escaping AnalysisSessionStore.SessionDirectoryMove = {
+            fileManager, source, destination in
+            try fileManager.moveItem(at: source, to: destination)
+        },
+        workerHandoffPreparation: @escaping
+            AnalysisSessionCoordinator.WorkerHandoffPreparation = { _ in }
     ) async throws -> (
         coordinator: AnalysisSessionCoordinator,
         store: AnalysisSessionStore,
@@ -5032,7 +5081,11 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         userCore: UserCore
     ) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let store = AnalysisSessionStore(rootURL: root, fileManager: fileManager)
+        let store = AnalysisSessionStore(
+            rootURL: root,
+            fileManager: fileManager,
+            sessionDirectoryMove: sessionDirectoryMove
+        )
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -5046,6 +5099,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
+            workerHandoffPreparation: workerHandoffPreparation,
             fileManager: fileManager,
             scheduler: scheduler,
             analysisRunner: { source, _, _, callbacks in
@@ -5562,6 +5616,28 @@ private actor RecordedPromotionGate {
     func waitUntilBlocked() async {
         if blocked { return }
         await withCheckedContinuation { blockedWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
+private actor WorkerHandoffGate {
+    private var blockedSessionID: UUID?
+    private var blockedWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func wait(lease: AnalysisExecutionLease) async {
+        blockedSessionID = lease.sessionID
+        blockedWaiters.removeValue(forKey: lease.sessionID)?.forEach { $0.resume() }
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilBlocked(sessionID: UUID) async {
+        if blockedSessionID == sessionID { return }
+        await withCheckedContinuation { blockedWaiters[sessionID, default: []].append($0) }
     }
 
     func release() {
