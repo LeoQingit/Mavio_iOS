@@ -5,7 +5,7 @@ struct SummaryRatioRingGeometry {
     static let outerDiameter: CGFloat = 132
     static let lineWidth: CGFloat = 17
     static let centerlineDiameter: CGFloat = 115
-    static let dotDiameter: CGFloat = 15
+    static let dotDiameter: CGFloat = 8
     static let strokeInset: CGFloat = 8.5
     static let dotCenterRadius: CGFloat = 57.5
     static let startRotationDegrees: Double = 90

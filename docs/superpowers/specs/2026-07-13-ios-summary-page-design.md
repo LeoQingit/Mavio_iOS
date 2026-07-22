@@ -189,7 +189,8 @@ uses `m:ss` below one hour, and `h:mm:ss` at or above one hour.
 - Gradient sequence:
   `rgba(216,255,61,1)` to `rgba(30,255,0,1)` to
   `rgba(216,255,61,1)`.
-- White endpoint dot: 15pt diameter, centered on the stroke centerline.
+- White endpoint dot: 8pt diameter, centered on the stroke centerline, leaving
+  an equal 4.5pt gap to the track's inner and outer edges.
 - Hide the dot at exactly 0% and 100%; show it only for `(0, 100)`.
 - Active ratio is the union duration of remaining clip ranges divided by the
   original duration, clamped to 0...1 and rounded to the nearest integer
