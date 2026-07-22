@@ -44,6 +44,16 @@ final class InteractiveSwipeBackTests: XCTestCase {
         assertState(depth: 3, completedPops: 0)
     }
 
+    func testRepeatedCommittedDragsPopOnceEachAndStopAtRoot() {
+        launchFixture()
+
+        for _ in 0..<3 {
+            drag(from: CGVector(dx: 0.01, dy: 0.5), to: CGVector(dx: 0.75, dy: 0.5))
+        }
+
+        assertState(depth: 1, completedPops: 2)
+    }
+
     private var depth: XCUIElement {
         app.staticTexts["interactive-swipe-back-depth"]
     }
