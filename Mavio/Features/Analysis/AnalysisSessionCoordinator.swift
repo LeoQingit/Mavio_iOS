@@ -279,6 +279,7 @@ final class AnalysisSessionCoordinator {
         AnalysisExecutionScheduler,
         AnalysisExecutionLease
     ) async -> Bool
+    typealias ReloadSchedulerTaskCapturePreparation = @MainActor @Sendable () async -> Void
     typealias RecordedPromotionApplicationPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedAnalysisStartPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedDraftRecoveryPostCreatePreparation = @MainActor @Sendable () async -> Void
@@ -309,6 +310,8 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let sourcePreparationService: VideoSourcePreparationService
     @ObservationIgnored private let recordedSourcePreparationService: RecordedSourcePreparationService
     @ObservationIgnored private let recordingFinalizationRegistry: RecordingFinalizationRegistry
+    @ObservationIgnored private let reloadSchedulerTaskCapturePreparation:
+        ReloadSchedulerTaskCapturePreparation
     @ObservationIgnored private let recordingFinalizationBackgroundTasks:
         RecordingFinalizationBackgroundTasks
     @ObservationIgnored private let recordedPromotionApplicationPreparation:
@@ -368,6 +371,8 @@ final class AnalysisSessionCoordinator {
         ),
         recordedSourcePreparationService: RecordedSourcePreparationService = RecordedSourcePreparationService(),
         recordingFinalizationRegistry: RecordingFinalizationRegistry = .shared,
+        reloadSchedulerTaskCapturePreparation: @escaping
+            ReloadSchedulerTaskCapturePreparation = {},
         recordingFinalizationBackgroundTasks: RecordingFinalizationBackgroundTasks = .live,
         recordedPromotionApplicationPreparation: @escaping
             RecordedPromotionApplicationPreparation = {},
@@ -413,6 +418,7 @@ final class AnalysisSessionCoordinator {
         self.sourcePreparationService = sourcePreparationService
         self.recordedSourcePreparationService = recordedSourcePreparationService
         self.recordingFinalizationRegistry = recordingFinalizationRegistry
+        self.reloadSchedulerTaskCapturePreparation = reloadSchedulerTaskCapturePreparation
         self.recordingFinalizationBackgroundTasks = recordingFinalizationBackgroundTasks
         self.recordedPromotionApplicationPreparation = recordedPromotionApplicationPreparation
         self.recordedAnalysisStartPreparation = recordedAnalysisStartPreparation
@@ -433,8 +439,10 @@ final class AnalysisSessionCoordinator {
     }
 
     func reload() async {
-        await schedulerCommandTask?.value
+        let schedulerTask = schedulerCommandTask
         let publicationGeneration = sessionPublicationGeneration
+        await reloadSchedulerTaskCapturePreparation()
+        await schedulerTask?.value
         await prepareForLogout()
         guard let identity = await userCore.currentIdentity() else {
             sessions = []

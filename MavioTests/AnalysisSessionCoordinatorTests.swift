@@ -4512,6 +4512,69 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.pathsBySessionID[session.id])
     }
 
+    func testReloadCannotCapturePublicationFenceAfterAdmittedDeletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let schedulerCapture = ReloadSchedulerCaptureGate()
+        let prewarm = ReloadThumbnailPrewarmGate()
+        defer { prewarm.release() }
+        let deletionBarrier = DeletionBarrierProbe()
+        let registry = RecordingFinalizationRegistry { _, _ in
+            await deletionBarrier.reach()
+        }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let identity = try await currentIdentity(userCore)
+        let session = makeSession(owner: identity.userID, cardThumbnailFileName: "session.png")
+        let source = root.appendingPathComponent("source.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([1]).write(to: source)
+        let paths = try await store.create(session, sourceURL: source)
+        try Data([2]).write(to: paths.thumbnails.appendingPathComponent("session.png"))
+        let cache = AnalysisSessionThumbnailCache(
+            loader: AnalysisSessionThumbnailLoader { _ in prewarm.load() }
+        )
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            recordingFinalizationRegistry: registry,
+            reloadSchedulerTaskCapturePreparation: {
+                await schedulerCapture.pauseIfNeeded()
+            },
+            thumbnailImageCache: cache
+        )
+        await coordinator.reload()
+        let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
+        await registry.register(
+            finalization.handle,
+            sessionID: session.id,
+            identity: identity
+        )
+        let request = try await deletionRequest(
+            coordinator,
+            sessionID: session.id,
+            identity: identity
+        )
+        await schedulerCapture.beginBlocking()
+        prewarm.beginBlocking()
+        let reload = Task { await coordinator.reload() }
+        await schedulerCapture.waitUntilBlocked()
+        let deletion = Task { try await coordinator.deleteSession(request) }
+        await deletionBarrier.waitUntilReached()
+
+        await schedulerCapture.release()
+        await prewarm.waitUntilBlocked()
+        await finalization.succeed()
+        try await deletion.value
+        XCTAssertNil(coordinator.session(id: session.id))
+        prewarm.release()
+        await reload.value
+
+        XCTAssertNil(coordinator.session(id: session.id))
+        XCTAssertNil(coordinator.pathsBySessionID[session.id])
+    }
+
     func testRecordingFinalizationSettlementWaitsAcrossUserGenerationsAndTreatsFailureAsTerminal()
         async throws
     {
@@ -5911,6 +5974,36 @@ private actor DeletionBarrierProbe {
     func waitUntilReached() async {
         if reached { return }
         await withCheckedContinuation { waiter = $0 }
+    }
+}
+
+private actor ReloadSchedulerCaptureGate {
+    private var shouldBlock = false
+    private var blocked = false
+    private var blockedWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func beginBlocking() {
+        shouldBlock = true
+    }
+
+    func pauseIfNeeded() async {
+        guard shouldBlock else { return }
+        shouldBlock = false
+        blocked = true
+        blockedWaiter?.resume()
+        blockedWaiter = nil
+        await withCheckedContinuation { releaseWaiter = $0 }
+    }
+
+    func waitUntilBlocked() async {
+        if blocked { return }
+        await withCheckedContinuation { blockedWaiter = $0 }
+    }
+
+    func release() {
+        releaseWaiter?.resume()
+        releaseWaiter = nil
     }
 }
 
