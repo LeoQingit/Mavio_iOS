@@ -283,6 +283,17 @@ actor RecordingFinalizationRegistry {
         ]?.handle
     }
 
+    func waitUntilSettled(sessionID: UUID, ownerUserID: String) async {
+        let handles = entries.compactMap { key, entry in
+            key.ownerUserID == ownerUserID && key.sessionID == sessionID
+                ? entry.handle
+                : nil
+        }
+        for handle in handles {
+            _ = try? await handle.value()
+        }
+    }
+
     private func release(key: Key, entryID: UUID) {
         guard entries[key]?.id == entryID else { return }
         entries[key] = nil

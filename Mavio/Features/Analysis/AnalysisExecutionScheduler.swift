@@ -183,6 +183,23 @@ actor AnalysisExecutionScheduler {
         return startRetriedFailedPriority()
     }
 
+    func retire(_ sessionID: UUID) -> [AnalysisSchedulerDirective] {
+        stack.removeAll { $0 == sessionID }
+        let heldFailedPriority = failedHoldingPriority == sessionID
+        if heldFailedPriority {
+            failedHoldingPriority = nil
+            failedRetryRequested = nil
+        }
+
+        if let active, active.sessionID == sessionID {
+            guard cancelling == nil else { return [] }
+            cancelling = active
+            return [.cancel(active)]
+        }
+
+        return heldFailedPriority ? startHighestPriority() : []
+    }
+
     func logout() -> [AnalysisSchedulerDirective] {
         let directives = cancelling == nil
             ? active.map { [AnalysisSchedulerDirective.cancel($0)] } ?? []

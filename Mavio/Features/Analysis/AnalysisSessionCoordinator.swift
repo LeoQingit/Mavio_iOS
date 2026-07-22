@@ -242,6 +242,11 @@ struct AnalysisCameraReservation: Equatable, Sendable {
     let identity: UserSessionIdentity
 }
 
+struct AnalysisSessionDeletionRequest: Equatable, Sendable, Identifiable {
+    let id: UUID
+    let identity: UserSessionIdentity
+}
+
 @MainActor
 @Observable
 final class AnalysisSessionCoordinator {
@@ -1137,6 +1142,31 @@ final class AnalysisSessionCoordinator {
         sessions.first { $0.id == id }
     }
 
+    func deletionRequest(
+        for sessionID: UUID,
+        identity: UserSessionIdentity
+    ) async -> AnalysisSessionDeletionRequest? {
+        guard await userCore.currentIdentity() == identity,
+              session(id: sessionID)?.ownerUserID == identity.userID else {
+            return nil
+        }
+        return AnalysisSessionDeletionRequest(id: sessionID, identity: identity)
+    }
+
+    func deleteSession(_ request: AnalysisSessionDeletionRequest) async throws {
+        let result: Result<Void, any Error> = await withCheckedContinuation { continuation in
+            enqueueSchedulerOperation { coordinator in
+                do {
+                    try await coordinator.performSessionDeletion(request)
+                    continuation.resume(returning: .success(()))
+                } catch {
+                    continuation.resume(returning: .failure(error))
+                }
+            }
+        }
+        try result.get()
+    }
+
     func thumbnailRevision(for sessionID: UUID) -> UInt64 {
         thumbnailRevisions[sessionID, default: 0]
     }
@@ -1223,6 +1253,55 @@ final class AnalysisSessionCoordinator {
         }
         schedulerCommandTask = task
         return task
+    }
+
+    private func performSessionDeletion(
+        _ request: AnalysisSessionDeletionRequest
+    ) async throws {
+        guard await userCore.currentIdentity() == request.identity,
+              session(id: request.id)?.ownerUserID == request.identity.userID else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+
+        let workerTask = activeWorker?.lease.sessionID == request.id
+            ? activeWorker?.task
+            : nil
+        await apply(await scheduler.retire(request.id))
+        await workerTask?.value
+
+        await recordingFinalizationRegistry.waitUntilSettled(
+            sessionID: request.id,
+            ownerUserID: request.identity.userID
+        )
+
+        if let thumbnailTask = thumbnailTasks.removeValue(forKey: request.id) {
+            thumbnailTask.cancel()
+            await thumbnailTask.value
+        }
+
+        guard await userCore.currentIdentity() == request.identity,
+              let target = session(id: request.id),
+              target.ownerUserID == request.identity.userID,
+              let paths = pathsBySessionID[request.id] else {
+            throw AnalysisSessionCoordinatorError.staleUser
+        }
+        let thumbnailKey = target.cardThumbnailFileName.map {
+            AnalysisSessionThumbnailKey(
+                url: paths.thumbnails.appendingPathComponent($0),
+                revision: thumbnailRevisions[request.id, default: 0]
+            )
+        }
+
+        try await store.delete(id: request.id, ownerUserID: request.identity.userID)
+
+        sessions.removeAll { $0.id == request.id }
+        pathsBySessionID[request.id] = nil
+        thumbnailRevisions[request.id] = nil
+        recordedPreparations[request.id] = nil
+        clearSessionVisibilityState(for: request.id)
+        if completedSessionID == request.id { completedSessionID = nil }
+        if recordingPresentationSessionID == request.id { clearRecordingPresentation() }
+        if let thumbnailKey { thumbnailImageCache.remove(thumbnailKey) }
     }
 
     private func apply(_ directives: [AnalysisSchedulerDirective]) async {
