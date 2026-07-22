@@ -164,15 +164,21 @@ private final class RecordingFinalizationWaiter: @unchecked Sendable {
     private var result: WaitResult?
     private var continuation: CheckedContinuation<RecordingFinalizationOutcome, any Error>?
 
-    func value() async throws -> RecordingFinalizationOutcome {
+    func value(
+        waitRegistration: @Sendable () -> Void = {}
+    ) async throws -> RecordingFinalizationOutcome {
         try await withCheckedThrowingContinuation { continuation in
+            var didRegister = false
             let completed = lock.withLock { () -> WaitResult? in
                 if let result { return result }
                 self.continuation = continuation
+                didRegister = true
                 return nil
             }
             if let completed {
                 continuation.resume(with: completed)
+            } else if didRegister {
+                waitRegistration()
             }
         }
     }
@@ -219,14 +225,16 @@ struct RecordingFinalizationHandle: Sendable {
         state.isCompleted
     }
 
-    func value() async throws -> RecordingFinalizationOutcome {
+    func value(
+        waitRegistration: @Sendable () -> Void = {}
+    ) async throws -> RecordingFinalizationOutcome {
         try Task.checkCancellation()
         let waiter = RecordingFinalizationWaiter()
         Task {
             waiter.complete(await task.value)
         }
         return try await withTaskCancellationHandler {
-            try await waiter.value()
+            try await waiter.value(waitRegistration: waitRegistration)
         } onCancel: {
             waiter.cancel()
         }
@@ -235,6 +243,12 @@ struct RecordingFinalizationHandle: Sendable {
 
 actor RecordingFinalizationRegistry {
     typealias WaitPreparation = @Sendable (UUID, String) async -> Void
+    enum WaitObservationEvent: Equatable, Sendable {
+        case handlesCaptured(Int)
+        case handleWaitRegistered
+        case completed
+    }
+    typealias WaitObservation = @Sendable (UUID, String, WaitObservationEvent) -> Void
 
     static let shared = RecordingFinalizationRegistry()
 
@@ -251,9 +265,14 @@ actor RecordingFinalizationRegistry {
 
     private var entries: [Key: Entry] = [:]
     private let waitPreparation: WaitPreparation
+    private let waitObservation: WaitObservation
 
-    init(waitPreparation: @escaping WaitPreparation = { _, _ in }) {
+    init(
+        waitPreparation: @escaping WaitPreparation = { _, _ in },
+        waitObservation: @escaping WaitObservation = { _, _, _ in }
+    ) {
         self.waitPreparation = waitPreparation
+        self.waitObservation = waitObservation
     }
 
     func register(
@@ -297,9 +316,13 @@ actor RecordingFinalizationRegistry {
                 ? entry.handle
                 : nil
         }
+        waitObservation(sessionID, ownerUserID, .handlesCaptured(handles.count))
         for handle in handles {
-            _ = try? await handle.value()
+            _ = try? await handle.value {
+                waitObservation(sessionID, ownerUserID, .handleWaitRegistered)
+            }
         }
+        waitObservation(sessionID, ownerUserID, .completed)
     }
 
     private func release(key: Key, entryID: UUID) {

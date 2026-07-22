@@ -263,6 +263,13 @@ final class AnalysisSessionCoordinator {
     ) async throws -> Void
 
     typealias ThumbnailDataPreparation = @Sendable (Data?) async -> Data?
+    enum ThumbnailTaskWaitObservationEvent: Equatable, Sendable {
+        case beforeAwait
+        case afterAwait
+    }
+    typealias ThumbnailTaskWaitObservation = @MainActor @Sendable (
+        ThumbnailTaskWaitObservationEvent
+    ) -> Void
     typealias RecordedThumbnailGeneration = @Sendable (
         URL,
         URL,
@@ -321,6 +328,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let recordedDraftRecoveryPostCreatePreparation:
         RecordedDraftRecoveryPostCreatePreparation
     @ObservationIgnored private let thumbnailDataPreparation: ThumbnailDataPreparation
+    @ObservationIgnored private let thumbnailTaskWaitObservation: ThumbnailTaskWaitObservation
     @ObservationIgnored private let recordedThumbnailGeneration: RecordedThumbnailGeneration
     @ObservationIgnored private let persistencePreparation: PersistencePreparation
     @ObservationIgnored private let workerHandoffPreparation: WorkerHandoffPreparation
@@ -380,6 +388,7 @@ final class AnalysisSessionCoordinator {
         recordedDraftRecoveryPostCreatePreparation: @escaping
             RecordedDraftRecoveryPostCreatePreparation = {},
         thumbnailDataPreparation: @escaping ThumbnailDataPreparation = { $0 },
+        thumbnailTaskWaitObservation: @escaping ThumbnailTaskWaitObservation = { _ in },
         recordedThumbnailGeneration: @escaping RecordedThumbnailGeneration = {
             sourceURL, destinationURL, requestedTime in
             try await AnalysisSessionThumbnailGenerator().generate(
@@ -425,6 +434,7 @@ final class AnalysisSessionCoordinator {
         self.recordedDraftRecoveryPostCreatePreparation =
             recordedDraftRecoveryPostCreatePreparation
         self.thumbnailDataPreparation = thumbnailDataPreparation
+        self.thumbnailTaskWaitObservation = thumbnailTaskWaitObservation
         self.recordedThumbnailGeneration = recordedThumbnailGeneration
         self.persistencePreparation = persistencePreparation
         self.workerHandoffPreparation = workerHandoffPreparation
@@ -1209,6 +1219,10 @@ final class AnalysisSessionCoordinator {
     }
 
     #if DEBUG
+    var pendingSessionDeletionFenceCount: Int {
+        startInstallationGenerations.count
+    }
+
     func installUIValidationFixture(
         session: AnalysisSession,
         paths: AnalysisSessionPaths
@@ -1335,7 +1349,9 @@ final class AnalysisSessionCoordinator {
 
         if let thumbnailTask = thumbnailTasks.removeValue(forKey: request.id) {
             thumbnailTask.cancel()
+            thumbnailTaskWaitObservation(.beforeAwait)
             await thumbnailTask.value
+            thumbnailTaskWaitObservation(.afterAwait)
         }
 
         guard await userCore.currentIdentity() == request.identity,
@@ -1351,7 +1367,15 @@ final class AnalysisSessionCoordinator {
             )
         }
 
-        try await store.delete(id: request.id, ownerUserID: request.identity.userID)
+        do {
+            try await store.delete(id: request.id, ownerUserID: request.identity.userID)
+        } catch {
+            await waitForStartValidations(sessionID: request.id)
+            retiringSessionIDs.remove(request.id)
+            startInstallationGenerations[request.id] = nil
+            deletionCommitted = true
+            throw error
+        }
         await waitForStartValidations(sessionID: request.id)
         retiringSessionIDs.remove(request.id)
         startInstallationGenerations[request.id] = nil

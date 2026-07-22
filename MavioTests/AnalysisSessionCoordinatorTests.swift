@@ -4898,15 +4898,22 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
     func testDeletionWaitsForPriorGenerationRecordingFinalizerAndFailsClosedOnRelogin()
         async throws
     {
-        let barrier = DeletionBarrierProbe()
-        let move = RecordedMoveObservationProbe()
+        let events = SessionDeletionDrainEventProbe()
         let completion = CompletionProbe()
-        let registry = RecordingFinalizationRegistry { _, _ in
-            await barrier.reach()
-        }
+        let registry = RecordingFinalizationRegistry(waitObservation: { _, _, event in
+            switch event {
+            case .handlesCaptured(let count):
+                events.record(.writerHandlesCaptured(count))
+            case .handleWaitRegistered:
+                events.record(.writerHandleWaitRegistered)
+            case .completed:
+                events.record(.writerDrainCompleted)
+            }
+        })
         let fixture = try await makeFixture(
             sessionDirectoryMove: { fileManager, source, destination in
-                try move.move(fileManager: fileManager, input: source, source: destination)
+                events.record(.storeMove)
+                try fileManager.moveItem(at: source, to: destination)
             },
             recordingFinalizationRegistry: registry,
             runner: { _, _, _, _ in }
@@ -4936,9 +4943,16 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             await completion.markCompleted()
         }
 
-        await barrier.waitUntilReached()
+        var eventIterator = events.stream.makeAsyncIterator()
+        let handlesCapturedEvent = await eventIterator.next()
+        XCTAssertEqual(handlesCapturedEvent, .writerHandlesCaptured(1))
+        let handleWaitRegisteredEvent = await eventIterator.next()
+        XCTAssertEqual(handleWaitRegisteredEvent, .writerHandleWaitRegistered)
 
-        XCTAssertEqual(move.invocationCount, 0)
+        XCTAssertEqual(
+            events.values,
+            [.writerHandlesCaptured(1), .writerHandleWaitRegistered]
+        )
         let completedBeforeWriterRelease = await completion.value()
         XCTAssertFalse(completedBeforeWriterRelease)
         _ = try await fixture.store.load(
@@ -4947,12 +4961,21 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
         await fixture.userCore.clearSession()
         await fixture.userCore.update(user: User(id: identity.userID))
+        events.record(.writerTerminalReleased)
         await finalization.succeed()
         await deletion.value
 
         let completedAfterWriterRelease = await completion.value()
         XCTAssertTrue(completedAfterWriterRelease)
-        XCTAssertEqual(move.invocationCount, 0)
+        XCTAssertEqual(
+            events.values,
+            [
+                .writerHandlesCaptured(1),
+                .writerHandleWaitRegistered,
+                .writerTerminalReleased,
+                .writerDrainCompleted,
+            ]
+        )
         XCTAssertNotNil(fixture.coordinator.session(id: fixture.session.id))
         _ = try await fixture.store.load(
             id: fixture.session.id,
@@ -4962,13 +4985,22 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
 
     func testDeletionCancelsAndDrainsThumbnailTaskBeforeMovingSession() async throws {
         let thumbnail = ThumbnailDataGate()
-        let move = RecordedMoveObservationProbe()
+        let events = SessionDeletionDrainEventProbe()
         let completion = CompletionProbe()
         let fixture = try await makeProvisionalFixture(
             sessionDirectoryMove: { fileManager, source, destination in
-                try move.move(fileManager: fileManager, input: source, source: destination)
+                events.record(.storeMove)
+                try fileManager.moveItem(at: source, to: destination)
             },
-            thumbnailDataPreparation: { data in await thumbnail.prepare(data) }
+            thumbnailDataPreparation: { data in await thumbnail.prepare(data) },
+            thumbnailTaskWaitObservation: { event in
+                switch event {
+                case .beforeAwait:
+                    events.record(.thumbnailAwaitStarted)
+                case .afterAwait:
+                    events.record(.thumbnailAwaitCompleted)
+                }
+            }
         )
         let sessionID = try await fixture.coordinator.createProvisionalSession(
             asset: PhotoLibraryVideo(
@@ -4991,15 +5023,27 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         }
 
         await thumbnail.waitUntilCancelled()
+        var eventIterator = events.stream.makeAsyncIterator()
+        let thumbnailAwaitStartedEvent = await eventIterator.next()
+        XCTAssertEqual(thumbnailAwaitStartedEvent, .thumbnailAwaitStarted)
 
-        XCTAssertEqual(move.invocationCount, 0)
+        XCTAssertEqual(events.values, [.thumbnailAwaitStarted])
         let completedBeforeThumbnailRelease = await completion.value()
         XCTAssertFalse(completedBeforeThumbnailRelease)
         _ = try await fixture.store.load(id: sessionID, ownerUserID: identity.userID)
+        events.record(.thumbnailTerminalReleased)
         await thumbnail.release()
         try await deletion.value
 
-        XCTAssertEqual(move.invocationCount, 1)
+        XCTAssertEqual(
+            events.values,
+            [
+                .thumbnailAwaitStarted,
+                .thumbnailTerminalReleased,
+                .thumbnailAwaitCompleted,
+                .storeMove,
+            ]
+        )
         let completedAfterThumbnailRelease = await completion.value()
         XCTAssertTrue(completedAfterThumbnailRelease)
         XCTAssertNil(fixture.coordinator.session(id: sessionID))
@@ -5033,6 +5077,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
                 ownerUserID: identity.userID
             )
         }
+        XCTAssertEqual(fixture.coordinator.pendingSessionDeletionFenceCount, 0)
 
         fixture.coordinator.enterSession(fixture.session.id)
         await runner.waitForInvocationCount(1)
@@ -5344,6 +5389,8 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         },
         thumbnailImageCache: AnalysisSessionThumbnailCache = AnalysisSessionThumbnailCache(),
         thumbnailDataPreparation: @escaping AnalysisSessionCoordinator.ThumbnailDataPreparation = { $0 },
+        thumbnailTaskWaitObservation: @escaping
+            AnalysisSessionCoordinator.ThumbnailTaskWaitObservation = { _ in },
         runner: @escaping AnalysisSessionCoordinator.AnalysisRunner = { _, _, _, _ in }
     ) async throws -> (
         coordinator: AnalysisSessionCoordinator,
@@ -5367,6 +5414,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
                 validator: validator
             ),
             thumbnailDataPreparation: thumbnailDataPreparation,
+            thumbnailTaskWaitObservation: thumbnailTaskWaitObservation,
             fileManager: fileManager,
             thumbnailImageCache: thumbnailImageCache,
             analysisRunner: runner
@@ -5901,6 +5949,36 @@ private actor CompletionProbe {
 
     func value() -> Bool {
         isCompleted
+    }
+}
+
+private enum SessionDeletionDrainEvent: Equatable, Sendable {
+    case writerHandlesCaptured(Int)
+    case writerHandleWaitRegistered
+    case writerTerminalReleased
+    case writerDrainCompleted
+    case thumbnailAwaitStarted
+    case thumbnailTerminalReleased
+    case thumbnailAwaitCompleted
+    case storeMove
+}
+
+private final class SessionDeletionDrainEventProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let eventStream = AsyncStream<SessionDeletionDrainEvent>.makeStream()
+    private var recordedEvents: [SessionDeletionDrainEvent] = []
+
+    var stream: AsyncStream<SessionDeletionDrainEvent> {
+        eventStream.stream
+    }
+
+    var values: [SessionDeletionDrainEvent] {
+        lock.withLock { recordedEvents }
+    }
+
+    func record(_ event: SessionDeletionDrainEvent) {
+        lock.withLock { recordedEvents.append(event) }
+        eventStream.continuation.yield(event)
     }
 }
 
