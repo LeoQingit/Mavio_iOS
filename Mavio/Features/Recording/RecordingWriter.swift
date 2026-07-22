@@ -234,6 +234,8 @@ struct RecordingFinalizationHandle: Sendable {
 }
 
 actor RecordingFinalizationRegistry {
+    typealias WaitPreparation = @Sendable (UUID, String) async -> Void
+
     static let shared = RecordingFinalizationRegistry()
 
     private struct Key: Hashable, Sendable {
@@ -248,6 +250,11 @@ actor RecordingFinalizationRegistry {
     }
 
     private var entries: [Key: Entry] = [:]
+    private let waitPreparation: WaitPreparation
+
+    init(waitPreparation: @escaping WaitPreparation = { _, _ in }) {
+        self.waitPreparation = waitPreparation
+    }
 
     func register(
         _ handle: RecordingFinalizationHandle,
@@ -284,6 +291,7 @@ actor RecordingFinalizationRegistry {
     }
 
     func waitUntilSettled(sessionID: UUID, ownerUserID: String) async {
+        await waitPreparation(sessionID, ownerUserID)
         let handles = entries.compactMap { key, entry in
             key.ownerUserID == ownerUserID && key.sessionID == sessionID
                 ? entry.handle

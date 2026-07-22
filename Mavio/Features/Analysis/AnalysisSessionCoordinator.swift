@@ -302,6 +302,7 @@ final class AnalysisSessionCoordinator {
     private(set) var pathsBySessionID: [UUID: AnalysisSessionPaths] = [:]
     private(set) var completedSessionID: UUID?
     private var thumbnailRevisions: [UUID: UInt64] = [:]
+    @ObservationIgnored private var sessionPublicationGeneration: UInt64 = 0
 
     @ObservationIgnored private let store: AnalysisSessionStore
     @ObservationIgnored private let userCore: UserCore
@@ -433,6 +434,7 @@ final class AnalysisSessionCoordinator {
 
     func reload() async {
         await schedulerCommandTask?.value
+        let publicationGeneration = sessionPublicationGeneration
         await prepareForLogout()
         guard let identity = await userCore.currentIdentity() else {
             sessions = []
@@ -559,14 +561,16 @@ final class AnalysisSessionCoordinator {
             await thumbnailImageCache.prepare(
                 Array(prewarmKeys.prefix(AnalysisSessionThumbnailPolicy.coldStartPrewarmLimit))
             )
-            guard await userCore.currentIdentity() == identity else { return }
+            guard await userCore.currentIdentity() == identity,
+                  sessionPublicationGeneration == publicationGeneration else { return }
             sessions = restoredSessions
             pathsBySessionID = paths
             if thumbnailRevisions != restoredThumbnailRevisions {
                 thumbnailRevisions = restoredThumbnailRevisions
             }
         } catch {
-            guard await userCore.currentIdentity() == identity else { return }
+            guard await userCore.currentIdentity() == identity,
+                  sessionPublicationGeneration == publicationGeneration else { return }
             sessions = []
             pathsBySessionID = [:]
         }
@@ -1289,6 +1293,7 @@ final class AnalysisSessionCoordinator {
         }
 
         retiringSessionIDs.insert(request.id)
+        sessionPublicationGeneration &+= 1
         startInstallationGenerations[request.id, default: 0] &+= 1
         var deletionCommitted = false
         defer {
@@ -1339,6 +1344,9 @@ final class AnalysisSessionCoordinator {
         }
 
         try await store.delete(id: request.id, ownerUserID: request.identity.userID)
+        await waitForStartValidations(sessionID: request.id)
+        retiringSessionIDs.remove(request.id)
+        startInstallationGenerations[request.id] = nil
         deletionCommitted = true
 
         sessions.removeAll { $0.id == request.id }
