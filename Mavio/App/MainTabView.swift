@@ -1384,7 +1384,7 @@ struct ProfileView: View {
         static let avatarInnerSize: CGFloat = 40
         static let avatarStrokeWidth: CGFloat = 1
         static let headerTextLeadingPadding: CGFloat = 12
-        static let headerTextVerticalSpacing: CGFloat = 4
+        static let headerTextVerticalSpacing: CGFloat = 6
         static let betaIconSize: CGFloat = 12
         static let betaIconTextSpacing: CGFloat = 4
         static let statsTopPadding: CGFloat = 24
@@ -1394,7 +1394,7 @@ struct ProfileView: View {
         static let cardFillOpacity: Double = 0.9
         static let cardBorderOpacity: Double = 0.05
         static let statsDividerHeight: CGFloat = 30
-        static let creditsTopContentPadding: CGFloat = 18
+        static let creditsTopContentPadding: CGFloat = 12
         static let creditsHorizontalContentPadding: CGFloat = 16
         static let creditsHeaderIconSpacing: CGFloat = 6
         static let creditsInfoIconSize: CGFloat = 14
@@ -1405,7 +1405,7 @@ struct ProfileView: View {
         static let creditsHitHorizontalExpansion: CGFloat = 10
         static let creditsHitVerticalExpansion: CGFloat =
             (creditsHitHeight - creditsValueHeight) / 2
-        static let inviteCardTopPadding: CGFloat = 18
+        static let inviteCardTopPadding: CGFloat = 12
         static let inviteCardHeight: CGFloat = 68
         static let inviteCardCornerRadius: CGFloat = 12
         static let inviteIconSize: CGFloat = 16
@@ -1668,7 +1668,6 @@ struct ProfileView: View {
                             Metrics.creditsValueIconSpacing
                         )
                 }
-                .frame(height: Metrics.creditsValueHeight)
                 .padding(
                     .horizontal,
                     Metrics.creditsHitHorizontalExpansion
