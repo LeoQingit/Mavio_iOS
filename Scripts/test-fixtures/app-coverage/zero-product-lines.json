@@ -1,0 +1,18 @@
+{
+  "targets": [
+    {
+      "name": "Mavio.app",
+      "coveredLines": 0,
+      "executableLines": 0,
+      "lineCoverage": 0,
+      "files": [
+        {
+          "name": "/repo/Mavio/App/Empty.swift",
+          "coveredLines": 0,
+          "executableLines": 0,
+          "lineCoverage": 0
+        }
+      ]
+    }
+  ]
+}

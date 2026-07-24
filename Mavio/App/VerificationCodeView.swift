@@ -46,6 +46,7 @@ struct VerificationCodeView: View {
                         Text(Copy.title)
                             .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.largeTitle))
                             .foregroundStyle(MavioUI.Colors.primary)
+                            .accessibilityIdentifier("mavio.auth.verification.screen")
                             .padding(.top, Metrics.titleTopPadding)
 
                         Text(Copy.subtitle)
@@ -54,7 +55,10 @@ struct VerificationCodeView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, Metrics.subtitleTopPadding)
 
-                        VerificationCodeInput(code: $flowModel.registrationCode)
+                        VerificationCodeInput(
+                            code: $flowModel.registrationCode,
+                            accessibilityIdentifier: "mavio.auth.verification.code"
+                        )
                             .padding(.top, Metrics.codeTopPadding)
 
                         MavioPrimaryButton(
@@ -62,6 +66,7 @@ struct VerificationCodeView: View {
                             cornerRadius: Metrics.submitCornerRadius,
                             action: flowModel.submitRegistration
                         )
+                        .accessibilityIdentifier("mavio.auth.verification.submit")
                         .frame(height: Metrics.submitHeight)
                         .padding(.top, Metrics.submitTopPadding)
                         .disabled(flowModel.registrationIsSubmitting)
@@ -123,6 +128,7 @@ struct VerificationCodeView: View {
 
 struct VerificationCodeInput: View {
     @Binding var code: String
+    let accessibilityIdentifier: String
     @FocusState private var isCodeFocused: Bool
 
     var body: some View {
@@ -140,6 +146,7 @@ struct VerificationCodeInput: View {
                 .accessibilityLabel("Verification code")
                 .accessibilityValue(code)
                 .accessibilityHint("Six digits")
+                .accessibilityIdentifier(accessibilityIdentifier)
                 .zIndex(1)
 
             HStack(spacing: 0) {

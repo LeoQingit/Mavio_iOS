@@ -107,6 +107,7 @@ iOSInjectionProject/
 
 # Build logs
 build.log
+.app-test-logs/
 .network-test-logs/
 .real-backend-test-logs/
 

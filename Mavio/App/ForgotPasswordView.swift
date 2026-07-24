@@ -45,6 +45,7 @@ struct ForgotPasswordView: View {
                     Text(Copy.title)
                         .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.largeTitle))
                         .foregroundStyle(MavioUI.Colors.primary)
+                        .accessibilityIdentifier("mavio.auth.forgot.screen")
                         .frame(height: Metrics.titleHeight, alignment: .leading)
                         .padding(.top, Metrics.titleTopPadding)
                         .padding(.horizontal, Metrics.titleHorizontalPadding)
@@ -60,7 +61,8 @@ struct ForgotPasswordView: View {
                     LoginInputField(
                         text: $flowModel.forgotPasswordEmail,
                         placeholder: Copy.emailPlaceholder,
-                        iconName: MavioUI.Assets.iconInputEmail
+                        iconName: MavioUI.Assets.iconInputEmail,
+                        accessibilityIdentifier: "mavio.auth.forgot.email"
                     )
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
@@ -71,6 +73,7 @@ struct ForgotPasswordView: View {
                         cornerRadius: Metrics.resetButtonCornerRadius,
                         action: flowModel.requestPasswordResetCode
                     )
+                        .accessibilityIdentifier("mavio.auth.forgot.submit")
                         .frame(height: Metrics.resetButtonHeight)
                         .padding(.top, Metrics.resetButtonTopPadding)
                         .padding(.horizontal, Metrics.resetButtonHorizontalPadding)

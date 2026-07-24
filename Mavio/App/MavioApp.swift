@@ -42,6 +42,9 @@ struct MavioApp: App {
     @StateObject private var launchGate = LaunchPresentationGate()
 
     #if DEBUG
+    private let automationLaunch = AutomationLaunchConfiguration.prepare(
+        arguments: ProcessInfo.processInfo.arguments
+    )
     private let recordingGuideFixture = RecordingGuideDebugFixtureConfiguration(
         arguments: ProcessInfo.processInfo.arguments
     )
@@ -51,13 +54,22 @@ struct MavioApp: App {
     private let interactiveSwipeBackFixture = InteractiveSwipeBackDebugFixtureConfiguration(
         arguments: ProcessInfo.processInfo.arguments
     )
+    private let automationRegistrationAccountState = AutomationRegistrationAccountState()
     #endif
 
     var body: some Scene {
         WindowGroup {
             LaunchRootView(launchGate: launchGate) {
                 #if DEBUG
-                if let interactiveSwipeBackFixture {
+                if case .failed = automationLaunch {
+                    AutomationLaunchFailureView()
+                } else if automationLaunch == .localAuthentication {
+                    AutomationAuthenticationFixtureView()
+                } else if automationLaunch == .localRegistration {
+                    AutomationAuthenticationFixtureView(
+                        registrationAccountState: automationRegistrationAccountState
+                    )
+                } else if let interactiveSwipeBackFixture {
                     InteractiveSwipeBackDebugFixtureView(
                         configuration: interactiveSwipeBackFixture
                     )

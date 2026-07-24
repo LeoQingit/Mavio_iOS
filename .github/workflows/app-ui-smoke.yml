@@ -1,0 +1,35 @@
+name: App UI Smoke
+
+on:
+  pull_request: {}
+
+permissions:
+  contents: read
+
+jobs:
+  app-ui-smoke:
+    name: App UI smoke gate
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout iOS repo
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Validate App automation policy
+        shell: /bin/sh -e {0}
+        run: ruby Scripts/validate-app-automation-plan.rb
+
+      - name: Run canonical App UI smoke gate
+        shell: /bin/sh -e {0}
+        run: Scripts/run-app-ui-smoke.sh --output-dir artifacts/app-ui-smoke
+
+      - name: Upload App UI smoke evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: app-ui-smoke-evidence
+          path: artifacts/app-ui-smoke
+          if-no-files-found: error

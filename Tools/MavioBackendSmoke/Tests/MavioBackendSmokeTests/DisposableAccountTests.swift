@@ -3,6 +3,19 @@ import MavioNetwork
 @testable import MavioBackendSmoke
 
 final class DisposableAccountTests: XCTestCase {
+    func testSmokeConfigurationExtendedModeRequiresExplicitOptIn() throws {
+        let core = try SmokeConfiguration.load(environment: [
+            "MAVIO_TEST_VERIFICATION_CODE": "111111"
+        ])
+        let extended = try SmokeConfiguration.load(environment: [
+            "MAVIO_TEST_VERIFICATION_CODE": "111111",
+            "MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS": "1"
+        ])
+
+        XCTAssertFalse(core.runExtended)
+        XCTAssertTrue(extended.runExtended)
+    }
+
     func testDisposableAccountUsernamesUseShortUuidSuffixToAvoidSameSecondCollisions() {
         let account = DisposableAccount.make(
             now: Date(timeIntervalSince1970: 1_782_778_573),

@@ -264,7 +264,7 @@ register_android_device_secret_cleanup() {
 }
 
 cleanup_registered_ios_simulator_secrets() {
-  local env_name index simulator_id secret_file
+  local env_name index simulator_id secret_file simulator_data_home simulator_host_file
 
   for index in "${!registered_ios_simulator_ids[@]}"; do
     simulator_id="${registered_ios_simulator_ids[$index]}"
@@ -275,7 +275,9 @@ cleanup_registered_ios_simulator_secrets() {
       MAVIO_REAL_BACKEND_VERIFICATION_CODE \
       MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE \
       MAVIO_TEST_VERIFICATION_CODE \
-      MAVIO_TEST_VERIFICATION_CODE_FILE; do
+      MAVIO_TEST_VERIFICATION_CODE_FILE \
+      NO_PROXY \
+      no_proxy; do
       if declare -F run_with_timeout >/dev/null; then
         run_with_timeout "$PHASE_CLEANUP_GRACE_SECONDS" \
           xcrun simctl spawn "$simulator_id" launchctl unsetenv "$env_name" >/dev/null 2>&1 || true
@@ -290,6 +292,14 @@ cleanup_registered_ios_simulator_secrets() {
     else
       xcrun simctl spawn "$simulator_id" rm -f "$secret_file" >/dev/null 2>&1 || true
     fi
+
+    simulator_data_home="$(xcrun simctl getenv "$simulator_id" HOME 2>/dev/null || true)"
+    case "$simulator_data_home" in
+      */CoreSimulator/Devices/"$simulator_id"/data)
+        simulator_host_file="${simulator_data_home}${secret_file}"
+        rm -f "$simulator_host_file" 2>/dev/null || true
+        ;;
+    esac
   done
 
   registered_ios_simulator_ids=()
@@ -1050,6 +1060,7 @@ ios_cli_smoke() {
   run_with_timeout "$TEST_TIMEOUT_SECONDS" \
     env \
       MAVIO_RUN_REAL_BACKEND_TESTS=1 \
+      MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS="${MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS:-0}" \
       MAVIO_TEST_BASE_URL="$BASE_URL" \
       MAVIO_TEST_VERIFICATION_CODE_FILE="$VERIFICATION_CODE_FILE" \
       .build/debug/MavioBackendSmoke

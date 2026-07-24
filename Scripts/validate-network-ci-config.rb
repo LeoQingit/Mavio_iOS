@@ -2431,22 +2431,28 @@ def assert_real_backend_xctest_guard_behavior
   assert(!function.include?("grep"),
          "run-real-backend-tests.sh real backend guard must not prove execution with log grep")
 
+  required_tests = {
+    "RealBackendLifecycleTests" => "testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle()",
+    "RealBackendAutoRefreshTests" => "testProactiveRefreshFreshTokenSingleFlightAndReuse()",
+    "RealBackendForcedLogoutReloginTests" => "testInvalidatedSessionsForceLogoutAndCanRelogin()",
+    "RealBackendSessionUITests" => "testBackendInvalidationReturnsToLoginAndAuthenticationFlowRecovers()"
+  }
   passed_json = {
-    "testNodes" => [
+    "testNodes" => required_tests.map do |suite, test|
       {
         "nodeType" => "Test Suite",
-        "name" => "RealBackendLifecycleTests",
+        "name" => suite,
         "result" => "Passed",
         "children" => [
           {
             "nodeType" => "Test Case",
-            "name" => "testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle()",
+            "name" => test,
             "result" => "Passed",
             "children" => []
           }
         ]
       }
-    ]
+    end
   }
   skipped_json = {
     "testNodes" => [
@@ -2466,6 +2472,21 @@ def assert_real_backend_xctest_guard_behavior
     ]
   }
   missing_json = { "testNodes" => [] }
+  partial_json = {
+    "testNodes" => passed_json.fetch("testNodes").reject do |node|
+      node.fetch("name") == "RealBackendSessionUITests"
+    end
+  }
+  extended_json = Marshal.load(Marshal.dump(passed_json))
+  extended_ui_suite = extended_json.fetch("testNodes").find do |node|
+    node.fetch("name") == "RealBackendSessionUITests"
+  end
+  extended_ui_suite.fetch("children") << {
+    "nodeType" => "Test Case",
+    "name" => "testExtendedRegistrationLoginAndPasswordResetFlows()",
+    "result" => "Passed",
+    "children" => []
+  }
 
   Tempfile.create(["xctest-guard-passed", ".json"]) do |passed|
     passed.write(JSON.generate(passed_json))
@@ -2476,27 +2497,62 @@ def assert_real_backend_xctest_guard_behavior
       Tempfile.create(["xctest-guard-missing", ".json"]) do |missing|
         missing.write(JSON.generate(missing_json))
         missing.close
-        Tempfile.create(["xctest-guard-validation", ".sh"]) do |file|
-          file.write(<<~BASH)
+        Tempfile.create(["xctest-guard-partial", ".json"]) do |partial|
+          partial.write(JSON.generate(partial_json))
+          partial.close
+          Tempfile.create(["xctest-guard-validation", ".sh"]) do |file|
+            file.write(<<~BASH)
+            #!/usr/bin/env bash
+            set -euo pipefail
+            #{json_function}
+            #{function}
+            assert_real_backend_xctest_results_json <"#{passed.path}"
+            if assert_real_backend_xctest_results_json <"#{skipped.path}" >/dev/null 2>&1; then
+              printf 'skipped real-backend XCTest result was accepted\\n' >&2
+              exit 1
+            fi
+            if assert_real_backend_xctest_results_json <"#{missing.path}" >/dev/null 2>&1; then
+              printf 'missing real-backend XCTest result was accepted\\n' >&2
+              exit 1
+            fi
+            if assert_real_backend_xctest_results_json <"#{partial.path}" >/dev/null 2>&1; then
+              printf 'partial real-backend XCTest result was accepted\\n' >&2
+              exit 1
+            fi
+          BASH
+            file.close
+
+            stdout, stderr, status = Open3.capture3("bash", file.path)
+            assert(status.success?, "run-real-backend-tests.sh XCTest execution guard probe failed: #{stdout}\n#{stderr}")
+          end
+        end
+      end
+    end
+  end
+
+  Tempfile.create(["xctest-guard-extended", ".json"]) do |extended|
+    extended.write(JSON.generate(extended_json))
+    extended.close
+    Tempfile.create(["xctest-guard-core-only", ".json"]) do |core_only|
+      core_only.write(JSON.generate(passed_json))
+      core_only.close
+      Tempfile.create(["xctest-guard-extended-validation", ".sh"]) do |file|
+        file.write(<<~BASH)
           #!/usr/bin/env bash
           set -euo pipefail
           #{json_function}
-          #{function}
-          assert_real_backend_xctest_results_json <"#{passed.path}"
-          if assert_real_backend_xctest_results_json <"#{skipped.path}" >/dev/null 2>&1; then
-            printf 'skipped real-backend XCTest result was accepted\\n' >&2
-            exit 1
-          fi
-          if assert_real_backend_xctest_results_json <"#{missing.path}" >/dev/null 2>&1; then
-            printf 'missing real-backend XCTest result was accepted\\n' >&2
+          MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS=1 \
+            assert_real_backend_xctest_results_json <"#{extended.path}"
+          if MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS=1 \
+               assert_real_backend_xctest_results_json <"#{core_only.path}" >/dev/null 2>&1; then
+            printf 'CORE-only XCTest result was accepted for EXTENDED run\n' >&2
             exit 1
           fi
         BASH
-          file.close
+        file.close
 
-          stdout, stderr, status = Open3.capture3("bash", file.path)
-          assert(status.success?, "run-real-backend-tests.sh XCTest execution guard probe failed: #{stdout}\n#{stderr}")
-        end
+        stdout, stderr, status = Open3.capture3("bash", file.path)
+        assert(status.success?, "run-real-backend-tests.sh EXTENDED execution guard probe failed: #{stdout}\n#{stderr}")
       end
     end
   end
@@ -3317,13 +3373,10 @@ def assert_real_backend_cleanup_is_bounded
          "run-real-backend-tests.sh cleanup must bound simulator launchctl cleanup commands with run_with_timeout")
   assert(!body.include?("SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE=\"$VERIFICATION_CODE\""),
          "run-real-backend-tests.sh must not expose the verification code through SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE")
-  assert(body.include?("SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE"),
-         "run-real-backend-tests.sh must pass only a verification-code file path to the simulator child")
-  assert(body.include?("create_simulator_verification_code_file") &&
-         body.include?('SIMULATOR_VERIFICATION_CODE_FILE="/tmp/mavio-real-backend-verification-code-$$.txt"') &&
-         body.include?("create_simulator_verification_code_file\n") &&
-         body.include?('SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE="$SIMULATOR_VERIFICATION_CODE_FILE"'),
-         "run-real-backend-tests.sh must create a simulator-side verification-code file for app-hosted XCTest")
+  assert(body.include?('launchctl unsetenv MAVIO_TEST_VERIFICATION_CODE_FILE') &&
+         body.include?('launchctl setenv MAVIO_TEST_VERIFICATION_CODE "$VERIFICATION_CODE"') &&
+         body.include?('unset SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE'),
+         "run-real-backend-tests.sh must inject the verification code through launchctl without a broken global-/tmp file path")
   assert(body.include?("SIMULATOR_CREATED_BY_RUNNER=0"),
          "run-real-backend-tests.sh must track whether it created the simulator")
   assert(cleanup.include?('if [[ "$SIMULATOR_CREATED_BY_RUNNER" -eq 1') &&
@@ -3388,10 +3441,10 @@ def assert_real_backend_parent_secret_cleanup
          "run-real-backend-tests.sh must emit a simulator secret cleanup marker for the simulator-side secret file")
   configuration_index = ios_runner.index('printf "Configuring simulator test environment\n"')
   simulator_marker_index = ios_runner.index('MAVIO_SIMULATOR_SECRET_CLEANUP simulator=%s file=%s', configuration_index)
-  simulator_secret_write_index = ios_runner.index('create_simulator_verification_code_file', configuration_index)
+  simulator_secret_write_index = ios_runner.index('launchctl setenv MAVIO_TEST_VERIFICATION_CODE "$VERIFICATION_CODE"', configuration_index)
   assert(configuration_index && simulator_marker_index && simulator_secret_write_index &&
          simulator_marker_index < simulator_secret_write_index,
-         "run-real-backend-tests.sh must register simulator secret cleanup before writing the simulator-side secret file")
+         "run-real-backend-tests.sh must register simulator secret cleanup before setting the simulator secret environment")
   assert(!ios_runner.include?('printf "Simulator ID: %s\n" "$simulator_id"'),
          "run-real-backend-tests.sh must not print raw simulator UDIDs into real-backend logs")
   assert(!ios_runner.include?('printf "Project: %s\n" "$PROJECT"'),
@@ -3555,8 +3608,9 @@ def assert_real_backend_secret_file_handoff
   end
   assert(!ios_runner.match?(/SIMCTL_CHILD_MAVIO_(?:TEST|REAL_BACKEND)_VERIFICATION_CODE=/),
          "run-real-backend-tests.sh must not expose raw verification code through SIMCTL_CHILD env")
-  assert(!ios_runner.match?(/launchctl setenv MAVIO_(?:TEST|REAL_BACKEND)_VERIFICATION_CODE\b/),
-         "run-real-backend-tests.sh must not expose raw verification code through simulator launchctl")
+  assert(ios_runner.scan(/launchctl setenv MAVIO_TEST_VERIFICATION_CODE "\$VERIFICATION_CODE"/).length == 1 &&
+         ios_runner.include?('launchctl unsetenv MAVIO_TEST_VERIFICATION_CODE'),
+         "run-real-backend-tests.sh must set the app-hosted XCTest secret once and remove it during bounded simulator cleanup")
   assert(!ios_runner.match?(/export MAVIO_(?:TEST|REAL_BACKEND)_VERIFICATION_CODE=/),
          "run-real-backend-tests.sh must not export raw verification-code env vars to xcodebuild")
   assert(ios_tool.include?("MAVIO_TEST_VERIFICATION_CODE_FILE") &&
@@ -3660,6 +3714,15 @@ def assert_real_backend_runner_has_execution_guards
          "run-real-backend-tests.sh must fail if the real-backend XCTest target is skipped or not executed")
   assert(ios_runner.include?("testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle"),
          "run-real-backend-tests.sh must assert the concrete real-backend XCTest method executed")
+  %w[
+    RealBackendLifecycleTests
+    RealBackendAutoRefreshTests
+    RealBackendForcedLogoutReloginTests
+    RealBackendSessionUITests
+  ].each do |suite|
+    assert(ios_runner.include?("-only-testing:\"MavioTests/#{suite}\""),
+           "run-real-backend-tests.sh must select required CORE suite #{suite}")
+  end
   assert(ios_xctest.include?("Scripts/run-real-backend-tests.sh"),
          "run-cross-platform-network-tests.sh iOS app phase must delegate to the guarded iOS runner")
   assert(cross_platform_runner.include?("assert_junit_test_executed"),
@@ -5058,8 +5121,12 @@ assert(branch_protection_script.include?("requires_github_actions_check"),
        "verify-branch-protection.sh must reject required checks from any-source or non-Actions sources")
 assert(branch_protection_script.include?('verify_repo "LeoQingit/MavioNetworkAndroid"'),
        "verify-branch-protection.sh must verify the standalone Android network repository")
-assert(branch_protection_script.include?('select((.enforcement // "disabled") == "active")'),
-       "verify-branch-protection.sh must only accept active GitHub rulesets, not evaluate-mode rulesets")
+assert(
+  branch_protection_script.include?('gh api "repos/${repo}/rulesets" --paginate') &&
+    branch_protection_script.include?('gh api "repos/${repo}/rulesets/${id}" --jq') &&
+    branch_protection_script.include?('detail["target"] == "branch" && detail["enforcement"] == "active"'),
+  "verify-branch-protection.sh must read ruleset summaries then require active branch ruleset details"
+)
 required_branch_contexts = shell_array_values(branch_protection_script, "ios_required_contexts") +
   shell_array_values(branch_protection_script, "android_required_contexts") +
   shell_array_values(branch_protection_script, "android_network_required_contexts")

@@ -29,6 +29,57 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(persisted.id, session.id)
     }
 
+    func testColdStartReloadPublishesSessionsWithoutPreparingThumbnails() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "user-a"))
+        let session = makeSession(owner: "user-a", cardThumbnailFileName: "session.png")
+        let source = root.appendingPathComponent("source.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([1]).write(to: source)
+        let paths = try await store.create(session, sourceURL: source)
+        let thumbnailURL = paths.thumbnails.appendingPathComponent("session.png")
+        try Data([2]).write(to: thumbnailURL)
+        let thumbnailRequested = expectation(description: "reload requests thumbnail")
+        thumbnailRequested.isInverted = true
+        let cache = AnalysisSessionThumbnailCache(
+            loader: AnalysisSessionThumbnailLoader { _ in
+                thumbnailRequested.fulfill()
+                return nil
+            }
+        )
+        let coordinator = AnalysisSessionCoordinator(
+            store: store,
+            userCore: userCore,
+            thumbnailImageCache: cache
+        )
+        let sessionsPublished = expectation(description: "sessions published")
+        withObservationTracking {
+            _ = coordinator.sessions
+        } onChange: {
+            Task { @MainActor in
+                XCTAssertEqual(
+                    coordinator.pathsBySessionID[session.id]?.directory,
+                    paths.directory
+                )
+                XCTAssertEqual(coordinator.thumbnailRevision(for: session.id), 1)
+                sessionsPublished.fulfill()
+            }
+        }
+
+        await coordinator.reload()
+
+        await fulfillment(of: [sessionsPublished, thumbnailRequested], timeout: 0.2)
+        XCTAssertEqual(coordinator.sessions.map(\.id), [session.id])
+        XCTAssertNil(
+            cache.image(
+                for: AnalysisSessionThumbnailKey(url: thumbnailURL, revision: 1)
+            )
+        )
+    }
+
     func testColdStartReloadPublishesPersistedThumbnailRevisionToPreexistingHomeObservation()
         async throws
     {
@@ -58,19 +109,24 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             thumbnailImageCache: thumbnailCache
         )
         let revisionChanged = expectation(description: "persisted thumbnail revision changed")
-        let sessionPublished = expectation(description: "session published after thumbnail prewarm")
+        let sessionPublished = expectation(description: "session published with thumbnail revision")
         let thumbnailKey = AnalysisSessionThumbnailKey(url: persistedThumbnailURL, revision: 1)
         withObservationTracking {
             _ = coordinator.thumbnailRevision(for: session.id)
         } onChange: {
-            XCTAssertNotNil(thumbnailCache.image(for: thumbnailKey))
             revisionChanged.fulfill()
         }
         withObservationTracking {
             _ = coordinator.sessions
         } onChange: {
-            XCTAssertNotNil(thumbnailCache.image(for: thumbnailKey))
-            sessionPublished.fulfill()
+            Task { @MainActor in
+                XCTAssertEqual(
+                    coordinator.pathsBySessionID[session.id]?.directory,
+                    paths.directory
+                )
+                XCTAssertEqual(coordinator.thumbnailRevision(for: session.id), 1)
+                sessionPublished.fulfill()
+            }
         }
 
         await userCore.update(user: User(id: "user-a"))
@@ -84,7 +140,9 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(identity?.userID, "user-a")
         await fulfillment(of: [revisionChanged, sessionPublished], timeout: 0.2)
         XCTAssertEqual(coordinator.thumbnailRevision(for: session.id), 1)
-        XCTAssertNotNil(thumbnailCache.image(for: thumbnailKey))
+        XCTAssertNil(thumbnailCache.image(for: thumbnailKey))
+        let preparedThumbnail = await thumbnailCache.prepare(thumbnailKey)
+        XCTAssertNotNil(preparedThumbnail)
         let size = CGSize(width: 68, height: 50)
         let render: (URL?) throws -> Data = { url in
             let renderer = ImageRenderer(
@@ -4462,39 +4520,36 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         }
     }
 
-    func testReloadCannotRepublishSessionDeletedAfterItsSnapshot() async throws {
+    func testReloadCannotRepublishSessionDeletedAfterPublicationSnapshot() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let gate = ReloadThumbnailPrewarmGate()
-        defer { gate.release() }
+        let publicationPreparation = ReloadPreparationGate()
         let store = AnalysisSessionStore(rootURL: root)
         let userCore = UserCore()
         await userCore.update(user: User(id: "user-a"))
-        let session = makeSession(owner: "user-a", cardThumbnailFileName: "session.png")
+        let session = makeSession(owner: "user-a")
         let source = root.appendingPathComponent("source.mov")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data([1]).write(to: source)
-        let paths = try await store.create(session, sourceURL: source)
-        try Data([2]).write(to: paths.thumbnails.appendingPathComponent("session.png"))
-        let cache = AnalysisSessionThumbnailCache(
-            loader: AnalysisSessionThumbnailLoader { _ in gate.load() }
-        )
+        _ = try await store.create(session, sourceURL: source)
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
-            thumbnailImageCache: cache
+            reloadPublicationPreparation: {
+                await publicationPreparation.pauseIfNeeded()
+            }
         )
         await coordinator.reload()
         XCTAssertEqual(coordinator.sessions.map(\.id), [session.id])
-        gate.beginBlocking()
-        let reload = Task { await coordinator.reload() }
-        await gate.waitUntilBlocked()
         let identity = try await currentIdentity(userCore)
         let request = try await deletionRequest(
             coordinator,
             sessionID: session.id,
             identity: identity
         )
+        await publicationPreparation.beginBlocking()
+        let reload = Task { await coordinator.reload() }
+        await publicationPreparation.waitUntilBlocked()
 
         try await coordinator.deleteSession(request)
 
@@ -4505,7 +4560,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? AnalysisSessionStoreError, .missingSession)
         }
-        gate.release()
+        await publicationPreparation.release()
         await reload.value
 
         XCTAssertNil(coordinator.session(id: session.id))
@@ -4515,9 +4570,7 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
     func testReloadCannotCapturePublicationFenceAfterAdmittedDeletion() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let schedulerCapture = ReloadSchedulerCaptureGate()
-        let prewarm = ReloadThumbnailPrewarmGate()
-        defer { prewarm.release() }
+        let schedulerCapture = ReloadPreparationGate()
         let deletionBarrier = DeletionBarrierProbe()
         let registry = RecordingFinalizationRegistry { _, _ in
             await deletionBarrier.reach()
@@ -4532,17 +4585,13 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         try Data([1]).write(to: source)
         let paths = try await store.create(session, sourceURL: source)
         try Data([2]).write(to: paths.thumbnails.appendingPathComponent("session.png"))
-        let cache = AnalysisSessionThumbnailCache(
-            loader: AnalysisSessionThumbnailLoader { _ in prewarm.load() }
-        )
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
             recordingFinalizationRegistry: registry,
             reloadSchedulerTaskCapturePreparation: {
                 await schedulerCapture.pauseIfNeeded()
-            },
-            thumbnailImageCache: cache
+            }
         )
         await coordinator.reload()
         let finalization = RecordingFinalizationTestDriver(commonEnd: recordedTime(3))
@@ -4557,19 +4606,17 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
             identity: identity
         )
         await schedulerCapture.beginBlocking()
-        prewarm.beginBlocking()
         let reload = Task { await coordinator.reload() }
         await schedulerCapture.waitUntilBlocked()
         let deletion = Task { try await coordinator.deleteSession(request) }
         await deletionBarrier.waitUntilReached()
 
         await schedulerCapture.release()
-        await prewarm.waitUntilBlocked()
+        await reload.value
+        XCTAssertEqual(coordinator.sessions.map(\.id), [session.id])
         await finalization.succeed()
         try await deletion.value
         XCTAssertNil(coordinator.session(id: session.id))
-        prewarm.release()
-        await reload.value
 
         XCTAssertNil(coordinator.session(id: session.id))
         XCTAssertNil(coordinator.pathsBySessionID[session.id])
@@ -5117,7 +5164,9 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
         let otherKey = AnalysisSessionThumbnailKey(url: targetKey.url, revision: 2)
         let prepared = AnalysisSessionThumbnailPreparedImage(image: image)
+        let preparedTarget = await cache.prepare(targetKey)
         cache.store(prepared, for: otherKey)
+        XCTAssertNotNil(preparedTarget)
         XCTAssertNotNil(cache.image(for: targetKey))
         let identity = try await currentIdentity(userCore)
         let request = try await deletionRequest(
@@ -6055,7 +6104,7 @@ private actor DeletionBarrierProbe {
     }
 }
 
-private actor ReloadSchedulerCaptureGate {
+private actor ReloadPreparationGate {
     private var shouldBlock = false
     private var blocked = false
     private var blockedWaiter: CheckedContinuation<Void, Never>?
@@ -6082,32 +6131,6 @@ private actor ReloadSchedulerCaptureGate {
     func release() {
         releaseWaiter?.resume()
         releaseWaiter = nil
-    }
-}
-
-private final class ReloadThumbnailPrewarmGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private let blocked = AsyncStream<Void>.makeStream()
-    private let releaseSemaphore = DispatchSemaphore(value: 0)
-    private var isBlocking = false
-
-    func beginBlocking() {
-        lock.withLock { isBlocking = true }
-    }
-
-    func load() -> AnalysisSessionThumbnailPreparedImage? {
-        guard lock.withLock({ isBlocking }) else { return nil }
-        blocked.continuation.yield()
-        releaseSemaphore.wait()
-        return nil
-    }
-
-    func waitUntilBlocked() async {
-        for await _ in blocked.stream { return }
-    }
-
-    func release() {
-        releaseSemaphore.signal()
     }
 }
 

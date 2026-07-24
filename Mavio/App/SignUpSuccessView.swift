@@ -132,6 +132,7 @@ struct SignUpSuccessView: View {
             Text(Copy.title)
                 .font(MavioUI.Typography.sansation(Metrics.titleFontSize, weight: .bold))
                 .foregroundStyle(MavioUI.Colors.textPrimary)
+                .accessibilityIdentifier("mavio.auth.success.screen")
                 .lineSpacing(Metrics.titleLineSpacing)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -155,6 +156,7 @@ struct SignUpSuccessView: View {
                 .padding(.bottom, Metrics.emailOptInBottomPadding)
 
             MavioPrimaryButton(title: Copy.getStarted, cornerRadius: Metrics.getStartedCornerRadius, action: onGetStarted)
+                .accessibilityIdentifier("mavio.auth.success.continue")
                 .frame(height: Metrics.getStartedHeight)
 
             referralButton

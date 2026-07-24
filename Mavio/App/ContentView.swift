@@ -21,9 +21,13 @@ struct ContentView: View {
     @State private var creditsNoticePresentationRequestGeneration: UInt64 = 0
     @StateObject private var accountDeletionConfirmation: MainTabAccountDeletionConfirmation
     @StateObject private var sessionDeletionConfirmation: MainTabSessionDeletionConfirmation
+    private let userCore: UserCore
+    private let analysisSessionStore: AnalysisSessionStore
     private let onRenderedBranchChange: ((Branch) -> Void)?
 
     init(onRenderedBranchChange: ((Branch) -> Void)? = nil) {
+        let userCore = UserCore.shared
+        let analysisSessionStore = AnalysisSessionStore()
         let sessionState = AppSessionViewState()
         let appleAuthorizationAdapter = AppleAuthorizationAdapter()
         _sessionState = StateObject(wrappedValue: sessionState)
@@ -40,17 +44,26 @@ struct ContentView: View {
         _sessionDeletionConfirmation = StateObject(
             wrappedValue: MainTabSessionDeletionConfirmation()
         )
+        self.userCore = userCore
+        self.analysisSessionStore = analysisSessionStore
         self.onRenderedBranchChange = onRenderedBranchChange
     }
 
-    init(sessionState: AppSessionViewState, onRenderedBranchChange: ((Branch) -> Void)? = nil) {
+    init(
+        sessionState: AppSessionViewState,
+        userCore: UserCore = .shared,
+        analysisSessionStore: AnalysisSessionStore = AnalysisSessionStore(),
+        authenticationNetwork: AuthenticationNetworkAdapter = .live,
+        onRenderedBranchChange: ((Branch) -> Void)? = nil
+    ) {
         let appleAuthorizationAdapter = AppleAuthorizationAdapter()
         _sessionState = StateObject(wrappedValue: sessionState)
         _appleAuthorizationAdapter = StateObject(wrappedValue: appleAuthorizationAdapter)
         _authenticationModel = StateObject(
             wrappedValue: Self.makeAuthenticationModel(
                 sessionState: sessionState,
-                appleAuthorizationAdapter: appleAuthorizationAdapter
+                appleAuthorizationAdapter: appleAuthorizationAdapter,
+                network: authenticationNetwork
             )
         )
         _accountDeletionConfirmation = StateObject(
@@ -59,6 +72,8 @@ struct ContentView: View {
         _sessionDeletionConfirmation = StateObject(
             wrappedValue: MainTabSessionDeletionConfirmation()
         )
+        self.userCore = userCore
+        self.analysisSessionStore = analysisSessionStore
         self.onRenderedBranchChange = onRenderedBranchChange
     }
 
@@ -76,6 +91,8 @@ struct ContentView: View {
                 case .networkWiring:
                     MainTabView(
                         sessionState: sessionState,
+                        userCore: userCore,
+                        analysisSessionStore: analysisSessionStore,
                         accountDeletionConfirmation: accountDeletionConfirmation,
                         sessionDeletionConfirmation: sessionDeletionConfirmation,
                         creditsNoticePresentationRequestGeneration:
@@ -106,6 +123,7 @@ struct ContentView: View {
                 )
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(content.accessibilityIdentifier)
         .onAppear {
             onRenderedBranchChange?(branch)
@@ -199,9 +217,11 @@ struct ContentView: View {
 
     private static func makeAuthenticationModel(
         sessionState: AppSessionViewState,
-        appleAuthorizationAdapter: AppleAuthorizationAdapter
+        appleAuthorizationAdapter: AppleAuthorizationAdapter,
+        network: AuthenticationNetworkAdapter = .live
     ) -> AuthenticationFlowModel {
         AuthenticationFlowModel(
+            network: network,
             appleAuthorizer: {
                 try await appleAuthorizationAdapter.authorize()
             },

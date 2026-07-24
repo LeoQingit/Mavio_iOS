@@ -1,6 +1,6 @@
 # Network Review Documentation Index
 
-Last reconciled: 2026-07-09
+Last reconciled: 2026-07-23
 
 This directory contains review records and follow-up checklists. Treat older review documents as audit history unless this index points to them as current source of truth.
 
@@ -84,14 +84,20 @@ Human-owned release gate setup is still open outside the codebase: Android priva
 
 ## Required Branch Protection
 
+This section defines the ordinary pull-request merge policy. It does not claim that
+classic administrator enforcement, emergency paths, or ruleset bypass actors are
+covered by this verifier.
+
 The following branches must be protected in GitHub:
 
 - `LeoQingit/Mavio_iOS/main`
 - `LeoQingit/Mavio_Android/main`
 - `LeoQingit/MavioNetworkAndroid/main`
 
-iOS `main` must require these network checks before merge:
+iOS `main` must require these App and network checks before an ordinary pull-request merge:
 
+- `App deterministic unit gate`
+- `App coverage baseline`
 - `Network CI config gate`
 - `iOS unit gate`
 - `iOS coverage artifacts`
@@ -115,7 +121,9 @@ Maintainers can verify the current remote configuration from an authenticated ch
 Scripts/verify-branch-protection.sh
 ```
 
-If the script reports missing protection, missing required checks, or required checks from a non-GitHub-Actions source, update the repository ruleset or branch protection settings in GitHub before treating the network gates as enforced. The script accepts both classic branch protection and enabled branch rulesets that target `main`, but required checks must be bound to GitHub Actions rather than any-source context names. If local credentials cannot read or modify the settings, leave the script failure in the handoff and have a repository owner apply the setting through GitHub UI/API.
+This verifier is read-only: it queries branch protection, active rulesets, and the `main` branch CODEOWNERS file, but never changes remote settings. If it reports missing protection, required checks, up-to-date-branch policy, CODEOWNERS review, or trust-root ownership, a repository owner must update the repository ruleset or branch protection settings through GitHub UI/API before treating the gates as enforced. The script accepts both classic branch protection and active branch rulesets that target `main`, but required checks must be bound to GitHub Actions rather than any-source context names.
+
+As of the read-only verification on 2026-07-23, `LeoQingit/Mavio_iOS/main` is missing the required `App deterministic unit gate` context (and the verifier stops at the first missing requirement). A separate read-only query also reports classic branch protection `require_code_owner_reviews=false`, with no active `main` ruleset supplying that requirement. Therefore the App deterministic unit and coverage jobs are repository policy but are not yet enforced for ordinary pull-request merges, and trust-root ownership is not yet enforced at review. This is an explicit HITL blocker: a repository owner must add both `App deterministic unit gate` and `App coverage baseline`, require branches to be up to date, require CODEOWNERS review, and then rerun `Scripts/verify-branch-protection.sh` until it succeeds.
 
 Gemini `Data`/`ByteArray` memory-backed upload overloads remain intentionally uncapped in source code. They are documented as small-payload APIs; large Gemini uploads should use file-backed overloads. Add an endpoint-level hard cap only if production memory evidence shows the documentation-only guard is insufficient.
 

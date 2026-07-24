@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 enum AnalysisSessionThumbnailPolicy {
     // Covers the 68 x 50 pt card at 3x, including portrait and landscape crops.
     static let maximumPixelDimension: CGFloat = 512
-    static let coldStartPrewarmLimit = 12
     static let maximumSize = CGSize(
         width: maximumPixelDimension,
         height: maximumPixelDimension

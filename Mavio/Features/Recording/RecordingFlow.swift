@@ -219,18 +219,34 @@ final class RecordingFlow {
         self.sleeper = sleeper
     }
 
-    convenience init() {
-        let guideStore = RecordingGuideStore()
+    convenience init(
+        userCore: UserCore,
+        gateFactory: @escaping GateFactory,
+        guideMarker: any RecordingGuideMarking,
+        orientationController: any RecordingOrientationControlling,
+        sleeper: any RecordingFlowSleeping
+    ) {
         self.init(
             userIDProvider: {
-                await UserCore.shared.currentIdentity()?.userID
+                await userCore.currentIdentity()?.userID
             },
             identityProvider: {
-                return await UserCore.shared.currentIdentity()
+                return await userCore.currentIdentity()
             },
             writeIdentityProvider: {
-                return await UserCore.shared.currentAccountWriteIdentity()
+                return await userCore.currentAccountWriteIdentity()
             },
+            gateFactory: gateFactory,
+            guideMarker: guideMarker,
+            orientationController: orientationController,
+            sleeper: sleeper
+        )
+    }
+
+    convenience init(userCore: UserCore = .shared) {
+        let guideStore = RecordingGuideStore()
+        self.init(
+            userCore: userCore,
             gateFactory: { userID in
                 RecordingEntryGate(
                     userID: userID,

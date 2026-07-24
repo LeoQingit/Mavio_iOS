@@ -73,6 +73,7 @@ final class AuthenticationFlowModel: ObservableObject {
     private let onToast: @MainActor @Sendable (String, MavioToastStyle) -> Void
     private let onRegistrationCommitted: @MainActor @Sendable () async -> Bool
     private let onAuthenticated: @MainActor @Sendable () async -> Void
+    private let onAppleActionRetired: @MainActor @Sendable () -> Void
     private var loginTask: Task<Void, Never>?
     private var loginTaskID: UInt64 = 0
     private var appleTask: Task<Void, Never>?
@@ -96,7 +97,8 @@ final class AuthenticationFlowModel: ObservableObject {
         },
         onToast: @escaping @MainActor @Sendable (String, MavioToastStyle) -> Void,
         onRegistrationCommitted: @escaping @MainActor @Sendable () async -> Bool = { true },
-        onAuthenticated: @escaping @MainActor @Sendable () async -> Void
+        onAuthenticated: @escaping @MainActor @Sendable () async -> Void,
+        onAppleActionRetired: @escaping @MainActor @Sendable () -> Void = {}
     ) {
         self.network = network
         self.appleAuthorizer = appleAuthorizer
@@ -104,6 +106,7 @@ final class AuthenticationFlowModel: ObservableObject {
         self.onToast = onToast
         self.onRegistrationCommitted = onRegistrationCommitted
         self.onAuthenticated = onAuthenticated
+        self.onAppleActionRetired = onAppleActionRetired
     }
 
     deinit {
@@ -126,7 +129,9 @@ final class AuthenticationFlowModel: ObservableObject {
         appleIsSubmitting = true
         let network = self.network
         let authorizer = appleAuthorizer
+        let onAppleActionRetired = self.onAppleActionRetired
         appleTask = Task { @MainActor [weak self] in
+            defer { onAppleActionRetired() }
             do {
                 var identityToken = try await authorizer()
                 defer { identityToken.removeAll(keepingCapacity: false) }
@@ -148,15 +153,18 @@ final class AuthenticationFlowModel: ObservableObject {
                 }
                 let committed = await network.commitAuthSession(jwt, generation)
                 guard committed else {
+                    let revokeTask = Task {
+                        await network.revokeUncommittedSession(jwt)
+                    }
+                    await revokeTask.value
+                    guard isCurrentAppleTask(taskID) else { return }
                     let generationIsCurrent = await network
                         .isAuthSessionGenerationCurrent(generation)
-                    if isCurrentAppleTask(taskID) {
-                        finishApple(taskID: taskID)
-                        if generationIsCurrent {
-                            onToast(AuthenticationSupport.unknownFailureMessage, .warning)
-                        }
+                    guard isCurrentAppleTask(taskID) else { return }
+                    finishApple(taskID: taskID)
+                    if generationIsCurrent {
+                        onToast(AuthenticationSupport.unknownFailureMessage, .warning)
                     }
-                    await network.revokeUncommittedSession(jwt)
                     return
                 }
                 finishApple(taskID: taskID)

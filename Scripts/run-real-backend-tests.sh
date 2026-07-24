@@ -169,11 +169,14 @@ cleanup_simulator_environment() {
 
   if [[ "$SIMULATOR_ENV_CONFIGURED" -eq 1 && -n "${simulator_id:-}" ]]; then
     run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_RUN_REAL_BACKEND_TESTS >/dev/null 2>&1 || true
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS >/dev/null 2>&1 || true
     run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_REAL_BACKEND_BASE_URL >/dev/null 2>&1 || true
     run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_REAL_BACKEND_VERIFICATION_CODE >/dev/null 2>&1 || true
     run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_REAL_BACKEND_VERIFICATION_CODE_FILE >/dev/null 2>&1 || true
     run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_TEST_VERIFICATION_CODE >/dev/null 2>&1 || true
     run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_TEST_VERIFICATION_CODE_FILE >/dev/null 2>&1 || true
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv NO_PROXY >/dev/null 2>&1 || true
+    run_with_timeout "$DISCOVERY_TIMEOUT" xcrun simctl spawn "$simulator_id" launchctl unsetenv no_proxy >/dev/null 2>&1 || true
   fi
 
   if [[ -n "$SIMULATOR_VERIFICATION_CODE_FILE" && -n "${simulator_id:-}" ]]; then
@@ -342,30 +345,51 @@ run_with_timeout() {
 
 assert_real_backend_xctest_results_json() {
   ruby -rjson -e '
-    required_suite = "RealBackendLifecycleTests"
-    required_test = "testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle()"
-    suite_seen = false
-    test_seen = false
+    required = {
+      "RealBackendLifecycleTests" => [
+        "testEmailRegistrationSessionProfileCreditsRefreshAndDeleteLifecycle()"
+      ],
+      "RealBackendAutoRefreshTests" => [
+        "testProactiveRefreshFreshTokenSingleFlightAndReuse()"
+      ],
+      "RealBackendForcedLogoutReloginTests" => [
+        "testInvalidatedSessionsForceLogoutAndCanRelogin()"
+      ],
+      "RealBackendSessionUITests" => [
+        "testBackendInvalidationReturnsToLoginAndAuthenticationFlowRecovers()"
+      ]
+    }
+    if ENV["MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS"] == "1"
+      required["RealBackendSessionUITests"] <<
+        "testExtendedRegistrationLoginAndPasswordResetFlows()"
+    end
+    suites_seen = {}
+    tests_seen = Hash.new { |hash, suite| hash[suite] = {} }
 
     walk = lambda do |node, current_suite|
       next_suite = current_suite
-      if node["nodeType"] == "Test Suite" && node["name"] == required_suite
+      if node["nodeType"] == "Test Suite" && required.key?(node["name"])
+        suite = node["name"]
         result = node["result"].to_s
-        abort "error: real backend XCTest suite #{required_suite} did not pass: #{result}" unless result == "Passed"
-        suite_seen = true
-        next_suite = required_suite
-      elsif node["nodeType"] == "Test Case" && current_suite == required_suite && node["name"] == required_test
+        abort "error: real backend XCTest suite #{suite} did not pass: #{result}" unless result == "Passed"
+        suites_seen[suite] = true
+        next_suite = suite
+      elsif node["nodeType"] == "Test Case" && required.fetch(current_suite, []).include?(node["name"])
         result = node["result"].to_s
-        abort "error: real backend XCTest case #{required_suite}.#{required_test} did not pass: #{result}" unless result == "Passed"
-        test_seen = true
+        abort "error: real backend XCTest case #{current_suite}.#{node["name"]} did not pass: #{result}" unless result == "Passed"
+        tests_seen[current_suite][node["name"]] = true
       end
       Array(node["children"]).each { |child| walk.call(child, next_suite) }
     end
 
     Array(JSON.parse(STDIN.read)["testNodes"]).each { |node| walk.call(node, nil) }
     missing = []
-    missing << required_suite unless suite_seen
-    missing << "#{required_suite}.#{required_test}" unless test_seen
+    required.each do |suite, tests|
+      missing << suite unless suites_seen[suite]
+      tests.each do |test|
+        missing << "#{suite}.#{test}" unless tests_seen[suite][test]
+      end
+    end
     abort "error: real backend XCTest result bundle did not include required test(s): #{missing.join(", ")}" unless missing.empty?
   '
 }
@@ -481,21 +505,6 @@ create_simulator() {
     xcrun simctl create "$SIMULATOR_NAME" "$device_type_identifier" "$runtime_identifier"
 }
 
-create_simulator_verification_code_file() {
-  if [[ -z "$SIMULATOR_VERIFICATION_CODE_FILE" ]]; then
-    printf "error: simulator verification code file path was not registered before secret write\n" >&2
-    return 1
-  fi
-
-  run_with_timeout "$DISCOVERY_TIMEOUT" \
-    xcrun simctl spawn "$simulator_id" sh -c '
-      path="$1"
-      umask 077
-      cat > "$path"
-      chmod 600 "$path"
-    ' sh "$SIMULATOR_VERIFICATION_CODE_FILE" <"$VERIFICATION_CODE_FILE"
-}
-
 boot_simulator() {
   local boot_output boot_status
 
@@ -579,19 +588,31 @@ run_with_timeout "$BOOT_TIMEOUT" xcrun simctl bootstatus "$simulator_id" -b
 
 printf "Configuring simulator test environment\n"
 SIMULATOR_ENV_CONFIGURED=1
-SIMULATOR_VERIFICATION_CODE_FILE="/tmp/mavio-real-backend-verification-code-$$.txt"
+SIMULATOR_VERIFICATION_CODE_FILE="/tmp/mavio-real-backend-env-cleanup-$$"
 if [[ "${MAVIO_PARENT_SECRET_CLEANUP_MARKERS:-}" == "1" ]]; then
   printf "MAVIO_SIMULATOR_SECRET_CLEANUP simulator=%s file=%s\n" "$simulator_id" "$SIMULATOR_VERIFICATION_CODE_FILE"
 else
   printf "MAVIO_SIMULATOR_SECRET_CLEANUP registered=true\n"
 fi
-create_simulator_verification_code_file
+run_with_timeout "$DISCOVERY_TIMEOUT" \
+  xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_TEST_VERIFICATION_CODE_FILE
+run_with_timeout "$DISCOVERY_TIMEOUT" \
+  xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_TEST_VERIFICATION_CODE "$VERIFICATION_CODE"
 run_with_timeout "$DISCOVERY_TIMEOUT" \
   xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_RUN_REAL_BACKEND_TESTS 1
+if [[ "${MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS:-}" == "1" ]]; then
+  run_with_timeout "$DISCOVERY_TIMEOUT" \
+    xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS 1
+else
+  run_with_timeout "$DISCOVERY_TIMEOUT" \
+    xcrun simctl spawn "$simulator_id" launchctl unsetenv MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS
+fi
 run_with_timeout "$DISCOVERY_TIMEOUT" \
   xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_REAL_BACKEND_BASE_URL "$BASE_URL"
 run_with_timeout "$DISCOVERY_TIMEOUT" \
-  xcrun simctl spawn "$simulator_id" launchctl setenv MAVIO_TEST_VERIFICATION_CODE_FILE "$SIMULATOR_VERIFICATION_CODE_FILE"
+  xcrun simctl spawn "$simulator_id" launchctl setenv NO_PROXY '*'
+run_with_timeout "$DISCOVERY_TIMEOUT" \
+  xcrun simctl spawn "$simulator_id" launchctl setenv no_proxy '*'
 
 printf "Running real backend XCTest\n"
 cd "$repo_root"
@@ -600,33 +621,47 @@ export MAVIO_TEST_BASE_URL="$BASE_URL"
 export MAVIO_TEST_VERIFICATION_CODE_FILE="$VERIFICATION_CODE_FILE"
 export MAVIO_REAL_BACKEND_BASE_URL="$BASE_URL"
 export SIMCTL_CHILD_MAVIO_RUN_REAL_BACKEND_TESTS=1
+export SIMCTL_CHILD_MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS="${MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS:-0}"
 export SIMCTL_CHILD_MAVIO_TEST_BASE_URL="$BASE_URL"
-export SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE="$SIMULATOR_VERIFICATION_CODE_FILE"
+export SIMCTL_CHILD_NO_PROXY='*'
+export SIMCTL_CHILD_no_proxy='*'
+unset SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE SIMCTL_CHILD_MAVIO_TEST_VERIFICATION_CODE_FILE
 export SIMCTL_CHILD_MAVIO_REAL_BACKEND_BASE_URL="$BASE_URL"
 
 xcodebuild_log="$(mktemp)"
-result_bundle="$(mktemp -d)/RealBackendLifecycle.xcresult"
+result_bundle_directory="$(mktemp -d)"
+result_bundle="$result_bundle_directory/RealBackendLifecycle.xcresult"
 timeout_temp_files+=("$xcodebuild_log")
-set +e
-run_with_timeout "$TEST_TIMEOUT" \
+if run_with_timeout "$TEST_TIMEOUT" \
   xcodebuild test \
-    -project "$PROJECT" \
-    -scheme "$SCHEME" \
-    -destination "id=$simulator_id" \
-    -only-testing:"MavioTests/RealBackendLifecycleTests" \
-    -parallel-testing-enabled NO \
-    -resultBundlePath "$result_bundle" \
-    CODE_SIGNING_ALLOWED=NO >"$xcodebuild_log" 2>&1
-xcodebuild_status="$?"
-set -e
+      -project "$PROJECT" \
+      -scheme "$SCHEME" \
+      -destination "id=$simulator_id" \
+      -only-testing:"MavioTests/RealBackendLifecycleTests" \
+      -only-testing:"MavioTests/RealBackendAutoRefreshTests" \
+      -only-testing:"MavioTests/RealBackendForcedLogoutReloginTests" \
+      -only-testing:"MavioTests/RealBackendSessionUITests" \
+      -parallel-testing-enabled NO \
+      -resultBundlePath "$result_bundle" \
+      CODE_SIGNING_ALLOWED=NO >"$xcodebuild_log" 2>&1; then
+  xcodebuild_status=0
+else
+  xcodebuild_status="$?"
+fi
 
 cat "$xcodebuild_log"
 if [[ "$xcodebuild_status" -ne 0 ]]; then
   cleanup_timeout_temp_files "$xcodebuild_log"
-  rm -rf "$(dirname "$result_bundle")"
+  rm -r "$result_bundle_directory"
   exit "$xcodebuild_status"
 fi
 
 assert_real_backend_xctest_executed "$result_bundle"
+printf "Real backend XCTest CORE: PASS suites=4 requiredTests=4 skipped=0\n"
+if [[ "${MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS:-}" == "1" ]]; then
+  printf "Real backend XCTest EXTENDED: PASS requiredTests=1 skipped=0\n"
+else
+  printf "Real backend XCTest EXTENDED: SKIP requiredTests=1 reason=not-enabled\n"
+fi
 cleanup_timeout_temp_files "$xcodebuild_log"
-rm -rf "$(dirname "$result_bundle")"
+rm -r "$result_bundle_directory"

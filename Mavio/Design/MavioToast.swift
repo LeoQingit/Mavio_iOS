@@ -175,6 +175,7 @@ struct MavioToastView: View {
                 .lineLimit(presentation.textLineLimit)
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(height: presentation.textLineHeight)
+                .accessibilityIdentifier("mavio.toast.message")
         }
         .padding(.horizontal, MavioToastLayout.horizontalPadding)
         .frame(height: MavioToastLayout.height)

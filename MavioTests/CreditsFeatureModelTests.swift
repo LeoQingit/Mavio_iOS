@@ -19,14 +19,16 @@ final class CreditsFeatureModelTests: XCTestCase {
                 CreditChangeView(
                     id: "raw-credit-id-1",
                     delta: 10,
-                    reason: "Daily check-in",
+                    reason: "daily_check_in",
+                    description: "Daily check-in",
                     balanceAfter: 21,
                     createdAt: "2026-07-19T02:03:04.123Z"
                 ),
                 CreditChangeView(
                     id: "raw-credit-id-2",
                     delta: -2,
-                    reason: "Adjustment",
+                    reason: "adjustment",
+                    description: "Manual adjustment",
                     balanceAfter: 19,
                     createdAt: "2026-07-18T02:03:04Z"
                 )
@@ -39,6 +41,10 @@ final class CreditsFeatureModelTests: XCTestCase {
         XCTAssertEqual(recordedCalls, [.init(last: "cursor-A", limit: 50)])
         XCTAssertEqual(records.map(\.id), ["raw-credit-id-1", "raw-credit-id-2"])
         XCTAssertEqual(records.map(\.delta), [10, -2])
+        XCTAssertEqual(
+            records.map(\.description),
+            ["Daily check-in", "Manual adjustment"]
+        )
         XCTAssertEqual(records.map(\.balanceAfter), [21, 19])
         XCTAssertEqual(records[0].createdAt.timeIntervalSince1970, 1_784_426_584.123, accuracy: 0.001)
         XCTAssertEqual(records[1].createdAt.timeIntervalSince1970, 1_784_340_184, accuracy: 0.001)
@@ -304,7 +310,8 @@ final class CreditsFeatureModelTests: XCTestCase {
         CreditsHistoryRecord(
             id: id,
             delta: delta,
-            reason: CreditsHistoryKind.dailyCheckIn.rawValue,
+            reason: "daily_check_in",
+            description: "Daily check-in",
             balanceAfter: 0,
             createdAt: date(day: day)
         )

@@ -287,6 +287,7 @@ final class AnalysisSessionCoordinator {
         AnalysisExecutionLease
     ) async -> Bool
     typealias ReloadSchedulerTaskCapturePreparation = @MainActor @Sendable () async -> Void
+    typealias ReloadPublicationPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedPromotionApplicationPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedAnalysisStartPreparation = @MainActor @Sendable () async -> Void
     typealias RecordedDraftRecoveryPostCreatePreparation = @MainActor @Sendable () async -> Void
@@ -319,6 +320,7 @@ final class AnalysisSessionCoordinator {
     @ObservationIgnored private let recordingFinalizationRegistry: RecordingFinalizationRegistry
     @ObservationIgnored private let reloadSchedulerTaskCapturePreparation:
         ReloadSchedulerTaskCapturePreparation
+    @ObservationIgnored private let reloadPublicationPreparation: ReloadPublicationPreparation
     @ObservationIgnored private let recordingFinalizationBackgroundTasks:
         RecordingFinalizationBackgroundTasks
     @ObservationIgnored private let recordedPromotionApplicationPreparation:
@@ -381,6 +383,7 @@ final class AnalysisSessionCoordinator {
         recordingFinalizationRegistry: RecordingFinalizationRegistry = .shared,
         reloadSchedulerTaskCapturePreparation: @escaping
             ReloadSchedulerTaskCapturePreparation = {},
+        reloadPublicationPreparation: @escaping ReloadPublicationPreparation = {},
         recordingFinalizationBackgroundTasks: RecordingFinalizationBackgroundTasks = .live,
         recordedPromotionApplicationPreparation: @escaping
             RecordedPromotionApplicationPreparation = {},
@@ -428,6 +431,7 @@ final class AnalysisSessionCoordinator {
         self.recordedSourcePreparationService = recordedSourcePreparationService
         self.recordingFinalizationRegistry = recordingFinalizationRegistry
         self.reloadSchedulerTaskCapturePreparation = reloadSchedulerTaskCapturePreparation
+        self.reloadPublicationPreparation = reloadPublicationPreparation
         self.recordingFinalizationBackgroundTasks = recordingFinalizationBackgroundTasks
         self.recordedPromotionApplicationPreparation = recordedPromotionApplicationPreparation
         self.recordedAnalysisStartPreparation = recordedAnalysisStartPreparation
@@ -564,28 +568,14 @@ final class AnalysisSessionCoordinator {
                 }
                 revisions[session.id] = previousThumbnailRevisions[session.id] ?? 1
             }
-            let prewarmKeys: [AnalysisSessionThumbnailKey] = restoredSessions.compactMap {
-                session in
-                guard let revision = restoredThumbnailRevisions[session.id],
-                      let fileName = session.cardThumbnailFileName,
-                      let sessionPaths = paths[session.id] else {
-                    return nil
-                }
-                return AnalysisSessionThumbnailKey(
-                    url: sessionPaths.thumbnails.appendingPathComponent(fileName),
-                    revision: revision
-                )
-            }
-            await thumbnailImageCache.prepare(
-                Array(prewarmKeys.prefix(AnalysisSessionThumbnailPolicy.coldStartPrewarmLimit))
-            )
+            await reloadPublicationPreparation()
             guard await userCore.currentIdentity() == identity,
                   sessionPublicationGeneration == publicationGeneration else { return }
-            sessions = restoredSessions
             pathsBySessionID = paths
             if thumbnailRevisions != restoredThumbnailRevisions {
                 thumbnailRevisions = restoredThumbnailRevisions
             }
+            sessions = restoredSessions
         } catch {
             guard await userCore.currentIdentity() == identity,
                   sessionPublicationGeneration == publicationGeneration else { return }

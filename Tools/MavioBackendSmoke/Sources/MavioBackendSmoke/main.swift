@@ -3,14 +3,18 @@ import Darwin
 import Foundation
 @_spi(AuthSessionRefreshLoading) import MavioNetwork
 
-@main
 struct MavioBackendSmoke {
-    static func main() async {
+    static func run() async {
         do {
             let configuration = try SmokeConfiguration.load()
             let account = DisposableAccount.make()
             let runner = try SmokeRunner(configuration: configuration, account: account)
             try await runner.run()
+            if configuration.runExtended {
+                try await ExtendedSmokeRunner(configuration: configuration).run()
+            } else {
+                print("[extended] SKIP (set MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS=1 to enable)")
+            }
             exit(0)
         } catch {
             fputs("[smoke] failed \(diagnosticDescription(for: error))\n", stderr)
@@ -18,6 +22,8 @@ struct MavioBackendSmoke {
         }
     }
 }
+
+await MavioBackendSmoke.run()
 
 private final class SmokeRunner: @unchecked Sendable {
     private let configuration: SmokeConfiguration
@@ -52,7 +58,8 @@ private final class SmokeRunner: @unchecked Sendable {
                 requestCachePolicy: .reloadIgnoringLocalCacheData,
                 urlCache: nil,
                 networkServiceType: .default,
-                cookiePolicy: .disabled
+                cookiePolicy: .disabled,
+                bypassSystemProxy: true
             )
         )
     }
@@ -319,6 +326,7 @@ struct SmokeConfiguration: Sendable {
 
     let baseURL: URL
     let verificationCode: String
+    let runExtended: Bool
 
     static func load(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
         let baseURLString = try baseURLString(environment: environment)
@@ -332,7 +340,8 @@ struct SmokeConfiguration: Sendable {
 
         return SmokeConfiguration(
             baseURL: baseURL,
-            verificationCode: try verificationCode(environment: environment)
+            verificationCode: try verificationCode(environment: environment),
+            runExtended: environment["MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS"] == "1"
         )
     }
 

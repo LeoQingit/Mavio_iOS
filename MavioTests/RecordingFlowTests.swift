@@ -6,6 +6,29 @@ import XCTest
 
 @MainActor
 final class RecordingFlowTests: XCTestCase {
+    func testProductionUserCoreCompositionUsesInjectedIdentityForRecordingEntry() async throws {
+        let userCore = UserCore()
+        await userCore.update(user: User(id: "injected-recording-user"))
+        let observedIdentity = await userCore.currentIdentity()
+        let expectedIdentity = try XCTUnwrap(observedIdentity)
+        let gate = RecordingFlowGateProbe(
+            beginDecision: .enterCamera,
+            resumeDecision: nil
+        )
+        let flow = RecordingFlow(
+            userCore: userCore,
+            gateFactory: { _ in gate },
+            guideMarker: RecordingGuideMarkerProbe(),
+            orientationController: RecordingOrientationProbe(),
+            sleeper: RecordingFlowSleeperProbe()
+        )
+
+        await flow.start(source: .home)
+
+        XCTAssertEqual(flow.route, .camera(.initializing))
+        XCTAssertEqual(flow.cameraIdentity, expectedIdentity)
+    }
+
     func testGuideOrderIsTripodHeightZoomReminders() {
         XCTAssertEqual(
             RecordingGuidePage.allCases,

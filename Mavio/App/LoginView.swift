@@ -58,6 +58,7 @@ struct LoginView: View {
                     Text(Copy.title)
                         .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.largeTitle))
                         .foregroundStyle(MavioUI.Colors.primary)
+                        .accessibilityIdentifier("mavio.auth.login.screen")
                         .frame(height: Metrics.titleHeight, alignment: .leading)
                         .padding(.top, Metrics.titleTopPadding)
                         .padding(.horizontal, Metrics.titleHorizontalPadding)
@@ -73,7 +74,8 @@ struct LoginView: View {
                     LoginInputField(
                         text: $flowModel.loginEmail,
                         placeholder: Copy.emailPlaceholder,
-                        iconName: MavioUI.Assets.iconInputEmail
+                        iconName: MavioUI.Assets.iconInputEmail,
+                        accessibilityIdentifier: "mavio.auth.login.email"
                     )
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
@@ -91,6 +93,7 @@ struct LoginView: View {
                         cornerRadius: Metrics.loginButtonCornerRadius,
                         action: flowModel.submitLogin
                     )
+                        .accessibilityIdentifier("mavio.auth.login.submit")
                         .frame(height: Metrics.loginButtonHeight)
                         .padding(.top, Metrics.loginButtonTopPadding)
                         .padding(.horizontal, Metrics.loginButtonHorizontalPadding)
@@ -104,6 +107,7 @@ struct LoginView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("mavio.auth.login.forgot")
                     .padding(.top, Metrics.forgotPasswordTopPadding)
 
                     Spacer(minLength: 0)
@@ -142,6 +146,7 @@ struct LoginInputField: View {
     @Binding var text: String
     let placeholder: String
     let iconName: String
+    let accessibilityIdentifier: String
 
     var body: some View {
         HStack(spacing: LoginView.Metrics.fieldIconTextSpacing) {
@@ -159,6 +164,7 @@ struct LoginInputField: View {
                 prompt: Text(placeholder)
                     .foregroundStyle(MavioUI.Colors.textSecondary)
             )
+            .accessibilityIdentifier(accessibilityIdentifier)
             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
             .foregroundStyle(MavioUI.Colors.textPrimary)
         }
@@ -199,12 +205,14 @@ private struct LoginPasswordField: View {
                         text: $password,
                         prompt: passwordPrompt
                     )
+                    .accessibilityIdentifier("mavio.auth.login.password")
                 } else {
                     SecureField(
                         "",
                         text: $password,
                         prompt: passwordPrompt
                     )
+                    .accessibilityIdentifier("mavio.auth.login.password")
                 }
             }
             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))

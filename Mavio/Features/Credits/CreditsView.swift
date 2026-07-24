@@ -523,7 +523,7 @@ private extension CreditsView {
                     height: Metrics.historyIconSize
                 )
 
-            Text(record.reason)
+            Text(record.description)
                 .font(Metrics.historyLabelFont.font)
                 .foregroundStyle(.white)
                 .tracking(Metrics.letterSpacing)

@@ -234,6 +234,8 @@ struct HomeView: View {
                 }
             }
             .background(MavioUI.Colors.background.ignoresSafeArea())
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("mavio.home.main.screen")
         }
         .navigationBarHidden(true)
     }

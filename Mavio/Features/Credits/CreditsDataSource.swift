@@ -33,6 +33,7 @@ struct MavioCreditsDataSource: CreditsDataSource {
                 id: view.id,
                 delta: view.delta,
                 reason: view.reason,
+                description: view.description,
                 balanceAfter: view.balanceAfter,
                 createdAt: date
             )
@@ -68,7 +69,8 @@ struct CreditsDesignMockDataSource: CreditsDataSource {
         var drafts = [
             Draft(
                 delta: 10,
-                reason: CreditsHistoryKind.dailyCheckIn.rawValue,
+                reason: "daily_check_in",
+                description: "Daily check-in",
                 createdAt: referenceDate
             )
         ]
@@ -76,7 +78,8 @@ struct CreditsDesignMockDataSource: CreditsDataSource {
         for day in stride(from: 29, through: 3, by: -1) {
             drafts.append(Draft(
                 delta: 10,
-                reason: CreditsHistoryKind.dailyCheckIn.rawValue,
+                reason: "daily_check_in",
+                description: "Daily check-in",
                 createdAt: Self.localDate(
                     calendar: calendar,
                     day: day,
@@ -85,7 +88,8 @@ struct CreditsDesignMockDataSource: CreditsDataSource {
             ))
             drafts.append(Draft(
                 delta: 100,
-                reason: CreditsHistoryKind.friendJoined.rawValue,
+                reason: "invite_rewarded",
+                description: "Friend joined with your code",
                 createdAt: Self.localDate(
                     calendar: calendar,
                     day: day,
@@ -106,6 +110,7 @@ struct CreditsDesignMockDataSource: CreditsDataSource {
                 id: Self.recordID(index + 1),
                 delta: draft.delta,
                 reason: draft.reason,
+                description: draft.description,
                 balanceAfter: balanceAfter,
                 createdAt: draft.createdAt
             ))
@@ -137,6 +142,7 @@ struct CreditsDesignMockDataSource: CreditsDataSource {
     private struct Draft {
         let delta: Int64
         let reason: String
+        let description: String
         let createdAt: Date
     }
 

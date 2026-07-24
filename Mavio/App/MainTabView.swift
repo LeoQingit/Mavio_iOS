@@ -14,10 +14,16 @@ private final class MainTabRuntime: ObservableObject {
     let recordingTaskOwner = MainTabRecordingTaskOwner()
     let sessionDeletionFailureFeedback = MainTabSessionDeletionFailureFeedback()
 
-    init() {
-        let coordinator = AnalysisSessionCoordinator()
+    init(
+        userCore: UserCore = .shared,
+        analysisSessionStore: AnalysisSessionStore = AnalysisSessionStore()
+    ) {
+        let coordinator = AnalysisSessionCoordinator(
+            store: analysisSessionStore,
+            userCore: userCore
+        )
         let flow = HomeAnalysisFlow()
-        let recordingFlow = RecordingFlow()
+        let recordingFlow = RecordingFlow(userCore: userCore)
         let cameraFactory = ProductionCameraViewModelFactory(
             coordinator: coordinator,
             releaseIdleTimer: { recordingFlow.releaseIdleTimer() }
@@ -28,7 +34,7 @@ private final class MainTabRuntime: ObservableObject {
         recordingIntegration = RecordingIntegrationController(
             flow: recordingFlow,
             identityProvider: {
-                await UserCore.shared.currentIdentity()
+                await userCore.currentIdentity()
             },
             cameraFactory: { configuration, orientation, identity in
                 cameraFactory.make(
@@ -143,10 +149,14 @@ struct MainTabView: View {
     @MainActor
     init(
         sessionState: AppSessionViewState,
+        userCore: UserCore = .shared,
+        analysisSessionStore: AnalysisSessionStore = AnalysisSessionStore(),
         creditsNoticePresentationRequestGeneration: UInt64 = 0
     ) {
         self.init(
             sessionState: sessionState,
+            userCore: userCore,
+            analysisSessionStore: analysisSessionStore,
             accountDeletionConfirmation: MainTabAccountDeletionConfirmation(),
             sessionDeletionConfirmation: MainTabSessionDeletionConfirmation(),
             creditsNoticePresentationRequestGeneration:
@@ -157,6 +167,8 @@ struct MainTabView: View {
     @MainActor
     init(
         sessionState: AppSessionViewState,
+        userCore: UserCore = .shared,
+        analysisSessionStore: AnalysisSessionStore = AnalysisSessionStore(),
         accountDeletionConfirmation: MainTabAccountDeletionConfirmation,
         sessionDeletionConfirmation: MainTabSessionDeletionConfirmation,
         creditsNoticePresentationRequestGeneration: UInt64 = 0
@@ -170,7 +182,12 @@ struct MainTabView: View {
         )
         self.creditsNoticePresentationRequestGeneration =
             creditsNoticePresentationRequestGeneration
-        _runtime = StateObject(wrappedValue: MainTabRuntime())
+        _runtime = StateObject(
+            wrappedValue: MainTabRuntime(
+                userCore: userCore,
+                analysisSessionStore: analysisSessionStore
+            )
+        )
     }
 
     var body: some View {
@@ -835,6 +852,9 @@ struct MainTabView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(
+            tab == .profile ? "mavio.tab.main.profile" : "mavio.tab.main.home"
+        )
     }
 }
 
@@ -1501,6 +1521,8 @@ struct ProfileView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(MavioUI.Colors.background.ignoresSafeArea())
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("mavio.profile.main.screen")
         }
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -1524,6 +1546,7 @@ struct ProfileView: View {
                 Text(account.username)
                     .font(MavioUI.Typography.inter(MavioUI.Typography.Size.title, weight: .medium))
                     .foregroundStyle(MavioUI.Colors.textPrimary)
+                    .accessibilityIdentifier("mavio.profile.main.username")
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .frame(height: 24)
@@ -1857,6 +1880,7 @@ struct ProfileView: View {
             .contentShape(RoundedRectangle(cornerRadius: Metrics.logoutButtonCornerRadius))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("mavio.profile.main.logout")
         .disabled(isLoggingOut || sessionState.isLoggingOut)
     }
 

@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import MavioNetwork
 @testable import Mavio
@@ -1168,24 +1169,164 @@ final class AuthenticationFlowModelTests: XCTestCase {
 
     @MainActor
     func testAppleFailedDurableCommitRevokesAndStaysInAuthentication() async {
-        let probe = AuthenticationProbe(jwt: jwt(), commitResult: false)
+        let probe = AuthenticationProbe(
+            jwt: jwt(),
+            commitResult: false,
+            suspendRevokeCompletion: true
+        )
         var toasts: [(String, MavioToastStyle)] = []
         var authenticated = false
+        let settled = expectation(description: "Failed Apple authentication settles")
         let model = AuthenticationFlowModel(
             network: adapter(probe),
             appleAuthorizer: { "apple-identity-token" },
-            onToast: { toasts.append(($0, $1)) },
+            onToast: {
+                toasts.append(($0, $1))
+                settled.fulfill()
+            },
             onAuthenticated: { authenticated = true }
         )
 
         model.submitApple()
-        await waitForAppleToFinish(model)
+        await probe.waitUntilRevokeStarts()
+
+        let eventsBeforeRevokeCompletes = await probe.events
+        XCTAssertEqual(
+            eventsBeforeRevokeCompletes,
+            ["begin", "signIn", "commit", "revoke"]
+        )
+        let revokeCountBeforeCompletion = await probe.revokeCount
+        XCTAssertEqual(revokeCountBeforeCompletion, 1)
+        XCTAssertTrue(model.appleIsSubmitting)
+        XCTAssertFalse(authenticated)
+        XCTAssertEqual(model.path, [])
+
+        await probe.completeRevoke()
+        await fulfillment(of: [settled], timeout: 1)
 
         let events = await probe.events
-        XCTAssertEqual(events, ["begin", "signIn", "commit", "generation", "revoke"])
+        let revokeCount = await probe.revokeCount
+        XCTAssertEqual(events, ["begin", "signIn", "commit", "revoke", "generation"])
+        XCTAssertEqual(revokeCount, 1)
         XCTAssertEqual(toasts.map(\.0), [AuthenticationSupport.unknownFailureMessage])
         XCTAssertEqual(toasts.map(\.1), [.warning])
+        XCTAssertFalse(model.appleIsSubmitting)
         XCTAssertFalse(authenticated)
+        XCTAssertEqual(model.path, [])
+    }
+
+    @MainActor
+    func testApplePageExitDuringFailedCommitDoesNotCancelRevokeOrShowStaleToast() async {
+        let probe = AuthenticationProbe(
+            jwt: jwt(),
+            commitResult: false,
+            suspendRevokeCompletion: true
+        )
+        var toasts: [String] = []
+        let retired = expectation(description: "Abandoned Apple action retires")
+        let model = AuthenticationFlowModel(
+            network: adapter(probe),
+            appleAuthorizer: { "apple-identity-token" },
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: { XCTFail("Abandoned authentication must not authenticate") },
+            onAppleActionRetired: { retired.fulfill() }
+        )
+
+        model.submitApple()
+        await probe.waitUntilRevokeStarts()
+        model.initialChoicePageDisappeared()
+
+        XCTAssertFalse(model.appleIsSubmitting)
+        XCTAssertEqual(toasts, [])
+
+        await probe.completeRevoke()
+        await probe.waitUntilRevokeCompletes()
+        await fulfillment(of: [retired], timeout: 1)
+
+        let revokeCount = await probe.revokeCount
+        let revokeObservedCancellation = await probe.revokeObservedCancellation
+        XCTAssertEqual(revokeCount, 1)
+        XCTAssertFalse(revokeObservedCancellation)
+        XCTAssertEqual(toasts, [])
+        XCTAssertEqual(model.path, [])
+    }
+
+    @MainActor
+    func testAppleGenerationBecomingStaleDuringRevokeSuppressesToast() async {
+        let probe = AuthenticationProbe(
+            jwt: jwt(),
+            commitResult: false,
+            suspendRevokeCompletion: true
+        )
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: adapter(probe),
+            appleAuthorizer: { "apple-identity-token" },
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: { XCTFail("Failed durable commit must not authenticate") }
+        )
+
+        model.submitApple()
+        await probe.waitUntilRevokeStarts()
+
+        let settled = expectation(description: "Stale Apple authentication settles")
+        let settlementObservation = model.$appleIsSubmitting
+            .filter { !$0 }
+            .prefix(1)
+            .sink { _ in settled.fulfill() }
+        let eventsDuringRevoke = await probe.events
+        XCTAssertEqual(eventsDuringRevoke, ["begin", "signIn", "commit", "revoke"])
+
+        await probe.setGenerationCurrent(false)
+        await probe.completeRevoke()
+        await fulfillment(of: [settled], timeout: 1)
+        withExtendedLifetime(settlementObservation) {}
+
+        let events = await probe.events
+        let revokeCount = await probe.revokeCount
+        XCTAssertEqual(events, ["begin", "signIn", "commit", "revoke", "generation"])
+        XCTAssertEqual(revokeCount, 1)
+        XCTAssertEqual(toasts, [])
+        XCTAssertFalse(model.appleIsSubmitting)
+        XCTAssertEqual(model.path, [])
+    }
+
+    @MainActor
+    func testApplePageExitDuringGenerationCheckSuppressesStaleToast() async {
+        let probe = AuthenticationProbe(
+            jwt: jwt(),
+            commitResult: false,
+            suspendGenerationCheckCompletion: true
+        )
+        var toasts: [String] = []
+        let retired = expectation(description: "Abandoned Apple action retires")
+        let model = AuthenticationFlowModel(
+            network: adapter(probe),
+            appleAuthorizer: { "apple-identity-token" },
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: { XCTFail("Abandoned authentication must not authenticate") },
+            onAppleActionRetired: { retired.fulfill() }
+        )
+
+        model.submitApple()
+        await probe.waitUntilGenerationCheckStarts()
+
+        let eventsDuringGenerationCheck = await probe.events
+        XCTAssertEqual(
+            eventsDuringGenerationCheck,
+            ["begin", "signIn", "commit", "revoke", "generation"]
+        )
+        XCTAssertTrue(model.appleIsSubmitting)
+
+        model.initialChoicePageDisappeared()
+        await probe.completeGenerationCheck()
+        await probe.waitUntilGenerationCheckCompletes()
+        await fulfillment(of: [retired], timeout: 1)
+
+        let revokeCount = await probe.revokeCount
+        XCTAssertEqual(revokeCount, 1)
+        XCTAssertEqual(toasts, [])
+        XCTAssertFalse(model.appleIsSubmitting)
         XCTAssertEqual(model.path, [])
     }
 
@@ -1822,21 +1963,37 @@ private actor AuthenticationProbe {
     let jwt: JwtDetail
     let beginGeneration: UInt64
     let commitResult: Bool
-    let generationCurrent: Bool
+    private var generationCurrent: Bool
+    let suspendRevokeCompletion: Bool
+    let suspendGenerationCheckCompletion: Bool
     private(set) var events: [String] = []
     private(set) var payload: AuthPayload?
     private(set) var committedGeneration: UInt64?
+    private(set) var revokeCount = 0
+    private(set) var revokeObservedCancellation = false
+    private var revokeCompletionCount = 0
+    private var revokeCompletion: CheckedContinuation<Void, Never>?
+    private var revokeStartWaiters: [CheckedContinuation<Void, Never>] = []
+    private var revokeCompletionWaiters: [CheckedContinuation<Void, Never>] = []
+    private var generationCheckCompletion: CheckedContinuation<Void, Never>?
+    private var generationCheckStartWaiters: [CheckedContinuation<Void, Never>] = []
+    private var generationCheckCompletionCount = 0
+    private var generationCheckCompletionWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(
         jwt: JwtDetail,
         beginGeneration: UInt64 = 41,
         commitResult: Bool = true,
-        generationCurrent: Bool = true
+        generationCurrent: Bool = true,
+        suspendRevokeCompletion: Bool = false,
+        suspendGenerationCheckCompletion: Bool = false
     ) {
         self.jwt = jwt
         self.beginGeneration = beginGeneration
         self.commitResult = commitResult
         self.generationCurrent = generationCurrent
+        self.suspendRevokeCompletion = suspendRevokeCompletion
+        self.suspendGenerationCheckCompletion = suspendGenerationCheckCompletion
     }
 
     func begin() throws -> UInt64 {
@@ -1857,14 +2014,70 @@ private actor AuthenticationProbe {
         return commitResult
     }
 
-    func isGenerationCurrent(_ generation: UInt64) -> Bool {
+    func isGenerationCurrent(_ generation: UInt64) async -> Bool {
         events.append("generation")
+        let startWaiters = generationCheckStartWaiters
+        generationCheckStartWaiters.removeAll()
+        startWaiters.forEach { $0.resume() }
+        if suspendGenerationCheckCompletion {
+            await withCheckedContinuation { generationCheckCompletion = $0 }
+        }
+        generationCheckCompletionCount += 1
+        let completionWaiters = generationCheckCompletionWaiters
+        generationCheckCompletionWaiters.removeAll()
+        completionWaiters.forEach { $0.resume() }
         return generationCurrent
     }
 
-    func revoke(_ jwt: JwtDetail) {
+    func setGenerationCurrent(_ isCurrent: Bool) {
+        generationCurrent = isCurrent
+    }
+
+    func waitUntilGenerationCheckStarts() async {
+        guard !events.contains("generation") else { return }
+        await withCheckedContinuation { generationCheckStartWaiters.append($0) }
+    }
+
+    func completeGenerationCheck() {
+        generationCheckCompletion?.resume()
+        generationCheckCompletion = nil
+    }
+
+    func waitUntilGenerationCheckCompletes() async {
+        guard generationCheckCompletionCount == 0 else { return }
+        await withCheckedContinuation { generationCheckCompletionWaiters.append($0) }
+    }
+
+    func revoke(_ jwt: JwtDetail) async {
         XCTAssertEqual(jwt, self.jwt)
         events.append("revoke")
+        revokeCount += 1
+        let waiters = revokeStartWaiters
+        revokeStartWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+        if suspendRevokeCompletion {
+            await withCheckedContinuation { revokeCompletion = $0 }
+        }
+        revokeObservedCancellation = Task.isCancelled
+        revokeCompletionCount += 1
+        let completionWaiters = revokeCompletionWaiters
+        revokeCompletionWaiters.removeAll()
+        completionWaiters.forEach { $0.resume() }
+    }
+
+    func waitUntilRevokeStarts() async {
+        guard revokeCount == 0 else { return }
+        await withCheckedContinuation { revokeStartWaiters.append($0) }
+    }
+
+    func completeRevoke() {
+        revokeCompletion?.resume()
+        revokeCompletion = nil
+    }
+
+    func waitUntilRevokeCompletes() async {
+        guard revokeCompletionCount == 0 else { return }
+        await withCheckedContinuation { revokeCompletionWaiters.append($0) }
     }
 
     func authenticate() {

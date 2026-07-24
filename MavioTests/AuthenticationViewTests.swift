@@ -197,10 +197,16 @@ final class AuthenticationViewTests: XCTestCase {
 
         let verification = try appSource(named: "VerificationCodeView.swift")
         XCTAssertTrue(verification.contains("struct VerificationCodeInput: View"))
-        XCTAssertTrue(verification.contains("VerificationCodeInput(code: $flowModel.registrationCode)"))
+        XCTAssertTrue(verification.contains("code: $flowModel.registrationCode"))
+        XCTAssertTrue(verification.contains(
+            "accessibilityIdentifier: \"mavio.auth.verification.code\""
+        ))
 
         let reset = try appSource(named: "ResetPasswordView.swift")
-        XCTAssertTrue(reset.contains("VerificationCodeInput(code: $flowModel.resetCode)"))
+        XCTAssertTrue(reset.contains("code: $flowModel.resetCode"))
+        XCTAssertTrue(reset.contains(
+            "accessibilityIdentifier: \"mavio.auth.reset.code\""
+        ))
         XCTAssertTrue(reset.contains("$flowModel.resetNewPassword"))
         XCTAssertTrue(reset.contains("$flowModel.resetPasswordConfirmation"))
         XCTAssertTrue(reset.contains("action: flowModel.submitPasswordReset"))

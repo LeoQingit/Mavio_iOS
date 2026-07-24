@@ -32,23 +32,24 @@ struct CreditsBenefit: Identifiable, Equatable, Sendable {
     ]
 }
 
-enum CreditsHistoryKind: String, Sendable {
-    case dailyCheckIn = "Daily check-in"
-    case friendJoined = "Friend joined with your code"
+enum CreditsHistoryKind: Sendable {
+    case dailyCheckIn
+    case friendJoined
 }
 
 struct CreditsHistoryRecord: Identifiable, Equatable, Sendable {
     let id: String
     let delta: Int64
     let reason: String
+    let description: String
     let balanceAfter: Int64
     let createdAt: Date
 
     var kind: CreditsHistoryKind? {
         switch reason {
-        case CreditsHistoryKind.dailyCheckIn.rawValue, "daily_check_in":
+        case "daily_check_in":
             .dailyCheckIn
-        case CreditsHistoryKind.friendJoined.rawValue, "signup", "friend_joined":
+        case "signup", "invite_redeemed", "invite_rewarded":
             .friendJoined
         default:
             nil

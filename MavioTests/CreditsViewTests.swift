@@ -51,7 +51,9 @@ final class CreditsViewTests: XCTestCase {
     func testCreditsHistoryKindsMapBackendReasonsToVisibleIcons() {
         XCTAssertEqual(historyRecord(reason: "daily_check_in").kind, .dailyCheckIn)
         XCTAssertEqual(historyRecord(reason: "signup").kind, .friendJoined)
-        XCTAssertEqual(historyRecord(reason: "friend_joined").kind, .friendJoined)
+        XCTAssertEqual(historyRecord(reason: "invite_redeemed").kind, .friendJoined)
+        XCTAssertEqual(historyRecord(reason: "invite_rewarded").kind, .friendJoined)
+        XCTAssertNil(historyRecord(reason: "unknown").kind)
     }
 
     func testModalCreditsUsesExistingCloseAssetAndPushUsesBackAsset() {
@@ -93,6 +95,8 @@ final class CreditsViewTests: XCTestCase {
 
         XCTAssertTrue(source.contains("MavioCreditsDataSource()"))
         XCTAssertTrue(source.contains("sessionState.currentUser.creditBalance"))
+        XCTAssertTrue(source.contains("Text(record.description)"))
+        XCTAssertFalse(source.contains("Text(record.reason)"))
         XCTAssertTrue(source.contains(".refreshable"))
         XCTAssertFalse(source.contains("Unable to load credit history."))
         XCTAssertFalse(source.contains("Unable to load more credit history."))
@@ -274,6 +278,7 @@ final class CreditsViewTests: XCTestCase {
             id: reason,
             delta: 0,
             reason: reason,
+            description: "Backend description",
             balanceAfter: 0,
             createdAt: .distantPast
         )

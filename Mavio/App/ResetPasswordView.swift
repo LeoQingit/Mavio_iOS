@@ -36,6 +36,7 @@ struct ResetPasswordView: View {
                         Text(Copy.title)
                             .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.largeTitle))
                             .foregroundStyle(MavioUI.Colors.primary)
+                            .accessibilityIdentifier("mavio.auth.reset.screen")
                             .padding(.top, VerificationCodeView.Metrics.titleTopPadding)
 
                         Text(Copy.subtitle)
@@ -43,18 +44,23 @@ struct ResetPasswordView: View {
                             .foregroundStyle(MavioUI.Colors.textPrimaryMuted)
                             .padding(.top, VerificationCodeView.Metrics.subtitleTopPadding)
 
-                        VerificationCodeInput(code: $flowModel.resetCode)
+                        VerificationCodeInput(
+                            code: $flowModel.resetCode,
+                            accessibilityIdentifier: "mavio.auth.reset.code"
+                        )
                             .padding(.top, VerificationCodeView.Metrics.codeTopPadding)
 
                         ResetPasswordField(
                             password: $flowModel.resetNewPassword,
-                            placeholder: Copy.newPassword
+                            placeholder: Copy.newPassword,
+                            accessibilityIdentifier: "mavio.auth.reset.password"
                         )
                         .padding(.top, Metrics.codeToPasswordSpacing)
 
                         ResetPasswordField(
                             password: $flowModel.resetPasswordConfirmation,
-                            placeholder: Copy.confirmPassword
+                            placeholder: Copy.confirmPassword,
+                            accessibilityIdentifier: "mavio.auth.reset.confirmation"
                         )
                         .padding(.top, Metrics.passwordFieldSpacing)
 
@@ -63,6 +69,7 @@ struct ResetPasswordView: View {
                             cornerRadius: VerificationCodeView.Metrics.submitCornerRadius,
                             action: flowModel.submitPasswordReset
                         )
+                        .accessibilityIdentifier("mavio.auth.reset.submit")
                         .frame(height: VerificationCodeView.Metrics.submitHeight)
                         .padding(.top, VerificationCodeView.Metrics.submitTopPadding)
                         .disabled(flowModel.resetIsSubmitting || flowModel.resetIsRequestingCode)
@@ -121,6 +128,7 @@ struct ResetPasswordView: View {
 private struct ResetPasswordField: View {
     @Binding var password: String
     let placeholder: String
+    let accessibilityIdentifier: String
     @State private var isPasswordVisible = false
 
     var body: some View {
@@ -136,8 +144,10 @@ private struct ResetPasswordField: View {
             Group {
                 if isPasswordVisible {
                     TextField("", text: $password, prompt: passwordPrompt)
+                        .accessibilityIdentifier(accessibilityIdentifier)
                 } else {
                     SecureField("", text: $password, prompt: passwordPrompt)
+                        .accessibilityIdentifier(accessibilityIdentifier)
                 }
             }
             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))

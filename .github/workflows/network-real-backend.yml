@@ -1,7 +1,13 @@
 name: Network Real Backend Tests
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      run_extended:
+        description: Run rate-limit-sensitive and multi-account EXTENDED coverage
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -103,6 +109,7 @@ jobs:
           MAVIO_ANDROID_REPO: ${{ github.workspace }}/mavio_android
           MAVIO_SKIP_ANDROID: "0"
           MAVIO_RELEASE_GATE: "1"
+          MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS: ${{ inputs.run_extended && '1' || '0' }}
           MAVIO_NETWORK_CONTRACT_FIXTURES: ${{ github.workspace }}/mavio_ios/NetworkContractFixtures
         run: Scripts/run-cross-platform-network-tests.sh
 

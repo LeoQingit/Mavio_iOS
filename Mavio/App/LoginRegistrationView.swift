@@ -86,6 +86,7 @@ struct LoginRegistrationView: View {
                             MavioPrimaryButtonContent(title: "Sign up")
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("mavio.auth.landing.sign-up")
                         .padding(.trailing, Metrics.buttonHorizontalPadding)
                         .padding(.leading, Metrics.buttonHorizontalPadding)
                         .padding(.bottom, Metrics.signupButtonBottomPadding)
@@ -94,6 +95,7 @@ struct LoginRegistrationView: View {
                             LoginRegistrationButtonContent(title: "Log in", kind: .login)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("mavio.auth.landing.log-in")
                         .padding(.trailing, Metrics.buttonHorizontalPadding)
                         .padding(.leading, Metrics.buttonHorizontalPadding)
                         .padding(.bottom, Metrics.orVerticalSpacing)
@@ -138,6 +140,7 @@ struct LoginRegistrationView: View {
                             .contentShape(RoundedRectangle(cornerRadius: Metrics.appleButtonCornerRadius))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("mavio.auth.landing.apple")
                         .disabled(appleIsSubmitting)
                         .padding(.horizontal, Metrics.buttonHorizontalPadding)
                         .padding(.bottom, Metrics.appleButtonBottomPadding)
@@ -147,6 +150,7 @@ struct LoginRegistrationView: View {
                 }
                 .scrollIndicators(.hidden)
             }
+            .accessibilityIdentifier("mavio.auth.landing.screen")
         }
     }
 

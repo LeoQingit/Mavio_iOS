@@ -61,6 +61,7 @@ struct SignUpView: View {
                     Text(Copy.title)
                         .font(MavioUI.Typography.sansation(MavioUI.Typography.Size.largeTitle))
                         .foregroundStyle(MavioUI.Colors.primary)
+                        .accessibilityIdentifier("mavio.auth.signup.screen")
                         .frame(height: Metrics.titleHeight, alignment: .leading)
                         .padding(.top, Metrics.titleTopPadding)
                         .padding(.horizontal, Metrics.titleHorizontalPadding)
@@ -69,14 +70,16 @@ struct SignUpView: View {
                     SignUpInputField(
                         text: $flowModel.registrationUsername,
                         placeholder: Copy.usernamePlaceholder,
-                        iconName: MavioUI.Assets.iconInputUser
+                        iconName: MavioUI.Assets.iconInputUser,
+                        accessibilityIdentifier: "mavio.auth.signup.username"
                     )
                     .padding(.horizontal, Metrics.fieldHorizontalPadding)
 
                     SignUpInputField(
                         text: $flowModel.registrationEmail,
                         placeholder: Copy.emailPlaceholder,
-                        iconName: MavioUI.Assets.iconInputEmail
+                        iconName: MavioUI.Assets.iconInputEmail,
+                        accessibilityIdentifier: "mavio.auth.signup.email"
                     )
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
@@ -103,6 +106,7 @@ struct SignUpView: View {
                         cornerRadius: Metrics.createButtonCornerRadius,
                         action: flowModel.requestRegistrationCode
                     )
+                        .accessibilityIdentifier("mavio.auth.signup.submit")
                         .frame(height: Metrics.createButtonHeight)
                         .padding(.top, Metrics.createButtonTopPadding)
                         .padding(.horizontal, Metrics.createButtonHorizontalPadding)
@@ -171,6 +175,7 @@ private struct SignUpInputField: View {
     @Binding var text: String
     let placeholder: String
     let iconName: String
+    let accessibilityIdentifier: String
 
     var body: some View {
         HStack(spacing: SignUpView.Metrics.fieldIconTextSpacing) {
@@ -188,6 +193,7 @@ private struct SignUpInputField: View {
                 prompt: Text(placeholder)
                     .foregroundStyle(MavioUI.Colors.textSecondary)
             )
+            .accessibilityIdentifier(accessibilityIdentifier)
             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
             .foregroundStyle(MavioUI.Colors.textPrimary)
         }
@@ -228,12 +234,14 @@ private struct SignUpPasswordField: View {
                         text: $password,
                         prompt: passwordPrompt
                     )
+                    .accessibilityIdentifier("mavio.auth.signup.password")
                 } else {
                     SecureField(
                         "",
                         text: $password,
                         prompt: passwordPrompt
                     )
+                    .accessibilityIdentifier("mavio.auth.signup.password")
                 }
             }
             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))

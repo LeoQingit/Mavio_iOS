@@ -170,6 +170,7 @@ final class AccountAdmissionTests: XCTestCase {
         await probe.waitForInvocationCount(1)
         await probe.fail(with: AdmissionFailure.transient)
         await state.waitForCurrentUserRefreshForTesting()
+        await sleeper.waitForInvocationCount(1)
         let baselineToastCount = await sleeper.invocationCount
 
         let action = Task {
@@ -181,6 +182,7 @@ final class AccountAdmissionTests: XCTestCase {
         }
         await probe.fail(with: AdmissionFailure.transient)
         _ = await (action.value, profile.value)
+        await sleeper.waitForInvocationCount(baselineToastCount + 1)
 
         XCTAssertEqual(state.toast?.text, "Still loading your account. Please try again.")
         let toastCount = await sleeper.invocationCount
@@ -200,6 +202,7 @@ final class AccountAdmissionTests: XCTestCase {
         await probe.waitForInvocationCount(1)
         await probe.fail(with: AdmissionFailure.transient)
         await state.waitForCurrentUserRefreshForTesting()
+        await sleeper.waitForInvocationCount(1)
         let baselineToastCount = await sleeper.invocationCount
 
         let profile = Task {
@@ -211,6 +214,7 @@ final class AccountAdmissionTests: XCTestCase {
         }
         await probe.fail(with: AdmissionFailure.transient)
         _ = await (profile.value, action.value)
+        await sleeper.waitForInvocationCount(baselineToastCount + 1)
 
         XCTAssertEqual(state.toast?.text, "Still loading your account. Please try again.")
         let toastCount = await sleeper.invocationCount
@@ -326,9 +330,32 @@ private actor AdmissionUserLoadProbe {
 
 private actor AdmissionToastSleepProbe {
     private(set) var invocationCount = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var continuations: [Int: CheckedContinuation<Void, Error>] = [:]
 
     func sleep(for duration: Duration) async throws {
+        let index = invocationCount
         invocationCount += 1
-        try await Task.sleep(for: .seconds(30))
+        waiters.forEach { $0.resume() }
+        waiters.removeAll()
+        do {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuations[index] = $0 }
+            } onCancel: {
+                Task { await self.cancel(index) }
+            }
+        } catch {
+            throw error
+        }
+    }
+
+    func waitForInvocationCount(_ count: Int) async {
+        while invocationCount < count {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+    }
+
+    private func cancel(_ index: Int) {
+        continuations.removeValue(forKey: index)?.resume(throwing: CancellationError())
     }
 }

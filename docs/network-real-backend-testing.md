@@ -46,6 +46,63 @@ MAVIO_SKIP_DEVICE_TESTS=1 Scripts/run-cross-platform-network-tests.sh
 
 This still runs preflight, iOS CLI smoke, and Android JVM smoke. It still requires the Android Gradle toolchain, including JDK 17.
 
+## CORE and EXTENDED modes
+
+The default run is CORE. It includes the lifecycle test plus real-coordinator auto-refresh,
+terminal invalidation/re-login, and app-state logout/delete flows. The iOS runner validates the
+structured xcresult and fails if any required CORE suite or method is absent, skipped, or failed.
+For a local Simulator run using the testing backend's approved fixed-code fallback:
+
+```bash
+MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 Scripts/run-real-backend-tests.sh
+```
+
+The fallback is rejected when `MAVIO_RELEASE_GATE=1`; release gates must continue to inject an
+explicit secret. Real-backend harness sessions also ignore inherited host proxy settings so a
+Mac-only loopback proxy cannot break Simulator TLS; ordinary app sessions keep the default
+system-proxy behavior.
+
+EXTENDED adds rate-limit-sensitive, multi-session, profile/avatar, invite, email/password
+mutation, negative 4xx, and live `AuthenticationFlowModel` registration/reset coverage:
+
+```bash
+read -rsp "Mavio test verification code: " MAVIO_TEST_VERIFICATION_CODE
+export MAVIO_TEST_VERIFICATION_CODE
+MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS=1 Scripts/run-cross-platform-network-tests.sh
+```
+
+For an iOS-only local Simulator run, combine the local fallback and EXTENDED flags. Avoid
+immediate retries: registration-code endpoints are intentionally rate-limit-sensitive.
+
+In GitHub Actions, start the manual **Network Real Backend Tests** workflow and enable its
+`run_extended` input. EXTENDED is fail-closed too: its required UI method must appear as passed
+in the xcresult, and the CLI exits nonzero on the first unmet contract or failed cleanup.
+
+## Physical-device 401 checkpoint
+
+Use the focused physical-device runner when Simulator networking is unavailable or when a
+release candidate needs explicit on-device evidence for the user-visible 401 flow:
+
+```bash
+MAVIO_REAL_BACKEND_DEVICE_ID='<connected Leo iPhone UDID>' \
+  Scripts/run-real-backend-401-device-test.sh
+```
+
+The iPhone must be connected, trusted, and unlocked. The runner uses the approved local fixed
+verification-code opt-in, rejects release-gate mode, and runs exactly
+`RealBackendSessionUITests/testBackendInvalidationReturnsToLoginAndAuthenticationFlowRecovers`.
+It preserves the `.xcresult` under
+`$MAVIO_REAL_BACKEND_DEVICE_RESULT_DIR` when set, or a retained results directory under
+`$TMPDIR` otherwise,
+then verifies that the required suite and test passed with no skip. It does not print or place
+the fixed code on the command line.
+
+This checkpoint covers real backend 401 → app `loginRequired`/expiry toast → real re-login,
+plus logout/re-login and account-deletion cleanup. It is an app-hosted XCTest of the real app
+state/model wiring, not an `XCUIApplication` black-box test. It does not claim that the full
+IV-1..5 forced-invalidation matrix passed on device; that broader matrix can be rate-limited
+by repeated disposable-account registration and must be reported separately.
+
 ## Full Synchronized Run
 
 Use the full synchronized run when the local machine has both iOS and Android device toolchains ready:
@@ -89,7 +146,11 @@ Run the workflow before promoting a release candidate that changes network runti
 
 ## Current Known Blocker
 
-No current machine-specific blocker is recorded here. If preflight fails, fix the reported local Xcode, Android SDK, adb, or JDK issue before interpreting backend behavior.
+If macOS has a stale loopback proxy plus TUN/fake-IP DNS enabled, Simulator traffic can resolve
+the testing host into `198.18.0.0/15` and fail before reaching the backend. Do not interpret that
+as a product or backend failure. Restore the proxy/VPN, disable it manually, or run the same
+signed XCTest on a connected iPhone. The test target uses the app's Development Team so the
+physical-device fallback builds without a command-line signing override.
 
 ## Safety
 
