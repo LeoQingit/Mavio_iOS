@@ -3,6 +3,88 @@ import XCTest
 @testable import Mavio
 
 final class AnalysisSessionStoreTests: XCTestCase {
+    func testRestoreEntriesReturnValidatedSessionsAndPathsForOneOwnerNewestFirst() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let older = makeSession(
+            owner: "user-a",
+            createdAt: Date(timeIntervalSince1970: 1_000)
+        )
+        let newer = makeSession(
+            owner: "user-a",
+            createdAt: Date(timeIntervalSince1970: 2_000)
+        )
+        let otherOwner = makeSession(owner: "user-b")
+        let olderPaths = try await store.createProvisional(older)
+        let newerPaths = try await store.createProvisional(newer)
+        _ = try await store.createProvisional(otherOwner)
+
+        let entries = try await store.restoreEntries(ownerUserID: "user-a")
+
+        XCTAssertEqual(entries.map(\.session), [newer, older])
+        XCTAssertEqual(
+            entries.map(\.paths.directory),
+            [newerPaths.directory, olderPaths.directory]
+        )
+        XCTAssertEqual(entries.map(\.paths.source), [newerPaths.source, olderPaths.source])
+    }
+
+    func testRestoreEntriesIgnoreManifestWhoseSessionIDDoesNotMatchItsDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let persisted = makeSession(owner: "user-a")
+        let paths = try await store.createProvisional(persisted)
+        let mismatched = makeSession(owner: persisted.ownerUserID)
+        try JSONEncoder().encode(mismatched).write(to: paths.manifest, options: .atomic)
+
+        let entries = try await store.restoreEntries(ownerUserID: persisted.ownerUserID)
+
+        XCTAssertTrue(entries.isEmpty)
+    }
+
+    func testRestoreEntriesIgnoreNoncanonicalSessionDirectoryName() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let sessionID = try XCTUnwrap(UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"))
+        let session = makeSession(owner: "user-a", id: sessionID)
+        let paths = try await store.createProvisional(session)
+        let noncanonicalDirectory = paths.directory.deletingLastPathComponent()
+            .appendingPathComponent(sessionID.uuidString, isDirectory: true)
+        try FileManager.default.moveItem(at: paths.directory, to: noncanonicalDirectory)
+
+        let entries = try await store.restoreEntries(ownerUserID: session.ownerUserID)
+
+        XCTAssertTrue(entries.isEmpty)
+    }
+
+    func testRestoreEntriesIgnoreCanonicalNameSymbolicLinkToExternalSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let externalDirectory = root.deletingLastPathComponent()
+            .appendingPathComponent("external-session-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: externalDirectory) }
+        let store = AnalysisSessionStore(rootURL: root)
+        let session = makeSession(owner: "user-a")
+        let paths = try await store.createProvisional(session)
+        try FileManager.default.moveItem(at: paths.directory, to: externalDirectory)
+        try FileManager.default.createSymbolicLink(
+            at: paths.directory,
+            withDestinationURL: externalDirectory
+        )
+
+        let entries = try await store.restoreEntries(ownerUserID: session.ownerUserID)
+
+        XCTAssertTrue(entries.isEmpty)
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: externalDirectory.appendingPathComponent("analysis.json").path
+            )
+        )
+    }
+
     func testAccountCleanupTargetIsOpaqueStableLowercaseSHA256() {
         let target = AnalysisSessionStore.accountCleanupTarget(ownerUserID: "user-a")
 
@@ -1432,12 +1514,16 @@ final class AnalysisSessionStoreTests: XCTestCase {
         XCTAssertEqual(decoded.selectedPlaybackPosition, session.selectedPlaybackPosition)
     }
 
-    private func makeSession(owner: String, id: UUID = UUID()) -> AnalysisSession {
+    private func makeSession(
+        owner: String,
+        id: UUID = UUID(),
+        createdAt: Date = Date(timeIntervalSince1970: 1_000)
+    ) -> AnalysisSession {
         AnalysisSession(
             id: id,
             ownerUserID: owner,
             title: "Morning Session",
-            createdAt: Date(timeIntervalSince1970: 1_000),
+            createdAt: createdAt,
             sourceFileName: "source.mov",
             cardThumbnailFileName: nil,
             sourceByteCount: 3,

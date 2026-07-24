@@ -470,7 +470,7 @@ final class AnalysisSessionCoordinator {
                 includingUncommittedOutputs: true
             )
             guard await userCore.currentIdentity() == identity else { return }
-            let loaded = try await store.list(ownerUserID: identity.userID)
+            let loaded = try await store.restoreEntries(ownerUserID: identity.userID)
             guard await userCore.currentIdentity() == identity else { return }
             let recordingDrafts = try await store.listRecordingDrafts(
                 ownerUserID: identity.userID
@@ -478,8 +478,8 @@ final class AnalysisSessionCoordinator {
             guard await userCore.currentIdentity() == identity else { return }
             var recovered: [AnalysisSession] = []
             var paths: [UUID: AnalysisSessionPaths] = [:]
-            for loadedSession in loaded {
-                var session = loadedSession
+            for entry in loaded {
+                var session = entry.session
                 if session.state == .active {
                     let interrupted = Self.checkpointed(session, state: .paused)
                     try await store.save(
@@ -489,10 +489,7 @@ final class AnalysisSessionCoordinator {
                     )
                     session = interrupted
                 }
-                let sessionPaths = try await store.paths(
-                    id: session.id,
-                    ownerUserID: identity.userID
-                )
+                let sessionPaths = entry.paths
                 if unresolvedRecordingDraft(for: session, paths: sessionPaths) != nil {
                     if session.state == .completed {
                         try? await store.removeCommittedRecordingDraft(

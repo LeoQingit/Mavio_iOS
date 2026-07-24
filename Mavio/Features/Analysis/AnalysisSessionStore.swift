@@ -47,6 +47,11 @@ struct AnalysisSessionPaths: Sendable {
     let checkpoint: URL
 }
 
+struct AnalysisSessionRestoreEntry: Sendable {
+    let session: AnalysisSession
+    let paths: AnalysisSessionPaths
+}
+
 actor AnalysisSessionStore {
     static let accountCleanupAdapter = AnalysisSessionStore()
 
@@ -565,9 +570,12 @@ actor AnalysisSessionStore {
     }
 
     func list(ownerUserID: String) throws -> [AnalysisSession] {
+        try restoreEntries(ownerUserID: ownerUserID).map(\.session)
+    }
+
+    func restoreEntries(ownerUserID: String) throws -> [AnalysisSessionRestoreEntry] {
         let ownerURL = userDirectory(ownerUserID: ownerUserID)
-        let sessionsURL = ownerURL
-            .appendingPathComponent("sessions", isDirectory: true)
+        let sessionsURL = ownerURL.appendingPathComponent("sessions", isDirectory: true)
         guard try fileType(at: ownerURL) == .typeDirectory,
               try fileType(at: sessionsURL) == .typeDirectory else {
             return []
@@ -576,19 +584,38 @@ actor AnalysisSessionStore {
 
         return try fileManager.contentsOfDirectory(
             at: sessionsURL,
-            includingPropertiesForKeys: nil,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         )
         .compactMap { directory in
+            let values = try directory.resourceValues(forKeys: [
+                .isDirectoryKey,
+                .isSymbolicLinkKey
+            ])
+            guard values.isDirectory == true,
+                  values.isSymbolicLink != true,
+                  let directorySessionID = UUID(uuidString: directory.lastPathComponent),
+                  directory.lastPathComponent == directorySessionID.uuidString.lowercased() else {
+                return nil
+            }
             let manifest = directory.appendingPathComponent("analysis.json")
             guard let data = try? Data(contentsOf: manifest),
                   let session = try? JSONDecoder().decode(AnalysisSession.self, from: data),
-                  session.ownerUserID == ownerUserID else {
+                  session.ownerUserID == ownerUserID,
+                  session.id == directorySessionID else {
                 return nil
             }
-            return session
+            return AnalysisSessionRestoreEntry(
+                session: session,
+                paths: try makePaths(
+                    id: session.id,
+                    ownerUserID: ownerUserID,
+                    sourceFileName: session.sourceFileName,
+                    createDirectories: false
+                )
+            )
         }
-        .sorted { $0.createdAt > $1.createdAt }
+        .sorted { $0.session.createdAt > $1.session.createdAt }
     }
 
     func listRecordingDrafts(ownerUserID: String) throws -> [RecordingDraftPaths] {

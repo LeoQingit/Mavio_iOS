@@ -4532,10 +4532,15 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data([1]).write(to: source)
         _ = try await store.create(session, sourceURL: source)
+        let publicationSnapshotsPrepared = expectation(
+            description: "initial and suspended reload reached publication preparation"
+        )
+        publicationSnapshotsPrepared.expectedFulfillmentCount = 2
         let coordinator = AnalysisSessionCoordinator(
             store: store,
             userCore: userCore,
             reloadPublicationPreparation: {
+                publicationSnapshotsPrepared.fulfill()
                 await publicationPreparation.pauseIfNeeded()
             }
         )
@@ -4549,7 +4554,17 @@ final class AnalysisSessionCoordinatorTests: XCTestCase {
         )
         await publicationPreparation.beginBlocking()
         let reload = Task { await coordinator.reload() }
-        await publicationPreparation.waitUntilBlocked()
+        let arrival = await XCTWaiter().fulfillment(
+            of: [publicationSnapshotsPrepared],
+            timeout: 1
+        )
+        guard arrival == .completed else {
+            reload.cancel()
+            await publicationPreparation.release()
+            await reload.value
+            XCTFail("Reload did not reach publication preparation")
+            return
+        }
 
         try await coordinator.deleteSession(request)
 
@@ -6129,6 +6144,7 @@ private actor ReloadPreparationGate {
     }
 
     func release() {
+        shouldBlock = false
         releaseWaiter?.resume()
         releaseWaiter = nil
     }

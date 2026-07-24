@@ -1,7 +1,7 @@
 # Reduce authenticated cold-start session publication latency
 
-Status: ready-for-agent
-Labels: ready-for-agent, ios, performance, local-storage
+Status: complete
+Labels: ios, performance, local-storage
 Priority: P0/P1
 Phase: P0/P1
 
@@ -67,6 +67,10 @@ generation fencing, recovery, or logout behavior.
   thumbnail, while the session observation still verifies paths and thumbnail
   revision are ready before session publication.
 - Removed the obsolete blocking thumbnail-prewarm test helper.
+- The publication-snapshot regression now uses a bounded XCTest arrival
+  expectation instead of waiting directly on the gate. Its timeout path
+  cancels reload, releases both current and not-yet-entered gate waits, and
+  drains the reload task before the test returns.
 - Both remediation tests, the related identity/deletion publication regressions,
   the persisted-thumbnail row tests, and `AnalysisSessionThumbnailGeneratorTests`
   pass on the iOS Simulator.
@@ -84,15 +88,89 @@ generation fencing, recovery, or logout behavior.
 5. Re-run the same one-off benchmark, focused store/coordinator tests, and
    independent review.
 
+#### P1 baseline — 2026-07-24
+
+- Conditions: Debug XCTest on the iOS 26.5 iPhone 17 Pro simulator, parallel
+  testing disabled.
+- Fixture: 120 persisted sessions for one account; each session had its normal
+  manifest, source, thumbnail, checkpoint, and cached export artifacts.
+  Fixture creation was outside the timed region.
+- Path: one `store.list(ownerUserID:)` followed by one
+  `store.paths(id:ownerUserID:)` for every listed session.
+- Measurement: one warm-up followed by seven runs against the same fixture.
+  Results were 32.091, 32.877, 31.849, 34.647, 29.459, 27.599, and 26.908 ms;
+  median 31.849 ms.
+- This was a temporary XCTest harness with no timing assertion. The same
+  fixture and loop will be reused for the optimized measurement, then removed.
+
+#### P1 optimized measurement — 2026-07-24
+
+- The same 120-session fixture, simulator, build configuration, warm-up, and
+  seven-run loop measured the account-scoped `restoreEntries(ownerUserID:)`
+  path.
+- Results were 22.643, 19.178, 18.878, 19.188, 18.963, 19.794, and 20.259 ms;
+  median 19.188 ms, down from 31.849 ms (39.8%).
+- The temporary benchmark test was removed after recording these results. No
+  XCTest timing threshold or production timing log remains.
+
+#### P1 implementation checkpoint — 2026-07-24
+
+- RED: the focused restore-entry behavior test failed to compile because
+  `AnalysisSessionStore` did not expose `restoreEntries(ownerUserID:)`.
+- GREEN: `AnalysisSessionRestoreEntry` now returns the already-decoded,
+  owner-validated session with its paths. Reload consumes these entries and no
+  longer calls `paths(id:ownerUserID:)` for every listed session.
+- Restore entries retain newest-first ordering and account scoping, and reject
+  a manifest whose session ID does not match its containing directory.
+  Standalone `paths` remains unchanged for its other callers.
+- All 50 `AnalysisSessionStoreTests` and 14 focused coordinator cold-start,
+  reload, identity, and deletion regressions passed on the iOS Simulator.
+
+#### P1 review-remediation checkpoint — 2026-07-24
+
+- RED: focused tests proved the first restore scan accepted both an uppercase,
+  noncanonical UUID directory name and a canonical-name symlink whose manifest
+  lived outside the account store.
+- GREEN: `restoreEntries(ownerUserID:)` now prefetches and validates directory
+  and symbolic-link resource values, requires the exact lowercase UUID spelling
+  produced by `sessionDirectory`, then validates manifest owner and session ID.
+  Neither invalid artifact can produce a restore entry or external paths.
+- `list(ownerUserID:)` now projects `restoreEntries(ownerUserID:).map(\.session)`,
+  making the validated scan the single source of truth instead of maintaining a
+  second directory enumeration and manifest decoder.
+- The stricter `list` filtering only changes invalid store artifacts:
+  non-directories, symbolic links, noncanonical UUID directory names, or
+  manifests with a mismatched owner/session ID are now ignored. Directories
+  created by the store already use the required lowercase canonical name, so
+  valid persisted sessions retain their ordering and results.
+- The benchmark was not rerun: the remediation retains one directory scan and
+  one manifest decode per valid session. All 52 `AnalysisSessionStoreTests` and
+  the same 14 focused coordinator regressions passed.
+
 ## Acceptance criteria
 
-- [ ] Sessions publish without waiting for thumbnail decoding.
-- [ ] Visible rows still load and display persisted thumbnails asynchronously.
-- [ ] Reload does not perform a second manifest decode merely to derive paths
+- [x] Sessions publish without waiting for thumbnail decoding.
+- [x] Visible rows still load and display persisted thumbnails asynchronously.
+- [x] Reload does not perform a second manifest decode merely to derive paths
       for every already-listed session.
-- [ ] Account ownership and generation fences remain covered.
-- [ ] Focused and related regression tests pass.
-- [ ] Independent standards and spec reviews report no unresolved findings.
+- [x] Account ownership and generation fences remain covered.
+- [x] Focused and related regression tests pass.
+- [x] Independent standards and spec reviews report no unresolved findings.
+
+## Final verification
+
+- P0 Standards review: PASS after bounded-wait and task-drain remediation.
+- P0 Spec review: PASS after restoring the deletion/publication-generation
+  regression.
+- P1 Standards review: PASS after consolidating directory scanning into one
+  validated restore path.
+- P1 Spec review: PASS after rejecting noncanonical directories and symbolic
+  links before manifest publication.
+- Final combined current-worktree run passed `AnalysisSessionStoreTests`, the
+  selected cold-start/reload/identity/deletion coordinator regressions, and
+  `AnalysisSessionThumbnailGeneratorTests` with `xcodebuild` exit 0.
+- `git diff --check` passes; no temporary benchmark, timing threshold, or
+  production timing log remains.
 
 ## Review focus
 
