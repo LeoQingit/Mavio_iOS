@@ -70,6 +70,42 @@ final class CurrentUserPresentationTests: XCTestCase {
         XCTAssertNil(presentation.inviteCopyValue)
     }
 
+    @MainActor
+    func testInviteCopyWritesCodeAndShowsApprovedSuccess() {
+        var writtenValues: [String] = []
+        var successes: [String] = []
+
+        let copied = ProfileInviteCopyAction.perform(
+            inviteCode: "REAL42",
+            write: { writtenValues.append($0) },
+            presentSuccess: { successes.append($0) }
+        )
+
+        XCTAssertTrue(copied)
+        XCTAssertEqual(writtenValues, ["REAL42"])
+        XCTAssertEqual(successes, ["Copied successfully"])
+    }
+
+    @MainActor
+    func testExternalLinkOnlyShowsApprovedWarningWhenOpeningFails() async {
+        var warnings: [String] = []
+
+        let opened = await ExternalLinkAction.perform(
+            url: URL(string: "https://volosophy.ai/contact")!,
+            open: { _ in true },
+            presentWarning: { warnings.append($0) }
+        )
+        let failed = await ExternalLinkAction.perform(
+            url: URL(string: "https://volosophy.ai/contact")!,
+            open: { _ in false },
+            presentWarning: { warnings.append($0) }
+        )
+
+        XCTAssertTrue(opened)
+        XCTAssertFalse(failed)
+        XCTAssertEqual(warnings, ["Unable to open link"])
+    }
+
     func testHomeProfileAndCreditsUseOneBalanceProjection() {
         let presentation = CurrentUserPresentation(snapshot: snapshot(username: "alice"))
 

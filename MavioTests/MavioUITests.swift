@@ -922,8 +922,13 @@ final class MavioUITests: XCTestCase {
         )
         XCTAssertEqual(SignUpView.Copy.terms, "Terms & Conditions")
         XCTAssertEqual(SignUpView.Copy.privacyPolicy, "Privacy Policy")
+        XCTAssertEqual(
+            SignUpView.Copy.privacyPolicyURL,
+            URL(string: "https://volosophy.ai/terms-of-service")
+        )
         XCTAssertEqual(SignUpView.Copy.createAccount, "Create account")
         let source = try? source(at: "Mavio/App/SignUpView.swift")
+        XCTAssertTrue(source?.contains("text[range].link = Copy.privacyPolicyURL") == true)
         XCTAssertFalse(source?.contains("logoApple") == true)
         XCTAssertFalse(source?.contains("Sign up with Apple") == true)
     }
@@ -1283,9 +1288,14 @@ final class MavioUITests: XCTestCase {
         XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.contactUs))
         XCTAssertTrue(HomeView.Copy.footer.contains(HomeView.Copy.joinCommunity))
         XCTAssertEqual(HomeView.Copy.contactURL, URL(string: "https://volosophy.ai/contact"))
+        XCTAssertEqual(
+            HomeView.Copy.joinCommunityURL,
+            URL(string: "https://volosophy.ai/contact")
+        )
 
         let source = try source(at: "Mavio/App/HomeView.swift")
         XCTAssertTrue(source.contains("text[range].link = Copy.contactURL"))
+        XCTAssertTrue(source.contains("text[range].link = Copy.joinCommunityURL"))
     }
 
     func testHomeSessionSwipeAndDeletionCopyMatchesApprovedPolicy() {

@@ -1361,6 +1361,22 @@ private struct ProfileRootView: View {
     }
 }
 
+enum ProfileInviteCopyAction {
+    static let successMessage = "Copied successfully"
+
+    @discardableResult
+    static func perform(
+        inviteCode: String,
+        write: (String) -> Void,
+        presentSuccess: (String) -> Void
+    ) -> Bool {
+        guard !inviteCode.isEmpty else { return false }
+        write(inviteCode)
+        presentSuccess(successMessage)
+        return true
+    }
+}
+
 struct ProfileView: View {
     @ObservedObject private var sessionState: AppSessionViewState
     private let coordinator: AnalysisSessionCoordinator
@@ -1742,7 +1758,13 @@ struct ProfileView: View {
 
             if let inviteCode = account.inviteCopyValue {
                 Button {
-                    UIPasteboard.general.string = inviteCode
+                    ProfileInviteCopyAction.perform(
+                        inviteCode: inviteCode,
+                        write: { UIPasteboard.general.string = $0 },
+                        presentSuccess: {
+                            sessionState.presentToast(text: $0, style: .success)
+                        }
+                    )
                 } label: {
                     HStack(spacing: Metrics.inviteButtonIconTextSpacing) {
                         Image(MavioUI.Assets.iconCopy)

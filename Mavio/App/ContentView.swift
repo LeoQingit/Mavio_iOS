@@ -1,4 +1,23 @@
 import SwiftUI
+import UIKit
+
+enum ExternalLinkAction {
+    static let unavailableMessage = "Unable to open link"
+
+    @MainActor
+    @discardableResult
+    static func perform(
+        url: URL,
+        open: (URL) async -> Bool,
+        presentWarning: (String) -> Void
+    ) async -> Bool {
+        let opened = await open(url)
+        if !opened {
+            presentWarning(unavailableMessage)
+        }
+        return opened
+    }
+}
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -112,6 +131,18 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: MavioToastMotion.fadeDuration), value: sessionState.toast)
+        .environment(\.openURL, OpenURLAction { url in
+            Task { @MainActor in
+                await ExternalLinkAction.perform(
+                    url: url,
+                    open: { await UIApplication.shared.open($0) },
+                    presentWarning: {
+                        sessionState.presentToast(text: $0, style: .warning)
+                    }
+                )
+            }
+            return .handled
+        })
         .overlay {
             if Self.shouldShowExternalOverlays(
                 isAccountDeletionPresented: accountDeletionConfirmation.isPresented,

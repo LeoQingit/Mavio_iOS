@@ -105,6 +105,7 @@ struct HomeView: View {
         static let contactUs = "Contact us"
         static let contactURL = URL(string: "https://volosophy.ai/contact")!
         static let joinCommunity = "join our community"
+        static let joinCommunityURL = contactURL
     }
 
     let coordinator: AnalysisSessionCoordinator
@@ -380,6 +381,9 @@ struct HomeView: View {
 
         if let range = text.range(of: Copy.contactUs) {
             text[range].link = Copy.contactURL
+        }
+        if let range = text.range(of: Copy.joinCommunity) {
+            text[range].link = Copy.joinCommunityURL
         }
 
         return text

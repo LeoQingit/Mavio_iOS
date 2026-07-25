@@ -36,6 +36,7 @@ struct SignUpView: View {
         static let terms = "Terms & Conditions"
         static let termsURL = URL(string: "https://volosophy.ai/terms-of-service")!
         static let privacyPolicy = "Privacy Policy"
+        static let privacyPolicyURL = termsURL
         static let createAccount = "Create account"
     }
 
@@ -165,6 +166,9 @@ struct SignUpView: View {
 
         if let range = text.range(of: Copy.terms) {
             text[range].link = Copy.termsURL
+        }
+        if let range = text.range(of: Copy.privacyPolicy) {
+            text[range].link = Copy.privacyPolicyURL
         }
 
         return text
