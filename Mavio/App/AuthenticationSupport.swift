@@ -13,9 +13,32 @@ struct AuthenticationNetworkAdapter: Sendable {
     let signIn: @Sendable (AuthPayload) async throws -> JwtDetail
     let requestCode: @Sendable (String, CodePurpose) async throws -> Void
     let resetPassword: @Sendable (String, String, String) async throws -> Void
+    let redeemInvite: @Sendable (String) async throws -> UserView
     let commitAuthSession: @Sendable (JwtDetail, UInt64) async -> Bool
     let isAuthSessionGenerationCurrent: @Sendable (UInt64) async -> Bool
     let revokeUncommittedSession: @Sendable (JwtDetail) async -> Void
+
+    init(
+        beginAuthSessionCommit: @escaping @Sendable () async throws -> UInt64,
+        signIn: @escaping @Sendable (AuthPayload) async throws -> JwtDetail,
+        requestCode: @escaping @Sendable (String, CodePurpose) async throws -> Void,
+        resetPassword: @escaping @Sendable (String, String, String) async throws -> Void,
+        redeemInvite: @escaping @Sendable (String) async throws -> UserView = { _ in
+            throw CancellationError()
+        },
+        commitAuthSession: @escaping @Sendable (JwtDetail, UInt64) async -> Bool,
+        isAuthSessionGenerationCurrent: @escaping @Sendable (UInt64) async -> Bool,
+        revokeUncommittedSession: @escaping @Sendable (JwtDetail) async -> Void
+    ) {
+        self.beginAuthSessionCommit = beginAuthSessionCommit
+        self.signIn = signIn
+        self.requestCode = requestCode
+        self.resetPassword = resetPassword
+        self.redeemInvite = redeemInvite
+        self.commitAuthSession = commitAuthSession
+        self.isAuthSessionGenerationCurrent = isAuthSessionGenerationCurrent
+        self.revokeUncommittedSession = revokeUncommittedSession
+    }
 
     static let live = AuthenticationNetworkAdapter(
         beginAuthSessionCommit: {
@@ -37,6 +60,9 @@ struct AuthenticationNetworkAdapter: Sendable {
                     newPasswordHash: passwordHash
                 )
             )
+        },
+        redeemInvite: { code in
+            try await MavioAPIClient.send(MavioUserAPI.redeemInvite(code: code))
         },
         commitAuthSession: { jwt, generation in
             await MavioAPIClient.commitAuthSession(
@@ -81,13 +107,9 @@ enum AuthenticationSupport {
     }
 
     static func registrationValidationMessage(
-        username: String,
         email: String,
         password: String
     ) -> String? {
-        guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return "Username is required."
-        }
         return loginValidationMessage(email: email, password: password)
     }
 
@@ -173,6 +195,31 @@ enum AuthenticationSupport {
             return unknownFailureMessage
         }
         return failureMessage(for: error)
+    }
+
+    static func referralFailureMessage(for error: any Error) -> String? {
+        if isOffline(error) {
+            return "You appear to be offline. Please try again."
+        }
+        guard let networkError = error as? NetworkError else {
+            return unknownFailureMessage
+        }
+        switch networkError {
+        case .unauthorized:
+            return nil
+        case .backend(let backend, let statusCode, _):
+            return backendProvidedMessage(backend)
+                ?? (statusCode == 400 || statusCode == 409
+                    ? "Invalid referral code."
+                    : unknownFailureMessage)
+        case .httpStatus(let statusCode, _):
+            if statusCode == 401 { return nil }
+            return statusCode == 400 || statusCode == 409
+                ? "Invalid referral code."
+                : unknownFailureMessage
+        default:
+            return unknownFailureMessage
+        }
     }
 
     /// Prefer the server-provided message when present; the backend owns whether

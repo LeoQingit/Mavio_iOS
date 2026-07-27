@@ -913,7 +913,6 @@ final class MavioUITests: XCTestCase {
 
     func testSignUpCopyMatchesDesignSpec() {
         XCTAssertEqual(SignUpView.Copy.title, "Sign up to Volosophy")
-        XCTAssertEqual(SignUpView.Copy.usernamePlaceholder, "Username")
         XCTAssertEqual(SignUpView.Copy.emailPlaceholder, "Email")
         XCTAssertEqual(SignUpView.Copy.passwordPlaceholder, "Password")
         XCTAssertEqual(
@@ -1225,6 +1224,10 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(ProfileView.Copy.highlightedCreditsText, "100 credits")
         XCTAssertEqual(ProfileView.Copy.recordingTips, "Recording tips")
         XCTAssertEqual(ProfileView.Copy.about, "About Volosophy")
+        XCTAssertEqual(
+            ProfileView.Copy.aboutURL,
+            URL(string: "https://volosophy.ai")
+        )
         XCTAssertEqual(ProfileView.Copy.version, "v0.1")
         XCTAssertEqual(ProfileView.Copy.logout, "Log out")
         XCTAssertEqual(ProfileView.Copy.deleteAccount, "Delete Account")
@@ -1234,6 +1237,15 @@ final class MavioUITests: XCTestCase {
             "This permanently deletes your account and app-owned account data."
         )
         XCTAssertEqual(ProfileView.Copy.deleteConfirmationAction, "Delete")
+    }
+
+    func testProfileAboutRowUsesExternalLinkContract() throws {
+        let source = try source(at: "Mavio/App/MainTabView.swift")
+
+        XCTAssertTrue(source.contains("Link(destination: Copy.aboutURL)"))
+        XCTAssertTrue(source.contains(
+            ".accessibilityIdentifier(\"mavio.profile.main.about\")"
+        ))
     }
 
     func testHomeMetricsMatchDesignSpec() {

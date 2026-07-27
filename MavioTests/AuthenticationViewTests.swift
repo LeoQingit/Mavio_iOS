@@ -181,8 +181,18 @@ final class AuthenticationViewTests: XCTestCase {
 
         XCTAssertFalse(source.contains("private var appleButton"))
         XCTAssertFalse(source.contains("Image(MavioUI.Assets.logoApple)"))
+        XCTAssertFalse(source.contains("$flowModel.registrationUsername"))
+        XCTAssertFalse(source.contains("mavio.auth.signup.username"))
         XCTAssertTrue(source.contains("action: flowModel.requestRegistrationCode"))
         XCTAssertTrue(source.contains(".disabled(flowModel.registrationIsRequestingCode)"))
+
+        let email = try XCTUnwrap(source.range(of: "text: $flowModel.registrationEmail"))
+        let password = try XCTUnwrap(source.range(
+            of: "SignUpPasswordField(",
+            range: email.upperBound..<source.endIndex
+        ))
+        let emailField = source[email.lowerBound..<password.lowerBound]
+        XCTAssertFalse(emailField.contains(".padding(.top, Metrics.fieldSpacing)"))
     }
 
     func testForgotAndResetViewsUseSingleFlowModelAndReusableVerificationInput() throws {
@@ -217,6 +227,33 @@ final class AuthenticationViewTests: XCTestCase {
             ".disabled(seconds > 0 || flowModel.resetIsRequestingCode || flowModel.resetIsSubmitting)"
         ))
         XCTAssertFalse(reset.contains("AuthenticationFlowModel("))
+    }
+
+    func testSignUpSuccessReferralPresentationTracksModalSubmissionAndRedemption() {
+        XCTAssertEqual(
+            SignUpSuccessView.referralPresentation(
+                isModalPresented: false,
+                isSubmitting: false,
+                wasRedeemed: false
+            ),
+            .init(showsEntryPoint: true, showsModal: false, verifyIsLoading: false)
+        )
+        XCTAssertEqual(
+            SignUpSuccessView.referralPresentation(
+                isModalPresented: true,
+                isSubmitting: true,
+                wasRedeemed: false
+            ),
+            .init(showsEntryPoint: true, showsModal: true, verifyIsLoading: true)
+        )
+        XCTAssertEqual(
+            SignUpSuccessView.referralPresentation(
+                isModalPresented: false,
+                isSubmitting: false,
+                wasRedeemed: true
+            ),
+            .init(showsEntryPoint: false, showsModal: false, verifyIsLoading: false)
+        )
     }
 
     private func appSource(named name: String) throws -> String {

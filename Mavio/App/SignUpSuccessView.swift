@@ -60,10 +60,27 @@ struct SignUpSuccessView: View {
         static let verify = "Verify"
     }
 
+    struct ReferralPresentation: Equatable {
+        let showsEntryPoint: Bool
+        let showsModal: Bool
+        let verifyIsLoading: Bool
+    }
+
+    @ObservedObject var flowModel: AuthenticationFlowModel
     @State private var isEmailOptInSelected = true
-    @State private var isReferralModalPresented = false
-    @State private var referralCode = ""
     var onGetStarted: () -> Void = {}
+
+    static func referralPresentation(
+        isModalPresented: Bool,
+        isSubmitting: Bool,
+        wasRedeemed: Bool
+    ) -> ReferralPresentation {
+        ReferralPresentation(
+            showsEntryPoint: !wasRedeemed,
+            showsModal: isModalPresented && !wasRedeemed,
+            verifyIsLoading: isSubmitting
+        )
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -75,8 +92,12 @@ struct SignUpSuccessView: View {
                     screenWidth: geometry.size.width,
                     safeAreaTop: geometry.safeAreaInsets.top
                 )
-                .blur(radius: isReferralModalPresented ? Metrics.referralBackdropBlurRadius : 0)
-                .animation(referralModalAnimation, value: isReferralModalPresented)
+                .blur(
+                    radius: referralPresentation.showsModal
+                        ? Metrics.referralBackdropBlurRadius
+                        : 0
+                )
+                .animation(referralModalAnimation, value: referralPresentation.showsModal)
 
                 referralBackdropScrim
 
@@ -86,6 +107,7 @@ struct SignUpSuccessView: View {
         }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
+        .onDisappear(perform: flowModel.registrationSuccessPageDisappeared)
     }
 
     private func successBackgroundImage(screenWidth: CGFloat) -> some View {
@@ -115,9 +137,13 @@ struct SignUpSuccessView: View {
 
     private var referralBackdropScrim: some View {
         Color.black
-            .opacity(isReferralModalPresented ? Metrics.referralBackdropScrimOpacity : 0)
+            .opacity(
+                referralPresentation.showsModal
+                    ? Metrics.referralBackdropScrimOpacity
+                    : 0
+            )
             .ignoresSafeArea()
-            .animation(referralModalAnimation, value: isReferralModalPresented)
+            .animation(referralModalAnimation, value: referralPresentation.showsModal)
             .allowsHitTesting(false)
     }
 
@@ -159,10 +185,12 @@ struct SignUpSuccessView: View {
                 .accessibilityIdentifier("mavio.auth.success.continue")
                 .frame(height: Metrics.getStartedHeight)
 
-            referralButton
-                .frame(height: Metrics.referralButtonHeight)
-                .padding(.top, Metrics.referralButtonTopPadding)
-                .padding(.bottom, Metrics.referralButtonBottomPadding)
+            if referralPresentation.showsEntryPoint {
+                referralButton
+                    .frame(height: Metrics.referralButtonHeight)
+                    .padding(.top, Metrics.referralButtonTopPadding)
+                    .padding(.bottom, Metrics.referralButtonBottomPadding)
+            }
         }
         .padding(.horizontal, Metrics.horizontalPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -170,34 +198,32 @@ struct SignUpSuccessView: View {
 
     private func referralModalOverlay(safeAreaBottom: CGFloat) -> some View {
         ZStack(alignment: .bottom) {
-            if isReferralModalPresented {
+            if referralPresentation.showsModal {
                 ReferralCodeModal(
-                    referralCode: $referralCode,
+                    referralCode: $flowModel.referralCode,
                     safeAreaBottom: safeAreaBottom,
-                    onClose: dismissReferralModal
+                    isSubmitting: referralPresentation.verifyIsLoading,
+                    onVerify: flowModel.submitReferralCode,
+                    onClose: flowModel.dismissReferralModal
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .ignoresSafeArea(edges: .bottom)
-        .allowsHitTesting(isReferralModalPresented)
-    }
-
-    private func presentReferralModal() {
-        withAnimation(referralModalAnimation) {
-            isReferralModalPresented = true
-        }
-    }
-
-    private func dismissReferralModal() {
-        withAnimation(referralModalAnimation) {
-            isReferralModalPresented = false
-        }
+        .allowsHitTesting(referralPresentation.showsModal)
     }
 
     private var referralModalAnimation: Animation {
         .easeInOut(duration: Metrics.referralModalAnimationDuration)
+    }
+
+    private var referralPresentation: ReferralPresentation {
+        Self.referralPresentation(
+            isModalPresented: flowModel.referralModalIsPresented,
+            isSubmitting: flowModel.referralIsSubmitting,
+            wasRedeemed: flowModel.referralWasRedeemed
+        )
     }
 
     private var emailOptInRow: some View {
@@ -246,14 +272,17 @@ struct SignUpSuccessView: View {
             iconTextSpacing: Metrics.referralButtonIconTextSpacing,
             height: Metrics.referralButtonHeight,
             cornerRadius: Metrics.referralButtonCornerRadius,
-            action: presentReferralModal
+            action: flowModel.presentReferralModal
         )
+        .accessibilityIdentifier("mavio.auth.success.referral.open")
     }
 }
 
 private struct ReferralCodeModal: View {
     @Binding var referralCode: String
     let safeAreaBottom: CGFloat
+    let isSubmitting: Bool
+    let onVerify: () -> Void
     let onClose: () -> Void
 
     var body: some View {
@@ -277,9 +306,19 @@ private struct ReferralCodeModal: View {
                 .padding(.top, SignUpSuccessView.Metrics.referralModalInputTopPadding)
 
             MavioPrimaryButton(
-                title: SignUpSuccessView.Copy.verify,
-                cornerRadius: SignUpSuccessView.Metrics.getStartedCornerRadius
-            ) {}
+                title: isSubmitting ? "" : SignUpSuccessView.Copy.verify,
+                cornerRadius: SignUpSuccessView.Metrics.getStartedCornerRadius,
+                action: onVerify
+            )
+            .accessibilityIdentifier("mavio.auth.success.referral.verify")
+            .overlay {
+                if isSubmitting {
+                    ProgressView()
+                        .tint(MavioUI.Colors.buttonText)
+                        .allowsHitTesting(false)
+                }
+            }
+            .disabled(isSubmitting)
             .frame(height: SignUpSuccessView.Metrics.referralModalVerifyHeight)
             .padding(.top, SignUpSuccessView.Metrics.referralModalVerifyTopPadding)
             .padding(
@@ -301,6 +340,7 @@ private struct ReferralCodeModal: View {
                     weight: .bold
                 ))
                 .foregroundStyle(MavioUI.Colors.textPrimary)
+                .accessibilityIdentifier("mavio.auth.success.referral.modal")
                 .frame(
                     height: SignUpSuccessView.Metrics.referralModalTitleHeight,
                     alignment: .leading
@@ -318,6 +358,7 @@ private struct ReferralCodeModal: View {
                     )
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("mavio.auth.success.referral.close")
         }
     }
 
@@ -357,6 +398,7 @@ private struct ReferralCodeInputField: View {
             .foregroundStyle(MavioUI.Colors.textPrimary)
             .textInputAutocapitalization(.characters)
             .autocorrectionDisabled()
+            .accessibilityIdentifier("mavio.auth.success.referral.code")
         }
         .padding(.leading, SignUpSuccessView.Metrics.referralModalInputLeadingPadding)
         .padding(.trailing, SignUpSuccessView.Metrics.referralModalInputLeadingPadding)

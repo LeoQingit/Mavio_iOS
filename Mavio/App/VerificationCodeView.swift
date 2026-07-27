@@ -84,7 +84,7 @@ struct VerificationCodeView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(isPresented: successBinding) {
-            SignUpSuccessView(onGetStarted: onGetStarted)
+            SignUpSuccessView(flowModel: flowModel, onGetStarted: onGetStarted)
         }
         .onDisappear(perform: flowModel.verificationPageDisappeared)
     }

@@ -469,7 +469,8 @@ actor UserCore {
         snapshot: CurrentUserSnapshot,
         expectedAccountLifecycleGeneration: UInt64
     ) -> Bool {
-        guard token != nil,
+        guard !Task.isCancelled,
+              token != nil,
               !loginRequiredValue,
               accountLifecycleGenerationValue == expectedAccountLifecycleGeneration,
               self.snapshot?.id == nil || self.snapshot?.id == snapshot.id else {

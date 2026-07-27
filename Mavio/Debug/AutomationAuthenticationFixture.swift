@@ -8,6 +8,7 @@ enum AutomationAuthenticationFixture {
     }
 
     static let email = "automation.user@example.invalid"
+    static let referralCode = "FRIEND42"
     static let jwt = JwtDetail(
         token: "automation-local-session",
         tokenType: "Bearer",
@@ -103,6 +104,12 @@ enum AutomationAuthenticationFixture {
                     passwordHash: passwordHash
                 )
             },
+            redeemInvite: { code in
+                guard let registrationAccountState else {
+                    throw Failure.unsupportedOperation
+                }
+                return try await registrationAccountState.redeemInvite(code: code)
+            },
             commitAuthSession: { jwt, generation in
                 await coordinator.commitAuthSession(
                     jwt,
@@ -157,7 +164,7 @@ actor AutomationRegistrationAccountState {
             }
             user = UserView(
                 id: "automation-registration-user",
-                username: username,
+                username: username ?? "Automation Registrant",
                 email: email,
                 appleLinked: false,
                 hasPassword: true,
@@ -197,6 +204,36 @@ actor AutomationRegistrationAccountState {
         }
         self.passwordHash = passwordHash
         pendingResetEmail = nil
+    }
+
+    func redeemInvite(code: String) throws -> UserView {
+        guard let currentUser = user,
+              !currentUser.inviteRedeemed,
+              code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                == AutomationAuthenticationFixture.referralCode else {
+            throw AutomationAuthenticationFixture.Failure.unsupportedOperation
+        }
+        let redeemedUser = UserView(
+            id: currentUser.id,
+            username: currentUser.username,
+            email: currentUser.email,
+            appleLinked: currentUser.appleLinked,
+            hasPassword: currentUser.hasPassword,
+            creditBalance: currentUser.creditBalance + 10,
+            inviteCode: currentUser.inviteCode,
+            inviteRedeemed: true,
+            birthday: currentUser.birthday,
+            gender: currentUser.gender,
+            dominantHand: currentUser.dominantHand,
+            height: currentUser.height,
+            weight: currentUser.weight,
+            ntrp: currentUser.ntrp,
+            createdAt: currentUser.createdAt,
+            updatedAt: currentUser.updatedAt,
+            avatar: currentUser.avatar
+        )
+        user = redeemedUser
+        return redeemedUser
     }
 
     func loadCurrentUser() throws -> UserView {

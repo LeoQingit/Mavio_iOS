@@ -113,7 +113,7 @@ struct UIValidationDebugFixtureView: View {
         case .verification:
             VerificationCodeView(flowModel: authenticationModel, onGetStarted: {})
         case .signUpSuccess:
-            SignUpSuccessView()
+            SignUpSuccessView(flowModel: authenticationModel)
         case .home:
             HomeView(coordinator: coordinator, flow: flow)
         case .upload:

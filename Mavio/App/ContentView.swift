@@ -262,6 +262,9 @@ struct ContentView: View {
             onRegistrationCommitted: {
                 await sessionState.registrationFlowCommitted()
             },
+            onReferralRedeemed: { user in
+                await sessionState.publishRegistrationReferralRedemption(user)
+            },
             onAuthenticated: {
                 sessionState.authenticationFlowCompleted()
             }

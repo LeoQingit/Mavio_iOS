@@ -21,7 +21,7 @@ final class AuthenticationFlowModel: ObservableObject {
     @Published private(set) var appleIsSubmitting = false
 
     // Kept at the enclosing auth-flow lifetime for the registration/reset slices.
-    @Published var registrationUsername = ""
+    @Published var registrationUsername: String?
     @Published var registrationEmail = "" {
         didSet {
             guard AuthenticationSupport.normalizedEmail(oldValue)
@@ -66,12 +66,17 @@ final class AuthenticationFlowModel: ObservableObject {
     @Published var resetNewPassword = ""
     @Published var resetPasswordConfirmation = ""
     @Published private(set) var resetIsSubmitting = false
+    @Published var referralCode = ""
+    @Published private(set) var referralIsSubmitting = false
+    @Published private(set) var referralModalIsPresented = false
+    @Published private(set) var referralWasRedeemed = false
 
     private let network: AuthenticationNetworkAdapter
     private let registrationNow: @MainActor () -> ContinuousClock.Instant
     private let appleAuthorizer: @MainActor @Sendable () async throws -> String
     private let onToast: @MainActor @Sendable (String, MavioToastStyle) -> Void
     private let onRegistrationCommitted: @MainActor @Sendable () async -> Bool
+    private let onReferralRedeemed: @MainActor @Sendable (UserView) async -> Bool
     private let onAuthenticated: @MainActor @Sendable () async -> Void
     private let onAppleActionRetired: @MainActor @Sendable () -> Void
     private var loginTask: Task<Void, Never>?
@@ -86,6 +91,8 @@ final class AuthenticationFlowModel: ObservableObject {
     private var resetCodeTaskID: UInt64 = 0
     private var resetSubmitTask: Task<Void, Never>?
     private var resetSubmitTaskID: UInt64 = 0
+    private var referralTask: Task<Void, Never>?
+    private var referralTaskID: UInt64 = 0
 
     init(
         network: AuthenticationNetworkAdapter = .live,
@@ -97,6 +104,9 @@ final class AuthenticationFlowModel: ObservableObject {
         },
         onToast: @escaping @MainActor @Sendable (String, MavioToastStyle) -> Void,
         onRegistrationCommitted: @escaping @MainActor @Sendable () async -> Bool = { true },
+        onReferralRedeemed: @escaping @MainActor @Sendable (UserView) async -> Bool = { _ in
+            true
+        },
         onAuthenticated: @escaping @MainActor @Sendable () async -> Void,
         onAppleActionRetired: @escaping @MainActor @Sendable () -> Void = {}
     ) {
@@ -105,6 +115,7 @@ final class AuthenticationFlowModel: ObservableObject {
         self.registrationNow = registrationNow
         self.onToast = onToast
         self.onRegistrationCommitted = onRegistrationCommitted
+        self.onReferralRedeemed = onReferralRedeemed
         self.onAuthenticated = onAuthenticated
         self.onAppleActionRetired = onAppleActionRetired
     }
@@ -116,6 +127,7 @@ final class AuthenticationFlowModel: ObservableObject {
         registrationSubmitTask?.cancel()
         resetCodeTask?.cancel()
         resetSubmitTask?.cancel()
+        referralTask?.cancel()
     }
 
     func showLogin() {
@@ -294,10 +306,8 @@ final class AuthenticationFlowModel: ObservableObject {
 
     func requestRegistrationCode() {
         guard !registrationIsRequestingCode else { return }
-        let username = registrationUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         let email = AuthenticationSupport.normalizedEmail(registrationEmail)
         if let message = AuthenticationSupport.registrationValidationMessage(
-            username: username,
             email: email,
             password: registrationPassword
         ) {
@@ -305,7 +315,6 @@ final class AuthenticationFlowModel: ObservableObject {
             return
         }
 
-        registrationUsername = username
         registrationEmail = email
         if registrationResendSecondsRemaining() > 0 {
             registrationDestination = .verification
@@ -330,6 +339,58 @@ final class AuthenticationFlowModel: ObservableObject {
                 onToast(AuthenticationSupport.failureMessage(for: error), .warning)
             }
         }
+    }
+
+    func submitReferralCode() {
+        guard !referralIsSubmitting, !referralWasRedeemed else { return }
+        referralCode = referralCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        guard !referralCode.isEmpty else {
+            onToast("Please enter a referral code.", .warning)
+            return
+        }
+
+        referralTaskID &+= 1
+        let taskID = referralTaskID
+        let code = referralCode
+        referralIsSubmitting = true
+        let network = self.network
+        let onReferralRedeemed = self.onReferralRedeemed
+        referralTask = Task { @MainActor [weak self] in
+            do {
+                let user = try await network.redeemInvite(code)
+                guard let self, isCurrentReferralTask(taskID) else { return }
+                let published = await onReferralRedeemed(user)
+                guard isCurrentReferralTask(taskID) else { return }
+                finishReferralTask(taskID: taskID)
+                guard published else { return }
+                referralWasRedeemed = true
+                referralModalIsPresented = false
+                onToast("Referral code redeemed successfully.", .success)
+            } catch is CancellationError {
+                self?.finishReferralTask(taskID: taskID)
+            } catch {
+                guard let self, isCurrentReferralTask(taskID) else { return }
+                finishReferralTask(taskID: taskID)
+                if let message = AuthenticationSupport.referralFailureMessage(for: error) {
+                    onToast(message, .warning)
+                }
+            }
+        }
+    }
+
+    func presentReferralModal() {
+        guard !referralWasRedeemed else { return }
+        referralModalIsPresented = true
+    }
+
+    func dismissReferralModal() {
+        cancelReferral(clearValues: false)
+    }
+
+    func registrationSuccessPageDisappeared() {
+        cancelReferral(clearValues: true)
     }
 
     func submitRegistration() {
@@ -508,6 +569,7 @@ final class AuthenticationFlowModel: ObservableObject {
         cancelLogin(clearEmail: true)
         cancelRegistration(clearValues: true)
         cancelPasswordReset(clearEmail: true)
+        cancelReferral(clearValues: true)
         path.removeAll()
     }
 
@@ -625,7 +687,7 @@ final class AuthenticationFlowModel: ObservableObject {
         registrationIsSubmitting = false
         registrationPassword = ""
         guard clearValues else { return }
-        registrationUsername = ""
+        registrationUsername = nil
         registrationEmail = ""
         registrationCode = ""
         registrationResendDeadline = nil
@@ -655,5 +717,26 @@ final class AuthenticationFlowModel: ObservableObject {
         guard registrationSubmitTaskID == taskID else { return }
         registrationIsSubmitting = false
         registrationSubmitTask = nil
+    }
+
+    private func isCurrentReferralTask(_ taskID: UInt64) -> Bool {
+        referralTaskID == taskID && referralIsSubmitting && !Task.isCancelled
+    }
+
+    private func finishReferralTask(taskID: UInt64) {
+        guard referralTaskID == taskID else { return }
+        referralIsSubmitting = false
+        referralTask = nil
+    }
+
+    private func cancelReferral(clearValues: Bool) {
+        referralTaskID &+= 1
+        referralTask?.cancel()
+        referralTask = nil
+        referralIsSubmitting = false
+        referralModalIsPresented = false
+        guard clearValues else { return }
+        referralCode = ""
+        referralWasRedeemed = false
     }
 }

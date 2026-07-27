@@ -1493,6 +1493,7 @@ struct ProfileView: View {
         static let highlightedCreditsText = "100 credits"
         static let recordingTips = "Recording tips"
         static let about = "About Volosophy"
+        static let aboutURL = URL(string: "https://volosophy.ai")!
         static let version = "v0.1"
         static let logout = "Log out"
         static let deleteAccount = "Delete Account"
@@ -1853,11 +1854,16 @@ struct ProfileView: View {
                 }
                 .buttonStyle(.plain)
 
-                ProfileSettingsRow(
-                    iconName: MavioUI.Assets.iconAboutInfo,
-                    title: Copy.about,
-                    trailingText: Copy.version
-                )
+                Link(destination: Copy.aboutURL) {
+                    ProfileSettingsRow(
+                        iconName: MavioUI.Assets.iconAboutInfo,
+                        title: Copy.about,
+                        trailingText: Copy.version
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("mavio.profile.main.about")
             }
 
             Rectangle()

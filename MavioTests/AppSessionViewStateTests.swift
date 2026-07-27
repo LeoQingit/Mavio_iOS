@@ -99,6 +99,145 @@ final class AppSessionViewStateTests: XCTestCase {
     }
 
     @MainActor
+    func testRegistrationReferralRedemptionPublishesReturnedUserForCurrentGeneration() async {
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { throw TestFailure.transient }
+        )
+        await state.waitForBootstrapForTesting()
+        await userCore.update(token: Token(token: "committed"))
+        let held = await state.registrationFlowCommitted()
+        XCTAssertTrue(held)
+        let redeemed = userView(id: "registered", username: "redeemed", balance: 25)
+
+        let published = await state.publishRegistrationReferralRedemption(redeemed)
+
+        XCTAssertTrue(published)
+        XCTAssertEqual(state.snapshot, CurrentUserSnapshot(redeemed))
+        XCTAssertEqual(state.currentUser.username, "@redeemed")
+        XCTAssertEqual(state.currentUser.creditBalance, 25)
+    }
+
+    @MainActor
+    func testRegistrationReferralRedemptionRejectsSupersededSessionGeneration() async {
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { throw TestFailure.transient }
+        )
+        await state.waitForBootstrapForTesting()
+        await userCore.update(token: Token(token: "registration-session"))
+        let held = await state.registrationFlowCommitted()
+        XCTAssertTrue(held)
+        await userCore.clearSession()
+        await userCore.update(token: Token(token: "new-session"))
+
+        let published = await state.publishRegistrationReferralRedemption(
+            userView(id: "stale-registration")
+        )
+
+        XCTAssertFalse(published)
+        XCTAssertNil(state.snapshot)
+        XCTAssertEqual(state.currentUser, .placeholder)
+    }
+
+    @MainActor
+    func testRegistrationReferralResponseWinsOverOlderRegistrationPrefetch() async {
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let currentUser = CurrentUserLoadProbe()
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { try await currentUser.load() }
+        )
+        await state.waitForBootstrapForTesting()
+        await userCore.update(token: Token(token: "registration-session"))
+        let held = await state.registrationFlowCommitted()
+        XCTAssertTrue(held)
+        await currentUser.waitForInvocationCount(1)
+
+        let publishTask = Task { @MainActor in
+            await state.publishRegistrationReferralRedemption(
+                userView(id: "registered", username: "redeemed", balance: 25)
+            )
+        }
+        for _ in 0..<20 { await Task.yield() }
+        await currentUser.succeed(
+            with: userView(id: "registered", username: "prefetch", balance: 0)
+        )
+        let published = await publishTask.value
+        await state.waitForCurrentUserRefreshForTesting()
+
+        XCTAssertTrue(published)
+        XCTAssertEqual(state.currentUser.username, "@redeemed")
+        XCTAssertEqual(state.currentUser.creditBalance, 25)
+    }
+
+    @MainActor
+    func testCancelledRegistrationReferralPublicationCannotWriteReturnedUser() async {
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let currentUser = CurrentUserLoadProbe()
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { try await currentUser.load() }
+        )
+        await state.waitForBootstrapForTesting()
+        await userCore.update(token: Token(token: "registration-session"))
+        let held = await state.registrationFlowCommitted()
+        XCTAssertTrue(held)
+        await currentUser.waitForInvocationCount(1)
+
+        let publishTask = Task { @MainActor in
+            await state.publishRegistrationReferralRedemption(
+                userView(id: "registered", username: "redeemed", balance: 25)
+            )
+        }
+        for _ in 0..<20 { await Task.yield() }
+        publishTask.cancel()
+        await currentUser.succeed(
+            with: userView(id: "registered", username: "prefetch", balance: 0)
+        )
+        let published = await publishTask.value
+
+        XCTAssertFalse(published)
+        XCTAssertNil(state.snapshot)
+        let authoritative = await userCore.currentSnapshot()
+        XCTAssertNotEqual(authoritative?.username, "redeemed")
+    }
+
+    @MainActor
+    func testCancellationAtRegistrationReferralSnapshotAdmissionRejectsWriteAtomically() async {
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let admission = RoutePublicationGate(blockingInvocation: 1)
+        let initial = userView(id: "registered", username: "prefetch", balance: 0)
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { initial },
+            prepareRegistrationReferralPublication: { await admission.prepare() }
+        )
+        await state.waitForBootstrapForTesting()
+        await userCore.update(token: Token(token: "registration-session"))
+        let held = await state.registrationFlowCommitted()
+        XCTAssertTrue(held)
+        await state.waitForCurrentUserRefreshForTesting()
+
+        let publishTask = Task { @MainActor in
+            await state.publishRegistrationReferralRedemption(
+                userView(id: "registered", username: "redeemed", balance: 25)
+            )
+        }
+        await admission.waitUntilBlocked()
+        publishTask.cancel()
+        await admission.release()
+        let published = await publishTask.value
+
+        XCTAssertFalse(published)
+        XCTAssertEqual(state.currentUser.username, "@prefetch")
+        let authoritative = await userCore.currentSnapshot()
+        XCTAssertEqual(authoritative?.username, "prefetch")
+    }
+
+    @MainActor
     func testTerminalInvalidationEndsHeldRegistrationSuccessRoute() async throws {
         let center = NotificationCenter()
         let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())

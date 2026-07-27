@@ -29,7 +29,6 @@ struct SignUpView: View {
 
     enum Copy {
         static let title = "Sign up to Volosophy"
-        static let usernamePlaceholder = "Username"
         static let emailPlaceholder = "Email"
         static let passwordPlaceholder = "Password"
         static let privacy = "By continuing you agree to our Terms & Conditions and Privacy Policy."
@@ -69,14 +68,6 @@ struct SignUpView: View {
                         .padding(.bottom, Metrics.titleBottomPadding)
 
                     SignUpInputField(
-                        text: $flowModel.registrationUsername,
-                        placeholder: Copy.usernamePlaceholder,
-                        iconName: MavioUI.Assets.iconInputUser,
-                        accessibilityIdentifier: "mavio.auth.signup.username"
-                    )
-                    .padding(.horizontal, Metrics.fieldHorizontalPadding)
-
-                    SignUpInputField(
                         text: $flowModel.registrationEmail,
                         placeholder: Copy.emailPlaceholder,
                         iconName: MavioUI.Assets.iconInputEmail,
@@ -84,7 +75,6 @@ struct SignUpView: View {
                     )
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
-                    .padding(.top, Metrics.fieldSpacing)
                     .padding(.horizontal, Metrics.fieldHorizontalPadding)
 
                     SignUpPasswordField(

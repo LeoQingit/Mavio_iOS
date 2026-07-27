@@ -4,6 +4,425 @@ import MavioNetwork
 @testable import Mavio
 
 final class AuthenticationFlowModelTests: XCTestCase {
+    @MainActor
+    func testEmptyRegistrationReferralCodeIsRejectedLocally() async {
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { 0 },
+                signIn: { _ in throw CancellationError() },
+                requestCode: { _, _ in },
+                resetPassword: { _, _, _ in },
+                redeemInvite: { _ in
+                    XCTFail("Empty referral code must not reach the backend")
+                    throw CancellationError()
+                },
+                commitAuthSession: { _, _ in false },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { _ in }
+            ),
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: {}
+        )
+        model.referralCode = " \n "
+
+        model.submitReferralCode()
+        await Task.yield()
+
+        XCTAssertEqual(toasts.map(\.0), ["Please enter a referral code."])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+        XCTAssertFalse(model.referralIsSubmitting)
+        XCTAssertEqual(model.referralCode, "")
+    }
+
+    @MainActor
+    func testSuccessfulRegistrationReferralRedemptionPublishesAndCompletesPageState() async {
+        let probe = ReferralRedemptionProbe(
+            result: .success(referralUserView(inviteRedeemed: true))
+        )
+        var publishedUsers: [UserView] = []
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { toasts.append(($0, $1)) },
+            onReferralRedeemed: {
+                publishedUsers.append($0)
+                return true
+            },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "  friend42 \n"
+
+        model.submitReferralCode()
+        for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+        let codes = await probe.codes
+        XCTAssertEqual(codes, ["FRIEND42"])
+        XCTAssertEqual(publishedUsers.map(\.id), ["redeemed-user"])
+        XCTAssertEqual(model.referralCode, "FRIEND42")
+        XCTAssertFalse(model.referralIsSubmitting)
+        XCTAssertTrue(model.referralWasRedeemed)
+        XCTAssertFalse(model.referralModalIsPresented)
+        XCTAssertEqual(toasts.map(\.0), ["Referral code redeemed successfully."])
+        XCTAssertEqual(toasts.map(\.1), [.success])
+    }
+
+    @MainActor
+    func testRegistrationReferralFailurePrefersNonblankBackendMessage() async {
+        let error = NetworkError.backend(
+            BackendError(
+                code: "InviteRejected",
+                detail: nil,
+                msg: "  This code has already been redeemed. \n"
+            ),
+            statusCode: 400,
+            data: Data()
+        )
+        let probe = ReferralRedemptionProbe(result: .failure(error))
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+
+        model.submitReferralCode()
+        for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+        XCTAssertTrue(model.referralModalIsPresented)
+        XCTAssertFalse(model.referralWasRedeemed)
+        XCTAssertEqual(toasts.map(\.0), ["This code has already been redeemed."])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+    }
+
+    @MainActor
+    func testRegistrationReferralBusinessRejectionWithoutMessageUsesInvalidCodeFallback() async {
+        let error = NetworkError.backend(
+            BackendError(code: "InviteRejected", detail: nil, msg: " \n "),
+            statusCode: 400,
+            data: Data()
+        )
+        let probe = ReferralRedemptionProbe(result: .failure(error))
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+
+        model.submitReferralCode()
+        for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+        XCTAssertTrue(model.referralModalIsPresented)
+        XCTAssertEqual(toasts, ["Invalid referral code."])
+    }
+
+    @MainActor
+    func testRegistrationReferralBareClientRejectionUsesInvalidCodeFallback() async {
+        let probe = ReferralRedemptionProbe(
+            result: .failure(NetworkError.httpStatus(statusCode: 400, data: Data()))
+        )
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+
+        model.submitReferralCode()
+        for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+        XCTAssertTrue(model.referralModalIsPresented)
+        XCTAssertEqual(toasts, ["Invalid referral code."])
+    }
+
+    @MainActor
+    func testRegistrationReferralTransientHTTPFailuresUseUnknownFallback() async {
+        for statusCode in [408, 429] {
+            let probe = ReferralRedemptionProbe(
+                result: .failure(
+                    NetworkError.httpStatus(statusCode: statusCode, data: Data())
+                )
+            )
+            var toasts: [String] = []
+            let model = AuthenticationFlowModel(
+                network: referralAdapter(probe),
+                onToast: { text, _ in toasts.append(text) },
+                onAuthenticated: {}
+            )
+            model.presentReferralModal()
+            model.referralCode = "friend42"
+
+            model.submitReferralCode()
+            for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+            XCTAssertTrue(model.referralModalIsPresented)
+            XCTAssertEqual(
+                toasts,
+                ["Something went wrong. Please try again."],
+                "Unexpected fallback for HTTP \(statusCode)"
+            )
+        }
+    }
+
+    @MainActor
+    func testUnauthorizedRegistrationReferralDoesNotProduceReferralToast() async {
+        let probe = ReferralRedemptionProbe(
+            result: .failure(NetworkError.unauthorized(nil, data: Data()))
+        )
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+
+        model.submitReferralCode()
+        for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+        XCTAssertTrue(model.referralModalIsPresented)
+        XCTAssertFalse(model.referralWasRedeemed)
+        XCTAssertEqual(toasts, [])
+    }
+
+    @MainActor
+    func testUnauthorizedRegistrationReferralIgnoresBackendMessage() async {
+        let probe = ReferralRedemptionProbe(
+            result: .failure(
+                NetworkError.unauthorized(
+                    BackendError(
+                        code: "Unauthorized",
+                        detail: nil,
+                        msg: "This 401 message must not become a referral toast."
+                    ),
+                    data: Data()
+                )
+            )
+        )
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+
+        model.submitReferralCode()
+        for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+        XCTAssertTrue(model.referralModalIsPresented)
+        XCTAssertFalse(model.referralWasRedeemed)
+        XCTAssertEqual(toasts, [])
+    }
+
+    @MainActor
+    func testRegistrationReferralOfflineFailureUsesOfflineFallback() async {
+        let probe = ReferralRedemptionProbe(
+            result: .failure(NetworkError.requestFailed(URLError(.notConnectedToInternet)))
+        )
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+
+        model.submitReferralCode()
+        for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+        XCTAssertTrue(model.referralModalIsPresented)
+        XCTAssertEqual(toasts, ["You appear to be offline. Please try again."])
+    }
+
+    @MainActor
+    func testRegistrationReferralTransientFailureUsesUnknownFallback() async {
+        let probe = ReferralRedemptionProbe(
+            result: .failure(NetworkError.requestFailed(URLError(.timedOut)))
+        )
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+
+        model.submitReferralCode()
+        for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+        XCTAssertTrue(model.referralModalIsPresented)
+        XCTAssertEqual(toasts, ["Something went wrong. Please try again."])
+    }
+
+    @MainActor
+    func testRegistrationReferralStalePublicationSuppressesSuccessFeedback() async {
+        let probe = ReferralRedemptionProbe(
+            result: .success(referralUserView(inviteRedeemed: true))
+        )
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onReferralRedeemed: { _ in false },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+
+        model.submitReferralCode()
+        for _ in 0..<100 where model.referralIsSubmitting { await Task.yield() }
+
+        XCTAssertTrue(model.referralModalIsPresented)
+        XCTAssertFalse(model.referralWasRedeemed)
+        XCTAssertEqual(toasts, [])
+    }
+
+    @MainActor
+    func testClosingRegistrationReferralModalCancelsDuplicateRequestAndSuppressesLateSuccess() async {
+        let gate = ReferralRedemptionGate()
+        var publicationCount = 0
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { 0 },
+                signIn: { _ in throw CancellationError() },
+                requestCode: { _, _ in },
+                resetPassword: { _, _, _ in },
+                redeemInvite: { try await gate.redeem(code: $0) },
+                commitAuthSession: { _, _ in false },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { _ in }
+            ),
+            onToast: { text, _ in toasts.append(text) },
+            onReferralRedeemed: { _ in
+                publicationCount += 1
+                return true
+            },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+
+        model.submitReferralCode()
+        model.submitReferralCode()
+        await gate.waitUntilStarted()
+        XCTAssertTrue(model.referralIsSubmitting)
+        let requestCount = await gate.requestCount
+        XCTAssertEqual(requestCount, 1)
+
+        model.dismissReferralModal()
+        XCTAssertFalse(model.referralIsSubmitting)
+        XCTAssertFalse(model.referralModalIsPresented)
+        await gate.release(with: referralUserView(inviteRedeemed: true))
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertEqual(publicationCount, 0)
+        XCTAssertEqual(toasts, [])
+        XCTAssertFalse(model.referralWasRedeemed)
+    }
+
+    @MainActor
+    func testClosingModalDuringReferralPublicationCannotWriteUserOrShowFeedback() async {
+        let userCore = UserCore(credentialStore: InMemoryAccountCredentialStore())
+        let publication = ReferralPublicationGate()
+        let initial = referralUserView(
+            inviteRedeemed: false,
+            username: "prefetch",
+            balance: 0
+        )
+        let state = AppSessionViewState(
+            userCore: userCore,
+            loadCurrentUser: { initial },
+            prepareRegistrationReferralPublication: { await publication.prepare() }
+        )
+        await state.waitForBootstrapForTesting()
+        await userCore.update(token: Token(token: "registration-session"))
+        let held = await state.registrationFlowCommitted()
+        XCTAssertTrue(held)
+        await state.waitForCurrentUserRefreshForTesting()
+        let probe = ReferralRedemptionProbe(
+            result: .success(
+                referralUserView(
+                    inviteRedeemed: true,
+                    username: "redeemed",
+                    balance: 25
+                )
+            )
+        )
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: referralAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onReferralRedeemed: { user in
+                await state.publishRegistrationReferralRedemption(user)
+            },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+        model.submitReferralCode()
+        await publication.waitUntilBlocked()
+
+        model.dismissReferralModal()
+        await publication.release()
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertFalse(model.referralIsSubmitting)
+        XCTAssertFalse(model.referralModalIsPresented)
+        XCTAssertFalse(model.referralWasRedeemed)
+        XCTAssertEqual(toasts, [])
+        XCTAssertEqual(state.currentUser.username, "@prefetch")
+        let authoritative = await userCore.currentSnapshot()
+        XCTAssertEqual(authoritative?.username, "prefetch")
+    }
+
+    @MainActor
+    func testLeavingRegistrationSuccessPageCancelsAndClearsReferralState() async {
+        let gate = ReferralRedemptionGate()
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { 0 },
+                signIn: { _ in throw CancellationError() },
+                requestCode: { _, _ in },
+                resetPassword: { _, _, _ in },
+                redeemInvite: { try await gate.redeem(code: $0) },
+                commitAuthSession: { _, _ in false },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { _ in }
+            ),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.presentReferralModal()
+        model.referralCode = "friend42"
+        model.submitReferralCode()
+        await gate.waitUntilStarted()
+
+        model.registrationSuccessPageDisappeared()
+        await gate.release(with: referralUserView(inviteRedeemed: true))
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertFalse(model.referralIsSubmitting)
+        XCTAssertFalse(model.referralModalIsPresented)
+        XCTAssertFalse(model.referralWasRedeemed)
+        XCTAssertEqual(model.referralCode, "")
+        XCTAssertEqual(toasts, [])
+    }
+
     func testAuthenticationSupportValidatesOnlyRequiredAndEmailShape() {
         XCTAssertEqual(
             AuthenticationSupport.loginValidationMessage(email: "  ", password: "password"),
@@ -28,15 +447,13 @@ final class AuthenticationFlowModelTests: XCTestCase {
     func testRegistrationSupportValidatesOnlyRequiredFieldsAndEmailShape() {
         XCTAssertEqual(
             AuthenticationSupport.registrationValidationMessage(
-                username: "  ",
-                email: "user@example.com",
+                email: "  ",
                 password: "password"
             ),
-            "Username is required."
+            "Email is required."
         )
         XCTAssertEqual(
             AuthenticationSupport.registrationValidationMessage(
-                username: "player",
                 email: "invalid",
                 password: "password"
             ),
@@ -44,7 +461,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
         XCTAssertEqual(
             AuthenticationSupport.registrationValidationMessage(
-                username: "player",
                 email: "user@example.com",
                 password: ""
             ),
@@ -52,7 +468,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
         XCTAssertNil(
             AuthenticationSupport.registrationValidationMessage(
-                username: "backend-decides-policy",
                 email: " USER+tag@Example.COM ",
                 password: "backend-decides-policy"
             )
@@ -448,7 +863,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             onToast: { _, _ in XCTFail("Unexpected Toast") },
             onAuthenticated: {}
         )
-        model.registrationUsername = " player "
         model.registrationEmail = " USER@Example.COM "
         model.registrationPassword = "password"
 
@@ -457,7 +871,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
 
         let requests = await probe.codeRequests
         XCTAssertEqual(requests, [.init(email: "user@example.com", purpose: .register)])
-        XCTAssertEqual(model.registrationUsername, "player")
+        XCTAssertNil(model.registrationUsername)
         XCTAssertEqual(model.registrationEmail, "user@example.com")
         XCTAssertEqual(model.registrationResendDeadline, now.advanced(by: .seconds(60)))
         XCTAssertEqual(model.registrationDestination, .verification)
@@ -474,7 +888,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             onToast: { toasts.append(($0, $1)) },
             onAuthenticated: {}
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
         model.requestRegistrationCode()
@@ -696,7 +1109,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             },
             onAuthenticated: { XCTFail("Registration must hold the success page") }
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
         model.requestRegistrationCode()
@@ -721,7 +1133,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
                 email: "user@example.com",
                 passwordHash: "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8",
                 code: "123456",
-                username: "player"
+                username: nil
             )]
         )
         XCTAssertEqual(model.registrationDestination, .success)
@@ -1444,7 +1856,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
 
         XCTAssertEqual(model.loginEmail, "")
         XCTAssertEqual(model.loginPassword, "")
-        XCTAssertEqual(model.registrationUsername, "")
+        XCTAssertNil(model.registrationUsername)
         XCTAssertEqual(model.registrationEmail, "")
         XCTAssertEqual(model.registrationPassword, "")
         XCTAssertEqual(model.forgotPasswordEmail, "")
@@ -1761,6 +2173,101 @@ final class AuthenticationFlowModelTests: XCTestCase {
             tokenType: "Bearer",
             expiresAtUnixSeconds: 4_102_444_800
         )
+    }
+
+    private func referralAdapter(
+        _ probe: ReferralRedemptionProbe
+    ) -> AuthenticationNetworkAdapter {
+        AuthenticationNetworkAdapter(
+            beginAuthSessionCommit: { 0 },
+            signIn: { _ in throw CancellationError() },
+            requestCode: { _, _ in },
+            resetPassword: { _, _, _ in },
+            redeemInvite: { try await probe.redeem(code: $0) },
+            commitAuthSession: { _, _ in false },
+            isAuthSessionGenerationCurrent: { _ in true },
+            revokeUncommittedSession: { _ in }
+        )
+    }
+
+    private func referralUserView(
+        inviteRedeemed: Bool,
+        username: String = "player",
+        balance: Int64 = 10
+    ) -> UserView {
+        UserView(
+            id: "redeemed-user",
+            username: username,
+            email: "user@example.com",
+            appleLinked: false,
+            hasPassword: true,
+            creditBalance: balance,
+            inviteCode: "OWNCODE",
+            inviteRedeemed: inviteRedeemed,
+            createdAt: "2026-07-27T00:00:00Z",
+            updatedAt: "2026-07-27T00:00:00Z"
+        )
+    }
+}
+
+private actor ReferralRedemptionProbe {
+    private let result: Result<UserView, Error>
+    private(set) var codes: [String] = []
+
+    init(result: Result<UserView, Error>) {
+        self.result = result
+    }
+
+    func redeem(code: String) throws -> UserView {
+        codes.append(code)
+        return try result.get()
+    }
+}
+
+private actor ReferralRedemptionGate {
+    private(set) var requestCount = 0
+    private var continuation: CheckedContinuation<UserView, Error>?
+
+    func redeem(code: String) async throws -> UserView {
+        requestCount += 1
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation = $0 }
+        } onCancel: {
+            // Explicit release proves the abandoned modal ignores a late transport response.
+        }
+    }
+
+    func waitUntilStarted() async {
+        while requestCount == 0 { await Task.yield() }
+    }
+
+    func release(with user: UserView) {
+        continuation?.resume(returning: user)
+        continuation = nil
+    }
+}
+
+private actor ReferralPublicationGate {
+    private var isBlocked = false
+    private var blockedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func prepare() async {
+        isBlocked = true
+        blockedWaiters.forEach { $0.resume() }
+        blockedWaiters.removeAll()
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func waitUntilBlocked() async {
+        while !isBlocked || continuation == nil {
+            await withCheckedContinuation { blockedWaiters.append($0) }
+        }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
     }
 }
 

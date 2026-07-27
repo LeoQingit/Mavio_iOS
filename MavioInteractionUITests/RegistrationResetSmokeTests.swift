@@ -40,11 +40,6 @@ final class RegistrationResetSmokeTests: XCTestCase {
         XCTAssertTrue(
             app.staticTexts["mavio.auth.signup.screen"].waitForExistence(timeout: 5)
         )
-        let username = app.textFields["mavio.auth.signup.username"]
-        XCTAssertTrue(username.waitForExistence(timeout: 5))
-        username.tap()
-        username.typeText("Automation Registrant")
-
         let email = app.textFields["mavio.auth.signup.email"]
         XCTAssertTrue(email.waitForExistence(timeout: 5))
         email.tap()
@@ -75,6 +70,26 @@ final class RegistrationResetSmokeTests: XCTestCase {
         XCTAssertTrue(
             app.staticTexts["mavio.auth.success.screen"].waitForExistence(timeout: 10)
         )
+        let referralEntry = app.buttons["mavio.auth.success.referral.open"]
+        XCTAssertTrue(referralEntry.waitForExistence(timeout: 5))
+        referralEntry.tap()
+
+        let referralModal =
+            app.descendants(matching: .any)["mavio.auth.success.referral.modal"]
+        XCTAssertTrue(referralModal.waitForExistence(timeout: 5))
+
+        let referralCode = app.textFields["mavio.auth.success.referral.code"]
+        XCTAssertTrue(referralCode.waitForExistence(timeout: 5))
+        referralCode.tap()
+        referralCode.typeText("friend42")
+
+        let referralVerify = app.buttons["mavio.auth.success.referral.verify"]
+        XCTAssertTrue(referralVerify.waitForExistence(timeout: 5))
+        referralVerify.tap()
+
+        XCTAssertFalse(referralModal.waitForExistence(timeout: 2))
+        XCTAssertFalse(referralEntry.exists)
+
         let continueButton = app.buttons["mavio.auth.success.continue"]
         XCTAssertTrue(continueButton.waitForExistence(timeout: 5))
         continueButton.tap()

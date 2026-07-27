@@ -153,7 +153,7 @@ final class AutomationAuthenticationFixtureTests: XCTestCase {
                 email: email,
                 passwordHash: "registration-password-hash",
                 code: "037941",
-                username: "Automation Registrant"
+                username: nil
             )
         )
 
@@ -163,6 +163,37 @@ final class AutomationAuthenticationFixtureTests: XCTestCase {
         let user = try await accountState.loadCurrentUser()
         XCTAssertEqual(user.email, email)
         XCTAssertEqual(user.username, "Automation Registrant")
+    }
+
+    func testRegisteredAccountRedeemsReferralThroughFixtureAdapter() async throws {
+        let userCore = UserCore()
+        let coordinator = AppAuthSessionCoordinator(userCore: userCore) {
+            AutomationAuthenticationFixture.jwt
+        }
+        let accountState = AutomationRegistrationAccountState()
+        let adapter = AutomationAuthenticationFixture.networkAdapter(
+            userCore: userCore,
+            coordinator: coordinator,
+            registrationAccountState: accountState
+        )
+        let email = "automation.registration@example.invalid"
+
+        try await adapter.requestCode(email, .register)
+        _ = try await adapter.signIn(
+            .emailRegister(
+                email: email,
+                passwordHash: "registration-password-hash",
+                code: "037941",
+                username: "Automation Registrant"
+            )
+        )
+
+        let redeemed = try await adapter.redeemInvite("friend42")
+
+        XCTAssertTrue(redeemed.inviteRedeemed)
+        XCTAssertEqual(redeemed.creditBalance, 110)
+        let persisted = try await accountState.loadCurrentUser()
+        XCTAssertEqual(persisted, redeemed)
     }
 
     func testRegisteredAccountReplacesPasswordAfterMatchingResetCode() async throws {

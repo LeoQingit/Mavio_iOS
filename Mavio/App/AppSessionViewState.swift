@@ -31,6 +31,7 @@ final class AppSessionViewState: ObservableObject {
     typealias CurrentUserLoader = @Sendable () async throws -> UserView
     typealias Sleep = @Sendable (Duration) async throws -> Void
     typealias AuthenticatedRoutePublicationPreparation = @Sendable () async -> Void
+    typealias RegistrationReferralPublicationPreparation = @Sendable () async -> Void
     typealias LogoutRetirement = @Sendable () async throws -> LogoutRetirementResult?
     typealias LogoutTransport = @Sendable (RetiredSessionAuthorization) async throws -> Void
     typealias DeleteAccountRequest = @Sendable () async throws -> Void
@@ -77,6 +78,8 @@ final class AppSessionViewState: ObservableObject {
     private let loadCurrentUser: CurrentUserLoader
     private let sleep: Sleep
     private let prepareAuthenticatedRoutePublication: AuthenticatedRoutePublicationPreparation
+    private let prepareRegistrationReferralPublication:
+        RegistrationReferralPublicationPreparation
     private let retireSessionForLogout: LogoutRetirement
     private let sendRetiredSessionSignOut: LogoutTransport
     private let deleteAccountRequest: DeleteAccountRequest
@@ -114,6 +117,8 @@ final class AppSessionViewState: ObservableObject {
         creditsNoticeCoordinator: CreditsNoticeCoordinator? = nil,
         prepareAuthenticatedRoutePublication: @escaping
             AuthenticatedRoutePublicationPreparation = {},
+        prepareRegistrationReferralPublication: @escaping
+            RegistrationReferralPublicationPreparation = {},
         retireSessionForLogout: @escaping LogoutRetirement = {
             try await MavioAPIClient.retireSessionForSignOut()
         },
@@ -147,6 +152,7 @@ final class AppSessionViewState: ObservableObject {
             refreshCurrentUser: { await noticeRefreshRelay.refresh() }
         )
         self.prepareAuthenticatedRoutePublication = prepareAuthenticatedRoutePublication
+        self.prepareRegistrationReferralPublication = prepareRegistrationReferralPublication
         self.retireSessionForLogout = retireSessionForLogout
         self.sendRetiredSessionSignOut = sendRetiredSessionSignOut
         self.deleteAccountRequest = deleteAccountRequest
@@ -517,6 +523,60 @@ final class AppSessionViewState: ObservableObject {
         isHoldingRegistrationSuccess = true
         terminalInvalidationHandled = false
         startBackgroundCurrentUserRefresh()
+        return true
+    }
+
+    func publishRegistrationReferralRedemption(_ view: UserView) async -> Bool {
+        guard !Task.isCancelled,
+              !accountWorkIsFrozen,
+              isHoldingRegistrationSuccess,
+              let lifecycleGeneration = activeAccountLifecycleGeneration,
+              await userCore.authenticatedAccountLifecycleGeneration() == lifecycleGeneration else {
+            return false
+        }
+        if let pendingRefresh = refreshTask {
+            refreshFlightID &+= 1
+            pendingRefresh.cancel()
+            backgroundRefreshTask?.cancel()
+            backgroundRefreshTask = nil
+            _ = await pendingRefresh.value
+            refreshTask = nil
+            refreshFailureFeedback = nil
+        }
+        guard !Task.isCancelled,
+              !accountWorkIsFrozen,
+              isHoldingRegistrationSuccess,
+              activeAccountLifecycleGeneration == lifecycleGeneration,
+              await userCore.authenticatedAccountLifecycleGeneration() == lifecycleGeneration else {
+            return false
+        }
+        await prepareRegistrationReferralPublication()
+        guard !Task.isCancelled,
+              !accountWorkIsFrozen,
+              isHoldingRegistrationSuccess,
+              activeAccountLifecycleGeneration == lifecycleGeneration,
+              await userCore.authenticatedAccountLifecycleGeneration() == lifecycleGeneration else {
+            return false
+        }
+        let nextSnapshot = CurrentUserSnapshot(view)
+        guard await userCore.update(
+            snapshot: nextSnapshot,
+            expectedAccountLifecycleGeneration: lifecycleGeneration
+        ),
+        !Task.isCancelled,
+        isHoldingRegistrationSuccess,
+        activeAccountLifecycleGeneration == lifecycleGeneration,
+        await userCore.authenticatedAccountLifecycleGeneration() == lifecycleGeneration else {
+            return false
+        }
+        let identity = UserSessionIdentity(
+            userID: nextSnapshot.id,
+            generation: lifecycleGeneration
+        )
+        snapshot = nextSnapshot
+        currentUser = CurrentUserPresentation(snapshot: nextSnapshot)
+        currentIdentity = identity
+        creditsNoticeCoordinator.setIdentity(identity)
         return true
     }
 
