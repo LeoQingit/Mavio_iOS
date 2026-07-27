@@ -2462,6 +2462,21 @@ final class CameraCaptureServiceTests: XCTestCase {
         XCTAssertTrue(view.subviews.isEmpty)
     }
 
+    func testPreviewRotationFollowsLockedLandscapeOrientation() {
+        XCTAssertEqual(
+            CameraPreviewView.rotationAngle(
+                for: RecordingLandscapeOrientation.landscapeLeft
+            ),
+            180
+        )
+        XCTAssertEqual(
+            CameraPreviewView.rotationAngle(
+                for: RecordingLandscapeOrientation.landscapeRight
+            ),
+            0
+        )
+    }
+
     private func makeConfiguration(
         mode: RecordingVideoMode = .hevc1080p60CBR
     ) -> RecordingConfiguration {

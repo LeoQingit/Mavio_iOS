@@ -111,7 +111,11 @@ struct CameraView: View {
     @ViewBuilder
     private var preview: some View {
         if let session = model.previewSession {
-            CameraPreviewRepresentable(session: session)
+            CameraPreviewRepresentable(
+                session: session,
+                orientation: model.previewOrientation,
+                isVisible: model.showsPreview
+            )
                 .contentShape(Rectangle())
                 .gesture(
                     MagnifyGesture()
@@ -279,12 +283,21 @@ struct CameraView: View {
 
 private struct CameraPreviewRepresentable: UIViewRepresentable {
     let session: AVCaptureSession
+    let orientation: RecordingLandscapeOrientation
+    let isVisible: Bool
 
     func makeUIView(context: Context) -> CameraPreviewView {
-        CameraPreviewView(session: session)
+        let view = CameraPreviewView(session: session)
+        if isVisible {
+            view.updateOrientation(orientation)
+        }
+        return view
     }
 
-    func updateUIView(_ view: CameraPreviewView, context: Context) {}
+    func updateUIView(_ view: CameraPreviewView, context: Context) {
+        guard isVisible else { return }
+        view.updateOrientation(orientation)
+    }
 }
 
 private extension Color {

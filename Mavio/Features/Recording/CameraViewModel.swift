@@ -352,6 +352,7 @@ final class CameraViewModel {
     private(set) var output: CameraNavigationOutput?
 
     var previewSession: AVCaptureSession? { capture.previewSession }
+    var previewOrientation: RecordingLandscapeOrientation { orientation }
     var currentZoom: CGFloat { capture.currentZoom }
     var controlsEnabled: Bool { state != .exiting && state != .terminal }
     var visualState: CameraVisualState {
