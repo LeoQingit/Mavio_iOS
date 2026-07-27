@@ -108,9 +108,15 @@ enum AuthenticationSupport {
 
     static func registrationValidationMessage(
         email: String,
-        password: String
+        password: String,
+        confirmation: String
     ) -> String? {
-        return loginValidationMessage(email: email, password: password)
+        if let message = loginValidationMessage(email: email, password: password) {
+            return message
+        }
+        guard !confirmation.isEmpty else { return "Please confirm your password." }
+        guard password == confirmation else { return "Passwords do not match." }
+        return nil
     }
 
     static func sha256Hex(_ plaintext: String) -> String {

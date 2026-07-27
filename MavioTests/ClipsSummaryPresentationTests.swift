@@ -18,10 +18,12 @@ final class ClipsSummaryPresentationTests: XCTestCase {
     }
 
     func testFormattingUsesConfirmedPluralization() {
-        XCTAssertEqual(ClipsSummaryFormatting.foundShots(1), "1 shot found")
-        XCTAssertEqual(ClipsSummaryFormatting.foundShots(2), "2 shots found")
-        XCTAssertEqual(ClipsSummaryFormatting.activeSegments(1), "1 active segment")
-        XCTAssertEqual(ClipsSummaryFormatting.longestClip(shots: 2, seconds: 39), "2 shots • 0:39")
+        XCTAssertEqual(ClipsSummaryFormatting.foundShots(1), "shot found")
+        XCTAssertEqual(ClipsSummaryFormatting.foundShots(2), "shots found")
+        XCTAssertEqual(ClipsSummaryFormatting.activeSegments(1), "active segment")
+        XCTAssertEqual(ClipsSummaryFormatting.activeSegments(2), "active segments")
+        XCTAssertEqual(ClipsSummaryFormatting.longestClip(shots: 1, seconds: 39), "shot • 0:39")
+        XCTAssertEqual(ClipsSummaryFormatting.longestClip(shots: 2, seconds: 39), "shots • 0:39")
         XCTAssertEqual(ClipsSummaryFormatting.peakRange(bucketIndex: 60), "min 60-61")
         XCTAssertEqual(ClipsSummaryFormatting.peakShots(1), "1 shot")
         XCTAssertEqual(ClipsSummaryFormatting.peakShots(2), "2 shots")

@@ -97,6 +97,7 @@ struct MainTabView: View {
     @State private var accountActionGeneration: UInt64 = 0
     @State private var profilePath: [ProfileRoute] = []
     @State private var creditsIsPresented = false
+    @ObservedObject private var logoutConfirmation: MainTabLogoutConfirmation
     @ObservedObject private var accountDeletionConfirmation: MainTabAccountDeletionConfirmation
     @ObservedObject private var sessionDeletionConfirmation: MainTabSessionDeletionConfirmation
     private let creditsNoticePresentationRequestGeneration: UInt64
@@ -157,6 +158,7 @@ struct MainTabView: View {
             sessionState: sessionState,
             userCore: userCore,
             analysisSessionStore: analysisSessionStore,
+            logoutConfirmation: MainTabLogoutConfirmation(),
             accountDeletionConfirmation: MainTabAccountDeletionConfirmation(),
             sessionDeletionConfirmation: MainTabSessionDeletionConfirmation(),
             creditsNoticePresentationRequestGeneration:
@@ -169,11 +171,13 @@ struct MainTabView: View {
         sessionState: AppSessionViewState,
         userCore: UserCore = .shared,
         analysisSessionStore: AnalysisSessionStore = AnalysisSessionStore(),
+        logoutConfirmation: MainTabLogoutConfirmation,
         accountDeletionConfirmation: MainTabAccountDeletionConfirmation,
         sessionDeletionConfirmation: MainTabSessionDeletionConfirmation,
         creditsNoticePresentationRequestGeneration: UInt64 = 0
     ) {
         _sessionState = ObservedObject(wrappedValue: sessionState)
+        _logoutConfirmation = ObservedObject(wrappedValue: logoutConfirmation)
         _accountDeletionConfirmation = ObservedObject(
             wrappedValue: accountDeletionConfirmation
         )
@@ -196,31 +200,43 @@ struct MainTabView: View {
 
     private var mainContent: some View {
         @Bindable var flow = flow
-        return AccountDeletionConfirmationLayer(
-            isPresented: accountDeletionConfirmation.isPresented,
+        return LogoutConfirmationLayer(
+            isPresented: logoutConfirmation.isPresented,
             onConfirm: {
-                accountDeletionConfirmation.confirm(
+                logoutConfirmation.confirm(
                     currentIdentity: sessionState.currentIdentity,
-                    isDeletingAccount: sessionState.isDeletingAccount
+                    isLoggingOut: sessionState.isLoggingOut
                 ) { identity in
-                    Task { @MainActor in await performDeleteAccount(expectedIdentity: identity) }
+                    Task { @MainActor in await performLogout(expectedIdentity: identity) }
                 }
             },
-            onCancel: {
-                accountDeletionConfirmation.cancel()
-            }
+            onCancel: { logoutConfirmation.cancel() }
         ) {
-            SessionDeletionConfirmationLayer(
-                isPresented: sessionDeletionConfirmation.isPresented,
+            AccountDeletionConfirmationLayer(
+                isPresented: accountDeletionConfirmation.isPresented,
                 onConfirm: {
-                    sessionDeletionConfirmation.confirm(
-                        currentIdentity: sessionState.currentIdentity
-                    ) { request in
-                        Task { @MainActor in await performDeleteSession(request) }
+                    accountDeletionConfirmation.confirm(
+                        currentIdentity: sessionState.currentIdentity,
+                        isDeletingAccount: sessionState.isDeletingAccount
+                    ) { identity in
+                        Task { @MainActor in await performDeleteAccount(expectedIdentity: identity) }
                     }
                 },
-                onCancel: { sessionDeletionConfirmation.cancel() }
+                onCancel: {
+                    accountDeletionConfirmation.cancel()
+                }
             ) {
+                SessionDeletionConfirmationLayer(
+                    isPresented: sessionDeletionConfirmation.isPresented,
+                    onConfirm: {
+                        sessionDeletionConfirmation.confirm(
+                            currentIdentity: sessionState.currentIdentity
+                        ) { request in
+                            Task { @MainActor in await performDeleteSession(request) }
+                        }
+                    },
+                    onCancel: { sessionDeletionConfirmation.cancel() }
+                ) {
                 ZStack {
                 GeometryReader { geometry in
                     ZStack(alignment: .bottom) {
@@ -265,9 +281,17 @@ struct MainTabView: View {
                                     sessionState: sessionState,
                                     coordinator: coordinator,
                                     onRecordingTips: startProfileRecording,
-                                    onLogout: performLogout,
+                                    onLogout: {
+                                        guard let identity = sessionState.currentIdentity else {
+                                            return
+                                        }
+                                        accountDeletionConfirmation.cancel()
+                                        sessionDeletionConfirmation.cancel()
+                                        logoutConfirmation.present(identity: identity)
+                                    },
                                     onRequestDeleteAccount: {
                                         guard let identity = sessionState.currentIdentity else { return }
+                                        logoutConfirmation.cancel()
                                         sessionDeletionConfirmation.cancel()
                                         accountDeletionConfirmation.present(identity: identity)
                                     }
@@ -292,7 +316,8 @@ struct MainTabView: View {
                             homePathIsEmpty: flow.path.isEmpty,
                             profilePathIsEmpty: profilePath.isEmpty,
                             isDestructiveConfirmationPresented:
-                                accountDeletionConfirmation.isPresented
+                                logoutConfirmation.isPresented
+                                || accountDeletionConfirmation.isPresented
                                 || sessionDeletionConfirmation.isPresented
                         ) {
                             tabBar(safeAreaBottom: geometry.safeAreaInsets.bottom)
@@ -322,7 +347,12 @@ struct MainTabView: View {
                 }
             }
             }
+            }
         }
+        .animation(
+            .easeInOut(duration: ClipDeleteConfirmationLayout.animationDuration),
+            value: logoutConfirmation.isPresented
+        )
         .animation(
             .easeInOut(duration: ClipDeleteConfirmationLayout.animationDuration),
             value: accountDeletionConfirmation.isPresented
@@ -386,6 +416,9 @@ struct MainTabView: View {
             }
         }
         .onChange(of: accountDeletionConfirmation.isPresented) { _, _ in
+            releaseSessionDeletionFailureFeedbackIfPossible()
+        }
+        .onChange(of: logoutConfirmation.isPresented) { _, _ in
             releaseSessionDeletionFailureFeedbackIfPossible()
         }
         .onChange(of: sessionDeletionConfirmation.isPresented) { _, _ in
@@ -619,8 +652,8 @@ struct MainTabView: View {
         }
     }
 
-    private func performLogout() async {
-        let capturedIdentity = sessionState.currentIdentity
+    private func performLogout(expectedIdentity: UserSessionIdentity) async {
+        guard sessionState.currentIdentity == expectedIdentity else { return }
         let flow = flow
         let recordingTaskOwner = recordingTaskOwner
         let recordingIntegration = recordingIntegration
@@ -635,13 +668,9 @@ struct MainTabView: View {
                 analysisCompletionTask = nil
                 analysisCompletionSessionID = nil
                 await recordingIntegration.cancel()
-                if let capturedIdentity {
-                    await coordinator.pauseForRetiredLogout(
-                        capturedIdentity: capturedIdentity
-                    )
-                } else {
-                    await coordinator.pauseForLogout()
-                }
+                await coordinator.pauseForRetiredLogout(
+                    capturedIdentity: expectedIdentity
+                )
             }
         )
     }
@@ -679,7 +708,8 @@ struct MainTabView: View {
     }
 
     private func requestDeleteSession(_ session: AnalysisSession) {
-        guard !accountDeletionConfirmation.isPresented,
+        guard !logoutConfirmation.isPresented,
+              !accountDeletionConfirmation.isPresented,
               let identity = sessionState.currentIdentity else { return }
         if analysisCompletionSessionID == session.id {
             analysisCompletionTask?.cancel()
@@ -694,6 +724,7 @@ struct MainTabView: View {
             ),
             sessionState.currentIdentity == identity,
             coordinator.session(id: session.id) != nil,
+            !logoutConfirmation.isPresented,
             !accountDeletionConfirmation.isPresented else { return }
             accountDeletionConfirmation.cancel()
             sessionDeletionConfirmation.present(request)
@@ -722,7 +753,9 @@ struct MainTabView: View {
     }
 
     private var destructiveConfirmationIsPresented: Bool {
-        accountDeletionConfirmation.isPresented || sessionDeletionConfirmation.isPresented
+        logoutConfirmation.isPresented
+            || accountDeletionConfirmation.isPresented
+            || sessionDeletionConfirmation.isPresented
     }
 
     private func releaseSessionDeletionFailureFeedbackIfPossible() {
@@ -1201,6 +1234,18 @@ final class MainTabAccountDeletionConfirmation: ObservableObject {
         onDelete(presentedIdentity)
     }
 
+    func confirm(
+        currentIdentity: UserSessionIdentity?,
+        isLoggingOut: Bool,
+        onLogout: (UserSessionIdentity) -> Void
+    ) {
+        confirm(
+            currentIdentity: currentIdentity,
+            isDeletingAccount: isLoggingOut,
+            onDelete: onLogout
+        )
+    }
+
     static func shouldShowTabBar(
         selectedTab: MainTabView.Tab,
         homePathIsEmpty: Bool,
@@ -1214,6 +1259,39 @@ final class MainTabAccountDeletionConfirmation: ObservableObject {
         )
     }
 
+}
+
+typealias MainTabLogoutConfirmation = MainTabAccountDeletionConfirmation
+
+struct LogoutConfirmationLayer<Background: View>: View {
+    let isPresented: Bool
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+    let background: Background
+
+    init(
+        isPresented: Bool,
+        onConfirm: @escaping () -> Void,
+        onCancel: @escaping () -> Void,
+        @ViewBuilder background: () -> Background
+    ) {
+        self.isPresented = isPresented
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+        self.background = background()
+    }
+
+    var body: some View {
+        DestructiveConfirmationLayer(
+            isPresented: isPresented,
+            title: ProfileView.Copy.logoutConfirmationTitle,
+            message: ProfileView.Copy.logoutConfirmationMessage,
+            confirmTitle: ProfileView.Copy.logoutConfirmationAction,
+            backdropAccessibilityIdentifier: "mavio.logout.backdrop",
+            onConfirm: onConfirm,
+            onCancel: onCancel
+        ) { background }
+    }
 }
 
 struct AccountDeletionConfirmationLayer<Background: View>: View {
@@ -1496,6 +1574,9 @@ struct ProfileView: View {
         static let aboutURL = URL(string: "https://volosophy.ai")!
         static let version = "v0.1"
         static let logout = "Log out"
+        static let logoutConfirmationTitle = "Log out?"
+        static let logoutConfirmationMessage = "Are you sure you want to log out?"
+        static let logoutConfirmationAction = "Log out"
         static let deleteAccount = "Delete Account"
         static let deleteConfirmationTitle = "Delete Account?"
         static let deleteConfirmationMessage =

@@ -4,7 +4,7 @@ struct AllClipsToolbar: View {
     enum Metrics {
         static let cancelIconSize: CGFloat = 16
         static let cancelItemSpacing: CGFloat = 4
-        static let cancelButtonSize = CGSize(width: 64, height: 22)
+        static let cancelButtonSize = CGSize(width: 72, height: 22)
     }
 
     let model: ClipsFeatureModel
@@ -101,6 +101,7 @@ struct AllClipsToolbar: View {
                         .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
                         .foregroundStyle(ClipsPalette.secondary)
                         .frame(height: 15)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .frame(
                     width: Metrics.cancelButtonSize.width,

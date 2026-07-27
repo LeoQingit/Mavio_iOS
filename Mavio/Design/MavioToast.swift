@@ -1,6 +1,17 @@
 import SwiftUI
 import UIKit
 
+private struct MavioKeyboardFrameKey: EnvironmentKey {
+    static let defaultValue = CGRect.null
+}
+
+extension EnvironmentValues {
+    var mavioKeyboardFrame: CGRect {
+        get { self[MavioKeyboardFrameKey.self] }
+        set { self[MavioKeyboardFrameKey.self] = newValue }
+    }
+}
+
 enum MavioToastAnchor {
     case screenBottom
     case aboveTaskCard(CGRect)
@@ -89,6 +100,7 @@ enum MavioToastLayout {
     static let lineHeight: CGFloat = 16
     static let screenBottomSpacing: CGFloat = 34
     static let taskCardSpacing: CGFloat = 8
+    static let keyboardSpacing: CGFloat = 10
 
     static func width(for textWidth: CGFloat) -> CGFloat {
         horizontalPadding + iconSize + iconTextSpacing + textWidth + horizontalPadding
@@ -119,8 +131,12 @@ enum MavioToastLayout {
         }
     }
 
-    static func center(screenSize: CGSize, anchor: MavioToastAnchor) -> CGPoint {
-        switch anchor {
+    static func center(
+        screenSize: CGSize,
+        anchor: MavioToastAnchor,
+        keyboardTopY: CGFloat? = nil
+    ) -> CGPoint {
+        let center = switch anchor {
         case .screenBottom:
             CGPoint(
                 x: screenSize.width / 2,
@@ -132,6 +148,11 @@ enum MavioToastLayout {
                 y: taskCardFrame.minY - taskCardSpacing - height / 2
             )
         }
+        guard let keyboardTopY else { return center }
+        return CGPoint(
+            x: center.x,
+            y: min(center.y, keyboardTopY - keyboardSpacing - height / 2)
+        )
     }
 }
 
@@ -139,12 +160,22 @@ struct MavioToastOverlay: View {
     let text: String
     let style: MavioToastStyle
     var anchor: MavioToastAnchor = .screenBottom
+    @Environment(\.mavioKeyboardFrame) private var keyboardFrame
 
     var body: some View {
         GeometryReader { geometry in
+            let globalFrame = geometry.frame(in: .global)
+            let keyboardTopY = keyboardFrame.isNull
+                ? nil
+                : keyboardFrame.minY - globalFrame.minY
+
             MavioToastView(text: text, style: style)
                 .fixedSize()
-                .position(MavioToastLayout.center(screenSize: geometry.size, anchor: anchor))
+                .position(MavioToastLayout.center(
+                    screenSize: geometry.size,
+                    anchor: anchor,
+                    keyboardTopY: keyboardTopY
+                ))
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)

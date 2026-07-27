@@ -40,15 +40,15 @@ enum ClipsSummaryFormatting {
     }
 
     static func foundShots(_ count: Int) -> String {
-        count == 1 ? "1 shot found" : String(count) + " shots found"
+        count == 1 ? "shot found" : "shots found"
     }
 
     static func activeSegments(_ count: Int) -> String {
-        count == 1 ? "1 active segment" : String(count) + " active segments"
+        count == 1 ? "active segment" : "active segments"
     }
 
     static func longestClip(shots: Int, seconds: Double) -> String {
-        peakShots(shots) + " • " + clock(seconds)
+        (shots == 1 ? "shot" : "shots") + " • " + clock(seconds)
     }
 
     static func peakRange(bucketIndex: Int) -> String {

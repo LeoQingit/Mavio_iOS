@@ -65,7 +65,7 @@ final class ClipsFormattingTests: XCTestCase {
     func testMultiSelectCancelUsesConfirmedLayout() {
         XCTAssertEqual(AllClipsToolbar.Metrics.cancelIconSize, 16)
         XCTAssertEqual(AllClipsToolbar.Metrics.cancelItemSpacing, 4)
-        XCTAssertEqual(AllClipsToolbar.Metrics.cancelButtonSize, CGSize(width: 64, height: 22))
+        XCTAssertEqual(AllClipsToolbar.Metrics.cancelButtonSize, CGSize(width: 72, height: 22))
     }
 
     func testScrubTranslationUsesFixedTrackWidthAndClampsToEndpoints() {

@@ -38,6 +38,8 @@ struct ContentView: View {
     @StateObject private var authenticationModel: AuthenticationFlowModel
     @StateObject private var appleAuthorizationAdapter: AppleAuthorizationAdapter
     @State private var creditsNoticePresentationRequestGeneration: UInt64 = 0
+    @State private var keyboardFrame = CGRect.null
+    @StateObject private var logoutConfirmation: MainTabLogoutConfirmation
     @StateObject private var accountDeletionConfirmation: MainTabAccountDeletionConfirmation
     @StateObject private var sessionDeletionConfirmation: MainTabSessionDeletionConfirmation
     private let userCore: UserCore
@@ -56,6 +58,9 @@ struct ContentView: View {
                 sessionState: sessionState,
                 appleAuthorizationAdapter: appleAuthorizationAdapter
             )
+        )
+        _logoutConfirmation = StateObject(
+            wrappedValue: MainTabLogoutConfirmation()
         )
         _accountDeletionConfirmation = StateObject(
             wrappedValue: MainTabAccountDeletionConfirmation()
@@ -85,6 +90,9 @@ struct ContentView: View {
                 network: authenticationNetwork
             )
         )
+        _logoutConfirmation = StateObject(
+            wrappedValue: MainTabLogoutConfirmation()
+        )
         _accountDeletionConfirmation = StateObject(
             wrappedValue: MainTabAccountDeletionConfirmation()
         )
@@ -112,6 +120,7 @@ struct ContentView: View {
                         sessionState: sessionState,
                         userCore: userCore,
                         analysisSessionStore: analysisSessionStore,
+                        logoutConfirmation: logoutConfirmation,
                         accountDeletionConfirmation: accountDeletionConfirmation,
                         sessionDeletionConfirmation: sessionDeletionConfirmation,
                         creditsNoticePresentationRequestGeneration:
@@ -122,6 +131,7 @@ struct ContentView: View {
 
             if let toast = sessionState.toast,
                Self.shouldShowExternalOverlays(
+                   isLogoutPresented: logoutConfirmation.isPresented,
                    isAccountDeletionPresented: accountDeletionConfirmation.isPresented,
                    isSessionDeletionPresented: sessionDeletionConfirmation.isPresented
                ) {
@@ -131,6 +141,22 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: MavioToastMotion.fadeDuration), value: sessionState.toast)
+        .environment(\.mavioKeyboardFrame, keyboardFrame)
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillChangeFrameNotification
+            )
+        ) { notification in
+            keyboardFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey]
+                as? CGRect ?? .null
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillHideNotification
+            )
+        ) { _ in
+            keyboardFrame = .null
+        }
         .environment(\.openURL, OpenURLAction { url in
             Task { @MainActor in
                 await ExternalLinkAction.perform(
@@ -145,6 +171,7 @@ struct ContentView: View {
         })
         .overlay {
             if Self.shouldShowExternalOverlays(
+                isLogoutPresented: logoutConfirmation.isPresented,
                 isAccountDeletionPresented: accountDeletionConfirmation.isPresented,
                 isSessionDeletionPresented: sessionDeletionConfirmation.isPresented
             ) {
@@ -171,6 +198,7 @@ struct ContentView: View {
         }
         .onChange(of: branch) { _, newBranch in
             if newBranch != .networkWiring {
+                logoutConfirmation.cancel()
                 accountDeletionConfirmation.cancel()
                 sessionDeletionConfirmation.cancel()
             }
@@ -184,14 +212,19 @@ struct ContentView: View {
         .onChange(of: accountDeletionConfirmation.isPresented) { _, _ in
             updateAccountDeletionNoticeBlocker()
         }
+        .onChange(of: logoutConfirmation.isPresented) { _, _ in
+            updateAccountDeletionNoticeBlocker()
+        }
         .onChange(of: sessionDeletionConfirmation.isPresented) { _, _ in
             updateSessionDeletionNoticeBlocker()
         }
         .onChange(of: sessionState.currentIdentity) { _, identity in
+            logoutConfirmation.identityDidChange(to: identity)
             accountDeletionConfirmation.identityDidChange(to: identity)
             sessionDeletionConfirmation.identityDidChange(to: identity)
         }
         .onDisappear {
+            logoutConfirmation.cancel()
             accountDeletionConfirmation.cancel()
             sessionDeletionConfirmation.cancel()
             sessionState.creditsNoticeCoordinator.setBlocker(
@@ -317,16 +350,17 @@ struct ContentView: View {
     }
 
     static func shouldShowExternalOverlays(
+        isLogoutPresented: Bool = false,
         isAccountDeletionPresented: Bool,
         isSessionDeletionPresented: Bool = false
     ) -> Bool {
-        !isAccountDeletionPresented && !isSessionDeletionPresented
+        !isLogoutPresented && !isAccountDeletionPresented && !isSessionDeletionPresented
     }
 
     private func updateAccountDeletionNoticeBlocker() {
         sessionState.creditsNoticeCoordinator.setBlocker(
             .accountDeletionConfirmation,
-            isBlocked: accountDeletionConfirmation.isPresented
+            isBlocked: logoutConfirmation.isPresented || accountDeletionConfirmation.isPresented
         )
     }
 

@@ -172,6 +172,14 @@ struct HomeView: View {
         sessionCount > 0
     }
 
+    static func shouldShowHero(sessionCount: Int) -> Bool {
+        sessionCount == 0
+    }
+
+    static func titleTopPadding(sessionCount: Int) -> CGFloat {
+        shouldShowHero(sessionCount: sessionCount) ? Metrics.heroTitleTopPadding : 0
+    }
+
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
@@ -179,14 +187,16 @@ struct HomeView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 0) {
-                        Image(MavioUI.Assets.homeDefaultHeroPreview)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: geometry.size.width)
-                            .frame(height: geometry.size.width * Metrics.heroAspectRatio)
+                        if Self.shouldShowHero(sessionCount: sessions.count) {
+                            Image(MavioUI.Assets.homeDefaultHeroPreview)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: geometry.size.width)
+                                .frame(height: geometry.size.width * Metrics.heroAspectRatio)
+                        }
 
                         title
-                            .padding(.top, Metrics.heroTitleTopPadding)
+                            .padding(.top, Self.titleTopPadding(sessionCount: sessions.count))
 
                         tagline
                             .padding(.top, Metrics.taglineTopPadding)

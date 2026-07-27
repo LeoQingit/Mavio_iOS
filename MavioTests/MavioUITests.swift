@@ -249,6 +249,48 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(frame.maxY, 898)
     }
 
+    func testGlobalToastTracksKeyboardAndKeepsTenPointGap() throws {
+        let toastSource = try source(at: "Mavio/Design/MavioToast.swift")
+        let rootSource = try source(at: "Mavio/App/ContentView.swift")
+
+        XCTAssertTrue(rootSource.contains("keyboardWillChangeFrameNotification"))
+        XCTAssertTrue(rootSource.contains("keyboardWillHideNotification"))
+        XCTAssertTrue(rootSource.contains(".environment(\\.mavioKeyboardFrame, keyboardFrame)"))
+        XCTAssertTrue(toastSource.contains("static let keyboardSpacing: CGFloat = 10"))
+        XCTAssertTrue(toastSource.contains("@Environment(\\.mavioKeyboardFrame)"))
+        let center = MavioToastLayout.center(
+            screenSize: CGSize(width: 430, height: 932),
+            anchor: .screenBottom,
+            keyboardTopY: 600
+        )
+        XCTAssertEqual(center.y + MavioToastLayout.height / 2, 590)
+    }
+
+    @MainActor
+    func testHostedToastMountedAfterKeyboardStillRendersTenPointsAboveIt() throws {
+        let screenSize = CGSize(width: 430, height: 932)
+        let keyboardFrame = CGRect(x: 0, y: 600, width: 430, height: 332)
+        let overlay = MavioToastOverlay(text: "Invalid password", style: .warning)
+            .environment(\.mavioKeyboardFrame, keyboardFrame)
+        let host = UIHostingController(rootView: overlay)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: screenSize))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.frame = window.bounds
+        window.layoutIfNeeded()
+        host.view.layoutIfNeeded()
+
+        let icon = try XCTUnwrap(imageView(
+            withAccessibilityIdentifier: "mavio.toast.icon.\(MavioToastStyle.warning.assetName)",
+            in: host.view
+        ))
+        let iconFrame = icon.convert(icon.bounds, to: host.view)
+        let toastMaxY = iconFrame.midY + MavioToastLayout.height / 2
+
+        XCTAssertEqual(toastMaxY, keyboardFrame.minY - MavioToastLayout.keyboardSpacing, accuracy: 0.5)
+    }
+
     func testToastFailedTaskAnchorUsesEightPointGap() {
         let taskCard = CGRect(x: 24, y: 700, width: 382, height: 80)
         let frame = MavioToastLayout.frame(
@@ -522,6 +564,20 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(VideoPickerView.Metrics.backIconSize, 20)
         XCTAssertEqual(UploadAnalysisView.Metrics.backIconSize, 20)
         XCTAssertEqual(ClipsMetrics.backIconSize, 20)
+    }
+
+    func testMultiSelectCancelResistsHorizontalCompression() throws {
+        let compact = try source(at: "Mavio/Features/Clips/ClipsListViews.swift")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
+
+        XCTAssertTrue(
+            compact.contains(
+                "Text(\"Cancel\").font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))"
+                    + ".foregroundStyle(ClipsPalette.secondary).frame(height:15)"
+                    + ".fixedSize(horizontal:true,vertical:false)"
+            )
+        )
     }
 
     func testSharedTopContentEdgeUsesScreenCoordinates() {
@@ -915,6 +971,7 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(SignUpView.Copy.title, "Sign up to Volosophy")
         XCTAssertEqual(SignUpView.Copy.emailPlaceholder, "Email")
         XCTAssertEqual(SignUpView.Copy.passwordPlaceholder, "Password")
+        XCTAssertEqual(SignUpView.Copy.confirmPasswordPlaceholder, "Confirm Password")
         XCTAssertEqual(
             SignUpView.Copy.privacy,
             "By continuing you agree to our Terms & Conditions and Privacy Policy."
@@ -930,6 +987,17 @@ final class MavioUITests: XCTestCase {
         XCTAssertTrue(source?.contains("text[range].link = Copy.privacyPolicyURL") == true)
         XCTAssertFalse(source?.contains("logoApple") == true)
         XCTAssertFalse(source?.contains("Sign up with Apple") == true)
+    }
+
+    func testSignUpIncludesMatchingConfirmPasswordFieldWithApprovedSpacing() throws {
+        let source = try source(at: "Mavio/App/SignUpView.swift")
+
+        XCTAssertTrue(source.contains("$flowModel.registrationPasswordConfirmation"))
+        XCTAssertTrue(source.contains("\"mavio.auth.signup.password-confirmation\""))
+        XCTAssertGreaterThanOrEqual(
+            source.components(separatedBy: ".padding(.top, Metrics.fieldSpacing)").count - 1,
+            2
+        )
     }
 
     func testLoginMetricsMatchDesignSpec() {
@@ -1230,6 +1298,12 @@ final class MavioUITests: XCTestCase {
         )
         XCTAssertEqual(ProfileView.Copy.version, "v0.1")
         XCTAssertEqual(ProfileView.Copy.logout, "Log out")
+        XCTAssertEqual(ProfileView.Copy.logoutConfirmationTitle, "Log out?")
+        XCTAssertEqual(
+            ProfileView.Copy.logoutConfirmationMessage,
+            "Are you sure you want to log out?"
+        )
+        XCTAssertEqual(ProfileView.Copy.logoutConfirmationAction, "Log out")
         XCTAssertEqual(ProfileView.Copy.deleteAccount, "Delete Account")
         XCTAssertEqual(ProfileView.Copy.deleteConfirmationTitle, "Delete Account?")
         XCTAssertEqual(
@@ -1237,6 +1311,44 @@ final class MavioUITests: XCTestCase {
             "This permanently deletes your account and app-owned account data."
         )
         XCTAssertEqual(ProfileView.Copy.deleteConfirmationAction, "Delete")
+    }
+
+    func testLogoutUsesTheSharedSecondLevelConfirmationLayer() throws {
+        let source = try source(at: "Mavio/App/MainTabView.swift")
+
+        XCTAssertTrue(source.contains("struct LogoutConfirmationLayer"))
+        XCTAssertTrue(source.contains("logoutConfirmation.present(identity: identity)"))
+        XCTAssertTrue(source.contains("logoutConfirmation.confirm("))
+    }
+
+    @MainActor
+    func testLogoutConfirmationIsIdentityFencedCancelableAndSingleShot() {
+        let confirmation = MainTabLogoutConfirmation()
+        let identity = UserSessionIdentity(userID: "account", generation: 1)
+        let replacement = UserSessionIdentity(userID: "replacement", generation: 2)
+        var loggedOut: [UserSessionIdentity] = []
+
+        confirmation.present(identity: identity)
+        confirmation.cancel()
+        confirmation.confirm(currentIdentity: identity, isLoggingOut: false) {
+            loggedOut.append($0)
+        }
+        XCTAssertTrue(loggedOut.isEmpty)
+
+        confirmation.present(identity: identity)
+        confirmation.confirm(currentIdentity: replacement, isLoggingOut: false) {
+            loggedOut.append($0)
+        }
+        XCTAssertTrue(loggedOut.isEmpty)
+
+        confirmation.present(identity: identity)
+        confirmation.confirm(currentIdentity: identity, isLoggingOut: false) {
+            loggedOut.append($0)
+        }
+        confirmation.confirm(currentIdentity: identity, isLoggingOut: false) {
+            loggedOut.append($0)
+        }
+        XCTAssertEqual(loggedOut, [identity])
     }
 
     func testProfileAboutRowUsesExternalLinkContract() throws {
@@ -1335,6 +1447,16 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(HomeView.Metrics.sessionsListHeight(sessionCount: 3), 210)
         XCTAssertFalse(HomeView.shouldShowSessions(sessionCount: 0))
         XCTAssertTrue(HomeView.shouldShowSessions(sessionCount: 1))
+    }
+
+    func testHomeHeroOnlyAppearsForEmptyState() throws {
+        XCTAssertTrue(HomeView.shouldShowHero(sessionCount: 0))
+        XCTAssertFalse(HomeView.shouldShowHero(sessionCount: 1))
+        XCTAssertEqual(HomeView.titleTopPadding(sessionCount: 0), HomeView.Metrics.heroTitleTopPadding)
+        XCTAssertEqual(HomeView.titleTopPadding(sessionCount: 1), 0)
+
+        let source = try source(at: "Mavio/App/HomeView.swift")
+        XCTAssertTrue(source.contains("if Self.shouldShowHero(sessionCount: sessions.count)"))
     }
 
     @MainActor
@@ -2012,6 +2134,10 @@ final class MavioUITests: XCTestCase {
     }
 
     func testContentViewHidesExternalOverlaysDuringAccountDeletionConfirmation() {
+        XCTAssertFalse(ContentView.shouldShowExternalOverlays(
+            isLogoutPresented: true,
+            isAccountDeletionPresented: false
+        ))
         XCTAssertFalse(ContentView.shouldShowExternalOverlays(isAccountDeletionPresented: true))
         XCTAssertTrue(ContentView.shouldShowExternalOverlays(isAccountDeletionPresented: false))
         XCTAssertFalse(ContentView.shouldShowExternalOverlays(

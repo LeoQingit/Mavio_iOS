@@ -448,29 +448,49 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertEqual(
             AuthenticationSupport.registrationValidationMessage(
                 email: "  ",
-                password: "password"
+                password: "password",
+                confirmation: "password"
             ),
             "Email is required."
         )
         XCTAssertEqual(
             AuthenticationSupport.registrationValidationMessage(
                 email: "invalid",
-                password: "password"
+                password: "password",
+                confirmation: "password"
             ),
             "Please enter a valid email."
         )
         XCTAssertEqual(
             AuthenticationSupport.registrationValidationMessage(
                 email: "user@example.com",
-                password: ""
+                password: "",
+                confirmation: ""
             ),
             "Password is required."
         )
         XCTAssertNil(
             AuthenticationSupport.registrationValidationMessage(
                 email: " USER+tag@Example.COM ",
-                password: "backend-decides-policy"
+                password: "backend-decides-policy",
+                confirmation: "backend-decides-policy"
             )
+        )
+        XCTAssertEqual(
+            AuthenticationSupport.registrationValidationMessage(
+                email: "user@example.com",
+                password: "password",
+                confirmation: ""
+            ),
+            "Please confirm your password."
+        )
+        XCTAssertEqual(
+            AuthenticationSupport.registrationValidationMessage(
+                email: "user@example.com",
+                password: "password",
+                confirmation: "different"
+            ),
+            "Passwords do not match."
         )
     }
 
@@ -865,6 +885,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
         model.registrationEmail = " USER@Example.COM "
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
 
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
@@ -875,6 +896,28 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertEqual(model.registrationEmail, "user@example.com")
         XCTAssertEqual(model.registrationResendDeadline, now.advanced(by: .seconds(60)))
         XCTAssertEqual(model.registrationDestination, .verification)
+    }
+
+    @MainActor
+    func testCreateAccountRejectsMismatchedPasswordConfirmationBeforeNetwork() async {
+        let probe = RegistrationProbe(jwt: jwt())
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: registrationAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.registrationEmail = "user@example.com"
+        model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "different"
+
+        model.requestRegistrationCode()
+        await Task.yield()
+
+        let requests = await probe.codeRequests
+        XCTAssertEqual(requests, [])
+        XCTAssertEqual(toasts, ["Passwords do not match."])
+        XCTAssertNil(model.registrationDestination)
     }
 
     @MainActor
@@ -890,6 +933,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         let firstDeadline = model.registrationResendDeadline
@@ -928,6 +972,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         model.registrationNavigationDismissed()
@@ -952,6 +997,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         model.registrationNavigationDismissed()
@@ -979,6 +1025,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "player"
         model.registrationEmail = "first@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         await gate.waitUntilRequestStarts(1)
 
@@ -1007,6 +1054,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         let priorDeadline = model.registrationResendDeadline
@@ -1041,6 +1089,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         let priorDeadline = model.registrationResendDeadline
@@ -1070,6 +1119,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "player"
         model.registrationEmail = "first@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         model.registrationCode = "123456"
@@ -1111,6 +1161,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         model.registrationCode = "123456"
@@ -1138,6 +1189,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
         XCTAssertEqual(model.registrationDestination, .success)
         XCTAssertEqual(model.registrationPassword, "")
+        XCTAssertEqual(model.registrationPasswordConfirmation, "")
     }
 
     @MainActor
@@ -1156,6 +1208,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         model.registrationCode = "123456"
@@ -1195,6 +1248,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         model.registrationCode = "123456"
@@ -1241,6 +1295,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
+        model.registrationPasswordConfirmation = "password"
         model.requestRegistrationCode()
         for _ in 0..<100 where model.registrationIsRequestingCode { await Task.yield() }
         model.registrationCode = "123456"
@@ -1846,6 +1901,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.registrationUsername = "username"
         model.registrationEmail = "registration@example.com"
         model.registrationPassword = "registration-password"
+        model.registrationPasswordConfirmation = "registration-password"
         model.forgotPasswordEmail = "forgot@example.com"
         model.resetCode = "123456"
         model.resetNewPassword = "reset-password"
@@ -1859,6 +1915,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertNil(model.registrationUsername)
         XCTAssertEqual(model.registrationEmail, "")
         XCTAssertEqual(model.registrationPassword, "")
+        XCTAssertEqual(model.registrationPasswordConfirmation, "")
         XCTAssertEqual(model.forgotPasswordEmail, "")
         XCTAssertEqual(model.resetCode, "")
         XCTAssertEqual(model.resetNewPassword, "")

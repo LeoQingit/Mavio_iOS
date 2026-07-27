@@ -31,6 +31,7 @@ struct SignUpView: View {
         static let title = "Sign up to Volosophy"
         static let emailPlaceholder = "Email"
         static let passwordPlaceholder = "Password"
+        static let confirmPasswordPlaceholder = "Confirm Password"
         static let privacy = "By continuing you agree to our Terms & Conditions and Privacy Policy."
         static let terms = "Terms & Conditions"
         static let termsURL = URL(string: "https://volosophy.ai/terms-of-service")!
@@ -42,6 +43,7 @@ struct SignUpView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var flowModel: AuthenticationFlowModel
     @State private var isPasswordVisible = false
+    @State private var isPasswordConfirmationVisible = false
     var onGetStarted: () -> Void = {}
 
     var body: some View {
@@ -79,7 +81,18 @@ struct SignUpView: View {
 
                     SignUpPasswordField(
                         password: $flowModel.registrationPassword,
+                        placeholder: Copy.passwordPlaceholder,
+                        accessibilityIdentifier: "mavio.auth.signup.password",
                         isPasswordVisible: $isPasswordVisible
+                    )
+                    .padding(.top, Metrics.fieldSpacing)
+                    .padding(.horizontal, Metrics.fieldHorizontalPadding)
+
+                    SignUpPasswordField(
+                        password: $flowModel.registrationPasswordConfirmation,
+                        placeholder: Copy.confirmPasswordPlaceholder,
+                        accessibilityIdentifier: "mavio.auth.signup.password-confirmation",
+                        isPasswordVisible: $isPasswordConfirmationVisible
                     )
                     .padding(.top, Metrics.fieldSpacing)
                     .padding(.horizontal, Metrics.fieldHorizontalPadding)
@@ -209,6 +222,8 @@ private struct SignUpInputField: View {
 
 private struct SignUpPasswordField: View {
     @Binding var password: String
+    let placeholder: String
+    let accessibilityIdentifier: String
     @Binding var isPasswordVisible: Bool
 
     var body: some View {
@@ -228,14 +243,14 @@ private struct SignUpPasswordField: View {
                         text: $password,
                         prompt: passwordPrompt
                     )
-                    .accessibilityIdentifier("mavio.auth.signup.password")
+                    .accessibilityIdentifier(accessibilityIdentifier)
                 } else {
                     SecureField(
                         "",
                         text: $password,
                         prompt: passwordPrompt
                     )
-                    .accessibilityIdentifier("mavio.auth.signup.password")
+                    .accessibilityIdentifier(accessibilityIdentifier)
                 }
             }
             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.subheadline))
@@ -261,7 +276,7 @@ private struct SignUpPasswordField: View {
     }
 
     private var passwordPrompt: Text {
-        Text(SignUpView.Copy.passwordPlaceholder)
+        Text(placeholder)
             .foregroundStyle(MavioUI.Colors.textSecondary)
     }
 

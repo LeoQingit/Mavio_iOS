@@ -32,6 +32,7 @@ final class AuthenticationFlowModel: ObservableObject {
         }
     }
     @Published var registrationPassword = ""
+    @Published var registrationPasswordConfirmation = ""
     @Published var registrationCode = "" {
         didSet {
             let digits = AuthenticationSupport.verificationCodeDigits(registrationCode)
@@ -309,7 +310,8 @@ final class AuthenticationFlowModel: ObservableObject {
         let email = AuthenticationSupport.normalizedEmail(registrationEmail)
         if let message = AuthenticationSupport.registrationValidationMessage(
             email: email,
-            password: registrationPassword
+            password: registrationPassword,
+            confirmation: registrationPasswordConfirmation
         ) {
             onToast(message, .warning)
             return
@@ -450,6 +452,7 @@ final class AuthenticationFlowModel: ObservableObject {
                 guard isCurrentRegistrationSubmit(taskID) else { return }
 
                 registrationPassword = ""
+                registrationPasswordConfirmation = ""
                 let held = await onRegistrationCommitted()
                 guard held else {
                     finishRegistrationSubmit(taskID: taskID)
@@ -686,6 +689,7 @@ final class AuthenticationFlowModel: ObservableObject {
         cancelRegistrationSubmit()
         registrationIsSubmitting = false
         registrationPassword = ""
+        registrationPasswordConfirmation = ""
         guard clearValues else { return }
         registrationUsername = nil
         registrationEmail = ""
