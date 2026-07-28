@@ -152,8 +152,7 @@ final class AutomationAuthenticationFixtureTests: XCTestCase {
             .emailRegister(
                 email: email,
                 passwordHash: "registration-password-hash",
-                code: "037941",
-                username: nil
+                code: "037941"
             )
         )
 
@@ -183,8 +182,7 @@ final class AutomationAuthenticationFixtureTests: XCTestCase {
             .emailRegister(
                 email: email,
                 passwordHash: "registration-password-hash",
-                code: "037941",
-                username: "Automation Registrant"
+                code: "037941"
             )
         )
 
@@ -214,8 +212,7 @@ final class AutomationAuthenticationFixtureTests: XCTestCase {
             .emailRegister(
                 email: email,
                 passwordHash: "old-password-hash",
-                code: "037941",
-                username: "Automation Registrant"
+                code: "037941"
             )
         )
         try await adapter.requestCode(email, .resetPassword)
@@ -259,11 +256,22 @@ final class AutomationAuthenticationFixtureTests: XCTestCase {
             .emailRegister(
                 email: email,
                 passwordHash: "old-password-hash",
-                code: "037941",
-                username: "Automation Registrant"
+                code: "037941"
             )
         )
         try await adapter.requestCode(email, .resetPassword)
+
+        do {
+            try await adapter.checkResetCode(email, "000000")
+            XCTFail("Expected the wrong reset code check to be rejected")
+        } catch let error as NetworkError {
+            guard case let .backend(backend, statusCode, _) = error else {
+                return XCTFail("Expected backend failure, got \(error)")
+            }
+            XCTAssertEqual(backend.msg, "Invalid verification code.")
+            XCTAssertEqual(statusCode, 400)
+        }
+        try await adapter.checkResetCode(email, "037941")
 
         do {
             try await adapter.resetPassword(email, "000000", "rejected-password-hash")

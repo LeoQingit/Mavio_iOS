@@ -2,6 +2,29 @@
 
 > 盘点基线：仓库提交 `ffbe830f9d485b6695c795d3a0d6ae8a14291dfa` 加当前工作树中的注册完成页邀请码兑换实现，后端 Scalar 规范抓取时间见下文。本报告把“SDK 已定义”和“App 产品功能已调用”分开，避免把只有 endpoint factory / DTO / 测试的接口误算成已经接入。
 
+## 0. OpenAPI 0.8.0 增量同步（2026-07-28）
+
+> 本节是当前有效的增量结论；下文保留 2026-07-27 的 0.7.2 全量盘点作为历史基线。0.8.0 的官方契约抓取、字段级差异和证据见 [`2026-07-28-volosophy-openapi-0.8.0-audit.md`](./2026-07-28-volosophy-openapi-0.8.0-audit.md)。
+
+0.8.0 新增 3 个 operation，iOS SDK 已全部同步，因此当前合计 21 个
+operation：**产品已接入 12 个、仅 SDK 接入 9 个、完全缺失 0 个**。
+
+| Method / Path | 当前状态 | SDK 定义 | App 产品上下文 |
+|---|---|---|---|
+| `POST /emails/availability` | **仅 SDK 接入** | `MavioUserAPI.emailAvailability(_:)`，公开请求，JSON `{ email }`，成功为空响应 | 本期只完成契约接入；注册/登录界面没有独立邮箱可用性预检。 |
+| `GET /usernames/availability` | **仅 SDK 接入** | `MavioUserAPI.usernameAvailability(_:)`，可刷新认证，query `username`，成功为空响应 | 本期只完成契约接入；Profile 尚无用户名编辑/可用性检查功能。 |
+| `POST /users/password/reset/check` | **产品已接入** | `MavioUserAPI.checkResetCode(email:code:)`，公开请求，JSON `{ email, code }`，成功为空响应；禁用 transport retry，避免错误尝试被隐式重放 | Forgot Password 请求验证码后进入六位验证码页。只有点击 Verify 才调用；成功静默进入 `Create a new password`，失败留在验证码页并优先展示后端非空 `msg`。第二页只输入 New Password / Confirm New Password；返回、重发和最终 code rejection 的状态恢复均由 `AuthenticationFlowModel` 管理。 |
+
+同时同步了 0.8.0 的 `AuthPayload` 收窄：
+
+- Email 注册请求不再携带 `username`；Apple 请求只携带
+  `identity_token`。
+- 注册成功后的用户名和 user id 以首次 `GET /users/me` 返回的
+  `UserView` 为准。真实后端/XCUI/CLI smoke fixture 不再根据客户端候选
+  username 猜测身份，清理前会校验服务端 email 与捕获的 user id。
+- 原下文 10.2 关于 Apple payload 仍暴露可选 `username` 的风险已消除；
+  该段仅代表 0.7.2 历史状态。
+
 ## 1. 官方契约结论
 
 - 抓取时间：2026-07-27 01:12:56 UTC（2026-07-27 09:12:56 Asia/Shanghai）。

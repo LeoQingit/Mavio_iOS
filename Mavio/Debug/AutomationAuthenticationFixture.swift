@@ -94,6 +94,12 @@ enum AutomationAuthenticationFixture {
                     purpose: purpose
                 )
             },
+            checkResetCode: { email, code in
+                guard let registrationAccountState else {
+                    throw Failure.unsupportedOperation
+                }
+                try await registrationAccountState.checkResetCode(email: email, code: code)
+            },
             resetPassword: { email, code, passwordHash in
                 guard let registrationAccountState else {
                     throw Failure.unsupportedOperation
@@ -158,13 +164,13 @@ actor AutomationRegistrationAccountState {
 
     func signIn(_ payload: AuthPayload) throws -> JwtDetail {
         switch payload {
-        case let .emailRegister(email, passwordHash, code, username):
+        case let .emailRegister(email, passwordHash, code):
             guard email == pendingRegistrationEmail, code == "037941" else {
                 throw AutomationAuthenticationFixture.Failure.unsupportedOperation
             }
             user = UserView(
                 id: "automation-registration-user",
-                username: username ?? "Automation Registrant",
+                username: "Automation Registrant",
                 email: email,
                 appleLinked: false,
                 hasPassword: true,
@@ -204,6 +210,24 @@ actor AutomationRegistrationAccountState {
         }
         self.passwordHash = passwordHash
         pendingResetEmail = nil
+    }
+
+    func checkResetCode(email: String, code: String) throws {
+        guard email == pendingResetEmail,
+              user?.email == email else {
+            throw AutomationAuthenticationFixture.Failure.unsupportedOperation
+        }
+        guard code == "037941" else {
+            throw NetworkError.backend(
+                BackendError(
+                    code: "InvalidVerificationCode",
+                    detail: nil,
+                    msg: "Invalid verification code."
+                ),
+                statusCode: 400,
+                data: Data()
+            )
+        }
     }
 
     func redeemInvite(code: String) throws -> UserView {

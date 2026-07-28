@@ -130,7 +130,7 @@ final class AuthenticationViewTests: XCTestCase {
         XCTAssertTrue(source.contains("var identityToken = try await authorizer()"))
         XCTAssertTrue(source.contains("defer { identityToken.removeAll(keepingCapacity: false) }"))
         XCTAssertTrue(source.contains(
-            "let payload = AuthPayload.apple(identityToken: identityToken, username: nil)"
+            "let payload = AuthPayload.apple(identityToken: identityToken)"
         ))
         let payload = try XCTUnwrap(source.range(of: "let payload = AuthPayload.apple"))
         let clear = try XCTUnwrap(source.range(
@@ -173,7 +173,8 @@ final class AuthenticationViewTests: XCTestCase {
         let boxesSource = String(source[boxesStart.lowerBound..<boxesEnd.lowerBound])
         XCTAssertTrue(boxesSource.contains(".accessibilityHidden(true)"))
         XCTAssertTrue(source.contains("MavioPrimaryButton("))
-        XCTAssertTrue(source.contains("action: flowModel.submitRegistration"))
+        XCTAssertTrue(source.contains("flowModel.submitRegistration()"))
+        XCTAssertTrue(source.contains("flowModel.verifyPasswordResetCode()"))
     }
 
     func testSignUpRemovesAppleControlAndWiresRealRegistrationAction() throws {
@@ -195,37 +196,46 @@ final class AuthenticationViewTests: XCTestCase {
         XCTAssertFalse(emailField.contains(".padding(.top, Metrics.fieldSpacing)"))
     }
 
-    func testForgotAndResetViewsUseSingleFlowModelAndReusableVerificationInput() throws {
+    func testForgotPasswordUsesVerificationStepBeforePasswordOnlyResetStep() throws {
         let forgot = try appSource(named: "ForgotPasswordView.swift")
         XCTAssertTrue(forgot.contains("@ObservedObject var flowModel: AuthenticationFlowModel"))
         XCTAssertTrue(forgot.contains("text: $flowModel.forgotPasswordEmail"))
         XCTAssertTrue(forgot.contains("action: flowModel.requestPasswordResetCode"))
-        XCTAssertTrue(forgot.contains("ResetPasswordView(flowModel: flowModel)"))
-        XCTAssertTrue(forgot.contains(
-            ".disabled(flowModel.resetIsRequestingCode || flowModel.resetIsSubmitting)"
-        ))
+        XCTAssertTrue(forgot.contains("context: .passwordReset"))
+        XCTAssertTrue(forgot.contains("flowModel.resetIsRequestingCode"))
+        XCTAssertTrue(forgot.contains("flowModel.resetIsCheckingCode"))
 
         let verification = try appSource(named: "VerificationCodeView.swift")
         XCTAssertTrue(verification.contains("struct VerificationCodeInput: View"))
         XCTAssertTrue(verification.contains("code: $flowModel.registrationCode"))
+        XCTAssertTrue(verification.contains("code: $flowModel.resetCode"))
         XCTAssertTrue(verification.contains(
             "accessibilityIdentifier: \"mavio.auth.verification.code\""
         ))
+        XCTAssertTrue(verification.contains("flowModel.verifyPasswordResetCode()"))
+        XCTAssertTrue(verification.contains("flowModel.resetIsCheckingCode"))
+        XCTAssertTrue(verification.contains("ResetPasswordView(flowModel: flowModel)"))
+        XCTAssertTrue(verification.contains("title: submitTitle"))
+        XCTAssertTrue(verification.contains(
+            "resetCheckIsLoading ? \"\" : Copy.submit"
+        ))
+        XCTAssertTrue(verification.contains(".accessibilityLabel(Copy.submit)"))
+        XCTAssertTrue(verification.contains(
+            ".accessibilityValue(resetCheckIsLoading ? \"Loading\" : \"\")"
+        ))
+        XCTAssertFalse(verification.contains("title: Copy.submit"))
 
         let reset = try appSource(named: "ResetPasswordView.swift")
-        XCTAssertTrue(reset.contains("code: $flowModel.resetCode"))
-        XCTAssertTrue(reset.contains(
-            "accessibilityIdentifier: \"mavio.auth.reset.code\""
-        ))
+        XCTAssertFalse(reset.contains("VerificationCodeInput("))
+        XCTAssertFalse(reset.contains("resendControl"))
+        XCTAssertTrue(reset.contains("Enter and confirm your new password below."))
         XCTAssertTrue(reset.contains("$flowModel.resetNewPassword"))
         XCTAssertTrue(reset.contains("$flowModel.resetPasswordConfirmation"))
+        XCTAssertTrue(reset.contains(
+            ".padding(.top, VerificationCodeView.Metrics.codeTopPadding)"
+        ))
         XCTAssertTrue(reset.contains("action: flowModel.submitPasswordReset"))
-        XCTAssertTrue(reset.contains(
-            ".disabled(flowModel.resetIsSubmitting || flowModel.resetIsRequestingCode)"
-        ))
-        XCTAssertTrue(reset.contains(
-            ".disabled(seconds > 0 || flowModel.resetIsRequestingCode || flowModel.resetIsSubmitting)"
-        ))
+        XCTAssertTrue(reset.contains(".disabled(flowModel.resetIsSubmitting)"))
         XCTAssertFalse(reset.contains("AuthenticationFlowModel("))
     }
 

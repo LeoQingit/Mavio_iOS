@@ -2,13 +2,12 @@ import SwiftUI
 
 struct ResetPasswordView: View {
     enum Metrics {
-        static let codeToPasswordSpacing: CGFloat = 24
         static let passwordFieldSpacing: CGFloat = 16
     }
 
     enum Copy {
         static let title = "Create a new password"
-        static let subtitle = "Enter the six-digit code sent to your email."
+        static let subtitle = "Enter and confirm your new password below."
         static let newPassword = "New Password"
         static let confirmPassword = "Confirm Password"
         static let submit = "Reset Password"
@@ -44,18 +43,12 @@ struct ResetPasswordView: View {
                             .foregroundStyle(MavioUI.Colors.textPrimaryMuted)
                             .padding(.top, VerificationCodeView.Metrics.subtitleTopPadding)
 
-                        VerificationCodeInput(
-                            code: $flowModel.resetCode,
-                            accessibilityIdentifier: "mavio.auth.reset.code"
-                        )
-                            .padding(.top, VerificationCodeView.Metrics.codeTopPadding)
-
                         ResetPasswordField(
                             password: $flowModel.resetNewPassword,
                             placeholder: Copy.newPassword,
                             accessibilityIdentifier: "mavio.auth.reset.password"
                         )
-                        .padding(.top, Metrics.codeToPasswordSpacing)
+                        .padding(.top, VerificationCodeView.Metrics.codeTopPadding)
 
                         ResetPasswordField(
                             password: $flowModel.resetPasswordConfirmation,
@@ -72,11 +65,7 @@ struct ResetPasswordView: View {
                         .accessibilityIdentifier("mavio.auth.reset.submit")
                         .frame(height: VerificationCodeView.Metrics.submitHeight)
                         .padding(.top, VerificationCodeView.Metrics.submitTopPadding)
-                        .disabled(flowModel.resetIsSubmitting || flowModel.resetIsRequestingCode)
-
-                        resendControl
-                            .padding(.top, VerificationCodeView.Metrics.resendTopPadding)
-                            .frame(maxWidth: .infinity)
+                        .disabled(flowModel.resetIsSubmitting)
                     }
                     .padding(.horizontal, VerificationCodeView.Metrics.horizontalPadding)
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
@@ -91,7 +80,7 @@ struct ResetPasswordView: View {
 
     private var backButton: some View {
         Button {
-            flowModel.passwordResetNavigationDismissed()
+            flowModel.returnToPasswordResetVerification()
             dismiss()
         } label: {
             Image(MavioUI.Assets.iconNavBack)
@@ -111,18 +100,6 @@ struct ResetPasswordView: View {
         .disabled(flowModel.resetIsSubmitting)
     }
 
-    private var resendControl: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let seconds = flowModel.resetResendSecondsRemaining()
-            Button(action: flowModel.requestPasswordResetCode) {
-                Text(seconds > 0 ? "Resend in \(seconds)s" : Copy.resend)
-                    .font(MavioUI.Typography.inter(MavioUI.Typography.Size.callout))
-                    .foregroundStyle(seconds > 0 ? MavioUI.Colors.textSecondary : MavioUI.Colors.textPrimaryMuted)
-            }
-            .buttonStyle(.plain)
-            .disabled(seconds > 0 || flowModel.resetIsRequestingCode || flowModel.resetIsSubmitting)
-        }
-    }
 }
 
 private struct ResetPasswordField: View {

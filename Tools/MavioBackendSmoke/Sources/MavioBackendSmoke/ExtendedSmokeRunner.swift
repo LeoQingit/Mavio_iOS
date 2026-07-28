@@ -74,8 +74,7 @@ final class ExtendedSmokeRunner: @unchecked Sendable {
             _ = try await client.send(MavioAuthAPI.signIn(.emailRegister(
                 email: primary.currentEmail,
                 passwordHash: primary.currentPasswordHash,
-                code: wrongVerificationCode,
-                username: primary.account.username
+                code: wrongVerificationCode
             )))
         }
 
@@ -83,8 +82,7 @@ final class ExtendedSmokeRunner: @unchecked Sendable {
             try await client.send(MavioAuthAPI.signIn(.emailRegister(
                 email: primary.currentEmail,
                 passwordHash: primary.currentPasswordHash,
-                code: configuration.verificationCode,
-                username: primary.account.username
+                code: configuration.verificationCode
             )))
         }
         try validateExtendedBearerToken(primaryJWT)
@@ -96,8 +94,7 @@ final class ExtendedSmokeRunner: @unchecked Sendable {
             _ = try await client.send(MavioAuthAPI.signIn(.emailRegister(
                 email: primary.currentEmail,
                 passwordHash: primary.currentPasswordHash,
-                code: configuration.verificationCode,
-                username: primary.account.username
+                code: configuration.verificationCode
             )))
         }
         try await expectedFailure("RG-5", "reject wrong password") {
@@ -224,7 +221,7 @@ final class ExtendedSmokeRunner: @unchecked Sendable {
         let inviteeToken = try invitee.requireLatestToken()
         await authSession.update(token: inviteeToken)
         try await expectedFailure("PR-4", "reject duplicate username") {
-            _ = try await client.send(MavioUserAPI.updateProfile(username: primary.account.username))
+            _ = try await client.send(MavioUserAPI.updateProfile(username: try primary.capturedUsername()))
         }
         let inviteeBefore = try await client.send(MavioUserAPI.me())
         let redeemed = try await success("IN-1", "redeem valid invite") {
@@ -281,6 +278,18 @@ final class ExtendedSmokeRunner: @unchecked Sendable {
                 purpose: .resetPassword
             ))
         }
+        try await expectedFailure("PW-5", "reject wrong reset code check") {
+            _ = try await client.send(MavioUserAPI.checkResetCode(
+                email: primary.currentEmail,
+                code: wrongVerificationCode
+            ))
+        }
+        try await success("PW-4", "check reset code") {
+            _ = try await client.send(MavioUserAPI.checkResetCode(
+                email: primary.currentEmail,
+                code: configuration.verificationCode
+            ))
+        }
         try await success("PW-4", "reset password") {
             _ = try await client.send(MavioUserAPI.resetPassword(
                 email: primary.currentEmail,
@@ -312,8 +321,7 @@ final class ExtendedSmokeRunner: @unchecked Sendable {
         let jwt = try await client.send(MavioAuthAPI.signIn(.emailRegister(
             email: lease.currentEmail,
             passwordHash: lease.currentPasswordHash,
-            code: configuration.verificationCode,
-            username: lease.account.username
+            code: configuration.verificationCode
         )))
         try validateExtendedBearerToken(jwt)
         lease.recordToken(jwt.token)
@@ -411,6 +419,7 @@ final class ExtendedAccountLease: @unchecked Sendable {
     private var previousEmails: [String] = []
     private var previousPasswordHashes: [String] = []
     private var userID: String?
+    private var username: String?
 
     init(account: DisposableAccount) {
         self.account = account
@@ -447,11 +456,16 @@ final class ExtendedAccountLease: @unchecked Sendable {
 
     func captureIdentity(using client: NetworkClient) async throws {
         let profile = try await client.send(MavioUserAPI.me())
-        guard profile.email?.lowercased() == currentEmail.lowercased(),
-              profile.username == account.username else {
+        guard profile.email?.lowercased() == currentEmail.lowercased() else {
             throw ExtendedSmokeError.cleanupIdentityMismatch
         }
         userID = profile.id
+        username = profile.username
+    }
+
+    func capturedUsername() throws -> String {
+        guard let username else { throw ExtendedSmokeError.cleanupIdentityMismatch }
+        return username
     }
 
     func delete(
@@ -498,12 +512,12 @@ final class ExtendedAccountLease: @unchecked Sendable {
         if let userID {
             guard profile.id == userID else { throw ExtendedSmokeError.cleanupIdentityMismatch }
         } else {
-            guard profile.username == account.username,
-                  ([currentEmail] + previousEmails).contains(where: {
+            guard ([currentEmail] + previousEmails).contains(where: {
                       profile.email?.lowercased() == $0.lowercased()
                   }) else {
                 throw ExtendedSmokeError.cleanupIdentityMismatch
             }
+            userID = profile.id
         }
         _ = try await client.send(MavioUserAPI.deleteAccount())
     }

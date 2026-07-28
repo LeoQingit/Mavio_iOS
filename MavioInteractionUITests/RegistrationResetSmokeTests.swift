@@ -48,8 +48,19 @@ final class RegistrationResetSmokeTests: XCTestCase {
         let password = app.secureTextFields["mavio.auth.signup.password"]
         XCTAssertTrue(password.waitForExistence(timeout: 5))
         password.tap()
+        let dismissRegistrationStrongPassword = app.buttons["xmark"]
+        if dismissRegistrationStrongPassword.waitForExistence(timeout: 2) {
+            dismissRegistrationStrongPassword.tap()
+            password.tap()
+        }
+        XCTAssertTrue(app.keyboards.keys["a"].waitForExistence(timeout: 5))
         password.typeText("RegistrationSmoke1!")
-        password.typeText("\n")
+
+        let passwordConfirmation =
+            app.secureTextFields["mavio.auth.signup.password-confirmation"]
+        XCTAssertTrue(passwordConfirmation.waitForExistence(timeout: 5))
+        passwordConfirmation.tap()
+        passwordConfirmation.typeText("RegistrationSmoke1!")
 
         let createAccount = app.buttons["mavio.auth.signup.submit"]
         XCTAssertTrue(createAccount.waitForExistence(timeout: 5))
@@ -127,6 +138,11 @@ final class RegistrationResetSmokeTests: XCTestCase {
         XCTAssertTrue(logout.waitForExistence(timeout: 5))
         logout.tap()
 
+        let confirmLogout =
+            app.buttons["mavio.destructive-confirmation.confirm"]
+        XCTAssertTrue(confirmLogout.waitForExistence(timeout: 5))
+        confirmLogout.tap()
+
         XCTAssertTrue(
             app.descendants(matching: .any)["mavio.auth.landing.screen"]
                 .waitForExistence(timeout: 10)
@@ -157,13 +173,36 @@ final class RegistrationResetSmokeTests: XCTestCase {
         requestReset.tap()
 
         XCTAssertTrue(
-            app.staticTexts["mavio.auth.reset.screen"].waitForExistence(timeout: 5)
+            app.staticTexts["mavio.auth.reset.verification.screen"]
+                .waitForExistence(timeout: 5)
         )
-        let resetCode = app.textFields["mavio.auth.reset.code"]
+        let resetCode = app.textFields["mavio.auth.reset.verification.code"]
         XCTAssertTrue(resetCode.waitForExistence(timeout: 5))
         resetCode.tap()
         resetCode.typeText("000000")
 
+        let verifyResetCode = app.buttons["mavio.auth.reset.verification.submit"]
+        XCTAssertTrue(verifyResetCode.waitForExistence(timeout: 5))
+        verifyResetCode.tap()
+
+        let resetErrorToasts = app.staticTexts.matching(
+            identifier: "mavio.toast.message"
+        )
+        XCTAssertTrue(resetErrorToasts.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(resetErrorToasts.count, 1)
+        XCTAssertTrue(app.staticTexts["mavio.auth.reset.verification.screen"].exists)
+        XCTAssertFalse(app.staticTexts["mavio.auth.reset.screen"].exists)
+
+        resetCode.tap()
+        resetCode.typeText(
+            String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6)
+        )
+        resetCode.typeText("037941")
+        verifyResetCode.tap()
+
+        XCTAssertTrue(
+            app.staticTexts["mavio.auth.reset.screen"].waitForExistence(timeout: 5)
+        )
         let newPassword = app.secureTextFields["mavio.auth.reset.password"]
         XCTAssertTrue(newPassword.waitForExistence(timeout: 5))
         newPassword.tap()
@@ -182,21 +221,6 @@ final class RegistrationResetSmokeTests: XCTestCase {
 
         let submitReset = app.buttons["mavio.auth.reset.submit"]
         XCTAssertTrue(submitReset.waitForExistence(timeout: 5))
-        submitReset.tap()
-
-        let resetErrorToasts = app.staticTexts.matching(
-            identifier: "mavio.toast.message"
-        )
-        XCTAssertTrue(resetErrorToasts.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(resetErrorToasts.count, 1)
-        XCTAssertTrue(app.staticTexts["mavio.auth.reset.screen"].exists)
-        XCTAssertFalse(app.staticTexts["mavio.auth.login.screen"].exists)
-
-        resetCode.tap()
-        resetCode.typeText(
-            String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6)
-        )
-        resetCode.typeText("037941")
         submitReset.tap()
 
         XCTAssertTrue(

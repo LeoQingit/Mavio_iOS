@@ -32,6 +32,7 @@ private final class SmokeRunner: @unchecked Sendable {
     private let client: NetworkClient
     private var cleanupToken: String?
     private var verifiedDisposableAccount = false
+    private var registeredUserID: String?
     private var lastStep = "initializing"
     private var cleanupDiagnostics: [String] = []
 
@@ -90,8 +91,7 @@ private final class SmokeRunner: @unchecked Sendable {
                 MavioAuthAPI.signIn(.emailRegister(
                     email: account.email,
                     passwordHash: account.passwordHash,
-                    code: configuration.verificationCode,
-                    username: account.username
+                    code: configuration.verificationCode
                 ))
             )
         }
@@ -102,12 +102,13 @@ private final class SmokeRunner: @unchecked Sendable {
         let registeredProfile = try await step(3, "fetch current user") {
             try await client.send(MavioUserAPI.me())
         }
-        try verifyDisposableAccountIdentity(registeredProfile, email: account.email, username: account.username)
+        try verifyDisposableAccountEmail(registeredProfile, email: account.email)
         guard registeredProfile.hasPassword else {
             throw SmokeError.profileHasNoPassword
         }
         verifiedDisposableAccount = true
         let userID = registeredProfile.id
+        registeredUserID = userID
 
         let refreshed = try await step(4, "refresh session") {
             try await client.send(MavioAuthAPI.refreshSession())
@@ -137,7 +138,12 @@ private final class SmokeRunner: @unchecked Sendable {
         let updatedProfile = try await step(8, "update username") {
             try await client.send(MavioUserAPI.updateProfile(username: account.updatedUsername))
         }
-        try verifyDisposableAccountIdentity(updatedProfile, email: account.email, username: account.updatedUsername)
+        try verifyDisposableAccountIdentity(
+            updatedProfile,
+            email: account.email,
+            userID: userID,
+            username: account.updatedUsername
+        )
 
         let tokenBeforePasswordChange = cleanupToken
         try await step(9, "change password") {
@@ -178,7 +184,7 @@ private final class SmokeRunner: @unchecked Sendable {
 
         let deletedToken = passwordSignIn.token
         try await step(12, "delete account") {
-            try await deleteVerifiedDisposableAccount(expectedUsername: account.updatedUsername)
+            try await deleteVerifiedDisposableAccount()
             cleanupToken = nil
             verifiedDisposableAccount = false
         }
@@ -206,12 +212,12 @@ private final class SmokeRunner: @unchecked Sendable {
             verifiedDisposableAccount: verifiedDisposableAccount,
             updatedPasswordHash: account.updatedPasswordHash,
             originalPasswordHash: account.passwordHash,
-            cleanupWithCurrentToken: { [self, authSession, cleanupUsernames, account] token in
+            cleanupWithCurrentToken: { [self, authSession, account] token in
                 await authSession.update(token: token)
-                try await self.deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
+                try await self.deleteVerifiedDisposableAccount()
                 fputs("[smoke] cleanup deleted verified disposable account account=\(account.logIdentifier)\n", stderr)
             },
-            cleanupWithPasswordHash: { [self, authSession, account, cleanupUsernames, client] passwordHash in
+            cleanupWithPasswordHash: { [self, authSession, account, client] passwordHash in
                 let fallbackSignIn = try await client.send(
                     MavioAuthAPI.signIn(.emailPassword(
                         email: account.email,
@@ -220,7 +226,7 @@ private final class SmokeRunner: @unchecked Sendable {
                 )
                 try validateBearerToken(fallbackSignIn)
                 await authSession.update(token: fallbackSignIn.token)
-                try await self.deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
+                try await self.deleteVerifiedDisposableAccount()
                 fputs(
                     "[smoke] cleanup fallback deleted verified disposable account account=\(account.logIdentifier)\n",
                     stderr
@@ -246,19 +252,16 @@ private final class SmokeRunner: @unchecked Sendable {
         await cleaner.cleanupAfterFailure()
     }
 
-    private var cleanupUsernames: [String] {
-        [account.updatedUsername, account.username]
-    }
-
-    private func deleteVerifiedDisposableAccount(expectedUsername: String) async throws {
+    private func deleteVerifiedDisposableAccount() async throws {
         let profile = try await client.send(MavioUserAPI.me())
-        try verifyDisposableAccountIdentity(profile, email: account.email, username: expectedUsername)
-        _ = try await client.send(MavioUserAPI.deleteAccount())
-    }
-
-    private func deleteVerifiedDisposableAccount(acceptedUsernames: [String]) async throws {
-        let profile = try await client.send(MavioUserAPI.me())
-        try verifyDisposableAccountIdentity(profile, email: account.email, acceptedUsernames: acceptedUsernames)
+        try verifyDisposableAccountEmail(profile, email: account.email)
+        if let registeredUserID {
+            guard profile.id == registeredUserID else {
+                throw SmokeError.userIDMismatch(expected: registeredUserID, actual: profile.id)
+            }
+        } else {
+            registeredUserID = profile.id
+        }
         _ = try await client.send(MavioUserAPI.deleteAccount())
     }
 
@@ -567,28 +570,24 @@ private func validateBearerToken(_ jwt: JwtDetail) throws {
     }
 }
 
-private func verifyDisposableAccountIdentity(_ profile: UserView, email: String, username: String) throws {
-    guard profile.email?.lowercased() == email.lowercased() else {
-        throw SmokeError.profileEmailMismatch(expected: email, actual: profile.email)
+private func verifyDisposableAccountIdentity(
+    _ profile: UserView,
+    email: String,
+    userID: String,
+    username: String
+) throws {
+    try verifyDisposableAccountEmail(profile, email: email)
+    guard profile.id == userID else {
+        throw SmokeError.userIDMismatch(expected: userID, actual: profile.id)
     }
     guard profile.username == username else {
         throw SmokeError.profileUsernameMismatch(expected: username, actual: profile.username)
     }
 }
 
-private func verifyDisposableAccountIdentity(
-    _ profile: UserView,
-    email: String,
-    acceptedUsernames: [String]
-) throws {
+private func verifyDisposableAccountEmail(_ profile: UserView, email: String) throws {
     guard profile.email?.lowercased() == email.lowercased() else {
         throw SmokeError.profileEmailMismatch(expected: email, actual: profile.email)
-    }
-    guard acceptedUsernames.contains(profile.username) else {
-        throw SmokeError.profileUsernameMismatch(
-            expected: acceptedUsernames.joined(separator: "|"),
-            actual: profile.username
-        )
     }
 }
 

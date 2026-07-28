@@ -4,6 +4,51 @@ import Foundation
 @testable import Mavio
 import XCTest
 
+final class RealBackendCleanupRecoveryTests: XCTestCase {
+    func testCleanupRestoresTokenReloadsAndVerifiesIdentityBeforeDelete() async throws {
+        let account = DisposableRealBackendAccount.make(
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            uuid: UUID(uuidString: "018F6F24-0000-7000-8000-000000000001")!
+        )
+        let profile = UserView(
+            id: "server-generated-user-id",
+            username: "server-generated-username",
+            email: account.email,
+            appleLinked: false,
+            hasPassword: true,
+            creditBalance: 0,
+            inviteCode: "INVITE",
+            createdAt: "2026-07-28T00:00:00Z",
+            updatedAt: "2026-07-28T00:00:00Z"
+        )
+        let probe = RealBackendCleanupRecoveryProbe(profile: profile)
+
+        do {
+            _ = try await probe.firstProfileFetch()
+            XCTFail("The first post-registration profile fetch must fail in this fixture.")
+        } catch RealBackendCleanupRecoveryProbe.Failure.firstProfileFetch {
+            // Registration returned a token, but its first profile fetch failed.
+        }
+
+        try await restoreVerifiedDisposableAccountForCleanup(
+            cleanupToken: "registration-token",
+            email: account.email,
+            restoreToken: { await probe.restore(token: $0) },
+            loadCurrentUser: { await probe.cleanupProfileFetch() },
+            deleteVerifiedAccount: { email, userID in
+                await probe.delete(email: email, userID: userID)
+            }
+        )
+
+        let snapshot = await probe.snapshot()
+        XCTAssertEqual(snapshot.restoredTokens, ["registration-token"])
+        XCTAssertEqual(snapshot.profileFetchCount, 2)
+        XCTAssertEqual(snapshot.deletes, [
+            .init(email: account.email, userID: "server-generated-user-id")
+        ])
+    }
+}
+
 final class RealBackendLifecycleTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
@@ -32,8 +77,7 @@ final class RealBackendLifecycleTests: XCTestCase {
                 MavioAuthAPI.signIn(.emailRegister(
                     email: account.email,
                     passwordHash: account.passwordHash,
-                    code: configuration.verificationCode,
-                    username: account.username
+                    code: configuration.verificationCode
                 ))
             )
             try validateBearerToken(signIn)
@@ -43,7 +87,7 @@ final class RealBackendLifecycleTests: XCTestCase {
 
             step = "loading registered profile"
             let profile = try await context.client.send(MavioUserAPI.me())
-            try verifyDisposableAccountIdentity(profile, matches: account)
+            try verifyDisposableAccountIdentity(profile, email: account.email, userID: profile.id)
 
             step = "listing credits"
             _ = try await context.client.send(MavioUserAPI.listCredits())
@@ -56,7 +100,11 @@ final class RealBackendLifecycleTests: XCTestCase {
             await context.authSession.update(token: refreshedSession.token)
 
             step = "running concurrent protected reads"
-            try await assertConcurrentProtectedReadsSucceed(with: context.client, account: account)
+            try await assertConcurrentProtectedReadsSucceed(
+                with: context.client,
+                email: account.email,
+                userID: profile.id
+            )
 
             step = "listing sessions"
             let sessions = try await context.client.send(MavioAuthAPI.listSessions())
@@ -65,7 +113,11 @@ final class RealBackendLifecycleTests: XCTestCase {
             }
 
             step = "deleting verified disposable account"
-            try await deleteVerifiedDisposableAccount(with: context.client, account: account)
+            try await deleteVerifiedDisposableAccount(
+                with: context.client,
+                email: account.email,
+                userID: profile.id
+            )
             cleanupToken = nil
         } catch {
             XCTFail(diagnosticMessage(
@@ -75,9 +127,24 @@ final class RealBackendLifecycleTests: XCTestCase {
             ))
 
             if let cleanupToken {
-                await context.authSession.update(token: cleanupToken)
                 do {
-                    try await deleteVerifiedDisposableAccount(with: context.client, account: account)
+                    try await restoreVerifiedDisposableAccountForCleanup(
+                        cleanupToken: cleanupToken,
+                        email: account.email,
+                        restoreToken: {
+                            await context.authSession.update(token: $0)
+                        },
+                        loadCurrentUser: {
+                            try await context.client.send(MavioUserAPI.me())
+                        },
+                        deleteVerifiedAccount: { email, userID in
+                            try await deleteVerifiedDisposableAccount(
+                                with: context.client,
+                                email: email,
+                                userID: userID
+                            )
+                        }
+                    )
                 } catch {
                     XCTFail(diagnosticMessage(
                         "Failed to clean up verified disposable account: \(safeDiagnosticDescription(for: error))",
@@ -111,7 +178,9 @@ final class RealBackendAutoRefreshTests: XCTestCase {
         let lease = RealBackendAccountLease(account: .make())
 
         do {
-            try await context.register(lease.account, configuration: configuration)
+            lease.recordRegisteredUser(
+                try await context.register(lease.account, configuration: configuration)
+            )
 
             try await context.setLocalExpiry(Date().addingTimeInterval(60))
             recorder.reset()
@@ -177,7 +246,9 @@ final class RealBackendForcedLogoutReloginTests: XCTestCase {
         var step = "register account"
 
         do {
-            try await context.register(lease.account, configuration: configuration)
+            lease.recordRegisteredUser(
+                try await context.register(lease.account, configuration: configuration)
+            )
 
             step = "IV-1 create invalidator session"
             let secondSession = try await invalidator.client.send(
@@ -253,10 +324,15 @@ final class RealBackendForcedLogoutReloginTests: XCTestCase {
             step = "IV-4 register recovery account"
             let newLease = RealBackendAccountLease(account: .make())
             recoveryLease = newLease
-            try await context.register(newLease.account, configuration: configuration)
+            let recoveryProfile = try await context.register(
+                newLease.account,
+                configuration: configuration
+            )
+            newLease.recordRegisteredUser(recoveryProfile)
             try verifyDisposableAccountIdentity(
                 try await context.client.send(MavioUserAPI.me()),
-                matches: newLease.account
+                email: newLease.account.email,
+                userID: recoveryProfile.id
             )
             try await newLease.cleanup(configuration: configuration)
             recoveryLease = nil
@@ -342,7 +418,9 @@ final class RealBackendSessionUITests: XCTestCase {
         let lease = RealBackendAccountLease(account: .make())
 
         do {
-            try await context.register(lease.account, configuration: configuration)
+            lease.recordRegisteredUser(
+                try await context.register(lease.account, configuration: configuration)
+            )
             let state = makeSessionState(context: context)
             await state.waitForBootstrapForTesting()
             await state.waitForCurrentUserRefreshForTesting()
@@ -436,7 +514,6 @@ final class RealBackendSessionUITests: XCTestCase {
                 }
             )
 
-            model.registrationUsername = lease.account.username
             model.registrationEmail = lease.account.email
             model.registrationPassword = lease.account.password
             model.requestRegistrationCode()
@@ -455,7 +532,16 @@ final class RealBackendSessionUITests: XCTestCase {
                 state.displayState == .networkWiring
             }
             await state.waitForCurrentUserRefreshForTesting()
-            XCTAssertEqual(state.snapshot?.email?.lowercased(), lease.account.email.lowercased())
+            guard let registeredSnapshot = state.snapshot else {
+                throw RealBackendLifecycleError.cleanupIdentityMissing
+            }
+            guard registeredSnapshot.email?.lowercased() == lease.account.email.lowercased() else {
+                throw RealBackendLifecycleError.profileEmailMismatch(
+                    expected: lease.account.email,
+                    actual: registeredSnapshot.email
+                )
+            }
+            try lease.recordRegisteredUserID(registeredSnapshot.id)
 
             await state.logout()
             try await waitUntil("UI-2 login entry") {
@@ -478,6 +564,10 @@ final class RealBackendSessionUITests: XCTestCase {
                 !model.resetIsRequestingCode && model.resetDestinationIsPresented
             }
             model.resetCode = configuration.verificationCode
+            model.verifyPasswordResetCode()
+            try await waitUntil("UI-3 reset-code check") {
+                !model.resetIsCheckingCode && model.resetDestination == .password
+            }
             model.resetNewPassword = lease.account.replacementPassword
             model.resetPasswordConfirmation = lease.account.replacementPassword
             model.submitPasswordReset()
@@ -911,7 +1001,6 @@ private struct DisposableRealBackendAccount: Sendable {
     let email: String
     let password: String
     let passwordHash: String
-    let username: String
 
     var replacementPasswordHash: String {
         Self.sha256Hex(replacementPassword)
@@ -924,14 +1013,12 @@ private struct DisposableRealBackendAccount: Sendable {
     static func make(now: Date = Date(), uuid: UUID = UUID()) -> DisposableRealBackendAccount {
         let timestamp = Int(now.timeIntervalSince1970)
         let uuidPrefix = String(uuid.uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(8))
-        let timestampTail = String(String(timestamp).suffix(6))
         let password = "mavio-ios-real-backend-tests-\(timestamp)-\(uuidPrefix)"
 
         return DisposableRealBackendAccount(
             email: "mavio-ios-realbackend+\(timestamp)-\(uuidPrefix)@example.com",
             password: password,
-            passwordHash: sha256Hex(password),
-            username: "rb\(timestampTail)\(uuidPrefix)"
+            passwordHash: sha256Hex(password)
         )
     }
 
@@ -946,6 +1033,7 @@ private final class RealBackendAccountLease {
     let account: DisposableRealBackendAccount
     private(set) var email: String
     private(set) var passwordHash: String
+    private(set) var userID: String?
     private var previousPasswordHashes: [String] = []
     private var deleted = false
 
@@ -960,12 +1048,26 @@ private final class RealBackendAccountLease {
         self.passwordHash = passwordHash
     }
 
+    func recordRegisteredUser(_ profile: UserView) {
+        userID = profile.id
+    }
+
+    func recordRegisteredUserID(_ userID: String) throws {
+        guard !userID.isEmpty else {
+            throw RealBackendLifecycleError.profileUserIDMismatch
+        }
+        self.userID = userID
+    }
+
     func markDeleted() {
         deleted = true
     }
 
     func cleanup(configuration: RealBackendConfiguration) async throws {
         guard !deleted else { return }
+        guard let userID, !userID.isEmpty else {
+            throw RealBackendLifecycleError.cleanupIdentityMissing
+        }
         let context = try RealBackendLifecycleContext.make(configuration: configuration)
         defer { context.invalidateAndCancel() }
         var lastError: Error?
@@ -976,7 +1078,17 @@ private final class RealBackendAccountLease {
                     MavioAuthAPI.signIn(.emailPassword(email: email, passwordHash: candidate))
                 )
                 await context.authSession.update(token: jwt.token)
-                try await deleteVerifiedDisposableAccount(with: context.client, account: account)
+                let profile = try await context.client.send(MavioUserAPI.me())
+                try verifyDisposableAccountIdentity(
+                    profile,
+                    email: account.email,
+                    userID: userID
+                )
+                try await deleteVerifiedDisposableAccount(
+                    with: context.client,
+                    email: account.email,
+                    userID: userID
+                )
                 deleted = true
                 return
             } catch {
@@ -1030,6 +1142,9 @@ private struct RealBackendCoordinatedContext: Sendable {
             },
             requestCode: { email, purpose in
                 _ = try await client.send(MavioVerificationAPI.requestCode(email: email, purpose: purpose))
+            },
+            checkResetCode: { email, code in
+                _ = try await client.send(MavioUserAPI.checkResetCode(email: email, code: code))
             },
             resetPassword: { email, code, passwordHash in
                 _ = try await client.send(
@@ -1099,7 +1214,7 @@ private struct RealBackendCoordinatedContext: Sendable {
     func register(
         _ account: DisposableRealBackendAccount,
         configuration: RealBackendConfiguration
-    ) async throws {
+    ) async throws -> UserView {
         _ = try await client.send(
             MavioVerificationAPI.requestCode(email: account.email, purpose: .register)
         )
@@ -1108,8 +1223,7 @@ private struct RealBackendCoordinatedContext: Sendable {
             MavioAuthAPI.signIn(.emailRegister(
                 email: account.email,
                 passwordHash: account.passwordHash,
-                code: configuration.verificationCode,
-                username: account.username
+                code: configuration.verificationCode
             ))
         )
         try validateBearerToken(jwt)
@@ -1121,6 +1235,7 @@ private struct RealBackendCoordinatedContext: Sendable {
             try? await MavioAPIClient.sendUncommittedSessionRevoke(jwt: jwt, using: client)
             throw RealBackendLifecycleError.loginCommitRejected
         }
+        return try await client.send(MavioUserAPI.me())
     }
 
     func signIn(email: String, passwordHash: String) async throws {
@@ -1240,6 +1355,58 @@ private actor RealBackendAuthSession: AuthSessionRefreshing, AuthSessionCurrentA
     func handleRefreshFailure() async {}
 }
 
+private actor RealBackendCleanupRecoveryProbe {
+    enum Failure: Error {
+        case firstProfileFetch
+    }
+
+    struct Delete: Equatable {
+        let email: String
+        let userID: String
+    }
+
+    struct Snapshot {
+        let restoredTokens: [String]
+        let profileFetchCount: Int
+        let deletes: [Delete]
+    }
+
+    private let profile: UserView
+    private var restoredTokens: [String] = []
+    private var profileFetchCount = 0
+    private var deletes: [Delete] = []
+
+    init(profile: UserView) {
+        self.profile = profile
+    }
+
+    func firstProfileFetch() throws -> UserView {
+        profileFetchCount += 1
+        throw Failure.firstProfileFetch
+    }
+
+    func restore(token: String) {
+        restoredTokens.append(token)
+    }
+
+    func cleanupProfileFetch() -> UserView {
+        profileFetchCount += 1
+        return profile
+    }
+
+    func delete(email: String, userID: String) {
+        deletes.append(Delete(email: email, userID: userID))
+    }
+
+    func snapshot() -> Snapshot {
+        Snapshot(
+            restoredTokens: restoredTokens,
+            profileFetchCount: profileFetchCount,
+            deletes: deletes
+        )
+    }
+}
+
 private enum RealBackendLifecycleError: Error, CustomStringConvertible {
     case missingVerificationCode
     case missingReleaseGateBaseURL
@@ -1250,7 +1417,7 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
     case unexpectedTokenType(String)
     case expiredToken(expiresAtUnixSeconds: Int64)
     case profileEmailMismatch(expected: String, actual: String?)
-    case profileUsernameMismatch(expected: String, actual: String)
+    case profileUserIDMismatch
     case profileInviteCodeMissing
     case currentSessionMissing
     case otherSessionMissing
@@ -1258,6 +1425,7 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
     case loginCommitRejected
     case localTokenUpdateRejected
     case expectedUnauthorized
+    case cleanupIdentityMissing
     case cleanupFailed
     case uiTransitionTimedOut
     case unauthorizedBackendCodeMissing
@@ -1282,8 +1450,8 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
             return "JWT expires_at \(expiresAtUnixSeconds) is not in the future."
         case .profileEmailMismatch(_, let actual):
             return "Profile email mismatch. expectedPresent=true actualPresent=\(actual != nil)"
-        case .profileUsernameMismatch(let expected, let actual):
-            return "Profile username mismatch. expected=\(expected) actual=\(actual)"
+        case .profileUserIDMismatch:
+            return "Profile user id did not match the captured registration identity."
         case .profileInviteCodeMissing:
             return "Profile invite_code was empty."
         case .currentSessionMissing:
@@ -1298,6 +1466,8 @@ private enum RealBackendLifecycleError: Error, CustomStringConvertible {
             return "Controlled local token update was rejected as stale."
         case .expectedUnauthorized:
             return "Expected the real backend request to be unauthorized."
+        case .cleanupIdentityMissing:
+            return "Cleanup refused because no registration user id was captured."
         case .cleanupFailed:
             return "Disposable real backend account cleanup failed."
         case .uiTransitionTimedOut:
@@ -1322,28 +1492,31 @@ private func validateBearerToken(_ jwt: JwtDetail) throws {
 
 private func verifyDisposableAccountIdentity(
     _ profile: UserView,
-    matches account: DisposableRealBackendAccount
+    email: String,
+    userID: String
 ) throws {
-    guard profile.email?.lowercased() == account.email.lowercased() else {
-        throw RealBackendLifecycleError.profileEmailMismatch(
-            expected: account.email,
-            actual: profile.email
-        )
-    }
-    guard profile.username == account.username else {
-        throw RealBackendLifecycleError.profileUsernameMismatch(
-            expected: account.username,
-            actual: profile.username
-        )
+    try verifyDisposableAccountEmail(profile, email: email)
+    guard !userID.isEmpty, profile.id == userID else {
+        throw RealBackendLifecycleError.profileUserIDMismatch
     }
     guard !profile.inviteCode.isEmpty else {
         throw RealBackendLifecycleError.profileInviteCodeMissing
     }
 }
 
+private func verifyDisposableAccountEmail(_ profile: UserView, email: String) throws {
+    guard profile.email?.lowercased() == email.lowercased() else {
+        throw RealBackendLifecycleError.profileEmailMismatch(
+            expected: email,
+            actual: profile.email
+        )
+    }
+}
+
 private func assertConcurrentProtectedReadsSucceed(
     with client: MavioNetwork.NetworkClient,
-    account: DisposableRealBackendAccount
+    email: String,
+    userID: String
 ) async throws {
     async let profile = client.send(MavioUserAPI.me())
     async let sessions = client.send(MavioAuthAPI.listSessions())
@@ -1353,7 +1526,7 @@ private func assertConcurrentProtectedReadsSucceed(
     let loadedSessions = try await sessions
     _ = try await credits
 
-    try verifyDisposableAccountIdentity(loadedProfile, matches: account)
+    try verifyDisposableAccountIdentity(loadedProfile, email: email, userID: userID)
     guard loadedSessions.contains(where: \.current) else {
         throw RealBackendLifecycleError.currentSessionMissing
     }
@@ -1361,11 +1534,25 @@ private func assertConcurrentProtectedReadsSucceed(
 
 private func deleteVerifiedDisposableAccount(
     with client: MavioNetwork.NetworkClient,
-    account: DisposableRealBackendAccount
+    email: String,
+    userID: String
 ) async throws {
     let profile = try await client.send(MavioUserAPI.me())
-    try verifyDisposableAccountIdentity(profile, matches: account)
+    try verifyDisposableAccountIdentity(profile, email: email, userID: userID)
     _ = try await client.send(MavioUserAPI.deleteAccount())
+}
+
+private func restoreVerifiedDisposableAccountForCleanup(
+    cleanupToken: String,
+    email: String,
+    restoreToken: (String) async -> Void,
+    loadCurrentUser: () async throws -> UserView,
+    deleteVerifiedAccount: (String, String) async throws -> Void
+) async throws {
+    await restoreToken(cleanupToken)
+    let profile = try await loadCurrentUser()
+    try verifyDisposableAccountIdentity(profile, email: email, userID: profile.id)
+    try await deleteVerifiedAccount(email, profile.id)
 }
 
 private func diagnosticMessage(
@@ -1376,7 +1563,7 @@ private func diagnosticMessage(
     [
         message,
         "baseURLPresent=true",
-        "account=\(account.username)"
+        "accountEmailPresent=\(!account.email.isEmpty)"
     ].joined(separator: " ")
 }
 

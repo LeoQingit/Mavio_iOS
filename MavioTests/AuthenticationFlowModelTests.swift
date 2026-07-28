@@ -513,7 +513,247 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertEqual(requests, [.init(email: "user@example.com", purpose: .resetPassword)])
         XCTAssertEqual(model.forgotPasswordEmail, "user@example.com")
         XCTAssertEqual(model.resetResendDeadline, now.advanced(by: .seconds(60)))
+        XCTAssertEqual(model.resetDestination, .verification)
         XCTAssertTrue(model.resetDestinationIsPresented)
+    }
+
+    @MainActor
+    func testPasswordResetRequiresExplicitSuccessfulCodeCheckBeforePasswordStep() async {
+        let probe = PasswordResetProbe()
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = " USER@Example.COM "
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "123456"
+
+        XCTAssertEqual(model.resetDestination, .verification)
+        let requestsBeforeVerify = await probe.checkRequests
+        XCTAssertEqual(requestsBeforeVerify.count, 0)
+
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
+
+        let checkRequests = await probe.checkRequests
+        XCTAssertEqual(checkRequests, [.init(email: "user@example.com", code: "123456")])
+        XCTAssertEqual(model.resetDestination, .password)
+    }
+
+    @MainActor
+    func testPasswordResetCodeCheckValidatesLocallyAndPreservesStateOnBackendFailure() async {
+        let probe = PasswordResetProbe()
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        let deadline = model.resetResendDeadline
+        model.resetCode = "12345"
+
+        model.verifyPasswordResetCode()
+        await Task.yield()
+
+        var checkRequests = await probe.checkRequests
+        XCTAssertEqual(checkRequests, [])
+        XCTAssertEqual(toasts.map(\.0), ["Please enter the six-digit verification code."])
+
+        await probe.setCheckError(NetworkError.backend(
+            BackendError(
+                code: "InvalidVerificationCode",
+                detail: .string("expired"),
+                msg: "This code has expired."
+            ),
+            statusCode: 400,
+            data: Data()
+        ))
+        model.resetCode = "123456"
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
+
+        checkRequests = await probe.checkRequests
+        XCTAssertEqual(checkRequests.count, 1)
+        XCTAssertEqual(toasts.map(\.0), [
+            "Please enter the six-digit verification code.",
+            "This code has expired."
+        ])
+        XCTAssertEqual(model.resetCode, "123456")
+        XCTAssertEqual(model.resetResendDeadline, deadline)
+        XCTAssertEqual(model.resetDestination, .verification)
+    }
+
+    @MainActor
+    func testPasswordResetCodeCheckBareHTTP400UsesInvalidCodeFallback() async {
+        let probe = PasswordResetProbe()
+        await probe.setCheckError(NetworkError.httpStatus(statusCode: 400, data: Data()))
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "123456"
+
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
+
+        XCTAssertEqual(toasts, ["The verification code is invalid."])
+        XCTAssertEqual(model.resetDestination, .verification)
+        XCTAssertEqual(model.resetCode, "123456")
+    }
+
+    @MainActor
+    func testPasswordStepBackPreservesCodeAndDeadlineButRequiresFreshCheck() async {
+        let now = ContinuousClock.now
+        let probe = PasswordResetProbe()
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            registrationNow: { now },
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "123456"
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
+        model.resetNewPassword = "password"
+        model.resetPasswordConfirmation = "password"
+
+        model.returnToPasswordResetVerification()
+
+        XCTAssertEqual(model.resetDestination, .verification)
+        XCTAssertEqual(model.resetCode, "123456")
+        XCTAssertEqual(model.resetResendDeadline, now.advanced(by: .seconds(60)))
+        XCTAssertEqual(model.resetNewPassword, "")
+        XCTAssertEqual(model.resetPasswordConfirmation, "")
+
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
+
+        let checks = await probe.checkRequests
+        XCTAssertEqual(checks.count, 2)
+        XCTAssertEqual(model.resetDestination, .password)
+    }
+
+    @MainActor
+    func testFinalResetCodeRejectionReturnsToVerificationAndClearsSensitiveInputs() async {
+        let now = ContinuousClock.now
+        let probe = PasswordResetProbe()
+        await probe.setResetError(NetworkError.backend(
+            BackendError(
+                code: "InvalidVerificationCode",
+                detail: .string("expired"),
+                msg: "The code expired while resetting."
+            ),
+            statusCode: 400,
+            data: Data()
+        ))
+        var toasts: [(String, MavioToastStyle)] = []
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            registrationNow: { now },
+            onToast: { toasts.append(($0, $1)) },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "123456"
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
+        model.resetNewPassword = "password"
+        model.resetPasswordConfirmation = "password"
+
+        model.submitPasswordReset()
+        for _ in 0..<100 where model.resetIsSubmitting { await Task.yield() }
+
+        XCTAssertEqual(model.resetDestination, .verification)
+        XCTAssertEqual(model.resetCode, "")
+        XCTAssertEqual(model.resetNewPassword, "")
+        XCTAssertEqual(model.resetPasswordConfirmation, "")
+        XCTAssertEqual(model.resetResendDeadline, now.advanced(by: .seconds(60)))
+        XCTAssertEqual(toasts.map(\.0), ["The code expired while resetting."])
+        XCTAssertEqual(toasts.map(\.1), [.warning])
+    }
+
+    @MainActor
+    func testFinalResetBackend400WithoutMessageUsesInvalidCodeFallback() async {
+        let probe = PasswordResetProbe()
+        await probe.setResetError(NetworkError.backend(
+            BackendError(code: "", detail: nil, msg: "  "),
+            statusCode: 400,
+            data: Data()
+        ))
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "123456"
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
+        model.resetNewPassword = "password"
+        model.resetPasswordConfirmation = "password"
+
+        model.submitPasswordReset()
+        for _ in 0..<100 where model.resetIsSubmitting { await Task.yield() }
+
+        XCTAssertEqual(toasts, ["The verification code is invalid."])
+        XCTAssertEqual(model.resetDestination, .verification)
+        XCTAssertEqual(model.resetCode, "")
+    }
+
+    @MainActor
+    func testResetCodeCheckIgnoresDuplicateAndStaleCompletionAfterEmailChange() async {
+        let gate = PasswordResetCheckGate()
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: AuthenticationNetworkAdapter(
+                beginAuthSessionCommit: { 0 },
+                signIn: { _ in throw CancellationError() },
+                requestCode: { _, _ in },
+                checkResetCode: { try await gate.check(email: $0, code: $1) },
+                resetPassword: { _, _, _ in },
+                commitAuthSession: { _, _ in false },
+                isAuthSessionGenerationCurrent: { _ in true },
+                revokeUncommittedSession: { _ in }
+            ),
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "first@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        model.resetCode = "123456"
+
+        model.verifyPasswordResetCode()
+        model.verifyPasswordResetCode()
+        await gate.waitUntilCheckStarts()
+        let requestCount = await gate.requestCount
+        XCTAssertEqual(requestCount, 1)
+
+        model.forgotPasswordEmail = "second@example.com"
+        await gate.release()
+        for _ in 0..<100 { await Task.yield() }
+
+        XCTAssertEqual(model.resetDestination, nil)
+        XCTAssertFalse(model.resetIsCheckingCode)
+        XCTAssertEqual(toasts, [])
     }
 
     @MainActor
@@ -530,6 +770,8 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.requestPasswordResetCode()
         for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
         model.resetCode = "123456"
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
         model.resetNewPassword = "password"
         model.resetPasswordConfirmation = "password"
 
@@ -556,34 +798,32 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertFalse(model.resetDestinationIsPresented)
     }
 
-    func testPasswordResetSupportValidatesCodePasswordAndConfirmation() {
+    func testPasswordResetSupportValidatesPasswordAndConfirmation() {
         XCTAssertEqual(
-            AuthenticationSupport.passwordResetValidationMessage(
-                code: "12345", newPassword: "password", confirmation: "password"
-            ),
+            AuthenticationSupport.registrationCodeValidationMessage("12345"),
             "Please enter the six-digit verification code."
         )
         XCTAssertEqual(
             AuthenticationSupport.passwordResetValidationMessage(
-                code: "123456", newPassword: "", confirmation: ""
+                newPassword: "", confirmation: ""
             ),
             "New password is required."
         )
         XCTAssertEqual(
             AuthenticationSupport.passwordResetValidationMessage(
-                code: "123456", newPassword: "password", confirmation: ""
+                newPassword: "password", confirmation: ""
             ),
             "Please confirm your new password."
         )
         XCTAssertEqual(
             AuthenticationSupport.passwordResetValidationMessage(
-                code: "123456", newPassword: "password", confirmation: "different"
+                newPassword: "password", confirmation: "different"
             ),
             "Passwords do not match."
         )
         XCTAssertNil(
             AuthenticationSupport.passwordResetValidationMessage(
-                code: "123456", newPassword: "backend-policy", confirmation: "backend-policy"
+                newPassword: "backend-policy", confirmation: "backend-policy"
             )
         )
     }
@@ -612,6 +852,61 @@ final class AuthenticationFlowModelTests: XCTestCase {
         XCTAssertEqual(model.resetResendDeadline, deadline)
         XCTAssertEqual(toasts.map(\.0), ["You appear to be offline. Please try again."])
         XCTAssertEqual(toasts.map(\.1), [.warning])
+    }
+
+    @MainActor
+    func testSuccessfulResetResendClearsExistingCodeAndRefreshesDeadline() async {
+        let clock = RegistrationTestClock()
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(PasswordResetProbe()),
+            registrationNow: { clock.now },
+            onToast: { _, _ in XCTFail("Unexpected Toast") },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        let firstDeadline = model.resetResendDeadline
+        model.resetCode = "123456"
+        clock.advance(by: .seconds(61))
+
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+
+        XCTAssertEqual(model.resetCode, "")
+        XCTAssertEqual(model.resetResendDeadline, clock.now.advanced(by: .seconds(60)))
+        XCTAssertNotEqual(model.resetResendDeadline, firstDeadline)
+    }
+
+    @MainActor
+    func testFailedResetResendPreservesExistingCodeDeadlineAndBackendMessage() async {
+        let clock = RegistrationTestClock()
+        let probe = PasswordResetProbe()
+        var toasts: [String] = []
+        let model = AuthenticationFlowModel(
+            network: passwordResetAdapter(probe),
+            registrationNow: { clock.now },
+            onToast: { text, _ in toasts.append(text) },
+            onAuthenticated: {}
+        )
+        model.forgotPasswordEmail = "user@example.com"
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+        let deadline = model.resetResendDeadline
+        model.resetCode = "123456"
+        clock.advance(by: .seconds(61))
+        await probe.setRequestError(NetworkError.backend(
+            BackendError(code: "RateLimited", detail: nil, msg: "Wait before trying again."),
+            statusCode: 429,
+            data: Data()
+        ))
+
+        model.requestPasswordResetCode()
+        for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
+
+        XCTAssertEqual(model.resetCode, "123456")
+        XCTAssertEqual(model.resetResendDeadline, deadline)
+        XCTAssertEqual(toasts, ["Wait before trying again."])
     }
 
     @MainActor
@@ -730,6 +1025,8 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.requestPasswordResetCode()
         for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
         model.resetCode = "123456"
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
         model.resetNewPassword = "password"
         model.resetPasswordConfirmation = "password"
 
@@ -754,6 +1051,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
                 beginAuthSessionCommit: { XCTFail("Reset must not admit"); return 0 },
                 signIn: { _ in XCTFail("Reset must not sign in"); throw CancellationError() },
                 requestCode: { _, purpose in XCTAssertEqual(purpose, .resetPassword) },
+                checkResetCode: { _, _ in },
                 resetPassword: { try await gate.reset(email: $0, code: $1, hash: $2) },
                 commitAuthSession: { _, _ in XCTFail("Reset must not commit"); return false },
                 isAuthSessionGenerationCurrent: { _ in true },
@@ -766,6 +1064,8 @@ final class AuthenticationFlowModelTests: XCTestCase {
         model.requestPasswordResetCode()
         for _ in 0..<100 where model.resetIsRequestingCode { await Task.yield() }
         model.resetCode = "123456"
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
         model.resetNewPassword = "password"
         model.resetPasswordConfirmation = "password"
 
@@ -787,7 +1087,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
     }
 
     @MainActor
-    func testPendingResetCodeRequestBlocksSubmit() async {
+    func testPendingResetCodeRequestBlocksVerificationCheck() async {
         let clock = RegistrationTestClock()
         let gate = PasswordResetCrossingGate()
         let model = AuthenticationFlowModel(
@@ -810,20 +1110,16 @@ final class AuthenticationFlowModelTests: XCTestCase {
         let resendStarted = await gate.waitForCodeRequest(count: 2)
         XCTAssertTrue(resendStarted)
         model.resetCode = "123456"
-        model.resetNewPassword = "password"
-        model.resetPasswordConfirmation = "password"
 
-        model.submitPasswordReset()
-        let crossed = await gate.waitForResetRequest()
-        if crossed { await gate.releaseReset() }
+        model.verifyPasswordResetCode()
         await gate.releaseCode()
-        for _ in 0..<100 where model.resetIsRequestingCode || model.resetIsSubmitting {
+        for _ in 0..<100 where model.resetIsRequestingCode || model.resetIsCheckingCode {
             await Task.yield()
         }
 
-        let resetCount = await gate.resetRequestCount
-        XCTAssertFalse(crossed)
-        XCTAssertEqual(resetCount, 0)
+        let checkCount = await gate.resetCheckRequestCount
+        XCTAssertEqual(checkCount, 0)
+        XCTAssertEqual(model.resetDestination, .verification)
     }
 
     @MainActor
@@ -847,8 +1143,10 @@ final class AuthenticationFlowModelTests: XCTestCase {
             await Task.yield()
         }
         XCTAssertFalse(model.resetIsRequestingCode)
-        clock.advance(by: .seconds(61))
         model.resetCode = "123456"
+        model.verifyPasswordResetCode()
+        for _ in 0..<100 where model.resetIsCheckingCode { await Task.yield() }
+        clock.advance(by: .seconds(61))
         model.resetNewPassword = "password"
         model.resetPasswordConfirmation = "password"
         model.submitPasswordReset()
@@ -892,7 +1190,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
 
         let requests = await probe.codeRequests
         XCTAssertEqual(requests, [.init(email: "user@example.com", purpose: .register)])
-        XCTAssertNil(model.registrationUsername)
         XCTAssertEqual(model.registrationEmail, "user@example.com")
         XCTAssertEqual(model.registrationResendDeadline, now.advanced(by: .seconds(60)))
         XCTAssertEqual(model.registrationDestination, .verification)
@@ -969,7 +1266,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             onToast: { _, _ in XCTFail("Unexpected Toast") },
             onAuthenticated: {}
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
         model.registrationPasswordConfirmation = "password"
@@ -994,7 +1290,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             onToast: { toasts.append(($0, $1)) },
             onAuthenticated: {}
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
         model.registrationPasswordConfirmation = "password"
@@ -1022,7 +1317,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             onToast: { text, _ in toasts.append(text) },
             onAuthenticated: {}
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "first@example.com"
         model.registrationPassword = "password"
         model.registrationPasswordConfirmation = "password"
@@ -1051,7 +1345,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             onToast: { text, _ in toasts.append(text) },
             onAuthenticated: {}
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
         model.registrationPasswordConfirmation = "password"
@@ -1066,7 +1359,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
         await gate.release(.success(()))
         for _ in 0..<100 { await Task.yield() }
 
-        XCTAssertEqual(model.registrationUsername, "player")
         XCTAssertEqual(model.registrationEmail, "user@example.com")
         XCTAssertEqual(model.registrationPassword, "password")
         XCTAssertEqual(model.registrationResendDeadline, priorDeadline)
@@ -1086,7 +1378,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             onToast: { text, _ in toasts.append(text) },
             onAuthenticated: {}
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
         model.registrationPasswordConfirmation = "password"
@@ -1116,7 +1407,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             onToast: { _, _ in },
             onAuthenticated: {}
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "first@example.com"
         model.registrationPassword = "password"
         model.registrationPasswordConfirmation = "password"
@@ -1183,8 +1473,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
             [.emailRegister(
                 email: "user@example.com",
                 passwordHash: "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8",
-                code: "123456",
-                username: nil
+                code: "123456"
             )]
         )
         XCTAssertEqual(model.registrationDestination, .success)
@@ -1205,7 +1494,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             },
             onAuthenticated: { XCTFail("Failed commit must not authenticate") }
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
         model.registrationPasswordConfirmation = "password"
@@ -1245,7 +1533,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             },
             onAuthenticated: { XCTFail("Cancelled registration must not authenticate") }
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
         model.registrationPasswordConfirmation = "password"
@@ -1292,7 +1579,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
             },
             onAuthenticated: {}
         )
-        model.registrationUsername = "player"
         model.registrationEmail = "user@example.com"
         model.registrationPassword = "password"
         model.registrationPasswordConfirmation = "password"
@@ -1397,7 +1683,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
         let events = await probe.events
         let payload = await probe.payload
         XCTAssertEqual(events, ["begin", "signIn", "commit", "authenticated"])
-        XCTAssertEqual(payload, .apple(identityToken: "apple-identity-token", username: nil))
+        XCTAssertEqual(payload, .apple(identityToken: "apple-identity-token"))
         XCTAssertFalse(model.appleIsSubmitting)
         XCTAssertEqual(model.path, [])
     }
@@ -1898,7 +2184,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
         )
         model.loginEmail = "login@example.com"
         model.loginPassword = "login-password"
-        model.registrationUsername = "username"
         model.registrationEmail = "registration@example.com"
         model.registrationPassword = "registration-password"
         model.registrationPasswordConfirmation = "registration-password"
@@ -1912,7 +2197,6 @@ final class AuthenticationFlowModelTests: XCTestCase {
 
         XCTAssertEqual(model.loginEmail, "")
         XCTAssertEqual(model.loginPassword, "")
-        XCTAssertNil(model.registrationUsername)
         XCTAssertEqual(model.registrationEmail, "")
         XCTAssertEqual(model.registrationPassword, "")
         XCTAssertEqual(model.registrationPasswordConfirmation, "")
@@ -2189,6 +2473,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
             beginAuthSessionCommit: { XCTFail("Reset must not admit an auth session"); return 0 },
             signIn: { _ in XCTFail("Reset must not sign in"); throw CancellationError() },
             requestCode: { try await probe.requestCode(email: $0, purpose: $1) },
+            checkResetCode: { try await probe.checkCode(email: $0, code: $1) },
             resetPassword: { try await probe.reset(email: $0, code: $1, passwordHash: $2) },
             commitAuthSession: { _, _ in XCTFail("Reset must not commit"); return false },
             isAuthSessionGenerationCurrent: { _ in true },
@@ -2203,6 +2488,7 @@ final class AuthenticationFlowModelTests: XCTestCase {
             beginAuthSessionCommit: { XCTFail("Reset must not admit"); return 0 },
             signIn: { _ in XCTFail("Reset must not sign in"); throw CancellationError() },
             requestCode: { try await gate.requestCode(email: $0, purpose: $1) },
+            checkResetCode: { try await gate.checkResetCode(email: $0, code: $1) },
             resetPassword: { try await gate.reset(email: $0, code: $1, hash: $2) },
             commitAuthSession: { _, _ in XCTFail("Reset must not commit"); return false },
             isAuthSessionGenerationCurrent: { _ in true },
@@ -2334,9 +2620,16 @@ private actor PasswordResetProbe {
         let purpose: CodePurpose
     }
 
+    struct CheckRequest: Equatable {
+        let email: String
+        let code: String
+    }
+
     private(set) var codeRequests: [CodeRequest] = []
+    private(set) var checkRequests: [CheckRequest] = []
     private(set) var resetRequests: [(email: String, code: String, passwordHash: String)] = []
     private var requestError: (any Error)?
+    private var checkError: (any Error)?
     private var resetError: (any Error)?
 
     func setRequestError(_ error: any Error) {
@@ -2347,9 +2640,18 @@ private actor PasswordResetProbe {
         resetError = error
     }
 
+    func setCheckError(_ error: any Error) {
+        checkError = error
+    }
+
     func requestCode(email: String, purpose: CodePurpose) throws {
         codeRequests.append(.init(email: email, purpose: purpose))
         if let requestError { throw requestError }
+    }
+
+    func checkCode(email: String, code: String) throws {
+        checkRequests.append(.init(email: email, code: code))
+        if let checkError { throw checkError }
     }
 
     func reset(email: String, code: String, passwordHash: String) throws {
@@ -2372,6 +2674,29 @@ private actor PasswordResetGate {
     }
 
     func waitUntilResetStarts() async {
+        while requestCount == 0 { await Task.yield() }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private actor PasswordResetCheckGate {
+    private(set) var requestCount = 0
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    func check(email: String, code: String) async throws {
+        requestCount += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation = $0 }
+        } onCancel: {
+            // The test releases explicitly to prove stale completion fencing.
+        }
+    }
+
+    func waitUntilCheckStarts() async {
         while requestCount == 0 { await Task.yield() }
     }
 
@@ -2407,6 +2732,7 @@ private actor PasswordResetCodeGate {
 
 private actor PasswordResetCrossingGate {
     private(set) var codeRequestCount = 0
+    private(set) var resetCheckRequestCount = 0
     private(set) var resetRequestCount = 0
     private var codeContinuation: CheckedContinuation<Void, Error>?
     private var resetContinuation: CheckedContinuation<Void, Error>?
@@ -2429,6 +2755,10 @@ private actor PasswordResetCrossingGate {
         } onCancel: {
             // Tests release explicitly to exercise late completion fencing.
         }
+    }
+
+    func checkResetCode(email: String, code: String) {
+        resetCheckRequestCount += 1
     }
 
     func waitForCodeRequest(count: Int) async -> Bool {
@@ -2853,7 +3183,7 @@ private actor AppleRequestGate {
     func begin() -> UInt64 { 74 }
 
     func signIn(_ payload: AuthPayload) async throws -> JwtDetail {
-        guard case .apple(identityToken: "apple-identity-token", username: nil) = payload else {
+        guard case .apple(identityToken: "apple-identity-token") = payload else {
             XCTFail("Expected immediate Apple payload")
             throw CancellationError()
         }

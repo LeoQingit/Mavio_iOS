@@ -12,6 +12,7 @@ struct AuthenticationNetworkAdapter: Sendable {
     let beginAuthSessionCommit: @Sendable () async throws -> UInt64
     let signIn: @Sendable (AuthPayload) async throws -> JwtDetail
     let requestCode: @Sendable (String, CodePurpose) async throws -> Void
+    let checkResetCode: @Sendable (String, String) async throws -> Void
     let resetPassword: @Sendable (String, String, String) async throws -> Void
     let redeemInvite: @Sendable (String) async throws -> UserView
     let commitAuthSession: @Sendable (JwtDetail, UInt64) async -> Bool
@@ -22,6 +23,9 @@ struct AuthenticationNetworkAdapter: Sendable {
         beginAuthSessionCommit: @escaping @Sendable () async throws -> UInt64,
         signIn: @escaping @Sendable (AuthPayload) async throws -> JwtDetail,
         requestCode: @escaping @Sendable (String, CodePurpose) async throws -> Void,
+        checkResetCode: @escaping @Sendable (String, String) async throws -> Void = { _, _ in
+            throw CancellationError()
+        },
         resetPassword: @escaping @Sendable (String, String, String) async throws -> Void,
         redeemInvite: @escaping @Sendable (String) async throws -> UserView = { _ in
             throw CancellationError()
@@ -33,6 +37,7 @@ struct AuthenticationNetworkAdapter: Sendable {
         self.beginAuthSessionCommit = beginAuthSessionCommit
         self.signIn = signIn
         self.requestCode = requestCode
+        self.checkResetCode = checkResetCode
         self.resetPassword = resetPassword
         self.redeemInvite = redeemInvite
         self.commitAuthSession = commitAuthSession
@@ -50,6 +55,11 @@ struct AuthenticationNetworkAdapter: Sendable {
         requestCode: { email, purpose in
             _ = try await MavioAPIClient.send(
                 MavioVerificationAPI.requestCode(email: email, purpose: purpose)
+            )
+        },
+        checkResetCode: { email, code in
+            _ = try await MavioAPIClient.send(
+                MavioUserAPI.checkResetCode(email: email, code: code)
             )
         },
         resetPassword: { email, code, passwordHash in
@@ -81,6 +91,7 @@ struct AuthenticationNetworkAdapter: Sendable {
 
 enum AuthenticationSupport {
     static let unknownFailureMessage = "Something went wrong. Please try again."
+    static let invalidVerificationCodeMessage = "The verification code is invalid."
     static let appleSignupRequiredMessage =
         "This Apple account isn’t registered. Please sign up with email."
 
@@ -139,15 +150,33 @@ enum AuthenticationSupport {
     }
 
     static func passwordResetValidationMessage(
-        code: String,
         newPassword: String,
         confirmation: String
     ) -> String? {
-        if let message = registrationCodeValidationMessage(code) { return message }
         guard !newPassword.isEmpty else { return "New password is required." }
         guard !confirmation.isEmpty else { return "Please confirm your new password." }
         guard newPassword == confirmation else { return "Passwords do not match." }
         return nil
+    }
+
+    static func isResetCodeRejection(_ error: any Error) -> Bool {
+        switch error as? NetworkError {
+        case .backend(_, let statusCode, _), .httpStatus(let statusCode, _):
+            return statusCode == 400
+        default:
+            return false
+        }
+    }
+
+    static func passwordResetFailureMessage(for error: any Error) -> String {
+        guard isResetCodeRejection(error) else {
+            return failureMessage(for: error)
+        }
+        if case .backend(let backend, _, _) = error as? NetworkError,
+           let message = backendProvidedMessage(backend) {
+            return message
+        }
+        return invalidVerificationCodeMessage
     }
 
     static func failureMessage(for error: any Error) -> String {
@@ -257,7 +286,7 @@ enum AuthenticationSupport {
         case "UsernameTaken":
             return "This username is already taken."
         case "InvalidVerificationCode":
-            return "The verification code is invalid."
+            return invalidVerificationCodeMessage
         default:
             return unknownFailureMessage
         }

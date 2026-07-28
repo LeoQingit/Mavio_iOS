@@ -77,7 +77,10 @@ struct ForgotPasswordView: View {
                         .frame(height: Metrics.resetButtonHeight)
                         .padding(.top, Metrics.resetButtonTopPadding)
                         .padding(.horizontal, Metrics.resetButtonHorizontalPadding)
-                        .disabled(flowModel.resetIsRequestingCode || flowModel.resetIsSubmitting)
+                        .disabled(
+                            flowModel.resetIsRequestingCode || flowModel.resetIsCheckingCode
+                                || flowModel.resetIsSubmitting
+                        )
 
                     Spacer(minLength: 0)
                 }
@@ -87,7 +90,11 @@ struct ForgotPasswordView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(isPresented: resetDestinationBinding) {
-            ResetPasswordView(flowModel: flowModel)
+            VerificationCodeView(
+                flowModel: flowModel,
+                onGetStarted: {},
+                context: .passwordReset
+            )
         }
         .onDisappear(perform: flowModel.forgotPasswordPageDisappeared)
     }

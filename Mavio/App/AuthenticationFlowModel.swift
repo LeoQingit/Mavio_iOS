@@ -14,14 +14,17 @@ final class AuthenticationFlowModel: ObservableObject {
         case success
     }
 
+    enum ResetDestination: Equatable {
+        case verification
+        case password
+    }
+
     @Published var path: [Route] = []
     @Published var loginEmail = ""
     @Published var loginPassword = ""
     @Published private(set) var loginIsSubmitting = false
     @Published private(set) var appleIsSubmitting = false
 
-    // Kept at the enclosing auth-flow lifetime for the registration/reset slices.
-    @Published var registrationUsername: String?
     @Published var registrationEmail = "" {
         didSet {
             guard AuthenticationSupport.normalizedEmail(oldValue)
@@ -52,12 +55,16 @@ final class AuthenticationFlowModel: ObservableObject {
             cancelResetCodeRequest()
             resetCode = ""
             resetResendDeadline = nil
-            resetDestinationIsPresented = false
+            cancelResetCodeCheck()
+            verifiedResetCode = nil
+            resetDestination = nil
         }
     }
     @Published private(set) var resetResendDeadline: ContinuousClock.Instant?
-    @Published private(set) var resetDestinationIsPresented = false
+    @Published private(set) var resetDestination: ResetDestination?
+    var resetDestinationIsPresented: Bool { resetDestination != nil }
     @Published private(set) var resetIsRequestingCode = false
+    @Published private(set) var resetIsCheckingCode = false
     @Published var resetCode = "" {
         didSet {
             let digits = AuthenticationSupport.verificationCodeDigits(resetCode)
@@ -90,8 +97,11 @@ final class AuthenticationFlowModel: ObservableObject {
     private var registrationSubmitTaskID: UInt64 = 0
     private var resetCodeTask: Task<Void, Never>?
     private var resetCodeTaskID: UInt64 = 0
+    private var resetCodeCheckTask: Task<Void, Never>?
+    private var resetCodeCheckTaskID: UInt64 = 0
     private var resetSubmitTask: Task<Void, Never>?
     private var resetSubmitTaskID: UInt64 = 0
+    private var verifiedResetCode: String?
     private var referralTask: Task<Void, Never>?
     private var referralTaskID: UInt64 = 0
 
@@ -127,6 +137,7 @@ final class AuthenticationFlowModel: ObservableObject {
         registrationCodeTask?.cancel()
         registrationSubmitTask?.cancel()
         resetCodeTask?.cancel()
+        resetCodeCheckTask?.cancel()
         resetSubmitTask?.cancel()
         referralTask?.cancel()
     }
@@ -151,7 +162,7 @@ final class AuthenticationFlowModel: ObservableObject {
                 guard !identityToken.isEmpty else {
                     throw AppleAuthorizationFailure.invalidIdentityToken
                 }
-                let payload = AuthPayload.apple(identityToken: identityToken, username: nil)
+                let payload = AuthPayload.apple(identityToken: identityToken)
                 identityToken.removeAll(keepingCapacity: false)
                 guard let self, isCurrentAppleTask(taskID) else { return }
                 let generation = try await network.beginAuthSessionCommit()
@@ -206,7 +217,7 @@ final class AuthenticationFlowModel: ObservableObject {
     }
 
     func requestPasswordResetCode() {
-        guard !resetIsRequestingCode, !resetIsSubmitting else { return }
+        guard !resetIsRequestingCode, !resetIsCheckingCode, !resetIsSubmitting else { return }
         let email = AuthenticationSupport.normalizedEmail(forgotPasswordEmail)
         if let message = AuthenticationSupport.emailValidationMessage(email) {
             onToast(message, .warning)
@@ -215,7 +226,7 @@ final class AuthenticationFlowModel: ObservableObject {
 
         forgotPasswordEmail = email
         if resetResendSecondsRemaining() > 0 {
-            resetDestinationIsPresented = true
+            resetDestination = .verification
             return
         }
         resetCodeTaskID &+= 1
@@ -227,7 +238,9 @@ final class AuthenticationFlowModel: ObservableObject {
                 try await network.requestCode(email, .resetPassword)
                 guard let self, isCurrentResetCodeTask(taskID) else { return }
                 resetResendDeadline = registrationNow().advanced(by: .seconds(60))
-                resetDestinationIsPresented = true
+                resetCode = ""
+                verifiedResetCode = nil
+                resetDestination = .verification
                 finishResetCodeRequest(taskID: taskID)
             } catch is CancellationError {
                 self?.finishResetCodeRequest(taskID: taskID)
@@ -235,6 +248,39 @@ final class AuthenticationFlowModel: ObservableObject {
                 guard let self, isCurrentResetCodeTask(taskID) else { return }
                 finishResetCodeRequest(taskID: taskID)
                 onToast(AuthenticationSupport.failureMessage(for: error), .warning)
+            }
+        }
+    }
+
+    func verifyPasswordResetCode() {
+        guard resetDestination == .verification,
+              !resetIsCheckingCode,
+              !resetIsRequestingCode,
+              !resetIsSubmitting else { return }
+        if let message = AuthenticationSupport.registrationCodeValidationMessage(resetCode) {
+            onToast(message, .warning)
+            return
+        }
+
+        resetCodeCheckTaskID &+= 1
+        let taskID = resetCodeCheckTaskID
+        let email = AuthenticationSupport.normalizedEmail(forgotPasswordEmail)
+        let code = resetCode
+        resetIsCheckingCode = true
+        let network = self.network
+        resetCodeCheckTask = Task { @MainActor [weak self] in
+            do {
+                try await network.checkResetCode(email, code)
+                guard let self, isCurrentResetCodeCheck(taskID) else { return }
+                verifiedResetCode = code
+                resetDestination = .password
+                finishResetCodeCheck(taskID: taskID)
+            } catch is CancellationError {
+                self?.finishResetCodeCheck(taskID: taskID)
+            } catch {
+                guard let self, isCurrentResetCodeCheck(taskID) else { return }
+                finishResetCodeCheck(taskID: taskID)
+                onToast(AuthenticationSupport.passwordResetFailureMessage(for: error), .warning)
             }
         }
     }
@@ -260,17 +306,36 @@ final class AuthenticationFlowModel: ObservableObject {
         cancelPasswordResetPage()
     }
 
+    func returnToPasswordResetVerification() {
+        guard resetDestination == .password else { return }
+        resetSubmitTaskID &+= 1
+        resetSubmitTask?.cancel()
+        resetSubmitTask = nil
+        resetIsSubmitting = false
+        verifiedResetCode = nil
+        resetNewPassword = ""
+        resetPasswordConfirmation = ""
+        resetDestination = .verification
+    }
+
+    func resetVerificationPageDisappeared() {
+        guard resetDestination == .verification else { return }
+        cancelResetCodeRequest()
+        cancelResetCodeCheck()
+    }
+
     func resetPasswordPageDisappeared() {
-        guard resetDestinationIsPresented else { return }
-        passwordResetNavigationDismissed()
+        guard resetDestination == .password else { return }
+        returnToPasswordResetVerification()
     }
 
     func submitPasswordReset() {
-        guard resetDestinationIsPresented,
+        guard resetDestination == .password,
+              let code = verifiedResetCode,
               !resetIsSubmitting,
-              !resetIsRequestingCode else { return }
+              !resetIsRequestingCode,
+              !resetIsCheckingCode else { return }
         if let message = AuthenticationSupport.passwordResetValidationMessage(
-            code: resetCode,
             newPassword: resetNewPassword,
             confirmation: resetPasswordConfirmation
         ) {
@@ -282,7 +347,6 @@ final class AuthenticationFlowModel: ObservableObject {
         resetSubmitTaskID &+= 1
         let taskID = resetSubmitTaskID
         let email = AuthenticationSupport.normalizedEmail(forgotPasswordEmail)
-        let code = resetCode
         var password = resetNewPassword
         resetIsSubmitting = true
         let network = self.network
@@ -300,7 +364,14 @@ final class AuthenticationFlowModel: ObservableObject {
             } catch {
                 guard let self, isCurrentResetSubmit(taskID) else { return }
                 finishResetSubmit(taskID: taskID)
-                onToast(AuthenticationSupport.failureMessage(for: error), .warning)
+                if AuthenticationSupport.isResetCodeRejection(error) {
+                    verifiedResetCode = nil
+                    resetCode = ""
+                    resetNewPassword = ""
+                    resetPasswordConfirmation = ""
+                    resetDestination = .verification
+                }
+                onToast(AuthenticationSupport.passwordResetFailureMessage(for: error), .warning)
             }
         }
     }
@@ -407,7 +478,6 @@ final class AuthenticationFlowModel: ObservableObject {
 
         registrationSubmitTaskID &+= 1
         let taskID = registrationSubmitTaskID
-        let username = registrationUsername
         let email = registrationEmail
         let code = registrationCode
         var password = registrationPassword
@@ -426,8 +496,7 @@ final class AuthenticationFlowModel: ObservableObject {
                 let payload = AuthPayload.emailRegister(
                     email: email,
                     passwordHash: AuthenticationSupport.sha256Hex(password),
-                    code: code,
-                    username: username
+                    code: code
                 )
                 let jwt = try await network.signIn(payload)
                 guard isCurrentRegistrationSubmit(taskID) else {
@@ -621,6 +690,23 @@ final class AuthenticationFlowModel: ObservableObject {
         resetIsRequestingCode = false
     }
 
+    private func isCurrentResetCodeCheck(_ taskID: UInt64) -> Bool {
+        resetCodeCheckTaskID == taskID && resetIsCheckingCode && !Task.isCancelled
+    }
+
+    private func finishResetCodeCheck(taskID: UInt64) {
+        guard resetCodeCheckTaskID == taskID else { return }
+        resetIsCheckingCode = false
+        resetCodeCheckTask = nil
+    }
+
+    private func cancelResetCodeCheck() {
+        resetCodeCheckTaskID &+= 1
+        resetCodeCheckTask?.cancel()
+        resetCodeCheckTask = nil
+        resetIsCheckingCode = false
+    }
+
     private func isCurrentResetSubmit(_ taskID: UInt64) -> Bool {
         resetSubmitTaskID == taskID && resetIsSubmitting && !Task.isCancelled
     }
@@ -633,13 +719,15 @@ final class AuthenticationFlowModel: ObservableObject {
 
     private func completePasswordReset(email: String) {
         cancelResetCodeRequest()
+        cancelResetCodeCheck()
+        verifiedResetCode = nil
         loginEmail = email
         loginPassword = ""
         resetCode = ""
         resetNewPassword = ""
         resetPasswordConfirmation = ""
         resetResendDeadline = nil
-        resetDestinationIsPresented = false
+        resetDestination = nil
         path = [.login]
         onToast("Password reset successfully.", .success)
     }
@@ -652,6 +740,7 @@ final class AuthenticationFlowModel: ObservableObject {
 
     private func cancelPasswordResetPage() {
         cancelResetCodeRequest()
+        cancelResetCodeCheck()
         resetSubmitTaskID &+= 1
         resetSubmitTask?.cancel()
         resetSubmitTask = nil
@@ -659,7 +748,8 @@ final class AuthenticationFlowModel: ObservableObject {
         resetCode = ""
         resetNewPassword = ""
         resetPasswordConfirmation = ""
-        resetDestinationIsPresented = false
+        verifiedResetCode = nil
+        resetDestination = nil
     }
 
     private func cancelLogin(clearEmail: Bool) {
@@ -691,7 +781,6 @@ final class AuthenticationFlowModel: ObservableObject {
         registrationPassword = ""
         registrationPasswordConfirmation = ""
         guard clearValues else { return }
-        registrationUsername = nil
         registrationEmail = ""
         registrationCode = ""
         registrationResendDeadline = nil
