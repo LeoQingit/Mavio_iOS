@@ -38,6 +38,19 @@ enum HomeSessionStatus {
 }
 
 struct HomeView: View {
+    struct HeaderLayout: Equatable {
+        let showsHero: Bool
+        let showsTagline: Bool
+        let titleTopPadding: CGFloat
+        let titleHorizontalPadding: CGFloat
+        let titleLineSpacing: CGFloat
+        let subtitleTopPadding: CGFloat
+        let subtitleLineSpacing: CGFloat
+        let buttonTopPadding: CGFloat
+        let textAlignment: TextAlignment
+        let frameAlignment: Alignment
+    }
+
     enum Metrics {
         static let navBarHeight: CGFloat = 50
         static let navHorizontalPadding: CGFloat = 24
@@ -54,12 +67,14 @@ struct HomeView: View {
         static let creditFontSize: CGFloat = 14
         static let heroAspectRatio: CGFloat = 168.0 / 375.0
         static let heroTitleTopPadding: CGFloat = 10
+        static let contentTitleTopPadding: CGFloat = 32
         static let titleFontSize: CGFloat = 26
         static let titleLineSpacing: CGFloat = 6
         static let taglineTopPadding: CGFloat = 14
         static let subtitleTopPadding: CGFloat = 14
         static let subtitleLineSpacing: CGFloat = 4
         static let buttonTopPadding: CGFloat = 44
+        static let contentButtonTopPadding: CGFloat = 30
         static let buttonSpacing: CGFloat = 16
         static let horizontalPadding: CGFloat = 24
         static let buttonHeight: CGFloat = 56
@@ -172,22 +187,46 @@ struct HomeView: View {
         sessionCount > 0
     }
 
-    static func shouldShowHero(sessionCount: Int) -> Bool {
-        sessionCount == 0
-    }
+    static func headerLayout(sessionCount: Int) -> HeaderLayout {
+        if shouldShowSessions(sessionCount: sessionCount) {
+            return HeaderLayout(
+                showsHero: false,
+                showsTagline: false,
+                titleTopPadding: Metrics.contentTitleTopPadding,
+                titleHorizontalPadding: Metrics.horizontalPadding,
+                titleLineSpacing: 0,
+                subtitleTopPadding: Metrics.subtitleTopPadding,
+                subtitleLineSpacing: 0,
+                buttonTopPadding: Metrics.contentButtonTopPadding,
+                textAlignment: .leading,
+                frameAlignment: .leading
+            )
+        }
 
-    static func titleTopPadding(sessionCount: Int) -> CGFloat {
-        shouldShowHero(sessionCount: sessionCount) ? Metrics.heroTitleTopPadding : 0
+        return HeaderLayout(
+            showsHero: true,
+            showsTagline: true,
+            titleTopPadding: Metrics.heroTitleTopPadding,
+            titleHorizontalPadding: 0,
+            titleLineSpacing: Metrics.titleLineSpacing,
+            subtitleTopPadding: Metrics.subtitleTopPadding,
+            subtitleLineSpacing: Metrics.subtitleLineSpacing,
+            buttonTopPadding: Metrics.buttonTopPadding,
+            textAlignment: .center,
+            frameAlignment: .center
+        )
     }
 
     var body: some View {
         GeometryReader { geometry in
+            let headerLayout = Self.headerLayout(sessionCount: sessions.count)
+
             VStack(spacing: 0) {
                 navigationHeader()
 
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 0) {
-                        if Self.shouldShowHero(sessionCount: sessions.count) {
+                        if headerLayout.showsHero {
                             Image(MavioUI.Assets.homeDefaultHeroPreview)
                                 .resizable()
                                 .scaledToFit()
@@ -195,20 +234,26 @@ struct HomeView: View {
                                 .frame(height: geometry.size.width * Metrics.heroAspectRatio)
                         }
 
-                        title
-                            .padding(.top, Self.titleTopPadding(sessionCount: sessions.count))
+                        title(layout: headerLayout)
+                            .padding(.top, headerLayout.titleTopPadding)
+                            .padding(.horizontal, headerLayout.titleHorizontalPadding)
 
-                        tagline
-                            .padding(.top, Metrics.taglineTopPadding)
+                        if headerLayout.showsTagline {
+                            tagline
+                                .padding(.top, Metrics.taglineTopPadding)
+                        }
 
                         Text(Copy.subtitle)
                             .font(MavioUI.Typography.inter(MavioUI.Typography.Size.caption))
                             .foregroundStyle(MavioUI.Colors.textPrimary.opacity(0.5))
-                            .lineSpacing(Metrics.subtitleLineSpacing)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity)
+                            .lineSpacing(headerLayout.subtitleLineSpacing)
+                            .multilineTextAlignment(headerLayout.textAlignment)
+                            .frame(
+                                maxWidth: .infinity,
+                                alignment: headerLayout.frameAlignment
+                            )
                             .padding(.horizontal, Metrics.horizontalPadding)
-                            .padding(.top, Metrics.subtitleTopPadding)
+                            .padding(.top, headerLayout.subtitleTopPadding)
 
                         PrimaryIconButton(
                             title: Copy.upload,
@@ -217,7 +262,7 @@ struct HomeView: View {
                         )
                             .frame(height: Metrics.buttonHeight)
                             .padding(.horizontal, Metrics.horizontalPadding)
-                            .padding(.top, Metrics.buttonTopPadding)
+                            .padding(.top, headerLayout.buttonTopPadding)
 
                         MavioSecondaryIconButton(
                             title: Copy.record,
@@ -304,11 +349,11 @@ struct HomeView: View {
         .background(MavioUI.Colors.background.ignoresSafeArea(edges: .top))
     }
 
-    private var title: some View {
+    private func title(layout: HeaderLayout) -> some View {
         Text(Copy.title)
             .font(MavioUI.Typography.sansation(Metrics.titleFontSize, weight: .bold))
-            .lineSpacing(Metrics.titleLineSpacing)
-            .multilineTextAlignment(.center)
+            .lineSpacing(layout.titleLineSpacing)
+            .multilineTextAlignment(layout.textAlignment)
             .foregroundStyle(.clear)
             .overlay {
                 LinearGradient(
@@ -322,11 +367,11 @@ struct HomeView: View {
                 .mask {
                     Text(Copy.title)
                         .font(MavioUI.Typography.sansation(Metrics.titleFontSize, weight: .bold))
-                        .lineSpacing(Metrics.titleLineSpacing)
-                        .multilineTextAlignment(.center)
+                        .lineSpacing(layout.titleLineSpacing)
+                        .multilineTextAlignment(layout.textAlignment)
                 }
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: layout.frameAlignment)
     }
 
     private var tagline: some View {

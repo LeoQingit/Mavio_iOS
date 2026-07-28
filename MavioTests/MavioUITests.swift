@@ -1376,9 +1376,11 @@ final class MavioUITests: XCTestCase {
         XCTAssertEqual(HomeView.Metrics.heroAspectRatio, 168.0 / 375.0)
         XCTAssertEqual(HomeView.Metrics.titleFontSize, 26)
         XCTAssertEqual(HomeView.Metrics.heroTitleTopPadding, 10)
+        XCTAssertEqual(HomeView.Metrics.contentTitleTopPadding, 32)
         XCTAssertEqual(HomeView.Metrics.taglineTopPadding, 14)
         XCTAssertEqual(HomeView.Metrics.subtitleTopPadding, 14)
         XCTAssertEqual(HomeView.Metrics.buttonTopPadding, 44)
+        XCTAssertEqual(HomeView.Metrics.contentButtonTopPadding, 30)
         XCTAssertEqual(HomeView.Metrics.buttonSpacing, 16)
         XCTAssertEqual(HomeView.Metrics.horizontalPadding, 24)
         XCTAssertEqual(HomeView.Metrics.buttonHeight, 56)
@@ -1449,14 +1451,60 @@ final class MavioUITests: XCTestCase {
         XCTAssertTrue(HomeView.shouldShowSessions(sessionCount: 1))
     }
 
-    func testHomeHeroOnlyAppearsForEmptyState() throws {
-        XCTAssertTrue(HomeView.shouldShowHero(sessionCount: 0))
-        XCTAssertFalse(HomeView.shouldShowHero(sessionCount: 1))
-        XCTAssertEqual(HomeView.titleTopPadding(sessionCount: 0), HomeView.Metrics.heroTitleTopPadding)
-        XCTAssertEqual(HomeView.titleTopPadding(sessionCount: 1), 0)
+    func testHomeHeaderLayoutKeepsEmptyStateAndMatchesContentStateDesign() throws {
+        XCTAssertEqual(
+            HomeView.headerLayout(sessionCount: 0),
+            HomeView.HeaderLayout(
+                showsHero: true,
+                showsTagline: true,
+                titleTopPadding: HomeView.Metrics.heroTitleTopPadding,
+                titleHorizontalPadding: 0,
+                titleLineSpacing: HomeView.Metrics.titleLineSpacing,
+                subtitleTopPadding: HomeView.Metrics.subtitleTopPadding,
+                subtitleLineSpacing: HomeView.Metrics.subtitleLineSpacing,
+                buttonTopPadding: HomeView.Metrics.buttonTopPadding,
+                textAlignment: .center,
+                frameAlignment: .center
+            )
+        )
+
+        XCTAssertEqual(
+            HomeView.headerLayout(sessionCount: 1),
+            HomeView.HeaderLayout(
+                showsHero: false,
+                showsTagline: false,
+                titleTopPadding: HomeView.Metrics.contentTitleTopPadding,
+                titleHorizontalPadding: HomeView.Metrics.horizontalPadding,
+                titleLineSpacing: 0,
+                subtitleTopPadding: HomeView.Metrics.subtitleTopPadding,
+                subtitleLineSpacing: 0,
+                buttonTopPadding: HomeView.Metrics.contentButtonTopPadding,
+                textAlignment: .leading,
+                frameAlignment: .leading
+            )
+        )
 
         let source = try source(at: "Mavio/App/HomeView.swift")
-        XCTAssertTrue(source.contains("if Self.shouldShowHero(sessionCount: sessions.count)"))
+        XCTAssertTrue(source.contains(
+            "let headerLayout = Self.headerLayout(sessionCount: sessions.count)"
+        ))
+        XCTAssertTrue(source.contains("title(layout: headerLayout)"))
+        XCTAssertTrue(source.contains("if headerLayout.showsHero"))
+        XCTAssertTrue(source.contains("if headerLayout.showsTagline"))
+        for fragment in [
+            ".padding(.top, headerLayout.titleTopPadding)",
+            ".padding(.horizontal, headerLayout.titleHorizontalPadding)",
+            ".lineSpacing(headerLayout.subtitleLineSpacing)",
+            ".multilineTextAlignment(headerLayout.textAlignment)",
+            "alignment: headerLayout.frameAlignment",
+            ".padding(.top, headerLayout.subtitleTopPadding)",
+            ".padding(.top, headerLayout.buttonTopPadding)",
+            ".lineSpacing(layout.titleLineSpacing)",
+            ".multilineTextAlignment(layout.textAlignment)",
+            "alignment: layout.frameAlignment"
+        ] {
+            XCTAssertTrue(source.contains(fragment), "Missing header layout binding: \(fragment)")
+        }
     }
 
     @MainActor
