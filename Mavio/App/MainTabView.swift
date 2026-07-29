@@ -796,8 +796,6 @@ struct MainTabView: View {
             switch action {
             case .closeGuide:
                 await recordingFlow.closeGuide()
-            case .skipGuide:
-                await recordingFlow.skipGuide()
             case .advanceGuide:
                 await recordingFlow.advanceGuide()
             case .backGuide:

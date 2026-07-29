@@ -2,7 +2,6 @@ import SwiftUI
 
 enum RecordingFlowViewAction {
     case closeGuide
-    case skipGuide
     case advanceGuide
     case backGuide
 }
@@ -77,28 +76,26 @@ struct RecordingFlowView: View {
     private func routeContent(in viewport: RecordingGuideViewport) -> some View {
         switch flow.route {
         case let .guide(page):
-            if let transition = flow.guideTransition {
-                RecordingGuideCrossfadeTransition(
-                    transition: transition,
-                    progressOverride: guideTransitionProgressOverride,
-                    onCompletion: {
-                        flow.completeGuideTransition(id: transition.id)
-                    }
-                ) { page in
-                    RecordingGuideContent(page: page, viewport: viewport)
-                } chrome: { presentation in
-                    RecordingGuideChrome(
-                        page: transition.toPage,
-                        state: presentation.chrome,
+            Group {
+                if let transition = flow.guideTransition {
+                    RecordingGuideCrossfadeTransition(
+                        transition: transition,
+                        progressOverride: guideTransitionProgressOverride,
                         viewport: viewport,
-                        controlsEnabled: presentation.controlsEnabled,
-                        onAction: perform
+                        skipNextTime: flow.skipNextTime,
+                        finalActionTitle: flow.guideFinalActionTitle,
+                        onSkipNextTime: flow.setSkipNextTime,
+                        onAction: perform,
+                        onCompletion: {
+                            flow.completeGuideTransition(id: transition.id)
+                        }
                     )
+                    .id(transition.id)
+                } else {
+                    guideShell(page)
                 }
-                .id(transition.id)
-            } else {
-                guideShell(page)
             }
+            .statusBarHidden(false)
         case .camera:
             if let cameraViewModel {
                 CameraView(
@@ -121,6 +118,9 @@ struct RecordingFlowView: View {
         RecordingGuideView(
             page: page,
             isTransitioning: flow.isTransitioning,
+            skipNextTime: flow.skipNextTime,
+            finalActionTitle: flow.guideFinalActionTitle,
+            onSkipNextTime: flow.setSkipNextTime,
             onAction: perform
         )
     }
@@ -147,41 +147,57 @@ private enum RecordingFlowContentIdentity: Hashable {
     case other
 }
 
-struct RecordingGuideCrossfadeTransition<Content: View, Chrome: View>: View {
+struct RecordingGuideCrossfadeTransition: View {
     let transition: RecordingGuideTransition
     let progressOverride: Double?
+    let viewport: RecordingGuideViewport
+    let skipNextTime: Bool
+    let finalActionTitle: String
+    let onSkipNextTime: (Bool) -> Void
+    let onAction: (RecordingFlowViewAction) -> Void
     let onCompletion: () -> Void
-    let content: (RecordingGuidePage) -> Content
-    let chrome: (RecordingGuideTransitionPresentation) -> Chrome
 
     @State private var progress = 0.0
 
-    init(
-        transition: RecordingGuideTransition,
-        progressOverride: Double? = nil,
-        onCompletion: @escaping () -> Void,
-        @ViewBuilder content: @escaping (RecordingGuidePage) -> Content,
-        @ViewBuilder chrome: @escaping (RecordingGuideTransitionPresentation) -> Chrome
-    ) {
-        self.transition = transition
-        self.progressOverride = progressOverride
-        self.onCompletion = onCompletion
-        self.content = content
-        self.chrome = chrome
-    }
-
     var body: some View {
         let currentProgress = progressOverride ?? progress
-        let presentation = transition.presentation(at: currentProgress)
+        let opacities = transition.opacities(at: currentProgress)
+
         ZStack {
-            content(transition.fromPage)
-                .offset(presentation.outgoingContentOffset)
-                .opacity(presentation.contentOpacities.outgoing)
-            content(transition.toPage)
-                .offset(presentation.incomingContentOffset)
-                .opacity(presentation.contentOpacities.incoming)
-            chrome(presentation)
+            RecordingGuidePageLayer(
+                page: transition.fromPage,
+                viewport: viewport,
+                controlsEnabled: false,
+                skipNextTime: skipNextTime,
+                finalActionTitle: finalActionTitle,
+                onSkipNextTime: onSkipNextTime,
+                onAction: onAction
+            )
+            .opacity(opacities.outgoing)
+
+            RecordingGuidePageLayer(
+                page: transition.toPage,
+                viewport: viewport,
+                controlsEnabled: false,
+                skipNextTime: skipNextTime,
+                finalActionTitle: finalActionTitle,
+                onSkipNextTime: onSkipNextTime,
+                onAction: onAction
+            )
+            .opacity(opacities.incoming)
+
+            RecordingGuideFixedChrome(
+                fromPage: transition.fromPage,
+                toPage: transition.toPage,
+                progress: currentProgress,
+                viewport: viewport,
+                controlsEnabled: false,
+                onClose: { onAction(.closeGuide) }
+            )
         }
+        .frame(width: viewport.size.width, height: viewport.size.height)
+        .background(Color.recordingGuide(hex: RecordingGuideLayout.designBackgroundHex))
+        .allowsHitTesting(false)
         .ignoresSafeArea()
         .onAppear {
             guard progressOverride == nil else { return }

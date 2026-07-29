@@ -957,7 +957,8 @@ private actor CameraLayoutEntryGate: RecordingEntryGating {
 }
 
 private struct CameraLayoutGuideMarker: RecordingGuideMarking {
-    func markSeen(userID: String) async {}
+    func hasSeenGuide(userID: String) async -> Bool { false }
+    func setSeen(_ seen: Bool, userID: String) async {}
 }
 
 @MainActor

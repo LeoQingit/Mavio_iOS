@@ -29,24 +29,35 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertEqual(flow.cameraIdentity, expectedIdentity)
     }
 
-    func testGuideOrderIsTripodHeightZoomReminders() {
+    func testGuideOrderMatchesConfirmedThreePageFlow() {
         XCTAssertEqual(
             RecordingGuidePage.allCases,
-            [.tripod, .height, .zoom, .reminders]
+            [.mountItHigh, .fillTheFrame, .betterResults]
         )
+    }
+
+    func testGuideFinalActionTitleMatchesEntrySource() async {
+        let home = makeHarness(beginDecision: .showGuide)
+        await home.flow.start(source: .home)
+        XCTAssertEqual(home.flow.guideFinalActionTitle, "Start")
+
+        let profile = makeHarness(beginDecision: .showGuide)
+        await profile.flow.start(source: .profile)
+        XCTAssertEqual(profile.flow.guideFinalActionTitle, "Done")
     }
 
     func testHomeCheckedUnseenEntryShowsBlackGuideShellBeforeLandscapeAndFade() async {
         let harness = makeHarness(beginDecision: .showGuide)
         harness.orientation.onEnterLandscape = { [weak flow = harness.flow] in
-            XCTAssertEqual(flow?.route, .guide(.tripod))
+            XCTAssertEqual(flow?.route, .guide(.mountItHigh))
             XCTAssertEqual(flow?.isFullscreenPresented, true)
             XCTAssertEqual(flow?.isContentVisible, false)
         }
 
         await harness.flow.start(source: .home)
 
-        XCTAssertEqual(harness.flow.route, .guide(.tripod))
+        XCTAssertEqual(harness.flow.route, .guide(.mountItHigh))
+        XCTAssertFalse(harness.flow.skipNextTime)
         XCTAssertTrue(harness.flow.isFullscreenPresented)
         XCTAssertTrue(harness.flow.isContentVisible)
         XCTAssertEqual(harness.orientation.events, [.preparePortrait, .enterLandscape])
@@ -73,7 +84,7 @@ final class RecordingFlowTests: XCTestCase {
         let start = Task { await harness.flow.start(source: .home) }
         await harness.orientation.waitUntilLandscapeEntryIsSuspended()
 
-        XCTAssertEqual(harness.flow.route, .guide(.tripod))
+        XCTAssertEqual(harness.flow.route, .guide(.mountItHigh))
         XCTAssertFalse(harness.flow.isContentVisible)
 
         harness.orientation.releaseLandscapeEntry()
@@ -122,12 +133,12 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertEqual(harness.orientation.events, [.preparePortrait, .leaveForPortrait])
     }
 
-    func testProfileAlwaysBypassesGateAndStartsAtTripod() async {
+    func testProfileAlwaysBypassesGateAndStartsAtMountItHigh() async {
         let harness = makeHarness(beginDecision: .notEnoughStorage)
 
         await harness.flow.start(source: .profile)
 
-        XCTAssertEqual(harness.flow.route, .guide(.tripod))
+        XCTAssertEqual(harness.flow.route, .guide(.mountItHigh))
         let beginCallCount = await harness.gate.beginCallCount()
         XCTAssertEqual(beginCallCount, 0)
         XCTAssertNil(harness.flow.output)
@@ -139,25 +150,24 @@ final class RecordingFlowTests: XCTestCase {
 
         await harness.flow.advanceGuide()
 
-        XCTAssertEqual(harness.flow.route, .guide(.height))
+        XCTAssertEqual(harness.flow.route, .guide(.fillTheFrame))
         XCTAssertTrue(harness.flow.isTransitioning)
         XCTAssertTrue(harness.flow.isPageTransitioning)
         let transition = try! XCTUnwrap(harness.flow.guideTransition)
-        XCTAssertEqual(transition.fromPage, .tripod)
-        XCTAssertEqual(transition.toPage, .height)
+        XCTAssertEqual(transition.fromPage, .mountItHigh)
+        XCTAssertEqual(transition.toPage, .fillTheFrame)
         XCTAssertEqual(transition.direction, .forward)
         XCTAssertEqual(transition.duration, RecordingDesign.Motion.guideTransitionDuration)
 
         await harness.flow.start(source: .profile)
         await harness.flow.closeGuide()
-        await harness.flow.skipGuide()
         await harness.flow.advanceGuide()
         await harness.flow.backGuide()
 
-        XCTAssertEqual(harness.flow.route, .guide(.height))
+        XCTAssertEqual(harness.flow.route, .guide(.fillTheFrame))
         XCTAssertNil(harness.flow.output)
-        let markedUserIDs = await harness.marker.markedUserIDs()
-        XCTAssertEqual(markedUserIDs, [])
+        let writes = await harness.marker.writes()
+        XCTAssertEqual(writes, [])
 
         harness.flow.completeGuideTransition(id: transition.id &+ 1)
 
@@ -177,8 +187,8 @@ final class RecordingFlowTests: XCTestCase {
     func testForwardGuideTransitionCrossfadesWithoutMovement() {
         let transition = RecordingGuideTransition(
             id: 1,
-            fromPage: .tripod,
-            toPage: .height,
+            fromPage: .mountItHigh,
+            toPage: .fillTheFrame,
             direction: .forward
         )
 
@@ -206,7 +216,7 @@ final class RecordingFlowTests: XCTestCase {
 
         harness.flow.completeGuideTransition(id: staleTransition.id)
 
-        XCTAssertEqual(harness.flow.route, .guide(.height))
+        XCTAssertEqual(harness.flow.route, .guide(.fillTheFrame))
         XCTAssertEqual(harness.flow.guideTransition?.id, currentTransition.id)
         XCTAssertTrue(harness.flow.isTransitioning)
         XCTAssertTrue(harness.flow.isPageTransitioning)
@@ -218,67 +228,18 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertFalse(harness.flow.isPageTransitioning)
     }
 
-    func testSkipIsAvailableOnlyOnFirstThreePages() async {
-        let harness = makeHarness(beginDecision: .showGuide)
-        await harness.flow.start(source: .home)
-
-        XCTAssertTrue(harness.flow.canSkipGuide)
-        await completeGuideAdvance(harness.flow)
-        XCTAssertTrue(harness.flow.canSkipGuide)
-        await completeGuideAdvance(harness.flow)
-        XCTAssertTrue(harness.flow.canSkipGuide)
-        await completeGuideAdvance(harness.flow)
-        XCTAssertFalse(harness.flow.canSkipGuide)
-
-        await harness.flow.skipGuide()
-
-        XCTAssertEqual(harness.flow.route, .guide(.reminders))
-        let markedUserIDs = await harness.marker.markedUserIDs()
-        XCTAssertEqual(markedUserIDs, [])
-    }
-
-    func testHomeSkipMarksSeenThenCrossfadesToCamera() async {
-        let harness = makeHarness(beginDecision: .showGuide)
-        await harness.flow.start(source: .home)
-
-        await harness.flow.skipGuide()
-
-        let markedUserIDs = await harness.marker.markedUserIDs()
-        XCTAssertEqual(markedUserIDs, ["user-a"])
-        XCTAssertEqual(harness.flow.route, .camera(.initializing))
-        XCTAssertNil(harness.flow.output)
-        let durations = await harness.sleeper.recordedDurations()
-        XCTAssertEqual(Array(durations.suffix(1)), [.milliseconds(200)])
-        XCTAssertEqual(harness.orientation.events, [.preparePortrait, .enterLandscape])
-    }
-
-    func testProfileSkipMarksSeenThenFadesAndReturnsToProfile() async {
-        let harness = makeHarness(beginDecision: .cameraUnavailable)
-        await harness.flow.start(source: .profile)
-
-        await harness.flow.skipGuide()
-
-        let markedUserIDs = await harness.marker.markedUserIDs()
-        XCTAssertEqual(markedUserIDs, ["user-a"])
-        XCTAssertNil(harness.flow.route)
-        XCTAssertEqual(harness.flow.output, .returned(.profile))
-        XCTAssertEqual(harness.orientation.events, [.preparePortrait, .enterLandscape, .leaveForPortrait])
-        let durations = await harness.sleeper.recordedDurations()
-        XCTAssertEqual(Array(durations.suffix(1)), [.milliseconds(200)])
-    }
-
-    func testFinalPageMarksSeenAndUsesSourceSpecificDestination() async {
+    func testFinalPagePersistsExactDraftAndUsesSourceSpecificDestination() async {
         for source in [RecordingSource.home, .profile] {
             let harness = makeHarness(beginDecision: .showGuide)
             await harness.flow.start(source: source)
             await completeGuideAdvance(harness.flow)
             await completeGuideAdvance(harness.flow)
-            await completeGuideAdvance(harness.flow)
+            harness.flow.setSkipNextTime(true)
 
             await harness.flow.advanceGuide()
 
-            let markedUserIDs = await harness.marker.markedUserIDs()
-            XCTAssertEqual(markedUserIDs, ["user-a"], "\(source)")
+            let writes = await harness.marker.writes()
+            XCTAssertEqual(writes, [.init(userID: "user-a", seen: true)], "\(source)")
             switch source {
             case .home:
                 XCTAssertEqual(harness.flow.route, .camera(.initializing))
@@ -288,6 +249,21 @@ final class RecordingFlowTests: XCTestCase {
                 XCTAssertEqual(harness.flow.output, .returned(.profile))
             }
         }
+    }
+
+    func testFinalPagePersistsFalseExactly() async {
+        let harness = makeHarness(beginDecision: .showGuide, persistedGuideState: true)
+        await harness.flow.start(source: .profile)
+        XCTAssertTrue(harness.flow.skipNextTime)
+        await completeGuideAdvance(harness.flow)
+        await completeGuideAdvance(harness.flow)
+        harness.flow.setSkipNextTime(false)
+
+        await harness.flow.advanceGuide()
+
+        let writes = await harness.marker.writes()
+        XCTAssertEqual(writes, [.init(userID: "user-a", seen: false)])
+        XCTAssertEqual(harness.flow.output, .returned(.profile))
     }
 
     func testCloseFromEveryGuidePageReturnsToSourceWithoutMarkingSeen() async {
@@ -303,10 +279,25 @@ final class RecordingFlowTests: XCTestCase {
 
                 XCTAssertNil(harness.flow.route, "\(source) page \(pageIndex)")
                 XCTAssertEqual(harness.flow.output, .returned(source), "\(source) page \(pageIndex)")
-                let markedUserIDs = await harness.marker.markedUserIDs()
-                XCTAssertEqual(markedUserIDs, [], "\(source) page \(pageIndex)")
+                let writes = await harness.marker.writes()
+                XCTAssertEqual(writes, [], "\(source) page \(pageIndex)")
             }
         }
+    }
+
+    func testCloseDiscardsFinalPageDraftWithoutPersistenceWrite() async {
+        let harness = makeHarness(beginDecision: .showGuide, persistedGuideState: false)
+        await harness.flow.start(source: .profile)
+        await completeGuideAdvance(harness.flow)
+        await completeGuideAdvance(harness.flow)
+        harness.flow.setSkipNextTime(true)
+
+        await harness.flow.closeGuide()
+
+        let writes = await harness.marker.writes()
+        XCTAssertEqual(writes, [])
+        XCTAssertFalse(harness.flow.skipNextTime)
+        XCTAssertEqual(harness.flow.output, .returned(.profile))
     }
 
     func testCurrentPageSurvivesSceneActiveEventsWithoutPersistenceWrites() async {
@@ -317,11 +308,11 @@ final class RecordingFlowTests: XCTestCase {
 
         await harness.flow.resumeAfterSettings()
 
-        XCTAssertEqual(harness.flow.route, .guide(.zoom))
+        XCTAssertEqual(harness.flow.route, .guide(.betterResults))
         let resumeCallCount = await harness.gate.resumeCallCount()
-        let markedUserIDs = await harness.marker.markedUserIDs()
+        let writes = await harness.marker.writes()
         XCTAssertEqual(resumeCallCount, 0)
-        XCTAssertEqual(markedUserIDs, [])
+        XCTAssertEqual(writes, [])
     }
 
     func testPermissionAlertUsesGateModelAndCancelReturnsHomeInPortrait() async {
@@ -368,7 +359,7 @@ final class RecordingFlowTests: XCTestCase {
 
         let resumeCallCount = await harness.gate.resumeCallCount()
         XCTAssertEqual(resumeCallCount, 1)
-        XCTAssertEqual(harness.flow.route, .guide(.tripod))
+        XCTAssertEqual(harness.flow.route, .guide(.mountItHigh))
         XCTAssertEqual(harness.orientation.events, [.preparePortrait, .enterLandscape])
     }
 
@@ -676,7 +667,7 @@ final class RecordingFlowTests: XCTestCase {
         await harness.gate.releasePermissionResponse()
 
         await fulfillment(of: [resumeFinished], timeout: 1)
-        XCTAssertEqual(harness.flow.route, .guide(.tripod))
+        XCTAssertEqual(harness.flow.route, .guide(.mountItHigh))
         let resumeCallCount = await harness.gate.resumeCallCount()
         XCTAssertEqual(resumeCallCount, 1)
         XCTAssertFalse(owner.hasCurrentAction)
@@ -722,7 +713,7 @@ final class RecordingFlowTests: XCTestCase {
 
     func testInjectedGuideAndCameraRoutesHostOnSimulatorWithoutHardware() async {
         for (decision, expectedRoute) in [
-            (RecordingEntryDecision.showGuide, RecordingRoute.guide(.tripod)),
+            (RecordingEntryDecision.showGuide, RecordingRoute.guide(.mountItHigh)),
             (.enterCamera, .camera(.initializing))
         ] {
             let harness = makeHarness(beginDecision: decision)
@@ -746,7 +737,7 @@ final class RecordingFlowTests: XCTestCase {
         }
     }
 
-    func testHostedRouteShellHasNoScrollContainerAndBackAtTripodIsNoOp() async {
+    func testHostedRouteShellHasNoScrollContainerAndBackOnFirstPageIsNoOp() async {
         let harness = makeHarness(beginDecision: .showGuide)
         await harness.flow.start(source: .home)
         let host = UIHostingController(
@@ -761,7 +752,7 @@ final class RecordingFlowTests: XCTestCase {
 
         await harness.flow.backGuide()
 
-        XCTAssertEqual(harness.flow.route, .guide(.tripod))
+        XCTAssertEqual(harness.flow.route, .guide(.mountItHigh))
         XCTAssertFalse(host.view.recursiveSubviews.contains { $0 is UIScrollView })
         XCTAssertEqual(host.traitCollection.userInterfaceStyle, .dark)
         window.isHidden = true
@@ -775,13 +766,14 @@ final class RecordingFlowTests: XCTestCase {
 
     private func makeHarness(
         beginDecision: RecordingEntryDecision?,
-        resumeDecision: RecordingEntryDecision? = nil
+        resumeDecision: RecordingEntryDecision? = nil,
+        persistedGuideState: Bool = false
     ) -> RecordingFlowHarness {
         let gate = RecordingFlowGateProbe(
             beginDecision: beginDecision,
             resumeDecision: resumeDecision
         )
-        let marker = RecordingGuideMarkerProbe()
+        let marker = RecordingGuideMarkerProbe(hasSeenGuide: persistedGuideState)
         let orientation = RecordingOrientationProbe()
         let sleeper = RecordingFlowSleeperProbe()
         let flow = RecordingFlow(
@@ -1066,13 +1058,31 @@ private actor RecordingFlowGateProbe: RecordingEntryGating {
 }
 
 private actor RecordingGuideMarkerProbe: RecordingGuideMarking {
-    private var userIDs: [String] = []
-
-    func markSeen(userID: String) async {
-        userIDs.append(userID)
+    struct Write: Equatable {
+        let userID: String
+        let seen: Bool
     }
 
-    func markedUserIDs() -> [String] { userIDs }
+    private let initialState: Bool
+    private var recordedWrites: [Write] = []
+
+    init(hasSeenGuide: Bool = false) {
+        initialState = hasSeenGuide
+    }
+
+    func hasSeenGuide(userID: String) async -> Bool {
+        initialState
+    }
+
+    func setSeen(_ seen: Bool, userID: String) async {
+        recordedWrites.append(Write(userID: userID, seen: seen))
+    }
+
+    func markedUserIDs() -> [String] {
+        recordedWrites.compactMap { $0.seen ? $0.userID : nil }
+    }
+
+    func writes() -> [Write] { recordedWrites }
 }
 
 @MainActor

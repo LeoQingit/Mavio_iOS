@@ -1,75 +1,12 @@
 import SwiftUI
 
-struct RecordingGuideChromeState: Equatable, Sendable {
-    let backOpacity: Double
-    let skipOpacity: Double
-    let nextOpacity: Double
-    let finalActionOpacity: Double
-
-    init(page: RecordingGuidePage) {
-        switch page {
-        case .tripod:
-            self.init(backOpacity: 0, skipOpacity: 1, nextOpacity: 1, finalActionOpacity: 0)
-        case .height, .zoom:
-            self.init(backOpacity: 1, skipOpacity: 1, nextOpacity: 1, finalActionOpacity: 0)
-        case .reminders:
-            self.init(backOpacity: 1, skipOpacity: 0, nextOpacity: 0, finalActionOpacity: 1)
-        }
-    }
-
-    init(
-        backOpacity: Double,
-        skipOpacity: Double,
-        nextOpacity: Double,
-        finalActionOpacity: Double
-    ) {
-        self.backOpacity = backOpacity
-        self.skipOpacity = skipOpacity
-        self.nextOpacity = nextOpacity
-        self.finalActionOpacity = finalActionOpacity
-    }
-}
-
-struct RecordingGuideTransitionPresentation: Equatable, Sendable {
-    let contentOpacities: RecordingGuideTransitionOpacities
-    let outgoingContentOffset: CGSize
-    let incomingContentOffset: CGSize
-    let chrome: RecordingGuideChromeState
-    let controlsEnabled: Bool
-}
-
-extension RecordingGuideTransition {
-    func presentation(at progress: Double) -> RecordingGuideTransitionPresentation {
-        let progress = min(max(progress, 0), 1)
-        let source = RecordingGuideChromeState(page: fromPage)
-        let destination = RecordingGuideChromeState(page: toPage)
-
-        func opacity(_ keyPath: KeyPath<RecordingGuideChromeState, Double>) -> Double {
-            let start = source[keyPath: keyPath]
-            return start + (destination[keyPath: keyPath] - start) * progress
-        }
-
-        return RecordingGuideTransitionPresentation(
-            contentOpacities: opacities(at: progress),
-            outgoingContentOffset: .zero,
-            incomingContentOffset: .zero,
-            chrome: RecordingGuideChromeState(
-                backOpacity: opacity(\.backOpacity),
-                skipOpacity: opacity(\.skipOpacity),
-                nextOpacity: opacity(\.nextOpacity),
-                finalActionOpacity: opacity(\.finalActionOpacity)
-            ),
-            controlsEnabled: false
-        )
-    }
-}
-
 enum RecordingGuideAccessibilityIdentifier {
     static let close = "recording-guide-close"
     static let back = "recording-guide-back"
     static let next = "recording-guide-next"
     static let finalAction = "recording-guide-final-action"
     static let skip = "recording-guide-skip"
+    static let indicator = "recording-guide-indicator"
 
     static func content(for page: RecordingGuidePage) -> String {
         "recording-guide-content-\(page)"
@@ -79,10 +16,29 @@ enum RecordingGuideAccessibilityIdentifier {
 struct RecordingGuideView: View {
     let page: RecordingGuidePage
     let isTransitioning: Bool
+    let skipNextTime: Bool
+    let finalActionTitle: String
+    let onSkipNextTime: (Bool) -> Void
     let onAction: (RecordingFlowViewAction) -> Void
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.recordingGuideViewportOverride) private var viewportOverride
+
+    init(
+        page: RecordingGuidePage,
+        isTransitioning: Bool,
+        skipNextTime: Bool = false,
+        finalActionTitle: String = "Start",
+        onSkipNextTime: @escaping (Bool) -> Void = { _ in },
+        onAction: @escaping (RecordingFlowViewAction) -> Void
+    ) {
+        self.page = page
+        self.isTransitioning = isTransitioning
+        self.skipNextTime = skipNextTime
+        self.finalActionTitle = finalActionTitle
+        self.onSkipNextTime = onSkipNextTime
+        self.onAction = onAction
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -97,203 +53,341 @@ struct RecordingGuideView: View {
                 displayScale: displayScale
             )
 
-            guide(in: viewport)
-                .frame(width: viewport.size.width, height: viewport.size.height)
+            ZStack(alignment: .topLeading) {
+                Color.recordingGuide(hex: RecordingGuideLayout.designBackgroundHex)
+                RecordingGuidePageLayer(
+                    page: page,
+                    viewport: viewport,
+                    controlsEnabled: !isTransitioning,
+                    skipNextTime: skipNextTime,
+                    finalActionTitle: finalActionTitle,
+                    onSkipNextTime: onSkipNextTime,
+                    onAction: onAction
+                )
+                RecordingGuideFixedChrome(
+                    fromPage: page,
+                    toPage: page,
+                    progress: 0,
+                    viewport: viewport,
+                    controlsEnabled: !isTransitioning,
+                    onClose: { onAction(.closeGuide) }
+                )
+            }
+            .frame(width: viewport.size.width, height: viewport.size.height)
+            .clipped()
         }
-        .background(Color.recordingGuide(hex: RecordingGuideLayout.backgroundHex).ignoresSafeArea())
+        .background(
+            Color.recordingGuide(hex: RecordingGuideLayout.designBackgroundHex)
+                .ignoresSafeArea()
+        )
         .ignoresSafeArea()
         .dynamicTypeSize(.medium)
         .preferredColorScheme(.dark)
     }
-
-    private func guide(in viewport: RecordingGuideViewport) -> some View {
-        ZStack(alignment: .topLeading) {
-            Color.recordingGuide(hex: RecordingGuideLayout.backgroundHex)
-
-            RecordingGuideContent(page: page, viewport: viewport)
-            RecordingGuideChrome(
-                page: page,
-                state: RecordingGuideChromeState(page: page),
-                viewport: viewport,
-                controlsEnabled: !isTransitioning,
-                onAction: onAction
-            )
-        }
-        .frame(width: viewport.size.width, height: viewport.size.height)
-        .clipped()
-    }
 }
 
-struct RecordingGuideContent: View {
+struct RecordingGuidePageLayer: View {
     let page: RecordingGuidePage
     let viewport: RecordingGuideViewport
+    let controlsEnabled: Bool
+    let skipNextTime: Bool
+    let finalActionTitle: String
+    let onSkipNextTime: (Bool) -> Void
+    let onAction: (RecordingFlowViewAction) -> Void
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             RecordingGuidePageContent(page: page, viewport: viewport)
             title
+            RecordingGuideBottomActions(
+                page: page,
+                viewport: viewport,
+                controlsEnabled: controlsEnabled,
+                skipNextTime: skipNextTime,
+                finalActionTitle: finalActionTitle,
+                onSkipNextTime: onSkipNextTime,
+                onAction: onAction
+            )
         }
         .frame(width: viewport.size.width, height: viewport.size.height)
+        .allowsHitTesting(controlsEnabled)
         .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.content(for: page))
     }
 
     private var title: some View {
-        Text(page.title)
+        Text(page.design.title)
             .font(RecordingGuideTypography.font(
-                size: RecordingGuideLayout.titleFontSize,
-                weight: RecordingGuideLayout.titleFontWeight
+                size: RecordingGuideLayout.designTitleFontSize,
+                weight: .semibold
             ))
             .foregroundStyle(.white)
             .lineLimit(1)
             .multilineTextAlignment(.center)
-            .recordingGuideFrame(RecordingGuideLayout.titleFrame(in: viewport))
+            .recordingGuideFrame(RecordingGuideLayout.designTitleFrame(in: viewport))
     }
 }
 
-struct RecordingGuideChrome: View {
-    let page: RecordingGuidePage
-    let state: RecordingGuideChromeState
+struct RecordingGuideFixedChrome: View {
+    let fromPage: RecordingGuidePage
+    let toPage: RecordingGuidePage
+    let progress: Double
     let viewport: RecordingGuideViewport
     let controlsEnabled: Bool
-    let onAction: (RecordingFlowViewAction) -> Void
+    let onClose: () -> Void
 
     var body: some View {
         ZStack(alignment: .topLeading) {
+            RecordingGuideIndicator(
+                fromPage: fromPage,
+                toPage: toPage,
+                progress: progress,
+                viewport: viewport
+            )
             closeButton
-            backButton
-                .opacity(state.backOpacity)
-                .accessibilityHidden(state.backOpacity == 0)
-                .allowsHitTesting(state.backOpacity > 0)
-            skipButton
-                .opacity(state.skipOpacity)
-                .accessibilityHidden(state.skipOpacity == 0)
-                .allowsHitTesting(state.skipOpacity > 0)
-            nextButton
-                .opacity(state.nextOpacity)
-                .accessibilityHidden(state.nextOpacity == 0)
-                .allowsHitTesting(state.nextOpacity > 0)
-            finalActionButton
-                .opacity(state.finalActionOpacity)
-                .accessibilityHidden(state.finalActionOpacity == 0)
-                .allowsHitTesting(state.finalActionOpacity > 0)
         }
         .frame(width: viewport.size.width, height: viewport.size.height)
-        .disabled(!controlsEnabled)
-        .allowsHitTesting(controlsEnabled)
     }
 
     private var closeButton: some View {
-        let frame = RecordingGuideLayout.closeControlFrame(in: viewport)
-        return Button {
-            onAction(.closeGuide)
-        } label: {
-            Image(MavioUI.Assets.recordingGuideClose)
+        let frame = RecordingGuideLayout.closeHitFrame(in: viewport)
+        return Button(action: onClose) {
+            Image(MavioUI.Assets.recordingGuideCloseIcon)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(
-                    width: RecordingGuideLayout.closeIconSize,
-                    height: RecordingGuideLayout.closeIconSize
+                    width: RecordingGuideLayout.closeVisualSize,
+                    height: RecordingGuideLayout.closeVisualSize
                 )
+                .frame(width: frame.width, height: frame.height)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(RecordingGuideCircleButtonStyle(
-            diameter: RecordingGuideLayout.closeControlSize,
-            backgroundHex: RecordingGuideLayout.closeBackgroundHex
-        ))
+        .buttonStyle(RecordingGuidePressedOpacityButtonStyle())
+        .disabled(!controlsEnabled)
         .position(x: frame.midX, y: frame.midY)
+        .accessibilityLabel("Close")
         .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.close)
-    }
-
-    private var skipButton: some View {
-        let frame = RecordingGuideLayout.skipHitFrame(in: viewport)
-        return Button("Skip") {
-            onAction(.skipGuide)
-        }
-        .font(RecordingGuideTypography.font(
-            size: RecordingGuideLayout.skipFontSize,
-            weight: RecordingGuideLayout.skipFontWeight
-        ))
-        .buttonStyle(RecordingGuideSkipButtonStyle())
-        .position(x: frame.midX, y: frame.midY)
-        .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.skip)
-    }
-
-    private var backButton: some View {
-        let frame = RecordingGuideLayout.backControlFrame(in: viewport)
-        return Button {
-            onAction(.backGuide)
-        } label: {
-            Image(MavioUI.Assets.iconNavBackNavigation)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(
-                    width: RecordingGuideLayout.backIconSize,
-                    height: RecordingGuideLayout.backIconSize
-                )
-        }
-        .buttonStyle(RecordingGuideCircleButtonStyle(
-            diameter: RecordingGuideLayout.navigationControlDiameter,
-            backgroundHex: RecordingGuideLayout.navigationBackgroundHex
-        ))
-        .position(x: frame.midX, y: frame.midY)
-        .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.back)
-    }
-
-    private var nextButton: some View {
-        let controls = RecordingGuidePage.height.controls
-        let frame = RecordingGuideLayout.primaryControlFrame(for: .height, in: viewport)
-        return Button {
-            onAction(.advanceGuide)
-        } label: {
-            Image(controls.primaryAssetName)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: controls.primaryIconSize, height: controls.primaryIconSize)
-        }
-        .buttonStyle(RecordingGuideCircleButtonStyle(
-            diameter: controls.primaryDiameter,
-            backgroundHex: RecordingGuideLayout.navigationBackgroundHex
-        ))
-        .position(x: frame.midX, y: frame.midY)
-        .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.next)
-    }
-
-    private var finalActionButton: some View {
-        let controls = RecordingGuidePage.reminders.controls
-        let frame = RecordingGuideLayout.primaryControlFrame(for: .reminders, in: viewport)
-        return Button {
-            onAction(.advanceGuide)
-        } label: {
-            Image(controls.primaryAssetName)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: controls.primaryIconSize, height: controls.primaryIconSize)
-        }
-        .buttonStyle(RecordingGuideCircleButtonStyle(
-            diameter: controls.primaryDiameter,
-            backgroundHex: RecordingGuideLayout.navigationBackgroundHex
-        ))
-        .position(x: frame.midX, y: frame.midY)
-        .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.finalAction)
     }
 }
 
-private struct RecordingGuideCircleButtonStyle: ButtonStyle {
-    let diameter: CGFloat
+struct RecordingGuideIndicator: View {
+    let fromPage: RecordingGuidePage
+    let toPage: RecordingGuidePage
+    let progress: Double
+    let viewport: RecordingGuideViewport
+
+    var body: some View {
+        let progress = min(max(progress, 0), 1)
+        let fromFrames = RecordingGuideLayout.indicatorSegmentFrames(
+            activeIndex: fromPage.rawValue,
+            in: viewport
+        )
+        let toFrames = RecordingGuideLayout.indicatorSegmentFrames(
+            activeIndex: toPage.rawValue,
+            in: viewport
+        )
+
+        ZStack(alignment: .topLeading) {
+            ForEach(0..<3, id: \.self) { index in
+                RoundedRectangle(cornerRadius: RecordingGuideLayout.indicatorCornerRadius)
+                    .fill(indicatorColor(for: index, progress: progress))
+                    .recordingGuideFrame(
+                        interpolatedFrame(
+                            from: fromFrames[index],
+                            to: toFrames[index],
+                            progress: progress
+                        )
+                    )
+            }
+        }
+        .frame(width: viewport.size.width, height: viewport.size.height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Page \(toPage.rawValue + 1) of \(RecordingGuidePage.allCases.count)")
+        .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.indicator)
+    }
+
+    private func indicatorColor(for index: Int, progress: Double) -> Color {
+        let fromActive = index == fromPage.rawValue ? 1.0 : 0
+        let toActive = index == toPage.rawValue ? 1.0 : 0
+        let active = fromActive + ((toActive - fromActive) * progress)
+        let inactiveRed = Double((RecordingGuideLayout.secondaryHex >> 16) & 0xFF)
+        let inactiveGreen = Double((RecordingGuideLayout.secondaryHex >> 8) & 0xFF)
+        let inactiveBlue = Double(RecordingGuideLayout.secondaryHex & 0xFF)
+
+        return Color(
+            red: (inactiveRed + ((255 - inactiveRed) * active)) / 255,
+            green: (inactiveGreen + ((255 - inactiveGreen) * active)) / 255,
+            blue: (inactiveBlue + ((255 - inactiveBlue) * active)) / 255
+        )
+    }
+
+    private func interpolatedFrame(from: CGRect, to: CGRect, progress: Double) -> CGRect {
+        CGRect(
+            x: from.minX + ((to.minX - from.minX) * progress),
+            y: from.minY + ((to.minY - from.minY) * progress),
+            width: from.width + ((to.width - from.width) * progress),
+            height: from.height + ((to.height - from.height) * progress)
+        )
+    }
+}
+
+private struct RecordingGuideBottomActions: View {
+    let page: RecordingGuidePage
+    let viewport: RecordingGuideViewport
+    let controlsEnabled: Bool
+    let skipNextTime: Bool
+    let finalActionTitle: String
+    let onSkipNextTime: (Bool) -> Void
+    let onAction: (RecordingFlowViewAction) -> Void
+
+    var body: some View {
+        let frames = RecordingGuideLayout.bottomButtonFrames(for: page, in: viewport)
+
+        ZStack(alignment: .topLeading) {
+            backButton(frame: frames.back)
+            primaryButton(frame: frames.primary)
+
+            if page == .betterResults {
+                skipButton
+            }
+        }
+        .frame(width: viewport.size.width, height: viewport.size.height)
+    }
+
+    private func backButton(frame: CGRect) -> some View {
+        let enabled = page != .mountItHigh
+        return Button {
+            onAction(.backGuide)
+        } label: {
+            Image(
+                enabled
+                    ? MavioUI.Assets.recordingGuideBackActiveIcon
+                    : MavioUI.Assets.recordingGuideBackDisabledIcon
+            )
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(width: 24, height: 24)
+        }
+        .buttonStyle(RecordingGuidePillButtonStyle(
+            size: frame.size,
+            backgroundHex: enabled
+                ? RecordingGuideLayout.accentHex
+                : RecordingGuideLayout.disabledBackHex,
+            borderOpacity: enabled ? 0 : RecordingGuideLayout.disabledBackBorderOpacity
+        ))
+        .disabled(!enabled || !controlsEnabled)
+        .position(x: frame.midX, y: frame.midY)
+        .accessibilityLabel("Back")
+        .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.back)
+    }
+
+    @ViewBuilder
+    private func primaryButton(frame: CGRect) -> some View {
+        if page == .betterResults {
+            Button {
+                onAction(.advanceGuide)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(MavioUI.Assets.recordingGuideStartIcon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 18, height: 18)
+
+                    Text(finalActionTitle)
+                        .font(RecordingGuideTypography.font(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                        .frame(height: 20)
+                }
+                .foregroundStyle(Color.recordingGuide(hex: RecordingGuideLayout.activeContentHex))
+            }
+            .buttonStyle(RecordingGuidePillButtonStyle(
+                size: frame.size,
+                backgroundHex: RecordingGuideLayout.accentHex
+            ))
+            .disabled(!controlsEnabled)
+            .position(x: frame.midX, y: frame.midY)
+            .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.finalAction)
+        } else {
+            Button {
+                onAction(.advanceGuide)
+            } label: {
+                Image(MavioUI.Assets.recordingGuideNextActiveIcon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(RecordingGuidePillButtonStyle(
+                size: frame.size,
+                backgroundHex: RecordingGuideLayout.accentHex
+            ))
+            .disabled(!controlsEnabled)
+            .position(x: frame.midX, y: frame.midY)
+            .accessibilityLabel("Next")
+            .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.next)
+        }
+    }
+
+    private var skipButton: some View {
+        let frame = RecordingGuideLayout.skipFrame(in: viewport)
+        return Button {
+            onSkipNextTime(!skipNextTime)
+        } label: {
+            HStack(spacing: RecordingGuideLayout.skipTextGap) {
+                if skipNextTime {
+                    Image(MavioUI.Assets.recordingGuideCheckboxChecked)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(
+                            width: RecordingGuideLayout.skipCheckboxSize,
+                            height: RecordingGuideLayout.skipCheckboxSize
+                        )
+                } else {
+                    RoundedRectangle(
+                        cornerRadius: RecordingGuideLayout.skipCheckboxCornerRadius
+                    )
+                    .strokeBorder(
+                        Color.recordingGuide(hex: RecordingGuideLayout.secondaryHex),
+                        lineWidth: 1
+                    )
+                    .frame(
+                        width: RecordingGuideLayout.skipCheckboxSize,
+                        height: RecordingGuideLayout.skipCheckboxSize
+                    )
+                }
+
+                Text("Skip next time")
+                    .font(RecordingGuideTypography.font(size: 14, weight: .regular))
+                    .foregroundStyle(Color.recordingGuide(hex: RecordingGuideLayout.secondaryHex))
+                    .lineLimit(1)
+                    .frame(height: 16)
+            }
+            .frame(width: frame.width, height: frame.height, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RecordingGuidePressedOpacityButtonStyle())
+        .disabled(!controlsEnabled)
+        .position(x: frame.midX, y: frame.midY)
+        .accessibilityLabel("Skip next time")
+        .accessibilityValue(skipNextTime ? "Selected" : "Not selected")
+        .accessibilityIdentifier(RecordingGuideAccessibilityIdentifier.skip)
+    }
+}
+
+private struct RecordingGuidePillButtonStyle: ButtonStyle {
+    let size: CGSize
     let backgroundHex: UInt32
+    var borderOpacity = 0.0
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .frame(width: diameter, height: diameter)
-            .background(
-                Color.recordingGuide(
-                    hex: backgroundHex,
-                    opacity: configuration.isPressed
-                        ? RecordingGuideLayout.controlPressedBackgroundOpacity
-                        : RecordingGuideLayout.controlBackgroundOpacity
-                )
-            )
-            .clipShape(Circle())
-            .contentShape(Circle())
+            .frame(width: size.width, height: size.height)
+            .background(Color.recordingGuide(hex: backgroundHex))
+            .overlay {
+                RoundedRectangle(cornerRadius: RecordingGuideLayout.bottomButtonCornerRadius)
+                    .strokeBorder(.white.opacity(borderOpacity), lineWidth: borderOpacity > 0 ? 1 : 0)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: RecordingGuideLayout.bottomButtonCornerRadius))
+            .contentShape(RoundedRectangle(cornerRadius: RecordingGuideLayout.bottomButtonCornerRadius))
+            .opacity(configuration.isPressed ? 0.8 : 1)
             .animation(
                 .easeInOut(duration: RecordingGuideLayout.pressDuration),
                 value: configuration.isPressed
@@ -301,23 +395,10 @@ private struct RecordingGuideCircleButtonStyle: ButtonStyle {
     }
 }
 
-private struct RecordingGuideSkipButtonStyle: ButtonStyle {
+private struct RecordingGuidePressedOpacityButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(
-                .white.opacity(
-                    configuration.isPressed
-                        ? RecordingGuideLayout.skipPressedOpacity
-                        : RecordingGuideLayout.skipOpacity
-                )
-            )
-            .lineLimit(1)
-            .frame(
-                width: RecordingGuideLayout.skipHitSize,
-                height: RecordingGuideLayout.skipHitSize,
-                alignment: .trailing
-            )
-            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.8 : 1)
             .animation(
                 .easeInOut(duration: RecordingGuideLayout.pressDuration),
                 value: configuration.isPressed

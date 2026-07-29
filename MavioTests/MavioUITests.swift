@@ -636,13 +636,6 @@ final class MavioUITests: XCTestCase {
             (
                 "Mavio/Features/Clips/ClipsView.swift",
                 [".frame(width: ClipsMetrics.backIconSize, height: ClipsMetrics.backIconSize)"]
-            ),
-            (
-                "Mavio/Features/Recording/RecordingGuideView.swift",
-                [
-                    "width: RecordingGuideLayout.backIconSize",
-                    "height: RecordingGuideLayout.backIconSize"
-                ]
             )
         ]
 
@@ -2307,6 +2300,19 @@ final class MavioUITests: XCTestCase {
             XCTAssertNotNil(controller.view)
             XCTAssertFalse(containsScrollView(controller.view))
         }
+
+        let profileFinalPage = UIHostingController(
+            rootView: RecordingGuideView(
+                page: .betterResults,
+                isTransitioning: false,
+                skipNextTime: true,
+                finalActionTitle: "Done",
+                onAction: { _ in }
+            )
+        )
+        profileFinalPage.loadViewIfNeeded()
+        XCTAssertNotNil(profileFinalPage.view)
+        XCTAssertFalse(containsScrollView(profileFinalPage.view))
     }
 
     private func containsScrollView(_ view: UIView) -> Bool {

@@ -21,6 +21,14 @@ actor RecordingGuideStore: RecordingGuideStateReading {
         defaults.removeObject(forKey: key(for: userID))
     }
 
+    func setSeen(_ seen: Bool, userID: String) {
+        if seen {
+            markSeen(userID: userID)
+        } else {
+            clear(userID: userID)
+        }
+    }
+
     private func key(for userID: String) -> String {
         Self.keyPrefix + userID
     }

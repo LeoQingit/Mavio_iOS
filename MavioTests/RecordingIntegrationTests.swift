@@ -110,7 +110,7 @@ final class RecordingIntegrationTests: XCTestCase {
         await harness.flow.start(source: .home)
         await harness.integration.synchronizeCameraRoute()
 
-        XCTAssertEqual(harness.flow.route, .guide(.tripod))
+        XCTAssertEqual(harness.flow.route, .guide(.mountItHigh))
         XCTAssertEqual(harness.cameraFactory.invocationCount, 0)
         XCTAssertEqual(harness.analysis.reservationCount, 0)
     }
@@ -604,7 +604,7 @@ final class RecordingIntegrationTests: XCTestCase {
         )
         await profile.flow.start(source: .profile)
         await profile.integration.synchronizeCameraRoute()
-        XCTAssertEqual(profile.flow.route, .guide(.tripod))
+        XCTAssertEqual(profile.flow.route, .guide(.mountItHigh))
         XCTAssertEqual(profile.cameraFactory.invocationCount, 0)
     }
 
@@ -615,7 +615,18 @@ final class RecordingIntegrationTests: XCTestCase {
         )
 
         await harness.flow.start(source: .profile)
-        await harness.flow.skipGuide()
+
+        for expectedPage in [RecordingGuidePage.fillTheFrame, .betterResults] {
+            await harness.flow.advanceGuide()
+            guard let transition = harness.flow.guideTransition else {
+                XCTFail("Expected transition to \(expectedPage)")
+                return
+            }
+            XCTAssertEqual(transition.toPage, expectedPage)
+            harness.flow.completeGuideTransition(id: transition.id)
+        }
+
+        await harness.flow.advanceGuide()
         await harness.integration.synchronizeCameraRoute()
 
         XCTAssertEqual(harness.flow.output, .returned(.profile))
@@ -855,7 +866,7 @@ final class RecordingIntegrationTests: XCTestCase {
 
         harness.integration.present(.recordingStoppedLowStorage)
         await toastSleeper.waitUntilScheduled()
-        harness.integration.recordingRouteChanged(.guide(.tripod))
+        harness.integration.recordingRouteChanged(.guide(.mountItHigh))
         XCTAssertNil(harness.integration.presentedToast)
     }
 
@@ -1202,7 +1213,8 @@ private final class RecordingIntegrationEntryGate: RecordingEntryGating {
 }
 
 private struct RecordingIntegrationGuideMarker: RecordingGuideMarking {
-    func markSeen(userID: String) async { _ = userID }
+    func hasSeenGuide(userID: String) async -> Bool { false }
+    func setSeen(_ seen: Bool, userID: String) async {}
 }
 
 private struct RecordingIntegrationSleeper: RecordingFlowSleeping {

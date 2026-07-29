@@ -7,10 +7,9 @@ enum RecordingSource: Equatable, Sendable {
 }
 
 enum RecordingGuidePage: Int, CaseIterable, Equatable, Sendable {
-    case tripod
-    case height
-    case zoom
-    case reminders
+    case mountItHigh
+    case fillTheFrame
+    case betterResults
 }
 
 enum RecordingGuideTransitionDirection: Equatable, Sendable {
@@ -116,7 +115,8 @@ extension RecordingEntryGating {
 }
 
 protocol RecordingGuideMarking: Sendable {
-    func markSeen(userID: String) async
+    func hasSeenGuide(userID: String) async -> Bool
+    func setSeen(_ seen: Bool, userID: String) async
 }
 
 protocol RecordingFlowSleeping: Sendable {
@@ -165,10 +165,15 @@ final class RecordingFlow {
     private(set) var guideTransition: RecordingGuideTransition?
     private(set) var cameraConfiguration: RecordingConfiguration?
     private(set) var cameraReadyAttempt: RecordingCameraReadyAttempt?
+    private(set) var skipNextTime = false
 
     var cameraAttemptID: UInt? {
         guard case .camera = route else { return nil }
         return attemptGeneration
+    }
+
+    var guideFinalActionTitle: String {
+        source == .profile ? "Done" : "Start"
     }
 
     var attemptVersion: UInt { attemptGeneration }
@@ -185,11 +190,6 @@ final class RecordingFlow {
         case .checking, .permissionAlert, .openingSettings, .awaitingSettings, nil:
             false
         }
-    }
-
-    var canSkipGuide: Bool {
-        guard case let .guide(page) = route else { return false }
-        return page != .reminders
     }
 
     var lockedLandscape: RecordingLandscapeOrientation {
@@ -300,9 +300,11 @@ final class RecordingFlow {
             return
         }
         activeUserID = userID
+        skipNextTime = await guideMarker.hasSeenGuide(userID: userID)
+        guard await continueCurrentAttempt(generation, source: source) else { return }
 
         if source == .profile {
-            await enterFullscreen(.guide(.tripod), generation: generation, source: source)
+            await enterFullscreen(.guide(.mountItHigh), generation: generation, source: source)
             return
         }
 
@@ -366,14 +368,9 @@ final class RecordingFlow {
         await exitToSource(generation: generation, source: source)
     }
 
-    func skipGuide() async {
-        guard canSkipGuide, !isTransitioning, let source else { return }
-        let generation = attemptGeneration
-        isTransitioning = true
-        guard await markGuideSeen(generation: generation, source: source) else { return }
-        await completeGuide(generation: generation, source: source)
-        guard isCurrent(generation) else { return }
-        isTransitioning = false
+    func setSkipNextTime(_ selected: Bool) {
+        guard route == .guide(.betterResults), !isTransitioning else { return }
+        skipNextTime = selected
     }
 
     func advanceGuide() async {
@@ -381,8 +378,10 @@ final class RecordingFlow {
         let generation = attemptGeneration
         isTransitioning = true
 
-        if page == .reminders {
-            guard await markGuideSeen(generation: generation, source: source) else { return }
+        if page == .betterResults {
+            guard await persistGuidePreference(generation: generation, source: source) else {
+                return
+            }
             await completeGuide(generation: generation, source: source)
         } else if let nextPage = RecordingGuidePage(rawValue: page.rawValue + 1) {
             guard transitionGuide(
@@ -400,7 +399,7 @@ final class RecordingFlow {
 
     func backGuide() async {
         guard case let .guide(page) = route,
-              page != .tripod,
+              page != .mountItHigh,
               !isTransitioning,
               source != nil,
               let previousPage = RecordingGuidePage(rawValue: page.rawValue - 1) else {
@@ -484,7 +483,7 @@ final class RecordingFlow {
             cameraConfiguration = await activeGate?.selectedConfiguration()
             guard await continueCurrentAttempt(generation, source: source) else { return }
             activeGate = nil
-            await enterFullscreen(.guide(.tripod), generation: generation, source: source)
+            await enterFullscreen(.guide(.mountItHigh), generation: generation, source: source)
         case .enterCamera:
             cameraConfiguration = await activeGate?.selectedConfiguration()
             guard await continueCurrentAttempt(generation, source: source) else { return }
@@ -585,9 +584,12 @@ final class RecordingFlow {
         completeAttempt()
     }
 
-    private func markGuideSeen(generation: UInt, source: RecordingSource) async -> Bool {
+    private func persistGuidePreference(
+        generation: UInt,
+        source: RecordingSource
+    ) async -> Bool {
         guard isCurrent(generation), let activeUserID else { return false }
-        await guideMarker.markSeen(userID: activeUserID)
+        await guideMarker.setSeen(skipNextTime, userID: activeUserID)
         return await continueCurrentAttempt(generation, source: source)
     }
 
@@ -671,6 +673,7 @@ final class RecordingFlow {
         isPageTransitioning = false
         isContentVisible = false
         isTransitioning = false
+        skipNextTime = false
     }
 }
 

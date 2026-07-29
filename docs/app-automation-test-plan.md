@@ -39,9 +39,9 @@
 
 | 测试集合 | 类型与执行边界 | 已发现测试 | 当前自动 CI 边界 |
 | --- | --- | ---: | --- |
-| `MavioTests` | Xcode unit-test Target；包括 App 单元/集成测试及需要真实后端配置的 XCTest suite | 1,364 | `app-unit.yml` 通过 canonical runner 全量运行；network workflow 仍保留 213 项网络专项边界 |
+| `MavioTests` | Xcode unit-test Target；包括 App 单元/集成测试及需要真实后端配置的 XCTest suite | 1,397 | `app-unit.yml` 通过 canonical runner 全量运行；network workflow 仍保留 213 项网络专项边界 |
 | `MavioInteractionUITests` | Xcode UI-testing Target；通过 `XCUIApplication` 启动 App 并执行真实黑盒旅程/手势 | 11 | `app-ui-smoke.yml` 通过 canonical runner 在一次性 Simulator 上全量运行该 Target |
-| `MavioNetworkTests` | Swift Package 单元/契约测试 | 673 | `app-unit.yml` 和 `network-unit.yml` 均通过各自 canonical runner 全量运行 |
+| `MavioNetworkTests` | Swift Package 单元/契约测试 | 674 | `app-unit.yml` 和 `network-unit.yml` 均通过各自 canonical runner 全量运行 |
 | `MavioTennisAnalysis` 三个测试 Target | Swift Package 分析、音频、剪辑测试 | 29 | `app-unit.yml` 通过 canonical runner 全量运行 |
 | `MavioBackendSmokeTests` | Swift Package smoke 工具单元测试 | 27 | `app-unit.yml` 和 `network-unit.yml` 均通过各自 canonical runner 全量运行 |
 
@@ -122,7 +122,7 @@ ruby -rjson -e '
 ' "$inventory_json"
 ```
 
-提交前刷新使用结构化 evidence：`MavioTests` 发现 1,364 项，
+提交前刷新使用结构化 evidence：`MavioTests` 发现 1,397 项，
 两次连续 UI gate 均发现并执行 11 项 `MavioInteractionUITests`，Xcode disabled tests
 为 0。
 三个 Swift Package 使用各自的公开发现命令：
@@ -134,18 +134,18 @@ swift test --package-path Tools/MavioBackendSmoke list | tee /tmp/mavio-backend-
 wc -l /tmp/mavio-network-tests.txt /tmp/mavio-tennis-analysis-tests.txt /tmp/mavio-backend-smoke-tests.txt
 ```
 
-本次输出依次为 673、29、27。
+本次输出依次为 674、29、27。
 
 因此当前每次 PR 的 deterministic canonical unit gate 合计为
-`1364 + 673 + 29 + 27 = 2093` 项测试；该数字不包含独立的 11 项
+`1397 + 674 + 29 + 27 = 2127` 项测试；该数字不包含独立的 11 项
 `MavioInteractionUITests` 黑盒 UI 测试。对应结构化字段为
-`canonicalDeterministicCount=2093`，validator 会强制它等于上述四个非 UI collection
+`canonicalDeterministicCount=2127`，validator 会强制它等于上述四个非 UI collection
 之和，并与本方案一致。
 
 P0 已验收的历史 checkpoint 保持不变：干净 checkout、唯一输出目录、完整执行 2,069 项、
 5 个明确的真实后端 skip、discovery/result 一致、0 failure，以及有效的 61.72%
 coverage（26,691/43,248，105 个产品文件）。2,069 是 P1 新增测试前的 P0 历史执行证据，
-不是当前 inventory，不能用于替代上面的 2,093 项当前发现结果。
+不是当前 inventory，不能用于替代上面的 2,127 项当前发现结果。
 
 ### 2.3 现有黑盒 UI 测试清单
 
@@ -191,7 +191,7 @@ unit-test Target，且没有使用 `XCUIApplication`，库存中不能把它计�
 ### 2.4 当前 CI 边界与执行类型
 
 - `.github/workflows/app-unit.yml` 是全 App deterministic PR 门禁：unit job 通过
-  `Scripts/run-app-unit-tests.sh` 先校验 inventory fingerprint，再全量运行当前 2,093 项
+  `Scripts/run-app-unit-tests.sh` 先校验 inventory fingerprint，再全量运行当前 2,127 项
   canonical tests；coverage job
   通过 `Scripts/run-app-coverage.sh` 复用同一 runner 并导出完整 App coverage evidence；
 - 本地 branch-protection verifier 已把 `App deterministic unit gate` 和
@@ -200,7 +200,7 @@ unit-test Target，且没有使用 `XCUIApplication`，库存中不能把它计�
   up-to-date branch policy 和 CODEOWNERS review，因此它们仍是 P0-04 的人工配置门槛，
   不能表述为已经阻止远端合并；
 - `.github/workflows/network-unit.yml` 继续作为网络专项门禁：App 阶段通过两个
-  `-only-testing` 过滤器运行 213/1,364 项 `MavioTests`；Package 阶段运行全部
+  `-only-testing` 过滤器运行 213/1,397 项 `MavioTests`；Package 阶段运行全部
   `MavioNetworkTests` 和 `MavioBackendSmokeTests`；
 - 同一 workflow 的 coverage 阶段全量覆盖 `MavioNetworkTests`，App coverage 只选择
   `MavioTests/NetworkWiringTests`；

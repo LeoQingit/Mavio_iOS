@@ -72,6 +72,19 @@ final class RecordingGuideStoreTests: XCTestCase {
         XCTAssertTrue(hasSeen)
     }
 
+    func testSetSeenPersistsExactBooleanValue() async {
+        let store = RecordingGuideStore(defaults: defaults)
+
+        await store.setSeen(true, userID: "user-a")
+        let afterTrue = await store.hasSeenGuide(userID: "user-a")
+        await store.setSeen(false, userID: "user-a")
+        let afterFalse = await store.hasSeenGuide(userID: "user-a")
+
+        XCTAssertTrue(afterTrue)
+        XCTAssertFalse(afterFalse)
+        XCTAssertNil(defaults.object(forKey: "recording.guide.seen.user-a"))
+    }
+
     func testPersistenceContainsOnlySeenBooleansAndNoCurrentPage() async throws {
         let store = RecordingGuideStore(defaults: defaults)
 
