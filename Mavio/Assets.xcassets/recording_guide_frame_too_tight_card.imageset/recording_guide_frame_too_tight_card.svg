@@ -1,0 +1,24 @@
+<svg width="208" height="148" viewBox="0 0 208 148" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="3">
+<g clip-path="url(#clip0_501_4970)">
+<rect width="208" height="148" rx="12.2254" fill="white" fill-opacity="0.03"/>
+<g id="Group 131">
+<g id="Group 130">
+<path id="Vector 31" d="M128.929 49.5L223.437 116.812H-16.2402L78.2676 49.5H128.929Z" stroke="#3D3D40"/>
+<path id="Line 32" d="M53.4541 78.0308H153.743" stroke="#3D3D40" stroke-linecap="round"/>
+<line id="Line 33" x1="75.7275" y1="57.0762" x2="131.47" y2="57.0762" stroke="#3D3D40" stroke-linecap="round"/>
+<path id="Line 29" d="M103.598 57.2661L103.598 78.0303" stroke="#3D3D40" stroke-linecap="round"/>
+<path id="Line 31" d="M83.1445 49.6592L12.2001 116.925" stroke="#3D3D40" stroke-linecap="round"/>
+<path id="Line 34" d="M124.052 49.6592L195.141 116.925" stroke="#3D3D40" stroke-linecap="round"/>
+</g>
+<path id="Rectangle 95" d="M56.8384 52.2979C56.8384 52.2979 85.3894 53.4375 103.684 53.4375C121.978 53.4375 150.529 52.2979 150.529 52.2979V64.8339H56.8384V52.2979Z" fill="white" fill-opacity="0.1"/>
+<path id="Rectangle 96" d="M150.529 64.8339V52.2979C150.529 52.2979 121.978 53.4375 103.684 53.4375C85.3894 53.4375 56.8384 52.2979 56.8384 52.2979V64.8339" stroke="#595959" stroke-width="1.16033"/>
+</g>
+</g>
+</g>
+<defs>
+<clipPath id="clip0_501_4970">
+<rect width="208" height="148" rx="12.2254" fill="white"/>
+</clipPath>
+</defs>
+</svg>

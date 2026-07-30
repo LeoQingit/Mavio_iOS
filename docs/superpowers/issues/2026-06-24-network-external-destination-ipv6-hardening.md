@@ -21,4 +21,4 @@ Harden external URL validation so IPv6 literal hosts that are non-public, reserv
 
 ## Blocked by
 
-None - can start immediately.
+- `2026-06-28-network-deferred-url-input-defense-backlog.md`

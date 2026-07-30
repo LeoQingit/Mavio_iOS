@@ -32,6 +32,8 @@ Verify the integrated Android strict review remediation end to end. Run full And
 
 ## Completion notes
 
+Historical commit references below are evidence for this completed issue only. The current Android checkout ref for CI is `.github/network-ci/android-ref.txt`.
+
 - Android root final commits: `d0809ba` for app boundary cleanup and `e8045cb` for stale historical debug-gate documentation cleanup.
 - Android network submodule final commit: `ef945f3`.
 - iOS issue completion commits through `b38a975`.

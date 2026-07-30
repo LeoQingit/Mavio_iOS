@@ -19,7 +19,7 @@ flowchart LR
         DestinationNode["<b>NetworkDestination</b><br/>case .mavio(path: MavioPath, auth: MavioAuthPolicy)<br/>case .external(ExternalDestination)<br/>设计: 自有 API 与外部 URL 分边界处理"]:::core
         MavioPathNode["<b>MavioPath / MavioCorePath</b><br/>属性: value<br/>方法: dynamic, validated<br/>安全: 禁止 scheme/host/query/fragment/路径穿越<br/>MavioCorePath: sessions, currentUser, refreshToken 等固定路径"]:::safe
         ExternalDestinationNode["<b>ExternalDestination</b><br/>属性: url<br/>方法: https(url), https(url, allowedHosts)<br/>安全: 仅 HTTPS, 禁 user/password/fragment<br/>安全: 拒绝 localhost/private IP/可疑数字 host"]:::safe
-        TaskNode["<b>NetworkTask / RequestBody / UploadOptions</b><br/>NetworkTask: .plain, .body, .uploadFile, .uploadData<br/>RequestBody: .data, .json, .form<br/>UploadOptions: progressCallbackQueue, expectedFileSize<br/>设计: 请求体与上传体分离, replay 判断更明确"]:::core
+        TaskNode["<b>NetworkTask / RequestBody / UploadOptions</b><br/>NetworkTask: .plain, .body, .uploadFile, .uploadData<br/>RequestBody: .data, .json, .form<br/>UploadOptions: progressCallbackQueue, expectedFileSize, timeoutProfile<br/>设计: 请求体与上传体分离, replay 判断更明确"]:::core
         PolicyNode["<b>请求策略枚举</b><br/>HTTPMethod: GET/POST/PUT/DELETE/PATCH<br/>MavioAuthPolicy: refreshable/noRefresh/none<br/>EndpointCachePolicy: sessionDefault/reloadIgnoringLocalCacheData/noStore<br/>EndpointReplayPolicy: automatic/replaySafe/never<br/>EndpointTransportRetryPolicy: automatic/retryTransientFailures/disabled<br/>ResponseBodyLimit: bytes(Int)/unlimited"]:::core
         DecoderNode["<b>ResponseDecoder&lt;Response&gt;</b><br/>方法: decode(response:data)<br/>工厂: json, rawData, empty, custom<br/>依赖: JSONDecoderFactory<br/>设计: Endpoint 自带返回类型解码策略"]:::core
     end
@@ -31,7 +31,7 @@ flowchart LR
         direction TB
         AppClient["<b>MavioAPIClient</b><br/>方法: send(endpoint, progressHandler)<br/>方法: refreshTokenIfNeeded<br/>方法: createCustomSession<br/>属性: sharedDependencies, shared<br/>职责: App 层网络门面"]:::component
         Dependencies["<b>MavioAPIClient.Dependencies</b><br/>属性: environmentProvider, environment<br/>属性: deviceInfoProvider, authSession<br/>属性: logger, managedSession<br/>设计: 集中装配 App 运行态依赖"]:::data
-        EnvProvider["<b>AppNetworkEnvironmentProvider</b><br/>协议: NetworkEnvironmentProviding<br/>属性: environment<br/>方法: makeEnvironment<br/>设计: DEBUG 使用 testing.api.mavio.ai:9000, Release 使用 api.mavio.ai"]:::component
+        EnvProvider["<b>AppNetworkEnvironmentProvider</b><br/>协议: NetworkEnvironmentProviding<br/>属性: environment<br/>方法: makeEnvironment<br/>设计: DEBUG 使用 testing.api.volosophy.ai, Release 使用 api.volosophy.ai"]:::component
         DeviceProvider["<b>AppDeviceInfoProvider</b><br/>协议: DeviceInfoProviding<br/>属性: appCode, appVersion, appPlatform, appPlatformVersion<br/>方法: machineIdentifier, platform(from)<br/>用于: X-App-* 请求头"]:::component
         AppLogger["<b>AppNetworkLogger</b><br/>协议: NetworkLogging<br/>属性: OSLog.Logger<br/>方法: log(NetworkObservationEvent)<br/>设计: 结构化日志, diagnostic 私有输出"]:::component
         AppAuth["<b>AppAuthSessionCoordinator</b><br/>类型: actor<br/>协议: AuthSessionRefreshing, AuthSessionAccessContextProviding, AuthSessionCurrentAccessTokenProviding<br/>属性: userCore, refreshTokenLoader, coordinatedSession<br/>属性: stagedLoadedSessions, nextRefreshID<br/>方法: accessToken, currentAccessTokenContext<br/>方法: loadRefreshedSession, commitRefreshedSession, handleRefreshFailure<br/>设计: token load 与 commit 分离, 防 stale commit"]:::auth

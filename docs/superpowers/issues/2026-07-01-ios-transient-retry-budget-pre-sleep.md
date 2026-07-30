@@ -1,7 +1,7 @@
 # iOS Transient Retry Budget Pre-Sleep
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

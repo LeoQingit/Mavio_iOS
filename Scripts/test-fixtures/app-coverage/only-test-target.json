@@ -1,0 +1,18 @@
+{
+  "targets": [
+    {
+    "name": "MavioTests.xctest",
+    "coveredLines": 100,
+    "executableLines": 100,
+    "lineCoverage": 1.0,
+    "files": [
+      {
+        "name": "/repo/MavioTests/ExampleTests.swift",
+        "coveredLines": 100,
+        "executableLines": 100,
+        "lineCoverage": 1.0
+      }
+    ]
+    }
+  ]
+}

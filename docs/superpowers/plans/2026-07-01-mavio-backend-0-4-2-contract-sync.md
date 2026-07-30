@@ -778,9 +778,9 @@ Expected: both package suites pass.
 Run:
 
 ```bash
-curl -i --max-time 15 -u 'teets:kasdkjkdj938jbd-qwd' http://testing.api.mavio.ai:9000/users/password/reset
-curl -i --max-time 15 -u 'teets:kasdkjkdj938jbd-qwd' http://testing.api.mavio.ai:9000/users/me/credits/today
-curl -i --max-time 15 -u 'teets:kasdkjkdj938jbd-qwd' http://testing.api.mavio.ai:9000/users/me/invite/redeem
+curl -i --max-time 15 -u "${MAVIO_TEST_USERNAME}:${MAVIO_TEST_PASSWORD}" http://testing.api.mavio.ai:9000/users/password/reset
+curl -i --max-time 15 -u "${MAVIO_TEST_USERNAME}:${MAVIO_TEST_PASSWORD}" http://testing.api.mavio.ai:9000/users/me/credits/today
+curl -i --max-time 15 -u "${MAVIO_TEST_USERNAME}:${MAVIO_TEST_PASSWORD}" http://testing.api.mavio.ai:9000/users/me/invite/redeem
 ```
 
 Expected: routes exist and return method/auth errors, not transport errors. Do not send mutating valid bodies.

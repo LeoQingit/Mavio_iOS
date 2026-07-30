@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "snapshotDate": "2026-07-29",
+  "toolchain": "Xcode 26.6 (17F113)",
+  "sourceFingerprint": "83c14d900312a8e209ed86a41cf8b0449167213eb1040fc59d5d19cd09a1d606",
+  "xcodeDisabledTests": 0,
+  "canonicalDeterministicCount": 2127,
+  "scope": "Current structured discovery and App CI-boundary snapshot after the Lanhu recording-guide refactor; rerun discovery after changing fingerprinted inputs.",
+  "fingerprintRefreshReason": "Refreshed after the Lanhu recording-guide test changes using structured Xcode discovery (1397 MavioTests and 11 enabled MavioInteractionUITests, 0 disabled) plus public SwiftPM discoveries (674/29/27). The current canonical deterministic non-UI total is 2127. The MavioNetworkTests increase from 673 to 674 is unrelated baseline drift found by the required refresh. The earlier P0 accepted checkpoint remains historical evidence and is not this current inventory.",
+  "collections": [
+    {
+      "name": "MavioTests",
+      "count": 1397,
+      "discovery": "xcodebuild -enumerate-tests JSON enabledTests"
+    },
+    {
+      "name": "MavioInteractionUITests",
+      "count": 11,
+      "discovery": "xcodebuild -enumerate-tests JSON enabledTests"
+    },
+    {
+      "name": "MavioNetworkTests",
+      "count": 674,
+      "discovery": "swift test --package-path Packages/MavioNetwork list"
+    },
+    {
+      "name": "MavioTennisAnalysis",
+      "count": 29,
+      "discovery": "swift test --package-path Packages/MavioTennisAnalysis list"
+    },
+    {
+      "name": "MavioBackendSmokeTests",
+      "count": 27,
+      "discovery": "swift test --package-path Tools/MavioBackendSmoke list"
+    }
+  ]
+}

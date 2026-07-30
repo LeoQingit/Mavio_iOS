@@ -24,6 +24,8 @@ Separate Android caller/transport-close cancellation from OkHttp timeout failure
 
 ## Completion notes
 
+Historical commit references below are evidence for this completed issue only. The current Android checkout ref for CI is `.github/network-ci/android-ref.txt`.
+
 - Android network submodule commit: `5ec949cceea35bea55adbd91b8df6acb17825e42`.
 - Android root submodule pointer commit: `5e2060a`.
 - Verified TDD red: nested wrapped cancellation tests failed before recursive cancellation classification.

@@ -14,6 +14,7 @@ jobs:
   ci-config:
     name: Network CI config gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout iOS repo
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -22,29 +23,32 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Validate Android CI repository configuration
-        env:
-          MAVIO_ANDROID_REPOSITORY: ${{ vars.MAVIO_ANDROID_REPOSITORY }}
-          MAVIO_ANDROID_REF: ${{ vars.MAVIO_ANDROID_REF }}
+      - name: Read Android ref pin
+        id: android_pin
+        shell: /bin/sh -e {0}
         run: |
-          if [ -z "$MAVIO_ANDROID_REPOSITORY" ]; then
-            echo "::error title=Missing Android CI configuration::Set repository variable MAVIO_ANDROID_REPOSITORY so the network CI config gate can validate Android test support."
+          android_ref_file="mavio_ios/.github/network-ci/android-ref.txt"
+          if [ ! -s "$android_ref_file" ]; then
+            echo "::error title=Missing Android CI pin::.github/network-ci/android-ref.txt must contain a pinned Android commit SHA."
             exit 1
           fi
-          if [ -z "$MAVIO_ANDROID_REF" ]; then
-            echo "::error title=Missing Android CI configuration::Set repository variable MAVIO_ANDROID_REF to a pinned Android commit SHA."
+          ref_bytes="$(wc -c < "$android_ref_file" | tr -d '[:space:]')"
+          android_ref="$(cat "$android_ref_file")"
+          if [ "$ref_bytes" != "40" ] && [ "$ref_bytes" != "41" ]; then
+            echo "::error title=Invalid Android CI pin::.github/network-ci/android-ref.txt must contain a full 40-character commit SHA."
             exit 1
           fi
-          if ! printf '%s' "$MAVIO_ANDROID_REF" | grep -Eq '^[0-9a-fA-F]{40}$'; then
-            echo "::error title=Invalid Android CI configuration::MAVIO_ANDROID_REF must be a full 40-character commit SHA."
+          if [ "${#android_ref}" -ne 40 ] || [ -z "${android_ref##*[!0-9a-fA-F]*}" ]; then
+            echo "::error title=Invalid Android CI pin::.github/network-ci/android-ref.txt must contain a full 40-character commit SHA."
             exit 1
           fi
+          echo "android_ref=$android_ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Android repo
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          repository: ${{ vars.MAVIO_ANDROID_REPOSITORY }}
-          ref: ${{ vars.MAVIO_ANDROID_REF }}
+          repository: LeoQingit/Mavio_Android
+          ref: ${{ steps.android_pin.outputs.android_ref }}
           token: ${{ secrets.MAVIO_ANDROID_REPO_TOKEN || github.token }}
           path: mavio_android
           submodules: recursive
@@ -52,18 +56,40 @@ jobs:
 
       - name: Validate network CI configuration
         working-directory: mavio_ios
-        run: ruby Scripts/validate-network-ci-config.rb
+        shell: /bin/sh -e {0}
+        run: env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" /usr/bin/ruby --disable=gems Scripts/validate-network-ci-config.rb
+
+      - name: Run branch protection verifier probes
+        working-directory: mavio_ios
+        shell: /bin/sh -e {0}
+        run: bash Scripts/verify-branch-protection-tests.sh
+
+      - name: Verify remote branch protection
+        working-directory: mavio_ios
+        shell: /bin/sh -e {0}
+        env:
+          GH_TOKEN: ${{ secrets.MAVIO_BRANCH_PROTECTION_READ_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error title=Missing branch protection verifier token::Set MAVIO_BRANCH_PROTECTION_READ_TOKEN so the required ci-config gate can verify remote branch protection."
+            exit 1
+          fi
+          Scripts/verify-branch-protection.sh
 
   ios-unit:
     name: iOS unit gate
     runs-on: macos-latest
+    timeout-minutes: 45
+    needs: ci-config
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Checkout iOS repo
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           submodules: recursive
           persist-credentials: false
 
       - name: Run iOS network unit tests
+        shell: /bin/sh -e {0}
         env:
           MAVIO_SKIP_ANDROID: "1"
         run: Scripts/run-network-unit-tests.sh
@@ -79,16 +105,19 @@ jobs:
   ios-coverage:
     name: iOS coverage artifacts
     runs-on: macos-latest
+    timeout-minutes: 45
+    needs: ci-config
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Checkout iOS repo
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           submodules: recursive
           persist-credentials: false
 
       - name: Collect iOS network coverage
+        shell: /bin/sh -e {0}
         env:
           MAVIO_SKIP_ANDROID: "1"
-          MAVIO_IOS_APP_COVERAGE_MIN_PERCENT: "80.0"
         run: Scripts/run-network-coverage.sh
 
       - name: Upload coverage artifacts
@@ -102,6 +131,8 @@ jobs:
   android-unit:
     name: Android JVM unit gate
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: ci-config
     steps:
       - name: Checkout iOS scripts
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -109,29 +140,32 @@ jobs:
           path: mavio_ios
           persist-credentials: false
 
-      - name: Validate Android CI repository configuration
-        env:
-          MAVIO_ANDROID_REPOSITORY: ${{ vars.MAVIO_ANDROID_REPOSITORY }}
-          MAVIO_ANDROID_REF: ${{ vars.MAVIO_ANDROID_REF }}
+      - name: Read Android ref pin
+        id: android_pin
+        shell: /bin/sh -e {0}
         run: |
-          if [ -z "$MAVIO_ANDROID_REPOSITORY" ]; then
-            echo "::error title=Missing Android CI configuration::Set repository variable MAVIO_ANDROID_REPOSITORY so the Android JVM unit gate cannot be skipped."
+          android_ref_file="mavio_ios/.github/network-ci/android-ref.txt"
+          if [ ! -s "$android_ref_file" ]; then
+            echo "::error title=Missing Android CI pin::.github/network-ci/android-ref.txt must contain a pinned Android commit SHA."
             exit 1
           fi
-          if [ -z "$MAVIO_ANDROID_REF" ]; then
-            echo "::error title=Missing Android CI configuration::Set repository variable MAVIO_ANDROID_REF to a pinned Android commit SHA."
+          ref_bytes="$(wc -c < "$android_ref_file" | tr -d '[:space:]')"
+          android_ref="$(cat "$android_ref_file")"
+          if [ "$ref_bytes" != "40" ] && [ "$ref_bytes" != "41" ]; then
+            echo "::error title=Invalid Android CI pin::.github/network-ci/android-ref.txt must contain a full 40-character commit SHA."
             exit 1
           fi
-          if ! printf '%s' "$MAVIO_ANDROID_REF" | grep -Eq '^[0-9a-fA-F]{40}$'; then
-            echo "::error title=Invalid Android CI configuration::MAVIO_ANDROID_REF must be a full 40-character commit SHA."
+          if [ "${#android_ref}" -ne 40 ] || [ -z "${android_ref##*[!0-9a-fA-F]*}" ]; then
+            echo "::error title=Invalid Android CI pin::.github/network-ci/android-ref.txt must contain a full 40-character commit SHA."
             exit 1
           fi
+          echo "android_ref=$android_ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Android repo
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          repository: ${{ vars.MAVIO_ANDROID_REPOSITORY }}
-          ref: ${{ vars.MAVIO_ANDROID_REF }}
+          repository: LeoQingit/Mavio_Android
+          ref: ${{ steps.android_pin.outputs.android_ref }}
           token: ${{ secrets.MAVIO_ANDROID_REPO_TOKEN || github.token }}
           path: mavio_android
           submodules: recursive
@@ -145,10 +179,17 @@ jobs:
 
       - name: Validate Android Gradle wrapper
         working-directory: mavio_android
+        shell: /bin/sh -e {0}
         run: Scripts/validate-gradle-wrapper.sh
+
+      - name: Validate Android dependency verification
+        working-directory: mavio_android
+        shell: /bin/sh -e {0}
+        run: bash Scripts/validate-gradle-dependency-verification.sh
 
       - name: Run Android JVM network tests
         working-directory: mavio_ios
+        shell: /bin/sh -e {0}
         env:
           MAVIO_SKIP_IOS: "1"
           MAVIO_ANDROID_REPO: ${{ github.workspace }}/mavio_android

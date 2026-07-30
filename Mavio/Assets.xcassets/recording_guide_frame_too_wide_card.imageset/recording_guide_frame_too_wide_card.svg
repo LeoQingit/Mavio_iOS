@@ -1,0 +1,17 @@
+<svg width="208" height="148" viewBox="0 0 208 148" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="1">
+<rect width="208" height="148" rx="12.2254" fill="white" fill-opacity="0.03"/>
+<g id="Group 131">
+<g id="Group 130">
+<path id="Vector 31" d="M115.303 58.1426L158.655 89.0195H48.541L91.8936 58.1426H115.303Z" stroke="#3D3D40" stroke-width="0.86"/>
+<path id="Line 32" d="M80.3018 71.2002H126.895" stroke="#3D3D40" stroke-width="0.86" stroke-linecap="round"/>
+<line id="Line 33" x1="90.8475" y1="61.2673" x2="116.349" y2="61.2673" stroke="#3D3D40" stroke-width="0.86" stroke-linecap="round"/>
+<path id="Line 29" d="M103.598 61.5532L103.598 71.2" stroke="#3D3D40" stroke-width="0.86" stroke-linecap="round"/>
+<path id="Line 31" d="M94.0957 58.019L61.1358 89.27" stroke="#3D3D40" stroke-width="0.86" stroke-linecap="round"/>
+<path id="Line 34" d="M113.101 58.019L146.128 89.27" stroke="#3D3D40" stroke-width="0.86" stroke-linecap="round"/>
+</g>
+<path id="Rectangle 95" d="M81.8743 59.2451C81.8743 59.2451 95.1387 59.7746 103.638 59.7746C112.137 59.7746 125.402 59.2451 125.402 59.2451V65.0692H81.8743V59.2451Z" fill="white" fill-opacity="0.1"/>
+<path id="Rectangle 96" d="M125.402 65.0692V59.2451C125.402 59.2451 112.137 59.7746 103.638 59.7746C95.1387 59.7746 81.8743 59.2451 81.8743 59.2451V65.0692" stroke="#595959" stroke-width="0.539074"/>
+</g>
+</g>
+</svg>

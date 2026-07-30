@@ -1,0 +1,15 @@
+{
+  "images" : [
+    {
+      "filename" : "recording_guide_frame_too_wide_card.svg",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  },
+  "properties" : {
+    "preserves-vector-representation" : true
+  }
+}

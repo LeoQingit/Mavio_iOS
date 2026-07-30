@@ -24,6 +24,8 @@ None - can start immediately.
 
 ## Completion
 
+Historical commit references below are evidence for this completed issue only. The current Android checkout ref for CI is `.github/network-ci/android-ref.txt`.
+
 - Implemented in `mavio_android/mavio-network` ending at `735890d3b6dde6c8274166662448881e9c470b1a`.
 - Added regressions for non-cooperative pre-commit discard, ordinary discard failure preservation, close-and-drain discard completion, and fatal discard `Error` surfacing.
 - Verified with `./gradlew :mavio-network:test --tests com.mavio.network.TokenRefreshCoordinatorTest --rerun-tasks`: `BUILD SUCCESSFUL`.

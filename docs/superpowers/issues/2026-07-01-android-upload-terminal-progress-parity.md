@@ -1,7 +1,7 @@
 # Android Upload Terminal Progress Parity
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

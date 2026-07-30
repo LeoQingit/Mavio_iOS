@@ -822,7 +822,7 @@ Run:
 ```bash
 swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testUploadProgressReporterDoesNotFinishAfterCancel
 swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testURLSessionUploadUsesCancellationAwareProgressFinish
-swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testURLSessionUploadWithProgressCancellationAfterUploadReturnDoesNotEmitFinalProgress
+swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testURLSessionUploadCancellationAfterResponseBodyBeforeCompletionDoesNotEmitFinalProgress
 swift test --package-path Packages/MavioNetwork --filter NetworkPipelineTests/testUploadProgressReporterSerializesAndKeepsProgressMonotonic
 ```
 

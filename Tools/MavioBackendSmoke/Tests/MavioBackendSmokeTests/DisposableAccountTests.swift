@@ -3,6 +3,19 @@ import MavioNetwork
 @testable import MavioBackendSmoke
 
 final class DisposableAccountTests: XCTestCase {
+    func testSmokeConfigurationExtendedModeRequiresExplicitOptIn() throws {
+        let core = try SmokeConfiguration.load(environment: [
+            "MAVIO_TEST_VERIFICATION_CODE": "111111"
+        ])
+        let extended = try SmokeConfiguration.load(environment: [
+            "MAVIO_TEST_VERIFICATION_CODE": "111111",
+            "MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS": "1"
+        ])
+
+        XCTAssertFalse(core.runExtended)
+        XCTAssertTrue(extended.runExtended)
+    }
+
     func testDisposableAccountUsernamesUseShortUuidSuffixToAvoidSameSecondCollisions() {
         let account = DisposableAccount.make(
             now: Date(timeIntervalSince1970: 1_782_778_573),
@@ -36,6 +49,65 @@ final class DisposableAccountTests: XCTestCase {
         )
 
         XCTAssertTrue(failure.description.contains("cleanupDiagnostics=\"current token cleanup failed | fallback cleanup failed\""))
+    }
+
+    func testFailureCleanupAttemptsCurrentTokenBeforeProfileVerificationFlag() async {
+        var currentTokenCleanupTokens: [String] = []
+        var fallbackPasswordHashes: [String] = []
+        var diagnostics: [(SmokeCleanupAttempt, String)] = []
+        let cleaner = SmokeFailureCleaner(
+            cleanupToken: "cleanup-token",
+            verifiedDisposableAccount: false,
+            updatedPasswordHash: "updated-password-hash",
+            originalPasswordHash: "original-password-hash",
+            cleanupWithCurrentToken: { token in
+                currentTokenCleanupTokens.append(token)
+            },
+            cleanupWithPasswordHash: { passwordHash in
+                fallbackPasswordHashes.append(passwordHash)
+            },
+            recordDiagnostic: { attempt, diagnostic in
+                diagnostics.append((attempt, diagnostic))
+            }
+        )
+
+        await cleaner.cleanupAfterFailure()
+
+        XCTAssertEqual(currentTokenCleanupTokens, ["cleanup-token"])
+        XCTAssertEqual(fallbackPasswordHashes, [])
+        XCTAssertEqual(diagnostics.map(\.0), [])
+    }
+
+    func testFailureCleanupFallsBackThroughPasswordHashesWhenCurrentTokenCleanupFails() async {
+        var currentTokenCleanupTokens: [String] = []
+        var fallbackPasswordHashes: [String] = []
+        var diagnostics: [(SmokeCleanupAttempt, String)] = []
+        let cleaner = SmokeFailureCleaner(
+            cleanupToken: "cleanup-token",
+            verifiedDisposableAccount: true,
+            updatedPasswordHash: "updated-password-hash",
+            originalPasswordHash: "original-password-hash",
+            cleanupWithCurrentToken: { token in
+                currentTokenCleanupTokens.append(token)
+                throw SmokeError.currentSessionMissing
+            },
+            cleanupWithPasswordHash: { passwordHash in
+                fallbackPasswordHashes.append(passwordHash)
+                if passwordHash == "updated-password-hash" {
+                    throw SmokeError.currentSessionMissing
+                }
+            },
+            recordDiagnostic: { attempt, diagnostic in
+                diagnostics.append((attempt, diagnostic))
+            }
+        )
+
+        await cleaner.cleanupAfterFailure()
+
+        XCTAssertEqual(currentTokenCleanupTokens, ["cleanup-token"])
+        XCTAssertEqual(fallbackPasswordHashes, ["updated-password-hash", "original-password-hash"])
+        XCTAssertEqual(diagnostics.map(\.0), [.currentToken, .fallbackPassword])
+        XCTAssertTrue(diagnostics.allSatisfy { !$0.1.isEmpty })
     }
 
     func testSmokeFailureDescriptionDoesNotExposeDisposableEmail() {
@@ -158,6 +230,117 @@ final class DisposableAccountTests: XCTestCase {
         }
     }
 
+    func testSmokeConfigurationRejectsMultilineVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: "111111\n222222\n")
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Invalid verification code file"))
+            XCTAssertTrue(description.contains("reason=multiLine"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+            XCTAssertFalse(description.contains("111111"))
+            XCTAssertFalse(description.contains("222222"))
+        }
+    }
+
+    func testSmokeConfigurationRejectsEmbeddedNewlineVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: "111111\n222222")
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Invalid verification code file"))
+            XCTAssertTrue(description.contains("reason=multiLine"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+            XCTAssertFalse(description.contains("111111"))
+            XCTAssertFalse(description.contains("222222"))
+        }
+    }
+
+    func testSmokeConfigurationRejectsLeadingNewlineVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: "\n111111")
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Invalid verification code file"))
+            XCTAssertTrue(description.contains("reason=multiLine"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+            XCTAssertFalse(description.contains("111111"))
+        }
+    }
+
+    func testSmokeConfigurationRejectsCarriageReturnVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: "111111\r\n")
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Invalid verification code file"))
+            XCTAssertTrue(description.contains("reason=multiLine"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+            XCTAssertFalse(description.contains("111111"))
+        }
+    }
+
+    func testSmokeConfigurationRejectsOversizedVerificationCodeFile() throws {
+        let codeFile = try makeVerificationCodeFile(contents: String(repeating: "1", count: 65))
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": codeFile.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("reason=tooLarge"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(codeFile.path))
+        }
+    }
+
+    func testSmokeConfigurationRejectsDirectoryVerificationCodeFile() throws {
+        let directoryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mavio-backend-smoke-dir-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directoryURL)
+        }
+
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_VERIFICATION_CODE_FILE": directoryURL.path,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("reason=notRegular"))
+            XCTAssertTrue(description.contains("pathPresent=true"))
+            XCTAssertFalse(description.contains(directoryURL.path))
+        }
+    }
+
     func testSmokeConfigurationFallsBackToRealBackendVerificationCode() throws {
         let configuration = try SmokeConfiguration.load(environment: [
             "MAVIO_REAL_BACKEND_BASE_URL": "https://real.example.test",
@@ -166,6 +349,62 @@ final class DisposableAccountTests: XCTestCase {
 
         XCTAssertEqual(configuration.baseURL.absoluteString, "https://real.example.test")
         XCTAssertEqual(configuration.verificationCode, "222222")
+    }
+
+    func testSmokeConfigurationReleaseGateRequiresExplicitBaseURL() throws {
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_RELEASE_GATE": "1",
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            XCTAssertEqual(String(describing: error), SmokeError.missingReleaseGateBaseURL.description)
+        }
+    }
+
+    func testSmokeConfigurationReleaseGateRejectsDefaultVerificationCodeFallback() throws {
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_RELEASE_GATE": "1",
+                "MAVIO_TEST_BASE_URL": "https://release-gate.example.test",
+                "MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE": "1"
+            ])
+        ) { error in
+            XCTAssertEqual(String(describing: error), SmokeError.missingReleaseGateVerificationCode.description)
+        }
+    }
+
+    func testSmokeConfigurationNonReleaseGateDefaultsToHTTPSBaseURL() throws {
+        let configuration = try SmokeConfiguration.load(environment: [
+            "MAVIO_TEST_VERIFICATION_CODE": "111111"
+        ])
+
+        XCTAssertEqual(configuration.baseURL.absoluteString, "https://testing.api.volosophy.ai")
+    }
+
+    func testSmokeConfigurationRejectsCleartextBaseURLWithoutOptIn() throws {
+        let cleartextURL = "HTTP://testing.api.mavio.ai:9000"
+        XCTAssertThrowsError(
+            try SmokeConfiguration.load(environment: [
+                "MAVIO_TEST_BASE_URL": cleartextURL,
+                "MAVIO_TEST_VERIFICATION_CODE": "111111"
+            ])
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1."))
+            XCTAssertTrue(description.contains("baseURLPresent=true"))
+            XCTAssertFalse(description.contains(cleartextURL))
+        }
+    }
+
+    func testSmokeConfigurationAllowsCleartextBaseURLWithExplicitOptIn() throws {
+        let configuration = try SmokeConfiguration.load(environment: [
+            "MAVIO_TEST_BASE_URL": "HTTP://testing.api.mavio.ai:9000",
+            "MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND": "1",
+            "MAVIO_TEST_VERIFICATION_CODE": "111111"
+        ])
+
+        XCTAssertEqual(configuration.baseURL.scheme?.lowercased(), "http")
     }
 
     func testSmokeConfigurationRequiresExplicitDefaultVerificationCodeOptIn() throws {
@@ -204,4 +443,5 @@ final class DisposableAccountTests: XCTestCase {
         }
         return url
     }
+
 }

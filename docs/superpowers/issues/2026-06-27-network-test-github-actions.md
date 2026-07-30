@@ -48,18 +48,21 @@ Implementation is present; CI runtime requires those repository settings.
 
 ## Human execution commands
 
-This local checkout has no GitHub remote configured, so an operator must supply the iOS repo slug explicitly:
+This checkout has `origin` configured for `https://github.com/LeoQingit/Mavio_iOS.git`. The commands below can use the default remote; pass `--repo <owner>/<repo>` only when running from another checkout.
 
 ```bash
-gh variable set MAVIO_ANDROID_REPOSITORY --repo <ios-owner>/<ios-repo> --body '<android-owner>/<android-repo>'
-gh variable set MAVIO_ANDROID_REF --repo <ios-owner>/<ios-repo> --body 'c8d5be442b9b7e1bf8a7e8816bb690c59d288302'
-gh secret set MAVIO_ANDROID_REPO_TOKEN --repo <ios-owner>/<ios-repo> --body '<read-only-android-repo-token>'
-gh secret set MAVIO_TEST_VERIFICATION_CODE --repo <ios-owner>/<ios-repo> --body '037941'
+gh variable set MAVIO_ANDROID_REPOSITORY --body '<android-owner>/<android-repo>'
+gh secret set MAVIO_ANDROID_REPO_TOKEN --body '<read-only-android-repo-token>'
+gh secret set MAVIO_TEST_VERIFICATION_CODE --body '<non-default-real-backend-verification-code>'
 ```
+
+Android checkout refs are read from `.github/network-ci/android-ref.txt`, not from a mutable repository variable.
 
 Then run:
 
 ```bash
-gh workflow run network-unit.yml --repo <ios-owner>/<ios-repo>
-gh workflow run network-real-backend.yml --repo <ios-owner>/<ios-repo> -f run_device_tests=false
+gh workflow run network-unit.yml
+gh workflow run network-real-backend.yml
 ```
+
+The local default verification code must not be used for release-gate real-backend workflows.

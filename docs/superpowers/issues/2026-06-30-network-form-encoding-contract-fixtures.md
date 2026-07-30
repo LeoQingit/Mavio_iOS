@@ -1,7 +1,7 @@
 # Network Form Encoding Contract Fixtures
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

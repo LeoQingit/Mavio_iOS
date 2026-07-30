@@ -1,4 +1,4 @@
-Status: ready-for-review
+Status: superseded
 
 ## What to build
 
@@ -13,6 +13,6 @@ Resolve the actionable findings from the latest multi-agent network review: subm
 - [ ] Retry/replay attempts do not start after logical budget exhaustion.
 - [x] Full iOS/Android verification and read-only review complete.
 
-## Blocked by
+## Superseded by
 
-No implementation blocker remains for this review slice. The iOS network submodule is committed at `57e948e`; the Android network submodule is committed at `0985db8`; parent repos stage those gitlinks for clean-checkout CI. Android Gradle execution still requires a local JDK 17+.
+This aggregate review slice has been superseded by the later July 4 and July 5 focused remediation issues and the Android pin in `.github/network-ci/android-ref.txt`. Do not use the historical submodule SHA notes from this issue as current checkout guidance.

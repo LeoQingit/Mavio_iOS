@@ -34,8 +34,8 @@
 - 文件：`Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
 - 用例：
   - `testURLSessionUploadWithProgressCancellationCancelsTaskWithoutCompletingProgress`
-  - `testURLSessionUploadWithProgressCancellationAfterUploadReturnDoesNotEmitFinalProgress`
-- setup：用现有 URLProtocol/mock session，覆盖上传进行中取消，以及 URLProtocol 已准备完成但外层任务取消抢在 terminal progress 前的窗口。
+  - `testURLSessionUploadCancellationAfterResponseBodyBeforeCompletionDoesNotEmitFinalProgress`
+- setup：用现有 URLProtocol/mock session，覆盖上传进行中取消，以及响应 headers/body 已交付、URLProtocol 尚未完成时的取消窗口。
 - 断言：观察到的 progress 序列中 `1.0` 从未出现。与 Android `OkHttpTransportTest.kt:743,881,939,986`（`assertFalse(1.0 in progress)`）对齐。
 - 2026-06-29：删除 `source.contains("reporter?.finish()")` / `withTaskCancellationHandler` 源码字符串探针，改由上述 URLSession 行为测试守取消语义。
 - 注意：本条只声明 iOS URLSession 上传**取消**不发精确 `1.0`。HTTP 500 等“transport 已成功收完响应、随后 endpoint 状态判失败”的路径不是当前 iOS 契约的一部分。
@@ -51,12 +51,12 @@
 - setup：构造多个独立 app client，注入**同一个** `NetworkSessionOwner`，覆盖默认 coordinator、custom auth、异常和并发 close。
 - 断言：关闭非最后一个 client 不调用底层 closer；最后一个 client close 才调用一次；重复 close 幂等；final close 进入底层 closer 后，同 owner 新 acquire 被拒绝。
 
-### A6 [P2] iOS 便利 init 的 owned session 可确定性失效 / 不泄漏
+### A6 [P2] iOS 便利 init 的 owned session 可确定性失效 / 不泄漏（historical）
 - 文件：`Packages/MavioNetwork/Tests/MavioNetworkTests/NetworkPipelineTests.swift`
 - 用例：`testConvenienceInitClientInvalidatesOwnedSessionDeterministically`
-- 前提：依赖 C8 修复（给 `NetworkClient` 加 `close()`）。
-- 断言：调用 `close()` 后 `ManagedURLSession` 被 invalidate（弱引用断言对象释放 / invalidation 状态）。
-- 2026-06-29 决策：暂不改 iOS `NetworkClient` 公开 API，A6 保持阻塞；见 `docs/superpowers/issues/2026-06-29-ios-networkclient-owned-session-lifecycle-deferred.md`。
+- 历史前提：原计划依赖 C8 修复（给 `NetworkClient` 加 `close()`）。
+- 历史断言：调用 `close()` 后 `ManagedURLSession` 被 invalidate（弱引用断言对象释放 / invalidation 状态）。
+- 2026-07-06 更新：app-created `NetworkClient` session ownership 已由 `docs/superpowers/issues/2026-07-06-round4-phase-2-ios-app-owned-session-ownership.md` 关闭；本节保留为历史测试缺口记录，不再代表当前阻塞项。
 
 ### A7 [P2] 重定向多跳 fixture（deferred）
 - 文件：`NetworkContractFixtures/redirect-policy.json` 与两端 fixture driver。
@@ -116,7 +116,7 @@
 - iOS 已完成：`Scripts/run-network-coverage.sh` 解析 `xccov view --report --json`，低于阈值 `exit 1`。
 
 ### D2 [P2] required-check + 跨仓钉死
-- 已完成 workflow 收口：`network-unit.yml` / `network-real-backend.yml` 均要求 `MAVIO_ANDROID_REF` 为 40 位 SHA，Android checkout 使用该 ref，CI 显式传 `MAVIO_NETWORK_CONTRACT_FIXTURES`，`network-unit.yml` 移除 PR path filter 以保证 required checks 稳定出现，并新增 `Network CI config gate` 守卫。剩余 human/GitHub-admin 动作：把 `Network Unit Tests / Network CI config gate`、`Network Unit Tests / iOS unit gate`、`Network Unit Tests / iOS coverage artifacts`、`Network Unit Tests / Android JVM unit gate` 配成 protected branch / release ruleset 的 required checks；`Network Real Backend Tests / Cross-platform real backend` 保持手动发布验证项。
+- 已完成 workflow 收口：`network-unit.yml` / `network-real-backend.yml` 从 source-controlled pin 文件读取 Android checkout ref（iOS `.github/network-ci/android-ref.txt`，Android `.github/network-ci/ios-ref.txt`），CI 显式传 `MAVIO_NETWORK_CONTRACT_FIXTURES`，`network-unit.yml` 移除 PR path filter 以保证 required checks 稳定出现，并新增 `Network CI config gate` 守卫。剩余 human/GitHub-admin 动作：把 `Network CI config gate`、`iOS unit gate`、`iOS coverage artifacts`、`Android JVM unit gate` 配成 protected branch / release ruleset 的 required checks；`Cross-platform real backend` 保持手动发布验证项。
 
 ---
 

@@ -1,7 +1,7 @@
 # Mavio Idempotent Write Replay
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

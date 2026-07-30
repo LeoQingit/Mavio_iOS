@@ -37,5 +37,7 @@ None - can start immediately.
 
 ## Completion notes
 
+Historical commit references below are evidence for this completed issue only. The current Android checkout ref for CI is `.github/network-ci/android-ref.txt`.
+
 - Android nested network commit: `28536d0680aa48779105893ee09d9813681ed92b`.
 - `TransportRetryPolicy.retryAfterDelay` now catches `Exception` for recoverable HTTP-date parse failures instead of using `runCatching`, so JVM fatal `Error` subclasses escape unchanged.

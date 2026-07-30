@@ -26,6 +26,8 @@ Implemented a shared retry/idempotency contract fixture at `NetworkContractFixtu
 
 Added fixture-driven tests on both platforms:
 
+Historical commit references below are evidence for this completed issue only. The current Android checkout ref for CI is `.github/network-ci/android-ref.txt`.
+
 - iOS package commit `ac1a6fd`: registers `retry-idempotency.json` and drives `NetworkClient` retry behavior from the shared fixture.
 - Android package commit `70b79b9`: drives `NetworkClient` retry behavior from the same shared fixture.
 

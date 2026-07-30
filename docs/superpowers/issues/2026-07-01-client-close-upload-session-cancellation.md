@@ -1,7 +1,7 @@
 # Client Close Upload Session Cancellation
 
 Status: complete
-Label: ready-for-agent
+Label: complete
 
 ## Parent
 

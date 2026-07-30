@@ -107,8 +107,12 @@ iOSInjectionProject/
 
 # Build logs
 build.log
+.app-test-logs/
 .network-test-logs/
 .real-backend-test-logs/
+
+# Local visual verification artifacts
+/tmp/
 
 # Mac file system files
 .DS_Store

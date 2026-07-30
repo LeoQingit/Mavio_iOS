@@ -3,14 +3,18 @@ import Darwin
 import Foundation
 @_spi(AuthSessionRefreshLoading) import MavioNetwork
 
-@main
 struct MavioBackendSmoke {
-    static func main() async {
+    static func run() async {
         do {
             let configuration = try SmokeConfiguration.load()
             let account = DisposableAccount.make()
             let runner = try SmokeRunner(configuration: configuration, account: account)
             try await runner.run()
+            if configuration.runExtended {
+                try await ExtendedSmokeRunner(configuration: configuration).run()
+            } else {
+                print("[extended] SKIP (set MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS=1 to enable)")
+            }
             exit(0)
         } catch {
             fputs("[smoke] failed \(diagnosticDescription(for: error))\n", stderr)
@@ -19,6 +23,8 @@ struct MavioBackendSmoke {
     }
 }
 
+await MavioBackendSmoke.run()
+
 private final class SmokeRunner: @unchecked Sendable {
     private let configuration: SmokeConfiguration
     private let account: DisposableAccount
@@ -26,6 +32,7 @@ private final class SmokeRunner: @unchecked Sendable {
     private let client: NetworkClient
     private var cleanupToken: String?
     private var verifiedDisposableAccount = false
+    private var registeredUserID: String?
     private var lastStep = "initializing"
     private var cleanupDiagnostics: [String] = []
 
@@ -52,7 +59,8 @@ private final class SmokeRunner: @unchecked Sendable {
                 requestCachePolicy: .reloadIgnoringLocalCacheData,
                 urlCache: nil,
                 networkServiceType: .default,
-                cookiePolicy: .disabled
+                cookiePolicy: .disabled,
+                bypassSystemProxy: true
             )
         )
     }
@@ -83,8 +91,7 @@ private final class SmokeRunner: @unchecked Sendable {
                 MavioAuthAPI.signIn(.emailRegister(
                     email: account.email,
                     passwordHash: account.passwordHash,
-                    code: configuration.verificationCode,
-                    username: account.username
+                    code: configuration.verificationCode
                 ))
             )
         }
@@ -95,12 +102,13 @@ private final class SmokeRunner: @unchecked Sendable {
         let registeredProfile = try await step(3, "fetch current user") {
             try await client.send(MavioUserAPI.me())
         }
-        try verifyDisposableAccountIdentity(registeredProfile, email: account.email, username: account.username)
+        try verifyDisposableAccountEmail(registeredProfile, email: account.email)
         guard registeredProfile.hasPassword else {
             throw SmokeError.profileHasNoPassword
         }
         verifiedDisposableAccount = true
         let userID = registeredProfile.id
+        registeredUserID = userID
 
         let refreshed = try await step(4, "refresh session") {
             try await client.send(MavioAuthAPI.refreshSession())
@@ -130,7 +138,12 @@ private final class SmokeRunner: @unchecked Sendable {
         let updatedProfile = try await step(8, "update username") {
             try await client.send(MavioUserAPI.updateProfile(username: account.updatedUsername))
         }
-        try verifyDisposableAccountIdentity(updatedProfile, email: account.email, username: account.updatedUsername)
+        try verifyDisposableAccountIdentity(
+            updatedProfile,
+            email: account.email,
+            userID: userID,
+            username: account.updatedUsername
+        )
 
         let tokenBeforePasswordChange = cleanupToken
         try await step(9, "change password") {
@@ -171,7 +184,7 @@ private final class SmokeRunner: @unchecked Sendable {
 
         let deletedToken = passwordSignIn.token
         try await step(12, "delete account") {
-            try await deleteVerifiedDisposableAccount(expectedUsername: account.updatedUsername)
+            try await deleteVerifiedDisposableAccount()
             cleanupToken = nil
             verifiedDisposableAccount = false
         }
@@ -194,27 +207,17 @@ private final class SmokeRunner: @unchecked Sendable {
     }
 
     private func cleanupAfterFailure() async {
-        guard verifiedDisposableAccount else {
-            return
-        }
-
-        if let cleanupToken {
-            do {
-                await authSession.update(token: cleanupToken)
-                try await deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
+        let cleaner = SmokeFailureCleaner(
+            cleanupToken: cleanupToken,
+            verifiedDisposableAccount: verifiedDisposableAccount,
+            updatedPasswordHash: account.updatedPasswordHash,
+            originalPasswordHash: account.passwordHash,
+            cleanupWithCurrentToken: { [self, authSession, account] token in
+                await authSession.update(token: token)
+                try await self.deleteVerifiedDisposableAccount()
                 fputs("[smoke] cleanup deleted verified disposable account account=\(account.logIdentifier)\n", stderr)
-                return
-            } catch {
-                cleanupDiagnostics.append("current token: \(diagnosticDescription(for: error))")
-                fputs(
-                    "[smoke] cleanup current token failed account=\(account.logIdentifier) diagnostic=\(diagnosticDescription(for: error))\n",
-                    stderr
-                )
-            }
-        }
-
-        for passwordHash in [account.updatedPasswordHash, account.passwordHash] {
-            do {
+            },
+            cleanupWithPasswordHash: { [self, authSession, account, client] passwordHash in
                 let fallbackSignIn = try await client.send(
                     MavioAuthAPI.signIn(.emailPassword(
                         email: account.email,
@@ -223,35 +226,42 @@ private final class SmokeRunner: @unchecked Sendable {
                 )
                 try validateBearerToken(fallbackSignIn)
                 await authSession.update(token: fallbackSignIn.token)
-                try await deleteVerifiedDisposableAccount(acceptedUsernames: cleanupUsernames)
+                try await self.deleteVerifiedDisposableAccount()
                 fputs(
                     "[smoke] cleanup fallback deleted verified disposable account account=\(account.logIdentifier)\n",
                     stderr
                 )
-                return
-            } catch {
-                cleanupDiagnostics.append("fallback password: \(diagnosticDescription(for: error))")
-                fputs(
-                    "[smoke] cleanup fallback attempt failed account=\(account.logIdentifier) diagnostic=\(diagnosticDescription(for: error))\n",
-                    stderr
-                )
+            },
+            recordDiagnostic: { [weak self, account] attempt, diagnostic in
+                switch attempt {
+                case .currentToken:
+                    self?.cleanupDiagnostics.append("current token: \(diagnostic)")
+                    fputs(
+                        "[smoke] cleanup current token failed account=\(account.logIdentifier) diagnostic=\(diagnostic)\n",
+                        stderr
+                    )
+                case .fallbackPassword:
+                    self?.cleanupDiagnostics.append("fallback password: \(diagnostic)")
+                    fputs(
+                        "[smoke] cleanup fallback attempt failed account=\(account.logIdentifier) diagnostic=\(diagnostic)\n",
+                        stderr
+                    )
+                }
             }
+        )
+        await cleaner.cleanupAfterFailure()
+    }
+
+    private func deleteVerifiedDisposableAccount() async throws {
+        let profile = try await client.send(MavioUserAPI.me())
+        try verifyDisposableAccountEmail(profile, email: account.email)
+        if let registeredUserID {
+            guard profile.id == registeredUserID else {
+                throw SmokeError.userIDMismatch(expected: registeredUserID, actual: profile.id)
+            }
+        } else {
+            registeredUserID = profile.id
         }
-    }
-
-    private var cleanupUsernames: [String] {
-        [account.updatedUsername, account.username]
-    }
-
-    private func deleteVerifiedDisposableAccount(expectedUsername: String) async throws {
-        let profile = try await client.send(MavioUserAPI.me())
-        try verifyDisposableAccountIdentity(profile, email: account.email, username: expectedUsername)
-        _ = try await client.send(MavioUserAPI.deleteAccount())
-    }
-
-    private func deleteVerifiedDisposableAccount(acceptedUsernames: [String]) async throws {
-        let profile = try await client.send(MavioUserAPI.me())
-        try verifyDisposableAccountIdentity(profile, email: account.email, acceptedUsernames: acceptedUsernames)
         _ = try await client.send(MavioUserAPI.deleteAccount())
     }
 
@@ -275,22 +285,80 @@ private final class SmokeRunner: @unchecked Sendable {
     }
 }
 
+enum SmokeCleanupAttempt: Sendable {
+    case currentToken
+    case fallbackPassword
+}
+
+struct SmokeFailureCleaner {
+    let cleanupToken: String?
+    let verifiedDisposableAccount: Bool
+    let updatedPasswordHash: String
+    let originalPasswordHash: String
+    let cleanupWithCurrentToken: (String) async throws -> Void
+    let cleanupWithPasswordHash: (String) async throws -> Void
+    let recordDiagnostic: (SmokeCleanupAttempt, String) -> Void
+
+    func cleanupAfterFailure() async {
+        guard cleanupToken != nil || verifiedDisposableAccount else {
+            return
+        }
+
+        if let cleanupToken {
+            do {
+                try await cleanupWithCurrentToken(cleanupToken)
+                return
+            } catch {
+                recordDiagnostic(.currentToken, diagnosticDescription(for: error))
+            }
+        }
+
+        for passwordHash in [updatedPasswordHash, originalPasswordHash] {
+            do {
+                try await cleanupWithPasswordHash(passwordHash)
+                return
+            } catch {
+                recordDiagnostic(.fallbackPassword, diagnosticDescription(for: error))
+            }
+        }
+    }
+}
+
 struct SmokeConfiguration: Sendable {
+    private static let maxVerificationCodeFileBytes: UInt64 = 64
+
     let baseURL: URL
     let verificationCode: String
+    let runExtended: Bool
 
     static func load(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
-        let baseURLString = environment["MAVIO_TEST_BASE_URL"]
-            ?? environment["MAVIO_REAL_BACKEND_BASE_URL"]
-            ?? "http://testing.api.mavio.ai:9000"
+        let baseURLString = try baseURLString(environment: environment)
         guard let baseURL = URL(string: baseURLString) else {
             throw SmokeError.invalidBaseURL(baseURLString)
+        }
+        if baseURL.scheme?.lowercased() == "http",
+           environment["MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND"] != "1" {
+            throw SmokeError.cleartextBaseURLNotAllowed
         }
 
         return SmokeConfiguration(
             baseURL: baseURL,
-            verificationCode: try verificationCode(environment: environment)
+            verificationCode: try verificationCode(environment: environment),
+            runExtended: environment["MAVIO_RUN_REAL_BACKEND_EXTENDED_TESTS"] == "1"
         )
+    }
+
+    private static func baseURLString(environment: [String: String]) throws -> String {
+        if let baseURL = nonEmpty(environment["MAVIO_TEST_BASE_URL"]) {
+            return baseURL
+        }
+        if let baseURL = nonEmpty(environment["MAVIO_REAL_BACKEND_BASE_URL"]) {
+            return baseURL
+        }
+        if environment["MAVIO_RELEASE_GATE"] == "1" {
+            throw SmokeError.missingReleaseGateBaseURL
+        }
+        return "https://testing.api.volosophy.ai"
     }
 
     private static func verificationCode(environment: [String: String]) throws -> String {
@@ -307,6 +375,9 @@ struct SmokeConfiguration: Sendable {
             return code
         }
         if environment["MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE"] == "1" {
+            if environment["MAVIO_RELEASE_GATE"] == "1" {
+                throw SmokeError.missingReleaseGateVerificationCode
+            }
             return "037941"
         }
         throw SmokeError.missingVerificationCode
@@ -317,12 +388,41 @@ struct SmokeConfiguration: Sendable {
             return nil
         }
 
-        let code = try String(contentsOfFile: path, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = URL(fileURLWithPath: path)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "notRegular")
+        }
+        let fileHandle = try FileHandle(forReadingFrom: url)
+        defer {
+            try? fileHandle.close()
+        }
+        let data = try fileHandle.read(upToCount: Int(maxVerificationCodeFileBytes) + 1) ?? Data()
+        guard data.count <= Int(maxVerificationCodeFileBytes) else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "tooLarge")
+        }
+        guard let contents = String(data: data, encoding: .utf8) else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "invalidEncoding")
+        }
+        guard !contents.contains("\r") else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "multiLine")
+        }
+        let normalized = contents.hasSuffix("\n") ? String(contents.dropLast()) : contents
+        guard normalized.rangeOfCharacter(from: .newlines) == nil else {
+            throw SmokeError.invalidVerificationCodeFile(reason: "multiLine")
+        }
+        let code = normalized.trimmingCharacters(in: .whitespaces)
         guard !code.isEmpty else {
             throw SmokeError.missingVerificationCode
         }
         return code
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else {
+            return nil
+        }
+        return value
     }
 }
 
@@ -401,6 +501,10 @@ struct SmokeFailure: Error, CustomStringConvertible {
 
 enum SmokeError: Error, CustomStringConvertible {
     case invalidBaseURL(String)
+    case cleartextBaseURLNotAllowed
+    case missingReleaseGateBaseURL
+    case missingReleaseGateVerificationCode
+    case invalidVerificationCodeFile(reason: String)
     case missingVerificationCode
     case emptyToken
     case unexpectedTokenType(String)
@@ -418,6 +522,14 @@ enum SmokeError: Error, CustomStringConvertible {
         switch self {
         case .invalidBaseURL:
             return "Invalid MAVIO_TEST_BASE_URL. baseURLPresent=true"
+        case .cleartextBaseURLNotAllowed:
+            return "Cleartext real backend base URL requires MAVIO_ALLOW_CLEARTEXT_REAL_BACKEND=1. baseURLPresent=true"
+        case .missingReleaseGateBaseURL:
+            return "MAVIO_RELEASE_GATE=1 requires MAVIO_TEST_BASE_URL or MAVIO_REAL_BACKEND_BASE_URL."
+        case .missingReleaseGateVerificationCode:
+            return "MAVIO_RELEASE_GATE=1 requires an explicit verification code."
+        case .invalidVerificationCodeFile(let reason):
+            return "Invalid verification code file. reason=\(reason) pathPresent=true"
         case .missingVerificationCode:
             return "Missing real backend verification code. Set MAVIO_TEST_VERIFICATION_CODE or MAVIO_REAL_BACKEND_VERIFICATION_CODE, or set MAVIO_ALLOW_DEFAULT_TEST_VERIFICATION_CODE=1 for local manual fallback."
         case .emptyToken:
@@ -458,28 +570,24 @@ private func validateBearerToken(_ jwt: JwtDetail) throws {
     }
 }
 
-private func verifyDisposableAccountIdentity(_ profile: UserView, email: String, username: String) throws {
-    guard profile.email?.lowercased() == email.lowercased() else {
-        throw SmokeError.profileEmailMismatch(expected: email, actual: profile.email)
+private func verifyDisposableAccountIdentity(
+    _ profile: UserView,
+    email: String,
+    userID: String,
+    username: String
+) throws {
+    try verifyDisposableAccountEmail(profile, email: email)
+    guard profile.id == userID else {
+        throw SmokeError.userIDMismatch(expected: userID, actual: profile.id)
     }
     guard profile.username == username else {
         throw SmokeError.profileUsernameMismatch(expected: username, actual: profile.username)
     }
 }
 
-private func verifyDisposableAccountIdentity(
-    _ profile: UserView,
-    email: String,
-    acceptedUsernames: [String]
-) throws {
+private func verifyDisposableAccountEmail(_ profile: UserView, email: String) throws {
     guard profile.email?.lowercased() == email.lowercased() else {
         throw SmokeError.profileEmailMismatch(expected: email, actual: profile.email)
-    }
-    guard acceptedUsernames.contains(profile.username) else {
-        throw SmokeError.profileUsernameMismatch(
-            expected: acceptedUsernames.joined(separator: "|"),
-            actual: profile.username
-        )
     }
 }
 

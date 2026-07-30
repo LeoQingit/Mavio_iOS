@@ -23,6 +23,8 @@ None - can start immediately.
 
 ## Completion notes
 
+Historical commit references below are evidence for this completed issue only. The current Android checkout ref for CI is `.github/network-ci/android-ref.txt`.
+
 - Android network submodule commit: `2826a919ea2d9ac6a470532ce9f8f8b50cd35e97`.
 - Android root submodule pointer commit: `e3d4b90`.
 - Verified locally:

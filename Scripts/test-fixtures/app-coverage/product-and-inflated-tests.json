@@ -1,0 +1,50 @@
+{
+  "targets": [
+    {
+    "name": "Mavio.app",
+    "coveredLines": 2040,
+    "executableLines": 2080,
+    "lineCoverage": 0.9807692308,
+    "files": [
+      {
+        "name": "/repo/Mavio/App/AppRoot.swift",
+        "coveredLines": 25,
+        "executableLines": 50,
+        "lineCoverage": 0.5
+      },
+      {
+        "name": "/repo/Mavio/Features/Home/HomeView.swift",
+        "coveredLines": 15,
+        "executableLines": 30,
+        "lineCoverage": 0.5
+      },
+      {
+        "name": "/repo/MavioTests/InjectedTests.swift",
+        "coveredLines": 1000,
+        "executableLines": 1000,
+        "lineCoverage": 1.0
+      },
+      {
+        "name": "/repo/Mavio/Generated/Auto.generated.swift",
+        "coveredLines": 1000,
+        "executableLines": 1000,
+        "lineCoverage": 1.0
+      }
+    ]
+    },
+    {
+    "name": "MavioTests.xctest",
+    "coveredLines": 5000,
+    "executableLines": 5000,
+    "lineCoverage": 1.0,
+    "files": [
+      {
+        "name": "/repo/MavioTests/AllTests.swift",
+        "coveredLines": 5000,
+        "executableLines": 5000,
+        "lineCoverage": 1.0
+      }
+    ]
+    }
+  ]
+}

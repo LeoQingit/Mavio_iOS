@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "contractLayer": "session-epoch",
+  "cases": [
+    {
+      "name": "http-503-before-account-switch",
+      "scenario": "http-503-before-account-switch",
+      "testLayer": "core",
+      "iosTest": "NetworkPipelineTests/testEpochRetirementAfter503PreventsHTTPRetry",
+      "androidTest": "com.mavio.network.NetworkPipelineTest.epoch retirement after 503 prevents HTTP retry()"
+    },
+    {
+      "name": "transport-failure-before-retry",
+      "scenario": "transport-failure-before-retry",
+      "testLayer": "core",
+      "iosTest": "NetworkPipelineTests/testEpochRetirementAfterTransportFailurePreventsRetry",
+      "androidTest": "com.mavio.network.NetworkPipelineTest.epoch retirement after transport failure prevents retry()"
+    },
+    {
+      "name": "unauthorized-before-replay",
+      "scenario": "unauthorized-before-replay",
+      "testLayer": "core",
+      "iosTest": "NetworkPipelineTests/testEpochCrossAccount401DoesNotClearReplacementSession",
+      "androidTest": "com.mavio.network.NetworkPipelineTest.epoch cross account 401 does not clear replacement session()"
+    },
+    {
+      "name": "proactive-failure-before-fallback",
+      "scenario": "proactive-failure-before-fallback",
+      "testLayer": "core",
+      "iosTest": "NetworkPipelineTests/testEpochProactiveRefreshFailureDoesNotSendRetiredFallback",
+      "androidTest": "com.mavio.network.NetworkPipelineTest.epoch proactive refresh failure does not send retired fallback()"
+    },
+    {
+      "name": "same-epoch-refresh",
+      "scenario": "same-epoch-refresh",
+      "testLayer": "core",
+      "iosTest": "NetworkPipelineTests/testEpochSameEpochRefreshUpdatesGenerationAndAllowsReplay",
+      "androidTest": "com.mavio.network.NetworkPipelineTest.epoch same epoch refresh updates generation and allows replay()"
+    },
+    {
+      "name": "retry-sleep-retirement",
+      "scenario": "retry-sleep-retirement",
+      "testLayer": "core",
+      "iosTest": "NetworkPipelineTests/testEpochRetirementDuringRetrySleepPreventsNextAttempt",
+      "androidTest": "com.mavio.network.NetworkPipelineTest.epoch retirement during retry sleep prevents next attempt()"
+    },
+    {
+      "name": "late-noncooperative-success",
+      "scenario": "late-noncooperative-success",
+      "testLayer": "core",
+      "iosTest": "NetworkPipelineTests/testEpochRetirementDuringNonCooperativeDecodeDiscardsResult",
+      "androidTest": "com.mavio.network.NetworkPipelineTest.epoch retirement during non cooperative decode discards result()"
+    },
+    {
+      "name": "transitioning-admission",
+      "scenario": "transitioning-admission",
+      "testLayer": "app",
+      "iosTest": "NetworkWiringTests/testBeginTransitionRetiresLeaseAndClosesAdmission",
+      "androidTest": "com.mavio.app.networking.SessionEpochControllerTest.begin transition retires lease and closes admission()"
+    },
+    {
+      "name": "send-lease-success",
+      "scenario": "send-lease-success",
+      "testLayer": "core",
+      "iosTest": "NetworkRequestEpochLeaseTests/testSendSuccessAcquiresAndFinishesLease",
+      "androidTest": "com.mavio.network.NetworkRequestEpochLeaseTest.send success acquires and finishes lease()"
+    },
+    {
+      "name": "refresh-lease-success",
+      "scenario": "refresh-lease-success",
+      "testLayer": "core",
+      "iosTest": "NetworkRequestEpochLeaseTests/testRefreshSuccessFinishesLease",
+      "androidTest": "com.mavio.network.NetworkRequestEpochLeaseTest.refresh success finishes lease()"
+    },
+    {
+      "name": "refresh-lease-failure",
+      "scenario": "refresh-lease-failure",
+      "testLayer": "core",
+      "iosTest": "NetworkRequestEpochLeaseTests/testRefreshFailureFinishesLease",
+      "androidTest": "com.mavio.network.NetworkRequestEpochLeaseTest.refresh failure finishes lease()"
+    },
+    {
+      "name": "refresh-lease-cancellation",
+      "scenario": "refresh-lease-cancellation",
+      "testLayer": "core",
+      "iosTest": "NetworkRequestEpochLeaseTests/testRefreshCallerCancellationFinishesLease",
+      "androidTest": "com.mavio.network.NetworkRequestEpochLeaseTest.refresh caller cancellation finishes lease()"
+    },
+    {
+      "name": "sign-out-versus-refresh",
+      "scenario": "sign-out-versus-refresh",
+      "testLayer": "app",
+      "iosTest": "NetworkWiringTests/testSignOutRetirementPreventsSameSessionRefreshFromRestoringAToken",
+      "androidTest": "com.mavio.app.networking.MavioAPIClientTest.sign out retirement prevents same session refresh from restoring A token()"
+    },
+    {
+      "name": "sign-out-versus-new-login",
+      "scenario": "sign-out-versus-new-login",
+      "testLayer": "app",
+      "iosTest": "NetworkWiringTests/testAppAPIClientSignOutSendsRetiredATokenAndPreservesNewerBLogin",
+      "androidTest": "com.mavio.app.networking.MavioAPIClientTest.sign out sends retired A token and preserves newer B login()"
+    },
+    {
+      "name": "stale-terminal-gate",
+      "scenario": "stale-terminal-gate",
+      "testLayer": "core",
+      "iosTest": "NetworkPipelineTests/testEpochStaleTerminalFailureGateDoesNotClearReplacementSession",
+      "androidTest": "com.mavio.network.NetworkPipelineTest.epoch stale terminal failure gate does not clear replacement session()"
+    },
+    {
+      "name": "refresh-commit-after-retirement",
+      "scenario": "refresh-commit-after-retirement",
+      "testLayer": "app",
+      "iosTest": "NetworkWiringTests/testRetiredRefreshScopeCommitCannotOverwriteNewLogin",
+      "androidTest": "com.mavio.app.networking.AppAuthSessionCoordinatorTest.retired refresh scope commit cannot overwrite new login()"
+    },
+    {
+      "name": "refresh-discard-after-retirement",
+      "scenario": "refresh-discard-after-retirement",
+      "testLayer": "app",
+      "iosTest": "NetworkWiringTests/testRetiredRefreshScopeDiscardCannotRemoveCurrentEpochRefresh",
+      "androidTest": "com.mavio.app.networking.AppAuthSessionCoordinatorTest.retired refresh scope discard cannot remove current epoch refresh()"
+    },
+    {
+      "name": "refresh-cleanup-after-retirement",
+      "scenario": "refresh-cleanup-after-retirement",
+      "testLayer": "app",
+      "iosTest": "NetworkWiringTests/testRetiredRefreshScopeFailureCleanupCannotInvalidateNewLogin",
+      "androidTest": "com.mavio.app.networking.AppAuthSessionCoordinatorTest.retired refresh scope failure cleanup cannot invalidate new login()"
+    },
+    {
+      "name": "terminal-close",
+      "scenario": "terminal-close",
+      "testLayer": "app",
+      "iosTest": "NetworkWiringTests/testCloseRetiresLeasesAndPermanentlyClosesAdmission",
+      "androidTest": "com.mavio.app.networking.SessionEpochControllerTest.close retires active leases and permanently denies admission()"
+    },
+    {
+      "name": "terminal-close-old-transition",
+      "scenario": "terminal-close-old-transition",
+      "testLayer": "app",
+      "iosTest": "NetworkWiringTests/testClosePreventsInFlightTransitionFromReopeningAdmission",
+      "androidTest": "com.mavio.app.networking.SessionEpochControllerTest.close permanently denies leases and transition reopening()"
+    }
+  ]
+}

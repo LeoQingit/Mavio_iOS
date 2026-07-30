@@ -44,10 +44,14 @@ public enum GeminiUploadEndpoints {
             task: .body(.json(GeminiUploadInitRequestBody(
                 file: GeminiFileInfo(displayName: displayName)
             ))),
+            replayPolicy: .replaySafe,
+            transportRetryPolicy: .disabled,
             responseDecoder: uploadHeaderDecoder()
         )
     }
 
+    /// Memory-backed small-payload upload API. This overload keeps bytes in process memory.
+    /// Large Gemini uploads should use the file-backed `directFileUpload(uploadURL:fileURL:)` overload.
     public static func directFileUpload(
         uploadURL: URL,
         fileData: Data
@@ -118,7 +122,8 @@ public enum GeminiUploadEndpoints {
     private static func makeDirectFileUpload(
         uploadURL: URL,
         contentLength: Int,
-        task: NetworkTask
+        task: NetworkTask,
+        replayPolicy: EndpointReplayPolicy = .automatic
     ) throws -> Endpoint<GeminiFileUploadResponse> {
         Endpoint(
             destination: .external(try ExternalDestination.https(
@@ -132,6 +137,8 @@ public enum GeminiUploadEndpoints {
                 "X-Goog-Upload-Command": "upload, finalize"
             ],
             task: task,
+            replayPolicy: replayPolicy,
+            transportRetryPolicy: .disabled,
             responseDecoder: .json()
         )
     }

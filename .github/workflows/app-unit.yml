@@ -1,0 +1,66 @@
+name: App Unit Tests
+
+on:
+  pull_request: {}
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app-unit:
+    name: App deterministic unit gate
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout iOS repo
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Validate App unit workflow policy
+        shell: /bin/sh -e {0}
+        run: /usr/bin/ruby --disable=gems Scripts/validate-app-unit-workflow.rb
+
+      - name: Run canonical App unit gate
+        shell: /bin/sh -e {0}
+        env:
+          MAVIO_APP_TEST_LOG_DIR: ${{ github.workspace }}/.app-test-logs/unit-ci
+        run: Scripts/run-app-unit-tests.sh
+
+      - name: Upload App unit evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: app-unit-evidence
+          path: .app-test-logs/unit-ci/**
+          if-no-files-found: error
+
+  app-coverage:
+    name: App coverage baseline
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout iOS repo
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Collect canonical App coverage baseline
+        shell: /bin/sh -e {0}
+        env:
+          MAVIO_APP_COVERAGE_LOG_DIR: ${{ github.workspace }}/.app-test-logs/coverage-ci
+        run: Scripts/run-app-coverage.sh
+
+      - name: Upload App coverage evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: app-coverage-evidence
+          path: .app-test-logs/coverage-ci/**
+          if-no-files-found: error

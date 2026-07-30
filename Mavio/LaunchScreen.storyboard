@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="26000" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" colorMatched="YES" initialViewController="launch-view-controller">
+    <device id="retina6_12" orientation="portrait" appearance="dark"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="26000"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="launch-scene">
+            <objects>
+                <viewController id="launch-view-controller" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="launch-root-view">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFill" image="login_registration_background" translatesAutoresizingMaskIntoConstraints="NO" id="launch-background">
+                                <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                            </imageView>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="launch_volosophy_logo" translatesAutoresizingMaskIntoConstraints="NO" id="launch-logo">
+                                <rect key="frame" x="119.5" y="330" width="154" height="112"/>
+                            </imageView>
+                        </subviews>
+                        <color key="backgroundColor" white="0.0" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                        <constraints>
+                            <constraint firstItem="launch-background" firstAttribute="top" secondItem="launch-root-view" secondAttribute="top" identifier="launch-background-top" id="constraint-background-top"/>
+                            <constraint firstItem="launch-background" firstAttribute="leading" secondItem="launch-root-view" secondAttribute="leading" identifier="launch-background-leading" id="constraint-background-leading"/>
+                            <constraint firstItem="launch-background" firstAttribute="trailing" secondItem="launch-root-view" secondAttribute="trailing" identifier="launch-background-trailing" id="constraint-background-trailing"/>
+                            <constraint firstItem="launch-background" firstAttribute="bottom" secondItem="launch-root-view" secondAttribute="bottom" identifier="launch-background-bottom" id="constraint-background-bottom"/>
+                            <constraint firstItem="launch-logo" firstAttribute="width" constant="154" identifier="launch-logo-width" id="constraint-logo-width"/>
+                            <constraint firstItem="launch-logo" firstAttribute="height" constant="112" identifier="launch-logo-height" id="constraint-logo-height"/>
+                            <constraint firstItem="launch-logo" firstAttribute="centerX" secondItem="launch-root-view" secondAttribute="centerX" identifier="launch-logo-center-x" id="constraint-logo-center-x"/>
+                            <constraint firstItem="launch-logo" firstAttribute="centerY" secondItem="launch-root-view" secondAttribute="centerY" constant="-40" identifier="launch-logo-center-y" id="constraint-logo-center-y"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="launch-first-responder" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0.0" y="0.0"/>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="launch_volosophy_logo" width="154" height="112"/>
+        <image name="login_registration_background" width="375" height="812"/>
+    </resources>
+</document>

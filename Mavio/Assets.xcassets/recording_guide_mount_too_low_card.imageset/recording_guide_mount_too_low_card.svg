@@ -1,0 +1,24 @@
+<svg width="320" height="148" viewBox="0 0 320 148" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="1">
+<g clip-path="url(#clip0_501_4723)">
+<rect width="320" height="148" rx="12.2254" fill="white" fill-opacity="0.03"/>
+<g id="Group 131">
+<g id="Group 130">
+<path id="Vector 31" d="M226.582 63.5083L325.37 97.479H-5.20117L93.5869 63.5083H226.582Z" stroke="#3D3D40" stroke-width="1.26974"/>
+<path id="Line 32" d="M51.8975 87.4492L266.636 87.4496" stroke="#3D3D40" stroke-width="1.26974" stroke-linecap="round"/>
+<path id="Line 33" d="M95.4707 68.1118L220.502 68.1118" stroke="#3D3D40" stroke-width="1.26974" stroke-linecap="round"/>
+<path id="Line 29" d="M158.523 68.7466L158.523 87.4498" stroke="#3D3D40" stroke-width="1.26974" stroke-linecap="round"/>
+<path id="Line 30" d="M210.353 63.3921L291.839 97.5961" stroke="#3D3D40" stroke-width="1.26974" stroke-linecap="round"/>
+<path id="Line 31" d="M107.619 63.3921L27.2321 97.5961" stroke="#3D3D40" stroke-width="1.26974" stroke-linecap="round"/>
+</g>
+<path id="Rectangle 95" d="M71 57C71 57 124.634 58.2727 159 58.2727C193.366 58.2727 247 57 247 57V71H71V57Z" fill="white" fill-opacity="0.15"/>
+<path id="Rectangle 96" d="M247 71V57C247 57 193.366 58.2727 159 58.2727C124.634 58.2727 71 57 71 57V71" stroke="#595959" stroke-width="1.75672"/>
+</g>
+</g>
+</g>
+<defs>
+<clipPath id="clip0_501_4723">
+<rect width="320" height="148" rx="12.2254" fill="white"/>
+</clipPath>
+</defs>
+</svg>

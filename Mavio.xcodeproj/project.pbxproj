@@ -9,10 +9,19 @@
 /* Begin PBXBuildFile section */
 		A10000000000000000000015 /* MavioNetwork in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000014 /* MavioNetwork */; };
 		A20000000000000000000015 /* MavioNetwork in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000014 /* MavioNetwork */; };
+		A30000000000000000000015 /* MavioVideoClipper in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000014 /* MavioVideoClipper */; };
+		A30000000000000000000016 /* MavioVideoClipper in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000014 /* MavioVideoClipper */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
 		A20000000000000000000012 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000002;
+			remoteInfo = Mavio;
+		};
+		B40000000000000000000012 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = A10000000000000000000001 /* Project object */;
 			proxyType = 1;
@@ -24,13 +33,15 @@
 /* Begin PBXFileReference section */
 		A10000000000000000000003 /* Mavio.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Mavio.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000003 /* MavioTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MavioTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B40000000000000000000003 /* MavioInteractionUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MavioInteractionUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
 		A1000000000000000000001A /* Exceptions for "Mavio" folder in "Mavio" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				Info-Debug.plist,
+				"Info-Debug.plist",
+				Info.plist,
 			);
 			target = A10000000000000000000002 /* Mavio */;
 		};
@@ -50,6 +61,11 @@
 			path = MavioTests;
 			sourceTree = "<group>";
 		};
+		B40000000000000000000004 /* MavioInteractionUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MavioInteractionUITests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -58,6 +74,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000015 /* MavioNetwork in Frameworks */,
+				A30000000000000000000015 /* MavioVideoClipper in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -66,6 +83,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				A20000000000000000000015 /* MavioNetwork in Frameworks */,
+				A30000000000000000000016 /* MavioVideoClipper in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B40000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -77,6 +102,7 @@
 			children = (
 				A10000000000000000000004 /* Mavio */,
 				A20000000000000000000004 /* MavioTests */,
+				B40000000000000000000004 /* MavioInteractionUITests */,
 				A10000000000000000000007 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -86,6 +112,7 @@
 			children = (
 				A10000000000000000000003 /* Mavio.app */,
 				A20000000000000000000003 /* MavioTests.xctest */,
+				B40000000000000000000003 /* MavioInteractionUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -111,6 +138,7 @@
 			name = Mavio;
 			packageProductDependencies = (
 				A10000000000000000000014 /* MavioNetwork */,
+				A30000000000000000000014 /* MavioVideoClipper */,
 			);
 			productName = Mavio;
 			productReference = A10000000000000000000003 /* Mavio.app */;
@@ -135,10 +163,34 @@
 			name = MavioTests;
 			packageProductDependencies = (
 				A10000000000000000000014 /* MavioNetwork */,
+				A30000000000000000000014 /* MavioVideoClipper */,
 			);
 			productName = MavioTests;
 			productReference = A20000000000000000000003 /* MavioTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		B40000000000000000000002 /* MavioInteractionUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B40000000000000000000010 /* Build configuration list for PBXNativeTarget "MavioInteractionUITests" */;
+			buildPhases = (
+				B40000000000000000000008 /* Sources */,
+				B40000000000000000000005 /* Frameworks */,
+				B40000000000000000000009 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B40000000000000000000013 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				B40000000000000000000004 /* MavioInteractionUITests */,
+			);
+			name = MavioInteractionUITests;
+			packageProductDependencies = (
+			);
+			productName = MavioInteractionUITests;
+			productReference = B40000000000000000000003 /* MavioInteractionUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 /* End PBXNativeTarget section */
 
@@ -152,8 +204,17 @@
 				TargetAttributes = {
 					A10000000000000000000002 = {
 						CreatedOnToolsVersion = 17.0;
+						SystemCapabilities = {
+							com.apple.SignInWithApple = {
+								enabled = 1;
+							};
+						};
 					};
 					A20000000000000000000002 = {
+						CreatedOnToolsVersion = 17.0;
+						TestTargetID = A10000000000000000000002;
+					};
+					B40000000000000000000002 = {
 						CreatedOnToolsVersion = 17.0;
 						TestTargetID = A10000000000000000000002;
 					};
@@ -170,6 +231,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A10000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioNetwork" */,
+				A30000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioTennisAnalysis" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A10000000000000000000007 /* Products */;
@@ -178,6 +240,7 @@
 			targets = (
 				A10000000000000000000002 /* Mavio */,
 				A20000000000000000000002 /* MavioTests */,
+				B40000000000000000000002 /* MavioInteractionUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -191,6 +254,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A20000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B40000000000000000000009 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -214,6 +284,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B40000000000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -221,6 +298,11 @@
 			isa = PBXTargetDependency;
 			target = A10000000000000000000002 /* Mavio */;
 			targetProxy = A20000000000000000000012 /* PBXContainerItemProxy */;
+		};
+		B40000000000000000000013 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000002 /* Mavio */;
+			targetProxy = B40000000000000000000012 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -345,19 +427,28 @@
 		A10000000000000000000018 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Mavio/Mavio.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "";
-				DEVELOPMENT_TEAM = K3SK7Z3866;
+				DEVELOPMENT_TEAM = 869BNUC264;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Mavio/Info-Debug.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Mavio;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Volosophy uses your camera to record tennis sessions for analysis.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Volosophy uses your microphone to detect ball hits and create clips from your tennis sessions.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Mavio saves the clips you export to your photo library.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Mavio needs access to select tennis videos for on-device analysis.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
+				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
+				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleLightContent;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -365,8 +456,9 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.mavio.green;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.volosophy;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -378,18 +470,28 @@
 		A10000000000000000000019 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Mavio/Mavio.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "";
-				DEVELOPMENT_TEAM = K3SK7Z3866;
+				DEVELOPMENT_TEAM = 869BNUC264;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Mavio/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Mavio;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Volosophy uses your camera to record tennis sessions for analysis.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Volosophy uses your microphone to detect ball hits and create clips from your tennis sessions.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Mavio saves the clips you export to your photo library.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Mavio needs access to select tennis videos for on-device analysis.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
+				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
+				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleLightContent;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -397,8 +499,9 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.mavio.green;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.volosophy;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -413,6 +516,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 869BNUC264;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -437,6 +541,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 869BNUC264;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -452,6 +557,54 @@
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Mavio.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Mavio";
+			};
+			name = Release;
+		};
+		B40000000000000000000018 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 869BNUC264;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mavio.green.interactionuitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Mavio;
+			};
+			name = Debug;
+		};
+		B40000000000000000000019 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 869BNUC264;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mavio.green.interactionuitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Mavio;
 			};
 			name = Release;
 		};
@@ -485,12 +638,25 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		B40000000000000000000010 /* Build configuration list for PBXNativeTarget "MavioInteractionUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B40000000000000000000018 /* Debug */,
+				B40000000000000000000019 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
 		A10000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioNetwork" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/MavioNetwork;
+		};
+		A30000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioTennisAnalysis" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/MavioTennisAnalysis;
 		};
 /* End XCLocalSwiftPackageReference section */
 
@@ -499,6 +665,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A10000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioNetwork" */;
 			productName = MavioNetwork;
+		};
+		A30000000000000000000014 /* MavioVideoClipper */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A30000000000000000000013 /* XCLocalSwiftPackageReference "Packages/MavioTennisAnalysis" */;
+			productName = MavioVideoClipper;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
